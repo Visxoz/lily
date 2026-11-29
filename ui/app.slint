@@ -1,7 +1,7 @@
 import { EqualiserDialog } from "dialogs/equaliser.slint";
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
-import { BlockAiDialog, SettingsDialog } from "dialogs/settings.slint";
+import { AnimatedArtDialog, BlockAiDialog, SettingsDialog } from "dialogs/settings.slint";
 import { SignInDialog } from "dialogs/sign-in.slint";
 import { LyricLine, LyricsClock, LyricsExtras, LyricWord } from "panel/lyrics.slint";
 import { Drag } from "panel/queue.slint";
@@ -156,7 +156,9 @@ export component AppWindow inherits Window {
     in property <bool> pause-on-unplug;
     in property <bool> close-to-tray;
     in property <bool> albums-by-artist;
-    in property <bool> animated-art;
+    // Set by the switch too, so it can be put back off.
+    in-out property <bool> animated-art;
+    property <bool> animated-art-open;
     in property <bool> spotify-signed-in;
     in property <bool> spotify-signing-in;
     /// "System default", then each output device; the chosen one's index,
@@ -361,7 +363,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.rename-open || root.delete-open || root.block-ai-open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.rename-open || root.delete-open || root.block-ai-open || root.animated-art-open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -406,6 +408,10 @@ export component AppWindow inherits Window {
             // Over Settings, which stays open beneath it.
             if ev.text == Key.Escape && root.block-ai-open {
                 block-ai-dialog.cancel();
+                return accept;
+            }
+            if ev.text == Key.Escape && root.animated-art-open {
+                animated-art-dialog.cancel();
                 return accept;
             }
             if ev.text == Key.Escape && root.dialog-open {
@@ -681,7 +687,8 @@ export component AppWindow inherits Window {
             set-close-to-tray(v) => { root.set-close-to-tray(v); }
             albums-by-artist: root.albums-by-artist;
             set-albums-by-artist(v) => { root.set-albums-by-artist(v); }
-            animated-art: root.animated-art;
+            animated-art <=> root.animated-art;
+            animated-art-open <=> root.animated-art-open;
             spotify-signed-in: root.spotify-signed-in;
             spotify-signing-in: root.spotify-signing-in;
             set-animated-art(v) => { root.set-animated-art(v); }
@@ -731,6 +738,12 @@ export component AppWindow inherits Window {
             asking <=> root.block-ai-open;
             confirm => { root.set-block-ai(true); }
             cancelled => { root.block-ai = false; }
+        }
+
+        animated-art-dialog := AnimatedArtDialog {
+            asking <=> root.animated-art-open;
+            confirm => { root.set-animated-art(true); }
+            cancelled => { root.animated-art = false; }
         }
 
         EqualiserDialog {

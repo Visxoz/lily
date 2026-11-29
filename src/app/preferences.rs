@@ -28,7 +28,6 @@ impl App {
         ui.set_repeat_mode(settings.repeat);
         ui.set_normalise(settings.normalise.index());
         ui.set_discord(settings.discord);
-        ui.set_animated_art(settings.animated_art);
         let extras = ui.global::<LyricsExtras>();
         extras.set_translate(settings.lyrics_translation);
         extras.set_romanise(settings.lyrics_romanisation);

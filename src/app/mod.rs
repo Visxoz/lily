@@ -278,8 +278,9 @@ impl App {
         app.bind(ui);
         app.attach_tray();
         app.apply_settings_to_ui(ui);
-        // Once, as the switch then holds it; it goes on only once its popup is confirmed.
+        // Once, as the switches then hold them.
         ui.set_block_ai(app.state.borrow().settings.block_ai);
+        ui.set_animated_art(app.state.borrow().settings.animated_art);
         ui.set_spotify_signed_in(app.motion.spotify_signed_in());
         let proxy = crate::http::proxy_in_use();
         ui.set_proxy_detail(proxy_detail(proxy.is_some(), false).into());

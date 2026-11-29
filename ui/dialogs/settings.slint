@@ -256,7 +256,8 @@ export component SettingsDialog inherits Dialog {
     in property <int> look-choice;
     in property <bool> close-to-tray;
     in property <bool> albums-by-artist;
-    in property <bool> animated-art;
+    in-out property <bool> animated-art;
+    in-out property <bool> animated-art-open;
     in property <bool> spotify-signed-in;
     in property <bool> spotify-signing-in;
     in property <bool> lastfm-available;
@@ -579,11 +580,19 @@ export component SettingsDialog inherits Dialog {
         ToggleRow {
             label: "Animated artwork";
             detail: "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music motion cover.";
-            checked: root.animated-art;
-            toggled(v) => { root.set-animated-art(v); }
+            // Two-way, so cancelling turns it off.
+            checked <=> root.animated-art;
+            toggled(v) => {
+                if v {
+                    root.animated-art-open = true;
+                } else {
+                    root.set-animated-art(false);
+                }
+            }
         }
 
-        if root.animated-art: SettingRow {
+        // Hidden while the popup asks.
+        if root.animated-art && !root.animated-art-open: SettingRow {
             label: "Spotify Canvas";
             detail: root.spotify-signed-in ? "Signed in: songs with a Canvas show it."
                 : root.spotify-signing-in ? "Sign in on Spotify's page."
@@ -745,5 +754,12 @@ export component SettingsDialog inherits Dialog {
 export component BlockAiDialog inherits ConfirmDialog {
     title: "Block AI music";
     message: "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays.";
+    action: "Turn on";
+}
+
+/// Asks before Animated artwork turns on.
+export component AnimatedArtDialog inherits ConfirmDialog {
+    title: "Animated artwork";
+    message: "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes.";
     action: "Turn on";
 }
