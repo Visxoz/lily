@@ -27,7 +27,7 @@ export component UpdateCard inherits FloatingCard {
             VerticalLayout {
                 spacing: 2px;
                 Text {
-                    text: "Update available";
+                    text: @tr("Update available");
                     font-size: 15px;
                     font-weight: 700;
                     color: Theme.text;
@@ -59,13 +59,13 @@ export component UpdateCard inherits FloatingCard {
             alignment: end;
             spacing: 8px;
             PillButton {
-                text: "Later";
+                text: @tr("Later");
                 small: true;
                 clicked => { root.later(); }
             }
 
             PillButton {
-                text: "Update now";
+                text: @tr("Update now");
                 primary: true;
                 small: true;
                 clicked => { root.install(); }
