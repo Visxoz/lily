@@ -1,0 +1,73 @@
+name: Nightly
+
+# Run on demand: builds the branch it is run on and replaces the `nightly`
+# prerelease with it. The app's updater reads only the latest full release,
+# so it never offers a nightly, and a nightly still offers the next release.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  build:
+    uses: ./.github/workflows/build.yml
+    # For the Last.fm keys built into the exe.
+    secrets: inherit
+
+  publish:
+    name: Publish nightly
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lily-${{ github.sha }}
+          path: dist
+
+      - name: Name the files
+        run: |
+          # Named by commit, as the exe still carries the last release's version.
+          name="nightly-${GITHUB_SHA::7}"
+          mv dist/lily.exe "dist/lily_${name}_x64-portable.exe"
+          mv dist/lily_*_x64-setup.exe "dist/lily_${name}_x64-setup.exe"
+          (cd dist && sha256sum -- *.exe > SHA256SUMS)
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.exe
+
+      - name: Replace the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          {
+            echo "A build of ${GITHUB_SHA::7}, ahead of the next release. The app won't offer it as an update, and once installed it updates to the next release as usual."
+            echo
+            echo "## Changes since $previous"
+            echo
+            git log --format='- %s' --reverse "$previous..$GITHUB_SHA"
+          } > notes.md
+          # The first run has neither to delete. The tag goes on its own too, as
+          # one left by a failed run would hold the release to its old commit.
+          gh release delete nightly --repo "$GITHUB_REPOSITORY" --yes || true
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" || true
+          gh release create nightly --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "Lily nightly (${GITHUB_SHA::7})" --notes-file notes.md \
+            dist/*.exe dist/SHA256SUMS
