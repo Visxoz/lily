@@ -25,25 +25,25 @@ export component Card {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
         MenuEntry {
-            text: "Play";
+            text: @tr("Play");
             icon: Icons.play;
             activated => { Api.play-card(root.card.kind, root.card.id); }
         }
 
         MenuEntry {
-            text: "Start radio";
+            text: @tr("Start radio");
             icon: Icons.radio;
             activated => { Api.card-radio(root.card.kind, root.card.id); }
         }
 
         if root.card.kind == "song" || root.card.kind == "album" || root.card.kind == "playlist": MenuEntry {
-            text: "Download";
+            text: @tr("Download");
             icon: Icons.download;
             activated => { Api.card-download(root.card.kind, root.card.id); }
         }
 
         if Api.signed-in && root.card.kind == "song": MenuEntry {
-            text: "Save to playlist";
+            text: @tr("Save to playlist");
             icon: Icons.save-to-playlist;
             activated => { Api.save-to-playlist(root.card.id); }
         }
@@ -55,7 +55,7 @@ export component Card {
         }
 
         if root.card.kind != "genre": MenuEntry {
-            text: "Copy link";
+            text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.card-action("copy-link", root.card.kind, root.card.id); }
         }
