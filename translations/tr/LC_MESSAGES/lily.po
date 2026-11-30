@@ -421,3 +421,27 @@ msgstr "PREMIUM"
 
 msgid "Try again"
 msgstr "Tekrar dene"
+
+msgid "System default"
+msgstr "Sistem varsayılanı"
+
+msgid "Next: "
+msgstr "Sıradaki: "
+
+msgid "Remove from library"
+msgstr "Kitaplıktan kaldır"
+
+msgid "Save to library"
+msgstr "Kitaplığa kaydet"
+
+msgid "Subscribed"
+msgstr "Abone olundu"
+
+msgid "Subscribe"
+msgstr "Abone ol"
+
+msgid "Romanisation"
+msgstr "Latin harflerine aktarım"
+
+msgid "Translation"
+msgstr "Çeviri"
