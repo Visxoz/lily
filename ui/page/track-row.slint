@@ -101,25 +101,25 @@ export component TrackRow inherits Rectangle {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
         MenuEntry {
-            text: "Play next";
+            text: @tr("Play next");
             icon: Icons.play-next;
             activated => { Api.track-action("next", root.section, root.index); }
         }
 
         MenuEntry {
-            text: "Add to queue";
+            text: @tr("Add to queue");
             icon: Icons.add-to-queue;
             activated => { Api.track-action("queue", root.section, root.index); }
         }
 
         if !root.track.local: MenuEntry {
-            text: "Start radio";
+            text: @tr("Start radio");
             icon: Icons.radio;
             activated => { Api.track-action("radio", root.section, root.index); }
         }
 
         if !root.track.local: MenuEntry {
-            text: root.track.downloaded ? "Remove download" : "Download";
+            text: root.track.downloaded ? @tr("Remove download") : @tr("Download");
             icon: root.track.downloaded ? Icons.delete : Icons.download;
             activated => {
                 Api.track-action(root.track.downloaded ? "remove-download" : "download", root.section, root.index);
@@ -133,7 +133,7 @@ export component TrackRow inherits Rectangle {
         }
 
         if Api.own-playlist && root.section == 0: MenuEntry {
-            text: "Remove from playlist";
+            text: @tr("Remove from playlist");
             icon: Icons.close;
             activated => { Api.track-action("remove-from-playlist", root.section, root.index); }
         }
@@ -141,21 +141,21 @@ export component TrackRow inherits Rectangle {
         MenuDivider { }
 
         MenuEntry {
-            text: "Go to artist";
+            text: @tr("Go to artist");
             icon: Icons.account;
             enabled: root.track.has-artist;
             activated => { Api.track-action("artist", root.section, root.index); }
         }
 
         MenuEntry {
-            text: "Go to album";
+            text: @tr("Go to album");
             icon: Icons.album;
             enabled: root.track.has-album;
             activated => { Api.track-action("album", root.section, root.index); }
         }
 
         if !root.track.local: MenuEntry {
-            text: "Copy link";
+            text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.track-action("copy-link", root.section, root.index); }
         }
@@ -363,7 +363,7 @@ export component Columns {
             horizontal-stretch: 3;
             preferred-width: 0px;
             min-width: 0px;
-            text: "Title";
+            text: @tr("Title");
             font-size: 14px;
             color: Theme.text-secondary;
             vertical-alignment: center;
@@ -373,7 +373,7 @@ export component Columns {
             horizontal-stretch: 2;
             preferred-width: 0px;
             min-width: 0px;
-            text: "Album";
+            text: @tr("Album");
             font-size: 14px;
             color: Theme.text-secondary;
             vertical-alignment: center;
