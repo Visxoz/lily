@@ -105,12 +105,12 @@ component HeaderActions inherits HorizontalLayout {
         icon: root.data.saved ? Icons.in-library : Icons.save-to-playlist;
         active: root.data.saved;
         accessible-role: button;
-        accessible-label: root.data.saved ? "Remove from library" : "Save to library";
+        accessible-label: root.data.saved ? @tr("Remove from library") : @tr("Save to library");
         accessible-action-default => { Api.header-action("save"); }
         clicked => { Api.header-action("save"); }
     }
     if root.data.can-subscribe: PillButton {
-        text: root.data.subscribed ? "Subscribed" : "Subscribe";
+        text: root.data.subscribed ? @tr("Subscribed") : @tr("Subscribe");
         primary: !root.data.subscribed;
         clicked => { Api.header-action("subscribe"); }
     }
