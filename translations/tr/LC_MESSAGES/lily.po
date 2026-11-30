@@ -523,3 +523,18 @@ msgstr "Etkinleştir"
 
 msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
 msgstr "Tam oynatıcıda bir klip göstermek daha fazla bellek kullanır: klip oynarken her kare video olarak çözümlendiği için yaklaşık 50–80 MB bellek gerekir. Klip durduğunda veya tam oynatıcı kapandığında belleğin çoğu serbest bırakılır."
+
+msgid "Play "
+msgstr "Sonraki olarak çal: "
+
+msgid " next"
+msgstr " parça"
+
+msgid "Queue  •  "
+msgstr "Sıra  •  "
+
+msgid "Turn off ("
+msgstr "Kapat ("
+
+msgid " min left)"
+msgstr " dk kaldı)"
