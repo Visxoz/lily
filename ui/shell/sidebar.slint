@@ -64,7 +64,7 @@ export component LibraryRow inherits Rectangle {
         }
 
         MenuEntry {
-            text: "Copy link";
+            text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.card-action("copy-link", root.item.kind, root.item.id); }
         }
@@ -159,7 +159,7 @@ export component Sidebar inherits Rectangle {
                 x: 54px;
                 height: 100%;
                 vertical-alignment: center;
-                text: "Your Library";
+                text: @tr("Your Library");
                 font-size: 16px;
                 font-weight: 700;
                 color: library-touch.has-hover ? Theme.text : Theme.text-secondary;
@@ -167,12 +167,12 @@ export component Sidebar inherits Rectangle {
         }
 
         for nav in [
-            { id: "home", label: "Home", icon: Icons.home },
-            { id: "explore", label: "Explore", icon: Icons.explore },
-            { id: "library", label: "Library", icon: Icons.library },
-            { id: "history", label: "History", icon: Icons.history },
-            { id: "downloads", label: "Downloads", icon: Icons.download },
-            { id: "local", label: "Local files", icon: Icons.folder },
+            { id: "home", label: @tr("Home"), icon: Icons.home },
+            { id: "explore", label: @tr("Explore"), icon: Icons.explore },
+            { id: "library", label: @tr("Library"), icon: Icons.library },
+            { id: "history", label: @tr("History"), icon: Icons.history },
+            { id: "downloads", label: @tr("Downloads"), icon: Icons.download },
+            { id: "local", label: @tr("Local files"), icon: Icons.folder },
         ]: NavRow {
             icon: nav.icon;
             label: nav.label;
@@ -207,14 +207,14 @@ export component Sidebar inherits Rectangle {
                 padding: 20px;
                 spacing: 10px;
                 Text {
-                    text: "Bring your library";
+                    text: @tr("Bring your library");
                     font-size: 16px;
                     font-weight: 700;
                     color: Theme.text;
                 }
 
                 Text {
-                    text: "Sign in to see your playlists, albums and listening history here.";
+                    text: @tr("Sign in to see your playlists, albums and listening history here.");
                     font-size: 13px;
                     color: Theme.text-secondary;
                     wrap: word-wrap;
@@ -224,7 +224,7 @@ export component Sidebar inherits Rectangle {
                     alignment: start;
                     padding-top: 6px;
                     PillButton {
-                        text: "Sign in";
+                        text: @tr("Sign in");
                         primary: true;
                         small: true;
                         clicked => { root.sign-in-open = true; }
