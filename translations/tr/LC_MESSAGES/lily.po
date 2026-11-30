@@ -1,0 +1,276 @@
+msgid ""
+msgstr ""
+"Language: tr\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgid "Playback"
+msgstr "Oynatma"
+
+msgid "Sound"
+msgstr "Ses"
+
+msgid "Library"
+msgstr "Kitaplık"
+
+msgid "Appearance"
+msgstr "Görünüm"
+
+msgid "Account"
+msgstr "Hesap"
+
+msgid "About"
+msgstr "Hakkında"
+
+msgid "Audio quality"
+msgstr "Ses kalitesi"
+
+msgid "Low"
+msgstr "Düşük"
+
+msgid "Normal"
+msgstr "Normal"
+
+msgid "High"
+msgstr "Yüksek"
+
+msgid "Speed"
+msgstr "Hız"
+
+msgid "Custom"
+msgstr "Özel"
+
+msgid "Automix"
+msgstr "Otomatik miks"
+
+msgid "Crossfade"
+msgstr "Çapraz geçiş"
+
+msgid "Pause when unplugged"
+msgstr "Bağlantı kesilince duraklat"
+
+msgid "Autoplay"
+msgstr "Otomatik oynat"
+
+msgid "Output device"
+msgstr "Çıkış aygıtı"
+
+msgid "Change"
+msgstr "Değiştir"
+
+msgid "Normalise volume"
+msgstr "Ses düzeyini dengele"
+
+msgid "Off"
+msgstr "Kapalı"
+
+msgid "Quiet"
+msgstr "Sessiz"
+
+msgid "Equaliser"
+msgstr "Ekolayzır"
+
+msgid "Adjust"
+msgstr "Ayarla"
+
+msgid "Crossfeed"
+msgstr "Kanallar arası ses geçişi"
+
+msgid "Mono"
+msgstr "Mono"
+
+msgid "Balance"
+msgstr "Denge"
+
+msgid "Centre"
+msgstr "Orta"
+
+msgid "Audio cache"
+msgstr "Ses önbelleği"
+
+msgid "Clear"
+msgstr "Temizle"
+
+msgid "Local files"
+msgstr "Yerel dosyalar"
+
+msgid "Add folder"
+msgstr "Klasör ekle"
+
+msgid "Block AI music"
+msgstr "Yapay zekâ müziklerini engelle"
+
+msgid "Blocked artists"
+msgstr "Engellenen sanatçılar"
+
+msgid "Theme"
+msgstr "Tema"
+
+msgid "Dark"
+msgstr "Koyu"
+
+msgid "Light"
+msgstr "Açık"
+
+msgid "Black"
+msgstr "Siyah"
+
+msgid "System"
+msgstr "Sistem"
+
+msgid "Accent colour"
+msgstr "Vurgu rengi"
+
+msgid "Close to the system tray"
+msgstr "Sistem tepsisine küçült"
+
+msgid "Albums by artist"
+msgstr "Albümleri sanatçıya göre sırala"
+
+msgid "Animated artwork"
+msgstr "Hareketli kapak görseli"
+
+msgid "Spotify Canvas"
+msgstr "Spotify Canvas"
+
+msgid "Sign out"
+msgstr "Oturumu kapat"
+
+msgid "Cancel"
+msgstr "İptal"
+
+msgid "Sign in"
+msgstr "Giriş yap"
+
+msgid "Signed in"
+msgstr "Oturum açık"
+
+msgid "Not signed in"
+msgstr "Oturum açık değil"
+
+msgid "YouTube history"
+msgstr "YouTube geçmişi"
+
+msgid "Last.fm"
+msgstr "Last.fm"
+
+msgid "Disconnect"
+msgstr "Bağlantıyı kes"
+
+msgid "Connect"
+msgstr "Bağlan"
+
+msgid "ListenBrainz"
+msgstr "ListenBrainz"
+
+msgid "User token"
+msgstr "Kullanıcı belirteci"
+
+msgid "ListenBrainz user token"
+msgstr "ListenBrainz kullanıcı belirteci"
+
+msgid "Discord Rich Presence"
+msgstr "Discord Zengin Durum"
+
+msgid "Proxy"
+msgstr "Proxy"
+
+msgid "Proxy address"
+msgstr "Proxy adresi"
+
+msgid "Updates"
+msgstr "Güncellemeler"
+
+msgid "Rename playlist"
+msgstr "Oynatma listesini yeniden adlandır"
+
+msgid "Save"
+msgstr "Kaydet"
+
+msgid "Delete playlist"
+msgstr "Oynatma listesini sil"
+
+msgid "Delete"
+msgstr "Sil"
+
+msgid "Save to playlist"
+msgstr "Oynatma listesine kaydet"
+
+msgid "You have no playlists of your own yet."
+msgstr "Henüz size ait bir oynatma listeniz yok."
+
+msgid "Preset"
+msgstr "Ön ayar"
+
+msgid "Sign in with Google"
+msgstr "Google ile giriş yap"
+
+msgid "Paste cookies instead"
+msgstr "Bunun yerine çerezleri yapıştır"
+
+msgid "Sign in with cookies"
+msgstr "Çerezlerle giriş yap"
+
+msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
+msgstr "Google penceresinde oturum açma işlemini tamamlayın. Giriş yaptığınızda pencere otomatik olarak kapanır."
+
+msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
+msgstr "Google hesabınızla Google'ın kendi sayfasında oturum açın. Parolanız yalnızca Google'a gönderilir."
+
+msgid "Home"
+msgstr "Ana sayfa"
+
+msgid "Explore"
+msgstr "Keşfet"
+
+msgid "History"
+msgstr "Geçmiş"
+
+msgid "Downloads"
+msgstr "İndirilenler"
+
+msgid "Your Library"
+msgstr "Kitaplığınız"
+
+msgid "Bring your library"
+msgstr "Kitaplığınızı getirin"
+
+msgid "Sign in to see your playlists, albums and listening history here."
+msgstr "Oynatma listelerinizi, albümlerinizi ve dinleme geçmişinizi görmek için giriş yapın."
+
+msgid "What do you want to play?"
+msgstr "Ne dinlemek istersiniz?"
+
+msgid "Update available"
+msgstr "Güncelleme mevcut"
+
+msgid "Later"
+msgstr "Daha sonra"
+
+msgid "Update now"
+msgstr "Şimdi güncelle"
+
+msgid "Play"
+msgstr "Oynat"
+
+msgid "Shuffle"
+msgstr "Karıştır"
+
+msgid "Copy link"
+msgstr "Bağlantıyı kopyala"
+
+msgid "Rename"
+msgstr "Yeniden adlandır"
+
+msgid "Public"
+msgstr "Herkese açık"
+
+msgid "Unlisted"
+msgstr "Listelenmemiş"
+
+msgid "Private"
+msgstr "Gizli"
