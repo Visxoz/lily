@@ -19,11 +19,11 @@ export component EqualiserDialog inherits Dialog {
     /// A band's slider, from 0 to 1, moved; `done` once it is let go.
     callback set-eq-band(band: int, value: float, done: bool);
 
-    title: "Equaliser";
+    title: @tr("Equaliser");
     open: root.eq-open;
     close => { root.eq-open = false; }
     SettingRow {
-        label: "Preset";
+        label: @tr("Preset");
         detail: "A starting point; the bands below fine-tune it.";
         Rectangle {
             width: preset-button.preferred-width;
@@ -41,7 +41,7 @@ export component EqualiserDialog inherits Dialog {
 
             preset-button := PillButton {
                 y: (parent.height - self.height) / 2;
-                text: root.eq-preset >= 0 ? root.eq-presets[root.eq-preset] : "Custom";
+                text: root.eq-preset >= 0 ? root.eq-presets[root.eq-preset] : @tr("Custom");
                 small: true;
                 clicked => { preset-menu.show(); }
             }
