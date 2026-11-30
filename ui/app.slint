@@ -161,7 +161,7 @@ export component AppWindow inherits Window {
     property <bool> animated-art-open;
     in property <bool> spotify-signed-in;
     in property <bool> spotify-signing-in;
-    /// "System default", then each output device; the chosen one's index,
+    /// @tr("System default"), then each output device; the chosen one's index,
     /// or -1 while it is unplugged.
     in property <[string]> output-devices;
     in property <int> output-device;
@@ -486,7 +486,7 @@ export component AppWindow inherits Window {
             motion: root.np-motion;
             title: root.np-title;
             artists: root.np-artists;
-            next: root.up-next < 0 ? "" : "Next: " + root.queue[root.up-next].title + "  •  " + root.queue[root.up-next].artists;
+            next: root.up-next < 0 ? "" : @tr("Next: ") + root.queue[root.up-next].title + "  •  " + root.queue[root.up-next].artists;
             lyrics: root.lyrics;
             lyrics-synced: root.lyrics-synced;
             lyrics-current: root.lyrics-current;
