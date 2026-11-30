@@ -72,7 +72,7 @@ export component PagePlaceholder inherits Placeholder {
     property <bool> listed: root.numbered || root.shape == "playlist";
     property <bool> played: root.listed || root.shape == "artist";
     property <bool> genre: root.shape == "genre";
-    // Signed in, Listen again above Quick picks' songs.
+    // Signed in, Listen again above Song mixes' songs.
     property <bool> home: root.shape == "home";
     // Signed out, 20 trending songs (`public_home`), then New releases and
     // Top artists.

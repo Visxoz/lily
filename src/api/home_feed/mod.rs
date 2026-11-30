@@ -15,16 +15,43 @@ const CONTINUATIONS: usize = 8;
 /// `Feed::next` sends exactly four.
 const AT_ONCE: usize = 4;
 /// The shelves Home shows, in order: those made from the account's own
-/// listening. Titles are in English, rustypipe's language.
-const SHELVES: [&str; 6] = [
-    "Listen again",
-    "Quick picks",
-    "Forgotten favorites",
-    "Trending songs for you",
-    "Mixed for you",
-    "Fresh finds, old favorites",
+/// listening, each by every English title YouTube has given it.
+const SHELVES: [&[&str]; 6] = [
+    &[LISTEN_AGAIN],
+    &["Song mixes", "Quick picks"],
+    &["Forgotten favorites"],
+    &["Trending songs for you"],
+    &[MIXED_FOR_YOU],
+    &["Fresh finds, old favorites"],
 ];
-const LISTEN_AGAIN: &str = SHELVES[0];
+const LISTEN_AGAIN: &str = "Listen again";
+const MIXED_FOR_YOU: &str = "Mixed for you";
+/// Song mixes' place in `SHELVES`.
+const SONG_LIST: usize = 1;
+/// Shelves known by the page their title links to, whatever their title.
+const LINKED: [(&str, &str); 2] = [
+    ("FEmusic_listen_again", LISTEN_AGAIN),
+    ("FEmusic_mixed_for_you", MIXED_FOR_YOU),
+];
+
+/// The title Home knows a shelf linking to `id` by.
+fn linked(id: &str) -> Option<&'static str> {
+    LINKED
+        .iter()
+        .find(|(page, _)| *page == id)
+        .map(|(_, title)| *title)
+}
+
+/// The place in `SHELVES` of a shelf so titled.
+fn slot(title: &str) -> Option<usize> {
+    SHELVES.iter().position(|names| names.contains(&title))
+}
+
+/// A song list of a title Home doesn't know.
+fn unknown_songs(section: &Section) -> bool {
+    matches!(section, Section::Tracks { .. }) && slot(section.title()).is_none()
+}
+
 /// Songs played lately that join Listen again, which YouTube fills with
 /// older favourites and seldom the latest plays, one after every
 /// `RECENT_EVERY` of YouTube's own, so they never lead it.
@@ -258,16 +285,29 @@ impl Feed {
     /// when YouTube renames them, the feed is kept whole rather than left empty.
     pub fn release(&mut self) -> Vec<Section> {
         let done = self.done();
-        let wanted = |s: &Section| SHELVES.contains(&s.title());
+        let wanted = |s: &Section| slot(s.title()).is_some();
         let mut out = if done && self.next == 0 && !self.held.iter().any(wanted) {
             std::mem::take(&mut self.held)
         } else {
             let mut out = Vec::new();
-            while let Some(name) = SHELVES.get(self.next) {
-                match self.held.iter().position(|s| s.title() == *name) {
+            while let Some(names) = SHELVES.get(self.next) {
+                let mut found = self.held.iter().position(|s| names.contains(&s.title()));
+                if found.is_none() && done && self.next == SONG_LIST {
+                    // shortcut: any unknown song list stands in for a missing
+                    // Song mixes; add its new name to `SHELVES` once this warns.
+                    found = self.held.iter().position(unknown_songs);
+                    if let Some(i) = found {
+                        log::warn!(
+                            "home feed: took {:?} for {:?}",
+                            self.held[i].title(),
+                            names[0]
+                        );
+                    }
+                }
+                match found {
                     Some(i) => out.push(self.held.remove(i)),
                     None if !done => break,
-                    None => {}
+                    None => log::debug!("the home feed has no {:?} shelf", names[0]),
                 }
                 self.next += 1;
             }
@@ -276,13 +316,16 @@ impl Feed {
         // Once one has shown the feed won't be kept whole, so hold only the
         // shelves still to come, and read no further page once all have.
         if self.next > 0 {
-            let rest = &SHELVES[self.next..];
-            self.held.retain(|s| rest.contains(&s.title()));
-            if rest.is_empty() {
+            let next = self.next;
+            self.held.retain(|s| match slot(s.title()) {
+                Some(at) => at >= next,
+                None => next <= SONG_LIST && unknown_songs(s),
+            });
+            if next == SHELVES.len() {
                 self.token = None;
             }
         }
-        // List shelves such as Quick picks play with a radio after them, as
+        // List shelves such as Song mixes play with a radio after them, as
         // YouTube Music does, rather than the shelf's songs on their own.
         for section in &mut out {
             if let Section::Tracks { mode, .. } = section {
@@ -595,7 +638,12 @@ mod tests {
 
     #[test]
     fn stops_reading_once_every_shelf_has_shown() {
-        let mut feed = feed(SHELVES.iter().map(|name| shelf(name, &["x"])).collect());
+        let mut feed = feed(
+            SHELVES
+                .iter()
+                .map(|names| shelf(names[0], &["x"]))
+                .collect(),
+        );
         assert_eq!(feed.release().len(), SHELVES.len());
         assert!(feed.done(), "no page could add a shelf");
     }
@@ -608,6 +656,46 @@ mod tests {
             shelf("Listen again", &["a"]),
         ]);
         assert_eq!(titles(&arranged), ["Listen again", "Quick picks"]);
+    }
+
+    fn songs(title: &str, id: &str) -> Section {
+        Section::Tracks {
+            title: title.to_owned(),
+            tracks: vec![track(id)],
+            mode: QueueMode::Section,
+            numbered: false,
+        }
+    }
+
+    #[test]
+    fn knows_song_mixes_by_either_name() {
+        for name in ["Song mixes", "Quick picks"] {
+            let arranged = arrange(vec![
+                songs("Covers and remixes", "c"),
+                songs(name, "q"),
+                shelf("Listen again", &["a"]),
+            ]);
+            assert_eq!(titles(&arranged), ["Listen again", name]);
+        }
+    }
+
+    #[test]
+    fn takes_an_unknown_song_list_for_a_renamed_song_mixes() {
+        let mut feed = feed(vec![
+            shelf("Listen again", &["a"]),
+            shelf("Forgotten favorites", &["f"]),
+            shelf("Albums for you", &["al"]),
+        ]);
+        assert_eq!(titles(&feed.release()), ["Listen again"]);
+        feed.held.push(songs("Songs for now", "s"));
+        assert!(feed.release().is_empty(), "Song mixes may yet come");
+        feed.held.push(songs("Covers and remixes", "c"));
+        feed.token = None;
+        assert_eq!(
+            titles(&feed.release()),
+            ["Songs for now", "Forgotten favorites"],
+            "the first unknown song list, once the feed ends"
+        );
     }
 
     #[test]

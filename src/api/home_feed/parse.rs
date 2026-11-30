@@ -417,11 +417,10 @@ fn each<'a, T: Deserialize<'a>>(raw: &'a [Box<RawValue>]) -> impl Iterator<Item 
 impl Shelf {
     /// A section: card rows for two-row items, a track list for list items.
     fn section(self) -> Option<Section> {
-        let title = self
-            .header
-            .music_carousel_shelf_basic_header_renderer
-            .title
-            .text();
+        let title = &self.header.music_carousel_shelf_basic_header_renderer.title;
+        let title = (title.runs.iter().find_map(Run::browse_id))
+            .and_then(super::linked)
+            .map_or_else(|| title.text(), str::to_owned);
         let mut tracks = Vec::new();
         let mut cards = Vec::new();
         for item in each::<ShelfItem>(&self.contents) {
@@ -531,6 +530,16 @@ mod tests {
         assert_eq!(tracks[0].artist_names(), "Rich The Kid");
         assert_eq!(tracks[0].album.as_ref().unwrap().0, "MPREb_1");
         assert!(!tracks[0].video);
+    }
+
+    #[test]
+    fn knows_linked_shelves_by_their_page() {
+        let json = PAGE.replace(
+            r#"[{"text":"Listen again"}]"#,
+            r#"[{"text":"Replay","navigationEndpoint":{"browseEndpoint":{"browseId":"FEmusic_listen_again"}}}]"#,
+        );
+        let (sections, _) = first_page(&json).unwrap();
+        assert_eq!(sections[0].title(), "Listen again");
     }
 
     #[test]
