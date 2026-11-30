@@ -538,3 +538,6 @@ msgstr "Kapat ("
 
 msgid " min left)"
 msgstr " dk kaldı)"
+
+msgid "Nothing playing"
+msgstr "Şu anda çalan bir şey yok"
