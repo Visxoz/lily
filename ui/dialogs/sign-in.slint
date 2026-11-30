@@ -16,14 +16,14 @@ export component SignInDialog inherits Dialog {
     // Kept here, so it goes with the dialog rather than lingering to be
     // sent again from an empty box after reopening.
     property <string> pasted-cookie;
-    title: "Sign in";
+    title: @tr("Sign in");
     dialog-width: 600px;
     open: root.sign-in-open;
     close => { root.sign-in-open = false; }
     Text {
         text: root.signing-in-browser
-            ? "Finish signing in in the Google window. It closes by itself once you're signed in."
-            : "Sign in with your Google account on Google's own page. Your password goes to Google only.";
+            ? @tr("Finish signing in in the Google window. It closes by itself once you're signed in.")
+            : @tr("Sign in with your Google account on Google's own page. Your password goes to Google only.");
         wrap: word-wrap;
         font-size: 13px;
         color: Theme.text-secondary;
@@ -54,20 +54,20 @@ export component SignInDialog inherits Dialog {
             size: 24px;
         }
         if !root.pasting: PillButton {
-            text: "Paste cookies instead";
+            text: @tr("Paste cookies instead");
             clicked => { root.pasting = true; }
         }
         PillButton {
-            text: "Cancel";
+            text: @tr("Cancel");
             clicked => { root.sign-in-open = false; }
         }
 
         if root.pasting: PillButton {
-            text: "Sign in with cookies";
+            text: @tr("Sign in with cookies");
             clicked => { root.sign-in(root.pasted-cookie); }
         }
         PillButton {
-            text: "Sign in with Google";
+            text: @tr("Sign in with Google");
             primary: true;
             clicked => { root.sign-in-browser(); }
         }
