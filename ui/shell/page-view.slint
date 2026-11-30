@@ -240,8 +240,8 @@ export component PageView inherits Rectangle {
         if root.nav-current != "downloads": HorizontalLayout {
             alignment: center;
             PillButton {
-                text: root.nav-current == "local" ? "Add folder"
-                    : root.nav-current == "library" && !Api.signed-in ? "Sign in" : "Try again";
+                text: root.nav-current == "local" ? @tr("Add folder")
+                    : root.nav-current == "library" && !Api.signed-in ? @tr("Sign in") : @tr("Try again");
                 primary: true;
                 clicked => {
                     if root.nav-current == "local" {
