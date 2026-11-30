@@ -99,7 +99,7 @@ export component SidePanel inherits Rectangle {
                     Text {
                         text: root.queue.length == 0 ? ""
                             : root.queue-selected > 0 ? root.queue-selected + @tr(" selected")
-                            : "Queue  •  " + root.queue.length + (root.queue.length == 1 ? @tr(" song") : @tr(" songs"));
+                            : @tr("Queue  •  ") + root.queue.length + (root.queue.length == 1 ? @tr(" song") : @tr(" songs"));
                         vertical-alignment: center;
                         font-size: 15px;
                         font-weight: 700;
