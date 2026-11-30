@@ -86,7 +86,7 @@ export component QueueRow inherits Rectangle {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
         MenuEntry {
-            text: root.many ? "Play " + root.selected-count + " next" : @tr("Play next");
+            text: root.many ? @tr("Play ") + root.selected-count + @tr(" next") : @tr("Play next");
             icon: Icons.play-next;
             enabled: root.many || !root.item.current;
             activated => {
