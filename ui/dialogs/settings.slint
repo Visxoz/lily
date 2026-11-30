@@ -330,8 +330,8 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 0: Tab {
         SettingRow {
             label: @tr("Audio quality");
-            detail: root.quality == 0 ? "About 50 kbps, a third of the data of Normal. For a metered connection."
-                : root.quality == 1 ? "About 130 kbps, as YouTube Music plays without Premium."
+            detail: root.quality == 0 ? @tr("About 50 kbps, a third of the data of Normal. For a metered connection.")
+                : root.quality == 1 ? @tr("About 130 kbps, as YouTube Music plays without Premium.")
                 : root.premium-status;
             PillGroup {
                 y: (parent.height - self.height) / 2;
@@ -344,7 +344,7 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: @tr("Speed");
-            detail: "Faster or slower, the pitch moving with it as on a record.";
+            detail: @tr("Faster or slower, the pitch moving with it as on a record.");
             ChoiceButton {
                 text: root.speed >= 0 ? root.speeds[root.speed] : @tr("Custom");
                 choices: root.speeds;
@@ -364,7 +364,7 @@ export component SettingsDialog inherits Dialog {
         // Automix blends in its place.
         if !root.automix: SettingRow {
             label: @tr("Crossfade");
-            detail: "Fades each track into the next. Tracks of an album played in order still run straight on.";
+            detail: @tr("Fades each track into the next. Tracks of an album played in order still run straight on.");
             if root.crossfade: ChoiceButton {
                 text: root.crossfade-secs >= 0 ? root.crossfade-lengths[root.crossfade-secs] : @tr("Custom");
                 choices: root.crossfade-lengths;
@@ -381,14 +381,14 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: @tr("Pause when unplugged");
-            detail: "Pauses when headphones or the device playing are unplugged, rather than carrying on through another.";
+            detail: @tr("Pauses when headphones or the device playing are unplugged, rather than carrying on through another.");
             checked: root.pause-on-unplug;
             toggled(v) => { root.set-pause-on-unplug(v); }
         }
 
         ToggleRow {
             label: @tr("Autoplay");
-            detail: "Keeps playing similar music when the queue ends.";
+            detail: @tr("Keeps playing similar music when the queue ends.");
             checked: root.autoplay;
             toggled(v) => { root.set-autoplay(v); }
         }
@@ -413,9 +413,9 @@ export component SettingsDialog inherits Dialog {
         SettingRow {
             label: @tr("Normalise volume");
             // All three two lines long, so the rows below don't move on a pick.
-            detail: root.normalise == 0 ? "Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet."
-                : root.normalise == 1 ? "Plays every track at a similar loudness, a little quieter than Normal."
-                : "Plays every track at a similar loudness, turning quiet ones up and loud ones down.";
+            detail: root.normalise == 0 ? @tr("Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet.")
+                : root.normalise == 1 ? @tr("Plays every track at a similar loudness, a little quieter than Normal.")
+                : @tr("Plays every track at a similar loudness, turning quiet ones up and loud ones down.");
             PillGroup {
                 y: (parent.height - self.height) / 2;
                 height: self.preferred-height;
@@ -441,21 +441,21 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: @tr("Crossfeed");
-            detail: "For headphones: blends a little of each side into the other, as speakers do.";
+            detail: @tr("For headphones: blends a little of each side into the other, as speakers do.");
             checked: root.crossfeed;
             toggled(v) => { root.set-crossfeed(v); }
         }
 
         ToggleRow {
             label: @tr("Mono");
-            detail: "Both sides in each ear, for listening with one earbud.";
+            detail: @tr("Both sides in each ear, for listening with one earbud.");
             checked: root.mono;
             toggled(v) => { root.set-mono(v); }
         }
 
         SettingRow {
             label: @tr("Balance");
-            detail: root.balance == 0 ? @tr("Centre") : (root.balance < 0 ? "Left " : "Right ") + round(abs(root.balance) * 100) + "%";
+            detail: root.balance == 0 ? @tr("Centre") : (root.balance < 0 ? @tr("Left ") : @tr("Right ")) + round(abs(root.balance) * 100) + "%";
             Slider {
                 y: (parent.height - self.height) / 2;
                 width: 160px;
@@ -492,8 +492,8 @@ export component SettingsDialog inherits Dialog {
         SettingRow {
             label: @tr("Local files");
             detail: root.local-folders.length == 0
-                ? "Plays your own music from folders on this PC, under Local files."
-                : "Plays your own music from these folders, under Local files.";
+                ? @tr("Plays your own music from folders on this PC, under Local files.")
+                : @tr("Plays your own music from these folders, under Local files.");
             PillButton {
                 y: (parent.height - self.height) / 2;
                 text: @tr("Add folder");
@@ -510,7 +510,7 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: @tr("Block AI music");
-            detail: "Experimental. Leaves out songs by artists on a community list.";
+            detail: @tr("Experimental. Leaves out songs by artists on a community list.");
             // Two-way, so a cancelled popup can put it back off.
             checked <=> root.block-ai;
             toggled(v) => {
@@ -549,7 +549,7 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: @tr("Accent colour");
-            detail: root.accents[root.accent-choice].artwork ? "Follows the artwork of the song playing." : root.accents[root.accent-choice].name;
+            detail: root.accents[root.accent-choice].artwork ? @tr("Follows the artwork of the song playing.") : root.accents[root.accent-choice].name;
             HorizontalLayout {
                 alignment: center;
                 spacing: 2px;
@@ -690,7 +690,7 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: @tr("Discord Rich Presence");
-            detail: "Shows what you are listening to on Discord.";
+            detail: @tr("Shows what you are listening to on Discord.");
             checked: root.discord;
             toggled(v) => { root.set-discord(v); }
         }
