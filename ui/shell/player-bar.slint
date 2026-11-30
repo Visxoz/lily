@@ -94,13 +94,13 @@ export component PlayerBar inherits Rectangle {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
         if !Api.playing-local: MenuEntry {
-            text: Api.playing-downloaded ? "Remove download" : "Download";
+            text: Api.playing-downloaded ? @tr("Remove download") : @tr("Download");
             icon: Api.playing-downloaded ? Icons.delete : Icons.download;
             activated => { Api.download(Api.playing-id, Api.playing-downloaded); }
         }
 
         if Api.signed-in && !Api.playing-local: MenuEntry {
-            text: "Save to playlist";
+            text: @tr("Save to playlist");
             icon: Icons.save-to-playlist;
             activated => { Api.save-to-playlist(Api.playing-id); }
         }
@@ -112,21 +112,21 @@ export component PlayerBar inherits Rectangle {
         }
 
         MenuEntry {
-            text: "Go to artist";
+            text: @tr("Go to artist");
             icon: Icons.account;
             enabled: root.np-has-artist;
             activated => { root.np-go-artist(); }
         }
 
         MenuEntry {
-            text: "Go to album";
+            text: @tr("Go to album");
             icon: Icons.album;
             enabled: root.np-has-album;
             activated => { root.np-go-album(); }
         }
 
         if !Api.playing-local: MenuEntry {
-            text: "Copy link";
+            text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.card-action("copy-link", "song", Api.playing-id); }
         }
@@ -143,17 +143,17 @@ export component PlayerBar inherits Rectangle {
         x: sleep-button.absolute-position.x - root.absolute-position.x + sleep-button.width - self.width;
         y: -self.height - 4px;
         if root.sleep-minutes != 0: MenuEntry {
-            text: root.sleep-minutes < 0 ? "Turn off (end of song)" : "Turn off (" + root.sleep-minutes + " min left)";
+            text: root.sleep-minutes < 0 ? @tr("Turn off (end of song)") : "Turn off (" + root.sleep-minutes + " min left)";
             icon: Icons.close;
             activated => { root.set-sleep(0); }
         }
         if root.sleep-minutes != 0: MenuDivider { }
         for minutes in [5, 15, 30, 45, 60, 90]: MenuEntry {
-            text: minutes + " minutes";
+            text: minutes + @tr(" minutes");
             activated => { root.set-sleep(minutes); }
         }
         MenuEntry {
-            text: "End of song";
+            text: @tr("End of song");
             icon: root.sleep-minutes < 0 ? Icons.check : "";
             active: root.sleep-minutes < 0;
             activated => { root.set-sleep(-1); }
@@ -338,7 +338,7 @@ export component PlayerBar inherits Rectangle {
                     width: tag.preferred-width + 12px;
                     background: Theme.accent;
                     tag := Text {
-                        text: "PREMIUM";
+                        text: @tr("PREMIUM");
                         font-size: 10px;
                         font-weight: 800;
                         letter-spacing: 0.5px;
