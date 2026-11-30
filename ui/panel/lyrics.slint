@@ -35,12 +35,12 @@ export component LyricsToggles inherits HorizontalLayout {
         alignment: start;
         spacing: 6px;
         if LyricsExtras.has-romanisation: Pill {
-            label: "Romanisation";
+            label: @tr("Romanisation");
             active: LyricsExtras.romanise;
             clicked => { LyricsExtras.set-romanise(!LyricsExtras.romanise); }
         }
         if LyricsExtras.has-translation: Pill {
-            label: "Translation";
+            label: @tr("Translation");
             active: LyricsExtras.translate;
             clicked => { LyricsExtras.set-translate(!LyricsExtras.translate); }
         }
