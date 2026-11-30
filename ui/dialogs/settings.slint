@@ -356,7 +356,7 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: @tr("Automix");
-            detail: "Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on.";
+            detail: @tr("Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on.");
             checked: root.automix;
             toggled(v) => { root.set-automix(v); }
         }
@@ -524,8 +524,8 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: @tr("Blocked artists");
-            detail: "Their songs are left out of what plays unless you pick one yourself. "
-                + (root.blocked-artists.length == 0 ? "Block an artist from a song's or artist's menu." : "Remove one here to unblock it.");
+            detail: @tr("Their songs are left out of what plays unless you pick one yourself. ")
+                + (root.blocked-artists.length == 0 ? @tr("Block an artist from a song's or artist's menu.") : @tr("Remove one here to unblock it."));
         }
 
         if root.blocked-artists.length > 0: RemovableList {
@@ -565,21 +565,21 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: @tr("Close to the system tray");
-            detail: "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.";
+            detail: @tr("Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.");
             checked: root.close-to-tray;
             toggled(v) => { root.set-close-to-tray(v); }
         }
 
         ToggleRow {
             label: @tr("Albums by artist");
-            detail: "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them.";
+            detail: @tr("Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them.");
             checked: root.albums-by-artist;
             toggled(v) => { root.set-albums-by-artist(v); }
         }
 
         ToggleRow {
             label: @tr("Animated artwork");
-            detail: "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music motion cover.";
+            detail: @tr("The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music motion cover.");
             // Two-way, so cancelling turns it off.
             checked <=> root.animated-art;
             toggled(v) => {
@@ -594,9 +594,9 @@ export component SettingsDialog inherits Dialog {
         // Hidden while the popup asks.
         if root.animated-art && !root.animated-art-open: SettingRow {
             label: @tr("Spotify Canvas");
-            detail: root.spotify-signed-in ? "Signed in: songs with a Canvas show it."
-                : root.spotify-signing-in ? "Sign in on Spotify's page."
-                : "Each song's looping clip, where it has one, ahead of Apple Music's album covers.";
+            detail: root.spotify-signed-in ? @tr("Signed in: songs with a Canvas show it.")
+                : root.spotify-signing-in ? @tr("Sign in on Spotify's page.")
+                : @tr("Each song's looping clip, where it has one, ahead of Apple Music's album covers.");
             PillButton {
                 y: (parent.height - self.height) / 2;
                 text: root.spotify-signed-in ? @tr("Sign out") : root.spotify-signing-in ? @tr("Cancel") : @tr("Sign in");
@@ -615,7 +615,7 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 4: Tab {
         SettingRow {
             label: Api.signed-in ? @tr("Signed in") : @tr("Not signed in");
-            detail: Api.signed-in ? "Your library and history come from your YouTube account." : "Sign in to see your library and history.";
+            detail: Api.signed-in ? @tr("Your library and history come from your YouTube account.") : @tr("Sign in to see your library and history.");
             PillButton {
                 y: (parent.height - self.height) / 2;
                 text: Api.signed-in ? @tr("Sign out") : @tr("Sign in");
@@ -633,24 +633,24 @@ export component SettingsDialog inherits Dialog {
 
         if Api.signed-in: ToggleRow {
             label: @tr("YouTube history");
-            detail: "Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them.";
+            detail: @tr("Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them.");
             checked: root.youtube-history;
             toggled(v) => { root.set-youtube-history(v); }
         }
 
         if Api.signed-in: ToggleRow {
-            label: "Like and dislike buttons";
-            detail: "Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.";
+            label: @tr("Like and dislike buttons");
+            detail: @tr("Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.");
             checked: root.rating-buttons;
             toggled(v) => { root.set-rating-buttons(v); }
         }
 
         SettingRow {
             label: @tr("Last.fm");
-            detail: !root.lastfm-available ? "Not available in this build."
-                : root.lastfm-connecting ? "Allow access on the Last.fm page in your browser."
-                : root.lastfm-user != "" ? "Scrobbling what you play as " + root.lastfm-user + "."
-                : "Logs what you play to your Last.fm profile.";
+            detail: !root.lastfm-available ? @tr("Not available in this build.")
+                : root.lastfm-connecting ? @tr("Allow access on the Last.fm page in your browser.")
+                : root.lastfm-user != "" ? @tr("Scrobbling what you play as ") + root.lastfm-user + "."
+                : @tr("Logs what you play to your Last.fm profile.");
             if root.lastfm-available: PillButton {
                 y: (parent.height - self.height) / 2;
                 text: root.lastfm-connecting ? @tr("Cancel") : root.lastfm-user != "" ? @tr("Disconnect") : @tr("Connect");
@@ -667,9 +667,9 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: @tr("ListenBrainz");
-            detail: root.listenbrainz-connecting ? "Checking the token."
-                : root.listenbrainz-user != "" ? "Scrobbling what you play as " + root.listenbrainz-user + "."
-                : "Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings.";
+            detail: root.listenbrainz-connecting ? @tr("Checking the token.")
+                : root.listenbrainz-user != "" ? @tr("Scrobbling what you play as ") + root.listenbrainz-user + "."
+                : @tr("Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings.");
             if root.listenbrainz-connecting || root.listenbrainz-user != "": PillButton {
                 y: (parent.height - self.height) / 2;
                 text: root.listenbrainz-connecting ? @tr("Cancel") : @tr("Disconnect");
@@ -724,7 +724,7 @@ export component SettingsDialog inherits Dialog {
             detail: root.update-status;
             if root.update-version != "" && !root.update-busy: PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Update to " + root.update-version;
+                text: @tr("Update to ") + root.update-version;
                 primary: true;
                 small: true;
                 clicked => { root.install-update(); }
@@ -742,7 +742,7 @@ export component SettingsDialog inherits Dialog {
         }
 
         Text {
-            text: "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next";
+            text: @tr("Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next");
             font-size: 12px;
             color: Theme.text-dim;
             wrap: word-wrap;
@@ -753,13 +753,13 @@ export component SettingsDialog inherits Dialog {
 /// Asks before Block AI music turns on.
 export component BlockAiDialog inherits ConfirmDialog {
     title: @tr("Block AI music");
-    message: "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays.";
-    action: "Turn on";
+    message: @tr("This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays.");
+    action: @tr("Turn on");
 }
 
 /// Asks before Animated artwork turns on.
 export component AnimatedArtDialog inherits ConfirmDialog {
     title: @tr("Animated artwork");
-    message: "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes.";
-    action: "Turn on";
+    message: @tr("Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes.");
+    action: @tr("Turn on");
 }
