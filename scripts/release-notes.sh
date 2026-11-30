@@ -3,11 +3,17 @@
 # Features, fix and perf under Changelog. Other types, and the version bump,
 # are left out, as they change nothing a user sees.
 #
-#   release-notes.sh <previous-tag> <tag> [previous-ref] [ref]
+#   release-notes.sh [--plain] <previous-tag> <tag> [previous-ref] [ref]
 #
-# The refs default to the tags.
+# The refs default to the tags. --plain gives the sections alone, without the
+# banner and install notes, for a nightly.
 set -euo pipefail
 
+plain=
+if [ "${1:-}" = --plain ]; then
+    plain=1
+    shift
+fi
 previous=$1
 tag=$2
 previous_ref=${3:-$previous}
@@ -30,12 +36,15 @@ section() {
 }
 
 # From the release's own tag, so old notes keep the banner they shipped with.
-printf '<img src="https://raw.githubusercontent.com/%s/%s/docs/banner.svg" width="100%%" alt="Lily: a native YouTube Music client for Windows">\n\n' "$repo" "$tag"
+[ -n "$plain" ] || printf '<img src="https://raw.githubusercontent.com/%s/%s/docs/banner.svg" width="100%%" alt="Lily: a native YouTube Music client for Windows">\n\n' "$repo" "$tag"
 
 section 'Top Features' feat
 section Changelog 'fix|perf'
 if [ -z "$found" ]; then
     printf 'Changes behind the scenes, with nothing new to see.\n\n'
+fi
+if [ -n "$plain" ]; then
+    exit 0
 fi
 
 cat <<EOF

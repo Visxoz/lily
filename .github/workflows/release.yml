@@ -75,7 +75,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version=${TAG#v}
-          previous=$(git tag --list 'v*' --sort=-v:refname | grep -vx "$TAG" | head -n 1 || true)
+          # Nightlies left out: a release's notes run from the release before.
+          previous=$(git tag --list 'v*' --sort=-v:refname | grep -v -e '-nightly\.' | grep -vx "$TAG" | head -n 1 || true)
           if [ -n "$previous" ]; then
             # From the commit subjects: GitHub's own notes come from pull
             # requests, and commits are pushed directly.
