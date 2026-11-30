@@ -328,3 +328,96 @@ msgstr "Sol "
 
 msgid "Right "
 msgstr "Sağ "
+
+msgid "Start radio"
+msgstr "Radyoyu başlat"
+
+msgid "Download"
+msgstr "İndir"
+
+msgid "Play next"
+msgstr "Sonraki olarak çal"
+
+msgid "Add to queue"
+msgstr "Sıraya ekle"
+
+msgid "Remove download"
+msgstr "İndirmeyi kaldır"
+
+msgid "Remove from playlist"
+msgstr "Çalma listesinden kaldır"
+
+msgid "Go to artist"
+msgstr "Sanatçıya git"
+
+msgid "Go to album"
+msgstr "Albüme git"
+
+msgid "Title"
+msgstr "Başlık"
+
+msgid "Album"
+msgstr "Albüm"
+
+msgid "Up next"
+msgstr "Sıradaki"
+
+msgid "Lyrics"
+msgstr "Şarkı sözleri"
+
+msgid "Queue"
+msgstr "Sıra"
+
+msgid " selected"
+msgstr " seçili"
+
+msgid " song"
+msgstr " şarkı"
+
+msgid " songs"
+msgstr " şarkı"
+
+msgid "Your queue is empty"
+msgstr "Sıranız boş"
+
+msgid "Play something and it shows up here."
+msgstr "Bir şey çaldığınızda burada görünür."
+
+msgid "Remove from queue"
+msgstr "Sıradan kaldır"
+
+msgid "Turn off (end of song)"
+msgstr "Kapat (şarkı sonunda)"
+
+msgid " minutes"
+msgstr " dakika"
+
+msgid "End of song"
+msgstr "Şarkı sonunda"
+
+msgid "Remove from liked songs"
+msgstr "Beğenilenlerden kaldır"
+
+msgid "Like"
+msgstr "Beğen"
+
+msgid "Remove dislike"
+msgstr "Beğenmeyi kaldır"
+
+msgid "Dislike"
+msgstr "Beğenme"
+
+msgid "Remove rating"
+msgstr "Derecelendirmeyi kaldır"
+
+msgid "Remove "
+msgstr "Sıradan kaldır "
+
+msgid " from queue"
+msgstr ""
+
+msgid "PREMIUM"
+msgstr "PREMIUM"
+
+msgid "Try again"
+msgstr "Tekrar dene"
