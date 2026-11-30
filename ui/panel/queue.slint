@@ -86,7 +86,7 @@ export component QueueRow inherits Rectangle {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
         MenuEntry {
-            text: root.many ? "Play " + root.selected-count + " next" : "Play next";
+            text: root.many ? "Play " + root.selected-count + " next" : @tr("Play next");
             icon: Icons.play-next;
             enabled: root.many || !root.item.current;
             activated => {
@@ -99,7 +99,7 @@ export component QueueRow inherits Rectangle {
         }
 
         MenuEntry {
-            text: root.many ? "Remove " + root.selected-count + " from queue" : "Remove from queue";
+            text: root.many ? @tr("Remove ") + root.selected-count + @tr(" from queue") : @tr("Remove from queue");
             icon: Icons.close;
             enabled: root.many || !root.item.current;
             activated => {
@@ -112,13 +112,13 @@ export component QueueRow inherits Rectangle {
         }
 
         if !root.many && !root.item.local: MenuEntry {
-            text: root.item.downloaded ? "Remove download" : "Download";
+            text: root.item.downloaded ? @tr("Remove download") : @tr("Download");
             icon: root.item.downloaded ? Icons.delete : Icons.download;
             activated => { Api.download(root.item.id, root.item.downloaded); }
         }
 
         if !root.many && !root.item.local: MenuEntry {
-            text: "Copy link";
+            text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.card-action("copy-link", "song", root.item.id); }
         }
