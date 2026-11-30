@@ -411,10 +411,10 @@ msgid "Remove rating"
 msgstr "Derecelendirmeyi kaldır"
 
 msgid "Remove "
-msgstr "Sıradan kaldır "
+msgstr "Sıradan kaldır: "
 
 msgid " from queue"
-msgstr ""
+msgstr " parça"
 
 msgid "PREMIUM"
 msgstr "PREMIUM"
