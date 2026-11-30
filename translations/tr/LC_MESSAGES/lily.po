@@ -274,3 +274,57 @@ msgstr "Listelenmemiş"
 
 msgid "Private"
 msgstr "Gizli"
+
+msgid "About 50 kbps, a third of the data of Normal. For a metered connection."
+msgstr "Yaklaşık 50 kb/sn; Normal kalitenin üçte biri kadar veri kullanır. Kotalı bağlantılar için."
+
+msgid "About 130 kbps, as YouTube Music plays without Premium."
+msgstr "YouTube Music'in Premium olmadan sunduğu yaklaşık 130 kb/sn kalite."
+
+msgid "Faster or slower, the pitch moving with it as on a record."
+msgstr "Müziği hızlandırır veya yavaşlatır; plakta olduğu gibi sesin perdesi de değişir."
+
+msgid "Fades each track into the next. Tracks of an album played in order still run straight on."
+msgstr "Parçalar arasında yumuşak geçiş yapar. Albüm parçaları sırasıyla çalarken geçiş uygulanmaz."
+
+msgid "Keeps playing similar music when the queue ends."
+msgstr "Sıra bittiğinde benzer müzikleri çalmaya devam eder."
+
+msgid "Pauses when headphones or the device playing are unplugged, rather than carrying on through another."
+msgstr "Kulaklık veya ses aygıtı çıkarıldığında çalmayı duraklatır."
+
+msgid "Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet."
+msgstr "Parçaları özgün ses seviyelerinde çalar; yüksek olanlar yüksek, kısık olanlar kısık kalır."
+
+msgid "Plays every track at a similar loudness, a little quieter than Normal."
+msgstr "Tüm parçaları birbirine yakın ses seviyesinde, Normal ayarından biraz daha kısık çalar."
+
+msgid "Plays every track at a similar loudness, turning quiet ones up and loud ones down."
+msgstr "Tüm parçaların ses seviyesini birbirine yaklaştırır; kısık olanları yükseltir, yüksek olanları azaltır."
+
+msgid "For headphones: blends a little of each side into the other, as speakers do."
+msgstr "Kulaklıkta hoparlör dinleme hissi vermek için iki kanalın sesini hafifçe birbirine karıştırır."
+
+msgid "Both sides in each ear, for listening with one earbud."
+msgstr "Tek kulaklıkla dinlerken iki kanalın sesini aynı kulağa verir."
+
+msgid "Plays your own music from folders on this PC, under Local files."
+msgstr "Bu bilgisayardaki klasörlerde bulunan kendi müziklerinizi Yerel dosyalar bölümünde çalar."
+
+msgid "Plays your own music from these folders, under Local files."
+msgstr "Seçtiğiniz klasörlerdeki kendi müziklerinizi Yerel dosyalar bölümünde çalar."
+
+msgid "Experimental. Leaves out songs by artists on a community list."
+msgstr "Deneyseldir. Topluluk tarafından hazırlanan listedeki sanatçıların şarkılarını çalma listelerinin dışında tutar."
+
+msgid "Follows the artwork of the song playing."
+msgstr "Çalan şarkının kapak görselindeki renkleri kullanır."
+
+msgid "Shows what you are listening to on Discord."
+msgstr "Dinlediğiniz müziği Discord durumunuzda gösterir."
+
+msgid "Left "
+msgstr "Sol "
+
+msgid "Right "
+msgstr "Sağ "
