@@ -5,9 +5,6 @@
 name: Nightly
 
 on:
-  schedule:
-    # Off the hour: GitHub delays or drops scheduled runs near it.
-    - cron: '47 23 * * *'
   workflow_dispatch:
 
 permissions:
