@@ -163,24 +163,22 @@ impl Feed {
             return Ok(());
         };
         let q = q.clone().visitor(self.visitor.as_deref());
-        let page = |token: String, attempts| {
+        let page = |token: &str, attempts| {
+            let body = serde_json::json!({ "continuation": token });
             let q = &q;
-            async move {
-                let body = serde_json::json!({ "continuation": token });
-                next_page(&browse(q, &body, attempts).await?)
-            }
+            async move { next_page(&browse(q, &body, attempts).await?) }
         };
         // Only the first page's token gives the page length.
         let tokens = (self.pages_left == CONTINUATIONS)
             .then(|| later_tokens(&token))
             .flatten();
         let Some(tokens) = tokens else {
-            self.add(page(token, ATTEMPTS).await?);
+            self.add(page(&token, ATTEMPTS).await?);
             return Ok(());
         };
         // Made pages retry once: the batch waits for its slowest, and a
         // failed one is read again later.
-        let [a, b, c, d] = tokens.clone();
+        let [a, b, c, d] = &tokens;
         let (a, b, c, d) = tokio::join!(page(a, ATTEMPTS), page(b, 2), page(c, 2), page(d, 2));
         self.add_batch(&tokens, [a, b, c, d])
     }

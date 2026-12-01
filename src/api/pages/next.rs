@@ -1,5 +1,5 @@
-//! What YouTube Music's player asks for: radios, a song's details and lyrics,
-//! and the search box's suggestions.
+//! What the player asks for: radios, a song's details and lyrics, and search
+//! suggestions.
 
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ use crate::api::{
     video_id,
 };
 
-/// The params YouTube Music's player starts a radio with.
+/// The player's params for a radio.
 const RADIO: &str = "wAEB8gECeAE%3D";
 
 pub struct Details {
@@ -27,8 +27,7 @@ pub(super) async fn suggestions(q: &Query, query: &str) -> Vec<String> {
     asked.await.map(|json| terms(&json)).unwrap_or_default()
 }
 
-/// A radio's first tracks, asked as the account when signed in, as radios of
-/// private playlists exist only for their owner.
+/// Asked as the account, as a private playlist's radio is its owner's alone.
 pub(super) async fn radio(q: &Query, playlist_id: &str) -> Result<Vec<Track>> {
     let body = json!({ "playlistId": playlist_id, "params": RADIO });
     ask(&q.clone().signed_in(), body).await?.tracks()
@@ -44,8 +43,7 @@ pub(super) async fn details(q: &Query, id: &str) -> Result<Details> {
     ask(q, json!({ "videoId": id })).await?.details(id)
 }
 
-/// Plain lyrics' body and the line naming their source; none when YouTube has
-/// none for the song.
+/// Plain lyrics' body and source line; none when YouTube has none.
 pub(super) async fn lyrics(q: &Query, lyrics_id: &str) -> Result<Option<(String, String)>> {
     plain_lyrics(&q.browse(lyrics_id, None).await.map_err(err)?)
 }
@@ -94,7 +92,7 @@ struct Tab {
     tab_renderer: TabRenderer,
 }
 
-/// The queue's tab holds it; the lyrics' and related tabs link their pages.
+/// The queue's tab holds it; the others link their pages.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct TabRenderer {
@@ -142,8 +140,7 @@ struct PanelVideo {
     video_id: String,
     title: Runs,
     length_text: Runs,
-    /// "Artist • Album • 2022" for songs, "Artist • 250M views • 3.6M likes"
-    /// for videos.
+    /// "Artist • Album • 2022", or for videos "Artist • 250M views".
     long_byline_text: Runs,
     thumbnail: Thumbnails,
     navigation_endpoint: Navigation,
@@ -163,8 +160,7 @@ impl Next {
         Some(each(&queue.content.playlist_panel_renderer.contents).filter_map(PanelItem::song))
     }
 
-    /// The queue's songs; none at all is how YouTube answers a radio it
-    /// can't make.
+    /// The queue's songs; an empty queue is how YouTube refuses a radio.
     fn tracks(&self) -> Result<Vec<Track>> {
         let tracks: Vec<Track> = (self.queue().into_iter().flatten())
             .filter_map(PanelVideo::track)
@@ -191,7 +187,7 @@ impl Next {
 }
 
 impl PanelItem {
-    /// The song, should a wrapper hold it with its music video.
+    /// The song, out of any wrapper holding its music video.
     fn song(self) -> Option<PanelVideo> {
         let wrapped = self.playlist_panel_video_wrapper_renderer;
         (self.playlist_panel_video_renderer).or_else(|| wrapped?.primary_renderer.song())
@@ -280,7 +276,7 @@ struct Suggestion {
     suggestion: Runs,
 }
 
-/// The searches suggested; the songs and pages suggested after them aren't.
+/// The searches suggested, not the songs and pages after them.
 fn terms(json: &str) -> Vec<String> {
     let Ok(answer) = serde_json::from_str::<Suggestions>(json) else {
         return Vec::new();

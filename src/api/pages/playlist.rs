@@ -1,29 +1,24 @@
-//! Playlists, albums and the library's playlists, from YouTube Music's
-//! browse answers.
+//! Playlists, albums and the library's playlists.
 
 use std::collections::HashSet;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use super::library;
 use crate::api::{
     ArtistRef, Card, CardKind, CardLayout, Header, MoreTracks, PLAYLIST_LIMIT, Page,
     PlaylistPrivacy, QueueMode, Result, Section, Track,
     convert::{CARD_THUMB, HEADER_THUMB, ROW_THUMB, card_section, join_artists, track_section},
     err,
-    format::{playlist_meta, songs, total_time},
+    format::{playlist_meta, songs},
     innertube::{Query, logged_in},
-    of_account,
     parse::{
-        DOT, Item, List, Navigation, Runs, Shelf, Tab, TabContent, Tabs, ThumbnailRenderer,
-        UNEXPECTED, artists, continued, each, release_type, song_count,
+        Button, DOT, Item, List, MoreButton, Navigation, Runs, Shelf, Tab, TabContent, Tabs,
+        ThumbnailRenderer, UNEXPECTED, artists, continued, each, release_type, song_count,
     },
     signed_in,
 };
-
-/// `FEmusic_liked_playlists`, sorted as YouTube Music's library sorts it.
-const SAVED_PLAYLISTS: &str =
-    "4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -127,11 +122,10 @@ struct DetailHeader {
     subtitle: Runs,
     /// The album's artists.
     strapline_text_one: Runs,
-    /// "64 songs • 3 hours", "1B views • 200 songs • 6+ hours"; empty on the
-    /// account's mixes.
+    /// "1B views • 200 songs • 6+ hours"; empty on the account's mixes.
     second_subtitle: Runs,
     thumbnail: ThumbnailRenderer,
-    // Read on use, so one in a new shape loses only itself, not the header.
+    // Read on use, so one in a new shape loses only itself.
     facepile: Option<Box<RawValue>>,
     buttons: Vec<Box<RawValue>>,
     menu: Option<Box<RawValue>>,
@@ -176,7 +170,7 @@ struct OnTap {
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct Button {
+struct HeaderButton {
     toggle_button_renderer: Option<Toggle>,
     menu_renderer: Option<Menu>,
 }
@@ -205,38 +199,14 @@ struct LikeStatus {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Menu {
-    top_level_buttons: Vec<MenuButton>,
+    top_level_buttons: Vec<MoreButton>,
     items: Vec<MenuItem>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct MenuButton {
-    button_renderer: Endpoint,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
 struct MenuItem {
-    menu_navigation_item_renderer: Endpoint,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct Endpoint {
-    navigation_endpoint: PlaylistEndpoint,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct PlaylistEndpoint {
-    watch_playlist_endpoint: Option<WatchPlaylist>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct WatchPlaylist {
-    playlist_id: String,
+    menu_navigation_item_renderer: Button,
 }
 
 impl Menu {
@@ -246,8 +216,8 @@ impl Menu {
         let items = self.items.iter().map(|i| &i.menu_navigation_item_renderer);
         top.chain(items)
             .filter_map(|e| e.navigation_endpoint.watch_playlist_endpoint.as_ref())
+            .find(|w| !w.playlist_id.is_empty())
             .map(|w| w.playlist_id.clone())
-            .find(|id| !id.is_empty())
     }
 }
 
@@ -257,8 +227,8 @@ impl DetailHeader {
         self.second_subtitle.text().split(DOT).find_map(song_count)
     }
 
-    /// Who made the playlist: the user its facepile links to, else a channel
-    /// its strapline or subtitle links to. YouTube Music's own name none.
+    /// The user its facepile links to, else a channel its strapline or
+    /// subtitle does; YouTube Music's own name none.
     fn owner(&self) -> String {
         if let Some(raw) = &self.facepile {
             let face: Facepile = serde_json::from_str(raw.get()).unwrap_or_default();
@@ -280,9 +250,9 @@ impl DetailHeader {
         channel.map(|r| r.text.clone()).unwrap_or_default()
     }
 
-    /// Saved should a press of its save button remove the like that saved it.
+    /// Saved if pressing save would remove the like.
     fn saved(&self) -> Option<bool> {
-        each::<Button>(&self.buttons).find_map(|b| {
+        each::<HeaderButton>(&self.buttons).find_map(|b| {
             let toggle = b.toggle_button_renderer?;
             let off = toggle.default_service_endpoint.like_endpoint?;
             let on = toggle.toggled_service_endpoint.like_endpoint?;
@@ -292,7 +262,7 @@ impl DetailHeader {
     }
 }
 
-/// A list's songs, each with its entry ID, and the next page's token.
+/// A list's songs and the next page's token.
 fn rows(list: &List) -> (Vec<Track>, Option<String>) {
     (list.items().filter_map(Item::track).collect(), list.next())
 }
@@ -300,8 +270,7 @@ fn rows(list: &List) -> (Vec<Track>, Option<String>) {
 /// An album's or playlist's page as YouTube answered it.
 struct Detail {
     header: Option<DetailHeader>,
-    /// One of the account's own playlists, as only an answer served signed
-    /// in can say.
+    /// The account's own, which only a signed-in answer can say.
     editable: bool,
     privacy: Option<PlaylistPrivacy>,
     signed_in: bool,
@@ -356,8 +325,7 @@ impl Detail {
         self.shelf.as_ref().map(rows).unwrap_or_default()
     }
 
-    /// The whole list's song count: the header's while more is to come,
-    /// else those listed.
+    /// The header's count while more is to come, else those listed.
     fn count(&self, more: bool, listed: usize) -> Option<u64> {
         if more {
             self.header.as_ref()?.count()
@@ -366,7 +334,7 @@ impl Detail {
         }
     }
 
-    /// Whether it is in the library, known only from an answer served signed in.
+    /// Known only from a signed-in answer.
     fn saved(&self) -> Option<bool> {
         self.header.as_ref().filter(|_| self.signed_in)?.saved()
     }
@@ -379,12 +347,12 @@ impl Detail {
         }
         let header = self.header.as_ref()?;
         (header.menu.iter().chain(&header.buttons))
-            .filter_map(|raw| serde_json::from_str::<Button>(raw.get()).ok())
+            .filter_map(|raw| serde_json::from_str::<HeaderButton>(raw.get()).ok())
             .find_map(|b| b.menu_renderer?.playlist_id())
     }
 }
 
-/// Entry IDs stay only on the account's own playlists, whose edits take them.
+/// Only own playlists keep entry IDs, which their edits take.
 fn keep_entries(mut tracks: Vec<Track>, own: bool) -> Vec<Track> {
     if !own {
         for track in &mut tracks {
@@ -394,9 +362,8 @@ fn keep_entries(mut tracks: Vec<Track>, own: bool) -> Vec<Track> {
     tracks
 }
 
-/// Leaves out entries already listed, as YouTube sometimes answers a long
-/// playlist's next page from its start again; by entry rather than song, so
-/// a song listed twice keeps both.
+/// Drops entries already listed, as a next page may restart; by entry, so a
+/// song listed twice keeps both.
 fn unseen(seen: &mut HashSet<String>, tracks: Vec<Track>) -> Vec<Track> {
     let new = |t: &Track| {
         t.set_video_id
@@ -406,15 +373,13 @@ fn unseen(seen: &mut HashSet<String>, tracks: Vec<Track>) -> Vec<Track> {
     tracks.into_iter().filter(new).collect()
 }
 
-/// A page after the first; one in a shape not known fails rather than
-/// ending the list as whole.
+/// An unknown shape fails rather than ending the list as whole.
 fn next_rows(body: &str) -> Result<(Vec<Track>, Option<String>)> {
     Ok(rows(&continued(body)?.ok_or(UNEXPECTED)?))
 }
 
-/// The pages after `token` until `limit` songs have come, counted with
-/// repeats so a list answered from its start again still ends. Says whether
-/// every page asked for came.
+/// The pages after `token` until `limit` songs, counting repeats so a list
+/// answered from its start again still ends; and whether every page came.
 async fn later(
     q: &Query,
     mut token: Option<String>,
@@ -446,8 +411,7 @@ async fn later(
     (tracks, true)
 }
 
-/// A playlist's songs until at least `limit` have come, repeats left out; a
-/// later page that fails ends it with what came.
+/// At least `limit` songs; a later page failing keeps what came.
 pub(super) async fn all_tracks(q: &Query, id: &str, limit: usize) -> Result<Vec<Track>> {
     let body = q.browse(&format!("VL{id}"), None).await.map_err(err)?;
     let (first, token) = Detail::read(&body)?.rows();
@@ -503,17 +467,14 @@ fn playlist_page(body: &str, id: &str) -> Result<(Page, Option<MoreTracks>)> {
     Ok((page, more))
 }
 
-/// A playlist's first page and what is left of it. As the account sees it,
-/// so private playlists, Liked music and the account's mixes open.
+/// As the account sees it, so private playlists, Liked music and mixes open.
 pub(super) async fn playlist(q: &Query, id: &str) -> Result<(Page, Option<MoreTracks>)> {
-    let browse_id = format!("VL{id}");
-    let browse_id = browse_id.as_str();
+    let browse_id = &format!("VL{id}");
     q.as_user(|q| async move { playlist_page(&q.browse(browse_id, None).await.map_err(err)?, id) })
         .await
 }
 
-/// The rest of a playlist past the `shown` songs, up to `PLAYLIST_LIMIT`;
-/// signed in, as private playlists need. Says whether all of it came.
+/// Up to `PLAYLIST_LIMIT`, signed in for private playlists; and whether all came.
 pub(super) async fn playlist_rest(
     q: &Query,
     more: MoreTracks,
@@ -528,7 +489,7 @@ pub(super) async fn playlist_rest(
     (keep_entries(tracks, own), whole)
 }
 
-/// A whole playlist up to `PLAYLIST_LIMIT`, for playing it from its card.
+/// Up to `PLAYLIST_LIMIT`, for playing from its card.
 pub(super) async fn playlist_tracks(q: &Query, id: &str) -> Result<Vec<Track>> {
     q.as_user(|q| async move { all_tracks(&q, id, PLAYLIST_LIMIT).await })
         .await
@@ -536,7 +497,7 @@ pub(super) async fn playlist_tracks(q: &Query, id: &str) -> Result<Vec<Track>> {
 
 /// An album as its page lists it, before its playlist fills it in.
 struct Album {
-    /// Its ID and title, as its tracks name it.
+    /// ID and title, as its tracks name it.
     album: (String, String),
     label: &'static str,
     artists: Vec<ArtistRef>,
@@ -545,7 +506,7 @@ struct Album {
     row_cover: Option<String>,
     playlist_id: Option<String>,
     saved: Option<bool>,
-    /// The header's song count.
+    /// The header's.
     count: usize,
     tracks: Vec<Track>,
     versions: Vec<Card>,
@@ -570,7 +531,7 @@ fn read_album(body: &str, id: &str) -> Result<Album> {
             track.artists.clone_from(&artists);
         }
         track.album.get_or_insert_with(|| album.clone());
-        // A few albums number some tracks 0; those follow on from the one before.
+        // A few albums number some tracks 0; those follow on.
         number = track.track_nr.filter(|&n| n > 0).unwrap_or(number + 1);
         track.track_nr = Some(number);
         track.set_video_id = None;
@@ -596,15 +557,13 @@ fn read_album(body: &str, id: &str) -> Result<Album> {
 }
 
 impl Album {
-    /// YouTube Music lists some albums' tracks by their music videos, and cuts
-    /// long ones short; the album's playlist has the songs and the rest.
+    /// Some albums list music videos, or are cut short; their playlist isn't.
     fn needs_playlist(&self) -> bool {
         let last = self.tracks.last().and_then(|t| t.track_nr).unwrap_or(0);
         self.tracks.iter().any(|t| t.video) || usize::from(last) < self.count
     }
 
-    /// Swaps each music video for the playlist's song of the same title, and
-    /// adds the playlist's tracks beyond the album's, numbered on.
+    /// Swaps music videos for the playlist's songs by title, and adds the rest.
     fn adopt(&mut self, playlist: Vec<Track>) {
         for track in self.tracks.iter_mut().filter(|t| t.video) {
             if let Some(song) = playlist.iter().find(|s| !s.video && s.title == track.title) {
@@ -632,15 +591,16 @@ impl Album {
         for track in tracks.iter_mut().filter(|t| t.thumb.is_none()) {
             track.thumb.clone_from(&self.row_cover);
         }
-        let meta: Vec<String> = (self.year.into_iter())
-            .chain([songs(tracks.len() as u64)])
-            .chain(total_time(&tracks))
-            .collect();
+        let meta = playlist_meta(None, &tracks);
+        let meta = match self.year {
+            Some(year) => format!("{year}{DOT}{meta}"),
+            None => meta,
+        };
         let header = Header {
             label: self.label.to_owned(),
             title: self.album.1,
             subtitle: join_artists(&self.artists),
-            meta: meta.join(DOT),
+            meta,
             thumb: self.cover,
             radio_id: self.playlist_id.as_ref().map(|p| format!("RDAMPL{p}")),
             saved: self.saved,
@@ -662,7 +622,7 @@ impl Album {
     }
 }
 
-/// An album, as the account sees it for whether it is saved.
+/// As the account sees it, for whether it is saved.
 pub(super) async fn album(q: &Query, id: &str) -> Result<Page> {
     let mut album = q
         .as_user(|q| async move { read_album(&q.browse(id, None).await.map_err(err)?, id) })
@@ -676,17 +636,11 @@ pub(super) async fn album(q: &Query, id: &str) -> Result<Page> {
     Ok(album.page())
 }
 
-fn saved_playlists(body: &str) -> Result<Vec<Card>> {
-    let list = continued(body)?.ok_or("the library came in an unknown shape")?;
-    let cards = list.items().filter_map(Item::card);
-    Ok(cards.filter(|c| c.kind == CardKind::Playlist).collect())
-}
-
 fn liked_card(body: &str) -> Option<Card> {
     let detail = Detail::read(body).ok()?;
     let shelf = detail.shelf.as_ref()?;
     let more = shelf.next().is_some();
-    // Songs are only counted where the header's count isn't taken.
+    // Counted only where the header's count isn't taken.
     let listed = if more {
         0
     } else {
@@ -707,18 +661,14 @@ fn liked_card(body: &str) -> Option<Card> {
 
 /// Liked music followed by the saved playlists, for the sidebar.
 pub(super) async fn library_playlists(q: &Query) -> Result<Vec<Card>> {
-    let failed = |e: &dyn std::fmt::Display| format!("could not load your library: {e}");
-    let q = signed_in(q).map_err(|e| failed(&e))?;
-    let (saved, liked) = tokio::join!(
-        q.continuation("browse", SAVED_PLAYLISTS),
-        q.browse("VLLM", None)
-    );
-    let saved = saved.map_err(err).and_then(of_account);
-    let saved = saved_playlists(&saved.map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+    let failed = |e: String| format!("could not load your library: {e}");
+    let q = signed_in(q).map_err(failed)?;
+    let (saved, liked) = tokio::join!(library::saved_playlists(&q), q.browse("VLLM", None));
+    let saved = saved.map_err(failed)?;
     let liked = liked.ok().and_then(|body| liked_card(&body));
     let listed = liked.is_some();
     let saved = saved.into_iter().filter(|c| {
-        // Episodes for Later is a podcast page, and MLCT a list row's shortcut.
+        // SE (Episodes for Later) is a podcast page, MLCT a list row's shortcut.
         !matches!(c.id.as_str(), "SE" | "MLCT") && !(listed && c.id == "LM")
     });
     Ok(liked.into_iter().chain(saved).collect())
@@ -1020,32 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_saved_playlists_as_cards() {
-        let tile = |id: &str, subtitle: Value| {
-            json!({"musicTwoRowItemRenderer": {
-                "title": runs(&[id]), "subtitle": subtitle,
-                "navigationEndpoint": {"browseEndpoint": {"browseId": format!("VL{id}"),
-                    "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"}}}}}})
-        };
-        let owned = json!({"runs": [{"text": "Playlist"}, {"text": DOT},
-            {"text": "Maker", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCmaker"}}}, {"text": DOT}, {"text": "12 tracks"}]});
-        let body = json!({"continuationContents": {"gridContinuation": {"items": [
-            {"musicTwoRowItemRenderer": {"title": runs(&["New playlist"]), "navigationEndpoint": {"createPlaylistEndpoint": {}}}},
-            tile("LM", runs(&["Auto playlist"])),
-            tile("PLmine", owned),
-            tile("SE", runs(&["Auto playlist"]))
-        ]}}});
-        let cards = saved_playlists(&body.to_string()).unwrap();
-        let ids: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["LM", "PLmine", "SE"], "left for the caller to drop");
-        let maker = "Playlist \u{2022} Maker \u{2022} 12 songs";
-        assert_eq!(cards[1].subtitle, maker);
-        assert_eq!(cards[0].subtitle, "Playlist");
-        let grid = json!({"continuationContents": {"sectionListContinuation": {"contents": [
-            {"gridRenderer": {"items": [tile("PLmine", runs(&["Playlist"]))]}}]}}});
-        assert_eq!(saved_playlists(&grid.to_string()).unwrap()[0].id, "PLmine");
-        assert!(saved_playlists("{}").is_err(), "an unknown shape, not none");
-
+    fn makes_a_card_of_liked_music() {
         let liked = vec![row("aaaaaaaaaaa", "One", "E1"), more("N")];
         let liked = liked_card(&listing(true, runs(&["40 songs"]), "LM", liked)).unwrap();
         assert_eq!(liked.id, "LM");

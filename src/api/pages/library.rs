@@ -8,17 +8,16 @@ use crate::api::{
     signed_in,
 };
 
-/// The first pages of the saved albums and artists, sorted as YouTube Music's
-/// library sorts them; each is a continuation of the library page.
+// Continuations of the library page, sorted as YouTube Music sorts them.
 const ALBUMS: &str = "4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
 const ARTISTS: &str =
     "4qmFsgIyEh5GRW11c2ljX2xpYnJhcnlfY29ycHVzX2FydGlzdHMaEGdnTUdLZ1FJQUJBQm9BWUI%3D";
+const PLAYLISTS: &str = "4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
 
 pub(super) async fn saved_albums(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
     more_albums(q, ALBUMS).await
 }
 
-/// A page of saved albums and the next page's token.
 pub(super) async fn more_albums(q: &Query, token: &str) -> Result<(Vec<Card>, Option<String>)> {
     library_cards(q, token, CardKind::Album).await
 }
@@ -26,6 +25,11 @@ pub(super) async fn more_albums(q: &Query, token: &str) -> Result<(Vec<Card>, Op
 /// The first page only.
 pub(super) async fn saved_artists(q: &Query) -> Result<Vec<Card>> {
     Ok(library_cards(q, ARTISTS, CardKind::Artist).await?.0)
+}
+
+/// The first page only.
+pub(super) async fn saved_playlists(q: &Query) -> Result<Vec<Card>> {
+    Ok(library_cards(q, PLAYLISTS, CardKind::Playlist).await?.0)
 }
 
 async fn library_cards(
@@ -37,8 +41,7 @@ async fn library_cards(
     read_cards(&of_account(json.map_err(err)?)?, kind)
 }
 
-/// The page's cards of `kind` and the next page's token; an answer in no known
-/// shape is an error rather than an empty library.
+/// An unknown shape is an error, not an empty library.
 fn read_cards(json: &str, kind: CardKind) -> Result<(Vec<Card>, Option<String>)> {
     let list = continued(json)?.ok_or(UNEXPECTED)?;
     let cards = list
@@ -48,8 +51,7 @@ fn read_cards(json: &str, kind: CardKind) -> Result<(Vec<Card>, Option<String>)>
     Ok((cards.collect(), list.next()))
 }
 
-/// The account's YouTube Music history, newest first: the first page alone,
-/// a shelf a day.
+/// Newest first, the first page only, a shelf a day.
 pub(super) async fn history(q: &Query) -> Result<Vec<Track>> {
     let q = signed_in(q)?;
     let json = q.browse("FEmusic_history", Some("oggECgIIAQ%3D%3D")).await;
@@ -141,6 +143,33 @@ mod tests {
         let page = read_cards(&appended, CardKind::Album).unwrap();
         let zed = vec![("MPREb_3", "Album • Zed • 2019")];
         assert_eq!(shown(&page), (zed, Some("NEXT")));
+    }
+
+    #[test]
+    fn reads_saved_playlists() {
+        let tile = |id: &str, subtitle: &str| {
+            format!(
+                r#"{{"musicTwoRowItemRenderer":{{"title":{{"runs":[{{"text":"{id}"}}]}},"subtitle":{{"runs":[{subtitle}]}},
+                "navigationEndpoint":{{"browseEndpoint":{{"browseId":"VL{id}",
+                "browseEndpointContextSupportedConfigs":{{"browseEndpointContextMusicConfig":{{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}}}}}}}}}"#
+            )
+        };
+        let auto = r#"{"text":"Auto playlist"}"#;
+        let owned = r#"{"text":"Playlist"},{"text":" • "},{"text":"Maker","navigationEndpoint":{"browseEndpoint":{"browseId":"UCmaker"}}},{"text":" • "},{"text":"12 tracks"}"#;
+        let new = r#"{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"New playlist"}]},"navigationEndpoint":{"createPlaylistEndpoint":{}}}}"#;
+        let json = format!(
+            r#"{{"continuationContents":{{"gridContinuation":{{"items":[{new},{},{},{}]}}}}}}"#,
+            tile("LM", auto),
+            tile("PLmine", owned),
+            tile("SE", auto)
+        );
+        let page = read_cards(&json, CardKind::Playlist).unwrap();
+        let want = vec![
+            ("LM", "Playlist"),
+            ("PLmine", "Playlist • Maker • 12 songs"),
+            ("SE", "Playlist"),
+        ];
+        assert_eq!(shown(&page), (want, None), "left for the caller to drop");
     }
 
     #[test]

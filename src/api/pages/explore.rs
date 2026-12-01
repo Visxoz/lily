@@ -1,5 +1,4 @@
-//! Explore's pages: moods and genres, a genre's playlists, the charts and new
-//! releases, the same for every account, so asked signed out.
+//! Explore's pages, the same for every account, so asked signed out.
 
 use serde::Deserialize;
 
@@ -11,8 +10,6 @@ use crate::api::{
     parse::{Browsed, Item, List, Navigation, Runs, Shelf, UNEXPECTED, each},
 };
 
-/// A mood's or genre's chip.
-#[derive(Clone)]
 pub struct Genre {
     pub card: Card,
     pub mood: bool,
@@ -46,8 +43,8 @@ pub(super) async fn genres(q: &Query) -> Result<Vec<Genre>> {
     read_genres(&browse(q, "FEmusic_moods_and_genres", None).await?)
 }
 
-/// The last two grids, moods first, as with three the first is picked for
-/// the account; a lone grid is the moods.
+/// The last two grids, moods first, as a third leading is the account's pick;
+/// a lone grid is the moods.
 fn read_genres(page: &Browsed) -> Result<Vec<Genre>> {
     let grids: Vec<List> = each::<Shelf>(&page.sections()?.contents)
         .filter_map(|s| s.grid_renderer)
@@ -69,12 +66,12 @@ fn read_genres(page: &Browsed) -> Result<Vec<Genre>> {
     Ok(genres.collect())
 }
 
-/// A genre's page, by the `params` its chip's ID holds.
+/// `id` is the chip's `params`.
 pub(super) async fn genre(q: &Query, id: &str) -> Result<Page> {
     read_genre(&browse(q, "FEmusic_moods_and_genres_category", Some(id)).await?)
 }
 
-/// Its shelves of playlists; shelves of anything else are left out.
+/// Its playlists alone.
 fn read_genre(page: &Browsed) -> Result<Page> {
     let shelves = page.sections()?.lists().filter_map(|list| {
         let cards = list.items().filter_map(Item::card);
@@ -94,7 +91,7 @@ fn read_genre(page: &Browsed) -> Result<Page> {
 
 #[derive(Default)]
 pub struct Charts {
-    /// The Trending playlist, which holds the tracks chart lists now lack.
+    /// Holds the tracks chart lists now lack.
     pub trending_playlist: Option<String>,
     pub trending: Vec<Track>,
     pub artists: Vec<Card>,
@@ -104,8 +101,8 @@ pub(super) async fn charts(q: &Query) -> Result<Charts> {
     read_charts(&browse(q, "FEmusic_charts", Some("sgYPRkVtdXNpY19leHBsb3Jl")).await?)
 }
 
-/// Shelves whose "More" opens a playlist are chart lists, top songs then
-/// trending; the rest hold the chart playlists and the top artists.
+/// Shelves whose "More" opens a playlist are chart lists (top songs, then
+/// trending); the rest hold chart playlists and top artists.
 fn read_charts(page: &Browsed) -> Result<Charts> {
     let mut charts = Charts::default();
     let mut chart_lists = 0;
@@ -135,18 +132,19 @@ fn read_charts(page: &Browsed) -> Result<Charts> {
     Ok(charts)
 }
 
-pub(super) async fn new_albums(q: &Query) -> Result<Vec<Card>> {
+pub(super) async fn new_albums(q: &Query, limit: usize) -> Result<Vec<Card>> {
     let list = first_list(&browse(q, "FEmusic_new_releases_albums", None).await?)?;
-    let cards = list.items().filter_map(Item::card);
-    Ok(cards.filter(|c| c.kind == CardKind::Album).collect())
+    let albums = list.items().filter_map(Item::card);
+    let albums = albums.filter(|c| c.kind == CardKind::Album);
+    Ok(albums.take(limit).collect())
 }
 
-pub(super) async fn new_videos(q: &Query) -> Result<Vec<Track>> {
-    let page = browse(q, "FEmusic_new_releases_videos", None).await?;
-    Ok(first_list(&page)?.items().filter_map(Item::track).collect())
+pub(super) async fn new_videos(q: &Query, limit: usize) -> Result<Vec<Track>> {
+    let list = first_list(&browse(q, "FEmusic_new_releases_videos", None).await?)?;
+    Ok(list.items().filter_map(Item::track).take(limit).collect())
 }
 
-/// New releases come as one grid.
+/// New releases are one grid.
 fn first_list(page: &Browsed) -> Result<List> {
     (page.sections()?.lists().next()).ok_or_else(|| UNEXPECTED.to_owned())
 }
@@ -156,7 +154,6 @@ mod tests {
     use super::*;
     use crate::api::parse::DOT;
 
-    /// A browse answer holding `sections`.
     fn page(sections: &str) -> Browsed {
         Browsed::read(&format!(
             r#"{{"header":{{"musicHeaderRenderer":{{"title":{{"runs":[{{"text":"Chill"}}]}}}}}},

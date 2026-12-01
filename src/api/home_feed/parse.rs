@@ -1,4 +1,4 @@
-//! The feed's shaping into sections, one shelf at a time.
+//! The feed's shelves as sections.
 
 use crate::api::{
     CardLayout, QueueMode, SHELF_SONGS, Section,
@@ -6,7 +6,7 @@ use crate::api::{
     parse::{Browsed, Continued, List, Run, Sections, Shelf, each, next_token},
 };
 
-/// A section: card rows for two-row items, a track list for list items.
+/// A track list should the shelf hold songs in rows, else its cards.
 fn section(shelf: List) -> Option<Section> {
     let title = &shelf
         .header
@@ -17,12 +17,16 @@ fn section(shelf: List) -> Option<Section> {
         .map_or_else(|| title.text(), str::to_owned);
     let mut tracks = Vec::new();
     let mut cards = Vec::new();
+    // Tracks win over cards, so neither is read past the point it can count.
     for item in shelf.items() {
         if let Some(list) = item.music_responsive_list_item_renderer {
-            if tracks.len() < SHELF_SONGS {
-                tracks.extend(list.track());
+            tracks.extend(list.track());
+            if tracks.len() == SHELF_SONGS {
+                break;
             }
-        } else if let Some(two_row) = item.music_two_row_item_renderer {
+        } else if tracks.is_empty()
+            && let Some(two_row) = item.music_two_row_item_renderer
+        {
             cards.extend(two_row.card());
         }
     }

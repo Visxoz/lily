@@ -16,14 +16,18 @@ use super::{
     format::playlist_meta,
     home_feed,
     innertube::Query,
-    is_song_version, is_video_id, lyrics, video_id,
+    is_video_id, lyrics,
 };
 
 const HOME_SHELF: usize = 20;
 const HOME_GENRES: usize = 12;
 
-fn chips(title: &str, genres: impl Iterator<Item = Genre>) -> Option<Section> {
-    card_section(title, genres.map(|g| g.card).collect(), CardLayout::Chips)
+fn chips<'a>(title: &str, genres: impl Iterator<Item = &'a Genre>) -> Option<Section> {
+    card_section(
+        title,
+        genres.map(|g| g.card.clone()).collect(),
+        CardLayout::Chips,
+    )
 }
 
 fn sections_page(sections: Vec<Section>) -> Page {
@@ -63,25 +67,18 @@ impl Api {
         }
     }
 
-    /// The moods & genres list, kept for the session once fetched. A failure
-    /// isn't kept, so the next page to want it asks again.
-    async fn genres(&self, q: &Query) -> Result<Vec<Genre>> {
-        self.genres
-            .get_or_try_init(|| explore::genres(q))
-            .await
-            .cloned()
+    /// Kept for the session; a failure isn't, so the next page asks again.
+    async fn genres(&self, q: &Query) -> Result<&[Genre]> {
+        let genres = self.genres.get_or_try_init(|| explore::genres(q)).await;
+        genres.map(Vec::as_slice)
     }
 
-    /// The personal feed when signed in, otherwise the charts. Should the feed
-    /// fail before its first shelf, the app decides what stands in for it.
-    ///
-    /// The first Home sends last run's visitor ID rather than wait for a fresh
-    /// one.
+    /// The personal feed signed in (the app picks a stand-in should it fail),
+    /// else the charts. The first sends last run's visitor ID, not waiting for one.
     async fn home(&self, signed_in: bool) -> Result<Page> {
         let saved = self.saved_visitor.lock().ok().and_then(|mut v| v.take());
         if signed_in {
-            // The feed's retries cover refusals, so another round with a fresh
-            // ID would only hold back the saved feed standing in.
+            // Its own retries cover refusals; a fresh ID would only delay the saved feed.
             return self.personal_home(saved.as_deref()).await;
         }
         if let Some(visitor) = saved {
@@ -116,20 +113,22 @@ impl Api {
     }
 
     async fn public_home(&self, q: &Query) -> Result<Page> {
+        // Trending follows the charts without waiting on the rest.
+        let charts = async {
+            let charts = explore::charts(q).await?;
+            // Chart lists come empty now; the Trending playlist has the tracks.
+            let trending = match &charts.trending_playlist {
+                Some(id) => playlist::all_tracks(q, id, SHELF_SONGS)
+                    .await
+                    .unwrap_or_default(),
+                None => charts.trending,
+            };
+            Ok::<_, String>((trending, charts.artists))
+        };
         let genres = async { self.genres(q).await.unwrap_or_default() };
         let (charts, new_albums, genres) =
-            tokio::join!(explore::charts(q), explore::new_albums(q), genres);
-        let charts = charts?;
-        // Chart track lists are empty nowadays; the Trending playlist has them.
-        let trending = match &charts.trending_playlist {
-            Some(id) => playlist::all_tracks(q, id, SHELF_SONGS)
-                .await
-                .unwrap_or_default(),
-            None => charts.trending,
-        };
-        let mut new_albums = new_albums.unwrap_or_default();
-        new_albums.truncate(HOME_SHELF);
-        let mut artists = charts.artists;
+            tokio::join!(charts, explore::new_albums(q, HOME_SHELF), genres);
+        let (trending, mut artists) = charts?;
         artists.truncate(HOME_SHELF);
         let sections = [
             track_section(
@@ -137,12 +136,13 @@ impl Api {
                 trending.into_iter().take(SHELF_SONGS).collect(),
                 QueueMode::Section,
             ),
-            card_section("New releases", new_albums, CardLayout::Carousel),
-            card_section("Top artists", artists, CardLayout::Carousel),
-            chips(
-                "Browse moods & genres",
-                genres.into_iter().take(HOME_GENRES),
+            card_section(
+                "New releases",
+                new_albums.unwrap_or_default(),
+                CardLayout::Carousel,
             ),
+            card_section("Top artists", artists, CardLayout::Carousel),
+            chips("Browse moods & genres", genres.iter().take(HOME_GENRES)),
         ];
         Ok(sections_page(sections.into_iter().flatten().collect()))
     }
@@ -151,21 +151,23 @@ impl Api {
         let q = &self.query();
         let (genres, new_albums, new_videos) = tokio::join!(
             self.genres(q),
-            explore::new_albums(q),
-            explore::new_videos(q)
+            explore::new_albums(q, usize::MAX),
+            explore::new_videos(q, HOME_SHELF)
         );
-        let (moods, genres): (Vec<_>, Vec<_>) = genres?.into_iter().partition(|g| g.mood);
-        let mut videos = new_videos.unwrap_or_default();
-        videos.truncate(HOME_SHELF);
+        let genres = genres?;
         let sections = [
-            chips("Moods & moments", moods.into_iter()),
-            chips("Genres", genres.into_iter()),
+            chips("Moods & moments", genres.iter().filter(|g| g.mood)),
+            chips("Genres", genres.iter().filter(|g| !g.mood)),
             card_section(
                 "New albums & singles",
                 new_albums.unwrap_or_default(),
                 CardLayout::Grid,
             ),
-            track_section("New music videos", videos, QueueMode::Radio),
+            track_section(
+                "New music videos",
+                new_videos.unwrap_or_default(),
+                QueueMode::Radio,
+            ),
         ];
         Ok(sections_page(sections.into_iter().flatten().collect()))
     }
@@ -178,10 +180,10 @@ impl Api {
             library::saved_artists(q),
         );
         let playlist_cards = playlist_cards?;
-        // The rest is the app's to ask for or drop, as only ordering needs it.
+        // The app asks for the rest or drops it, as only ordering needs it.
         let (albums, rest) = albums.unwrap_or_default();
         let albums_cut_short = rest.is_some();
-        // Only a list shown has a section for the rest to join.
+        // The rest needs a shown section to join.
         let more = rest.filter(|_| !albums.is_empty()).map(More::Albums);
         let sections = [
             card_section("Playlists", playlist_cards, CardLayout::Grid),
@@ -201,15 +203,14 @@ impl Api {
         playlist::library_playlists(&self.query()).await
     }
 
-    /// Fetches the next step of what `page` has still to show, and leaves
-    /// `more` set while there is another. Keeps what arrived should a
-    /// request fail, and says whether all of it came.
+    /// Fetches the next step of `page.more`, leaving `more` set while another
+    /// follows; keeps what arrived on a failure, and says whether all came.
     pub async fn complete(&self, mut page: Page) -> (Page, bool) {
         let q = &self.query();
         let mut whole = true;
         match page.more.take() {
             None => {}
-            // The rest of a playlist's tracks, up to `PLAYLIST_LIMIT`, in one go.
+            // The rest, up to `PLAYLIST_LIMIT`, in one go.
             Some(More::Tracks(rest)) => {
                 let count = rest.count;
                 let own = page.header.as_ref().is_some_and(|h| h.editable);
@@ -224,8 +225,7 @@ impl Api {
                     header.meta = meta;
                 }
             }
-            // A page of one kind of search result at a time: songs as their
-            // rows near the end, cards as each arrives.
+            // A page at a time: songs as their rows near the end, cards at once.
             Some(More::Search(token)) => {
                 let Some(section) = page.sections.first_mut() else {
                     return (page, whole);
@@ -235,8 +235,7 @@ impl Api {
                     Err(e) => {
                         log::warn!("could not load more search results: {e}");
                         whole = false;
-                        // Songs ask again as rows next near the end; cards follow
-                        // on at once, so would retry in a loop.
+                        // Songs retry as rows near the end; cards would loop.
                         if let Section::Tracks { .. } = section {
                             page.more = Some(More::Search(token));
                         }
@@ -266,8 +265,7 @@ impl Api {
                 match next {
                     None => page.albums_cut_short = false,
                     Some(next) if goes_on => page.more = Some(More::Albums(next)),
-                    // Failed, or a page that adds nothing or points back at
-                    // itself, which would ask again for ever.
+                    // Failed, added nothing, or points at itself: asking on would loop.
                     Some(_) => whole = false,
                 }
             }
@@ -278,12 +276,12 @@ impl Api {
     /// Tracks of an album, playlist or artist, for playing a card directly.
     pub async fn card_tracks(&self, kind: CardKind, id: &str) -> Result<Vec<Track>> {
         match kind {
+            // `header_tracks`, taken rather than cloned.
             CardKind::Album => Ok(playlist::album(&self.query(), id)
                 .await?
-                .header_tracks()
-                .to_vec()),
+                .into_header_tracks()),
             CardKind::Playlist => self.playlist_tracks(id).await,
-            // The top songs only, without the discography the page fetches.
+            // Top songs only, skipping the page's discography request.
             CardKind::Artist => artist::top_songs(&self.query(), id).await,
             CardKind::Genre | CardKind::Song => Ok(Vec::new()),
         }
@@ -302,28 +300,26 @@ impl Api {
         next::track_radio(&self.query(), video_id).await
     }
 
-    /// The song a music video is the video of, found by its title and
-    /// artists. Uploads, such as slowed or sped-up edits, have none.
+    /// A music video's song, by title and artists; uploads (slowed edits and
+    /// the like) have none.
     pub async fn song_version(&self, video: &Track) -> Result<Option<Track>> {
-        let query = format!("{} {}", video.title, video.artist_names());
-        let songs = search::songs(&self.query(), &query).await?;
-        Ok(songs.into_iter().find(|song| is_song_version(video, song)))
+        search::song_version(&self.query(), video).await
     }
 
     /// YouTube's lyrics, or another site's better ones that agree with them.
     pub async fn lyrics(&self, track: &Track) -> Result<Option<Lyrics>> {
-        // A local file has none online, and its name never leaves the PC.
+        // A local file's name never leaves the PC.
         if !is_video_id(&track.id) {
             return Ok(None);
         }
         let q = &self.query();
         let details = next::details(q, &track.id);
-        // Only other sites, never asked for a music video, need the length.
+        // Only other sites need the length, and a music video never asks them.
         if track.duration.is_some() || track.video {
             let own = async { youtube_lyrics(q, details.await?.lyrics_id).await };
             return lyrics::find(track, own).await;
         }
-        // Home's rows have none, so it's read from YouTube's details first.
+        // Home's rows lack it, so YouTube's details come first.
         let details = details.await?;
         let track = Track {
             duration: details.duration,
@@ -332,10 +328,10 @@ impl Api {
         lyrics::find(&track, youtube_lyrics(q, details.lyrics_id)).await
     }
 
-    /// Where a song is sung, by YouTube's timed lyrics. Never the hub, whose
-    /// pass check a song merely played shouldn't start.
+    /// Where a song is sung, by YouTube's timed lyrics; never the hub, so a
+    /// song merely played starts no pass check.
     pub async fn sung(&self, id: &str) -> Result<Option<Vec<Range<f64>>>> {
-        let details = next::details(&self.query(), video_id(id)?).await?;
+        let details = next::details(&self.query(), id).await?;
         let Some(lyrics_id) = details.lyrics_id else {
             return Ok(None);
         };
@@ -350,29 +346,21 @@ impl Api {
     }
 }
 
-/// The account's YouTube Music history, newest first, so plays on other
-/// devices and the website show here too.
-// shortcut: only the first page YouTube sends; follow its continuation
-// if that turns out shorter than people scroll.
+/// The account's history, newest first, so other devices' plays show too.
+// shortcut: the first page only; follow its continuation if people scroll past it.
 async fn history(q: &Query) -> Result<Page> {
     let tracks = library::history(q).await?;
-    if tracks.is_empty() {
+    let Some(section) = track_section("", tracks, QueueMode::Section) else {
         return Err("Songs you play will show up here.".into());
-    }
+    };
     Ok(Page {
         header: Some(Header {
             label: "Recently played".to_owned(),
             title: "History".to_owned(),
-            // No count: with only the first page, it wouldn't be the
-            // whole history's.
+            // No count: the first page's isn't the whole history's.
             ..Default::default()
         }),
-        sections: vec![Section::Tracks {
-            title: String::new(),
-            tracks,
-            mode: QueueMode::Section,
-            numbered: false,
-        }],
+        sections: vec![section],
         ..Default::default()
     })
 }

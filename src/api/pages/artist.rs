@@ -9,17 +9,15 @@ use crate::api::{
     format::compact,
     innertube::{Query, logged_in},
     parse::{
-        Browse, Browsed, Columns, DOT, Item, List, Run, Runs, ThumbnailRenderer, TwoRow, continued,
-        count, describe, is_year, parts, proto::text_field, release_type,
+        Browse, Browsed, Columns, DOT, Item, List, MoreButton, Run, Runs, ThumbnailRenderer,
+        TwoRow, continued, count, describe, is_year, parts, proto::text_field, release_type,
     },
 };
 
 /// The discography's params: every kind of release, newest first.
 const NEWEST_FIRST: &str = "ggMIegYQARoCAQI%3D";
 
-/// The page as the account sees it, for whether it is subscribed, and the
-/// discography alongside it, signed out. The page's own releases stand in
-/// should the discography fail or add nothing.
+/// The page signed in, for the subscription, beside the discography signed out.
 pub(super) async fn artist(q: &Query, id: &str) -> Result<Page> {
     let (artist, all) = tokio::join!(
         q.as_user(|q| async move { fetch(&q, id).await }),
@@ -27,8 +25,7 @@ pub(super) async fn artist(q: &Query, id: &str) -> Result<Page> {
     );
     let mut artist = artist?;
     let shown = artist.releases.len();
-    // An alias's discography is already the artist's, so it is asked again
-    // only should it fail or add nothing.
+    // An alias's is already the artist's; asked again should it fail or add nothing.
     let all = match all {
         Ok(all) if all.len() > shown => Ok(all),
         _ if artist.id != id => discography(q, &artist.id).await,
@@ -47,8 +44,7 @@ pub(super) async fn top_songs(q: &Query, id: &str) -> Result<Vec<Track>> {
     Ok(fetch(q, id).await?.songs)
 }
 
-/// The page by `id`, asked again by the artist's own ID should `id` be an
-/// alias's (a secondary channel).
+/// Asked again by the artist's own ID should `id` be an alias (a secondary channel).
 async fn fetch(q: &Query, id: &str) -> Result<Artist> {
     let answer = ask(q, id).await?;
     Ok(match answer.own_id().filter(|own| own != id) {
@@ -117,7 +113,7 @@ struct Artist {
     /// The artist's own ID, which an alias's page leads to.
     id: String,
     header: Header,
-    /// The top songs, then the videos and other songs the shelves hold.
+    /// The top songs, then the shelves' videos and other songs.
     songs: Vec<Track>,
     releases: Vec<Release>,
     playlists: Vec<Card>,
@@ -131,18 +127,15 @@ struct Release {
 }
 
 impl Artist {
-    fn add(&mut self, item: Item, shelf_type: &'static str, by: &ArtistRef) {
-        let track = match (
-            item.music_responsive_list_item_renderer,
-            item.music_two_row_item_renderer,
-        ) {
-            (Some(row), _) => row.track(),
-            (None, Some(tile)) if tile.navigation_endpoint.watch_endpoint.is_none() => {
-                return self.add_tile(tile, shelf_type, &by.name);
-            }
-            (None, tile) => tile.and_then(TwoRow::card).and_then(|c| c.track),
-        };
-        self.songs.extend(track.map(|mut t| {
+    fn add(&mut self, mut item: Item, shelf_type: &'static str, by: &ArtistRef) {
+        // A tile that plays nothing opens a release, playlist or artist.
+        if item.music_responsive_list_item_renderer.is_none()
+            && let Some(tile) = (item.music_two_row_item_renderer)
+                .take_if(|t| t.navigation_endpoint.watch_endpoint.is_none())
+        {
+            return self.add_tile(tile, shelf_type, &by.name);
+        }
+        self.songs.extend(item.track().map(|mut t| {
             if t.artists.is_empty() {
                 t.artists.push(by.clone());
             }
@@ -204,9 +197,8 @@ fn tile_card(mut tile: TwoRow) -> Option<(Card, Vec<Run>)> {
     Some((tile.card()?, runs))
 }
 
-/// An album tile: "Single • 2024", or the year alone under a shelf whose
-/// title says what its releases are. The page's artist stands in for the
-/// tile's.
+/// "Single • 2024", or a year alone under a shelf named for its kind; the
+/// page's artist stands in for the tile's.
 fn release(mut card: Card, runs: &[Run], default: &'static str, artist: &str) -> Release {
     let words = || parts(runs).filter_map(|p| Some(p.first()?.text.as_str()));
     let kind = words().find_map(release_type).unwrap_or(default);
@@ -223,7 +215,7 @@ fn release(mut card: Card, runs: &[Run], default: &'static str, artist: &str) ->
     }
 }
 
-/// "59.3M" as "59.3M subscribers", reworded as the app words every count.
+/// "59.3M" as "59.3M subscribers", in the app's wording.
 fn subscribers(text: &str) -> Option<String> {
     count(text).map(|n| format!("{} subscribers", compact(n)))
 }
@@ -238,8 +230,7 @@ struct ArtistAnswer {
 }
 
 impl ArtistAnswer {
-    /// The artist's own ID, field 3 of the share button's protobuf, which
-    /// differs from the one asked for on an alias's page.
+    /// The artist's own ID, field 3 of the share button's protobuf; an alias's differs.
     fn own_id(&self) -> Option<String> {
         let share = &self.header.music_immersive_header_renderer.share_endpoint;
         text_field(&share.share_entity_endpoint.serialized_share_entity, 3)
@@ -272,7 +263,7 @@ impl ArtistAnswer {
                     .largest(),
                 round: true,
                 banner: true,
-                // In `watchPlaylistEndpoint` for this client version, `watchEndpoint` for older ones.
+                // `watchEndpoint` in older client versions.
                 radio_id: (radio.watch_endpoint.or(radio.watch_playlist_endpoint))
                     .map(|w| w.playlist_id)
                     .filter(|id| !id.is_empty()),
@@ -330,7 +321,7 @@ struct ArtistHeader {
     subscription_button: SubscriptionButton,
     thumbnail: ThumbnailRenderer,
     share_endpoint: ShareEndpoint,
-    start_radio_button: RadioButton,
+    start_radio_button: MoreButton,
 }
 
 #[derive(Deserialize, Default)]
@@ -357,31 +348,6 @@ struct ShareEndpoint {
 #[serde(default, rename_all = "camelCase")]
 struct ShareEntity {
     serialized_share_entity: String,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct RadioButton {
-    button_renderer: RadioRenderer,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct RadioRenderer {
-    navigation_endpoint: RadioEndpoint,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct RadioEndpoint {
-    watch_endpoint: Option<PlaylistRef>,
-    watch_playlist_endpoint: Option<PlaylistRef>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct PlaylistRef {
-    playlist_id: String,
 }
 
 #[cfg(test)]

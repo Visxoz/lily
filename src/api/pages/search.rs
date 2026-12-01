@@ -1,5 +1,4 @@
-//! YouTube Music's search: each kind's first results together, or one kind a
-//! page at a time.
+//! Search: every kind's first results together, or one kind a page at a time.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -9,27 +8,28 @@ use crate::api::{
     convert::{card_section, track_section},
     err,
     innertube::Query,
+    is_song_version,
     parse::{
         ContinuationContents, Item, List, ListItem, Navigation, Runs, Tabs, ThumbnailRenderer,
         browse_card, each, named, parts,
     },
 };
 
-/// Lower than songs', as a grid holds all its art, outside the cache's budget.
+/// Under songs' cap, as a grid holds all its art outside the cache's budget.
 const SEARCH_CARDS: usize = 60;
 
 fn no_results(query: &str) -> String {
     format!("No results for \u{201c}{query}\u{201d}")
 }
 
-/// The filter YouTube Music's own search sends for `kind`.
+/// YouTube Music's own filter for `kind`.
 fn params(kind: SearchKind) -> &'static str {
     match kind {
         SearchKind::Songs => "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
         SearchKind::Videos => "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
         SearchKind::Artists => "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
         SearchKind::Albums => "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
-        // YouTube Music's own playlists, not the community's.
+        // YouTube Music's playlists, not the community's.
         SearchKind::Playlists => "EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D",
     }
 }
@@ -46,8 +46,8 @@ async fn first_page(q: &Query, query: &str, kind: SearchKind) -> Result<List> {
     shelf(&ask(q, query, Some(kind)).await?)
 }
 
-/// Every kind's first page. The unfiltered answer holds only a few of each,
-/// so each kind is asked for by itself, all at once; only the songs must come.
+/// Each kind asked for alone, all at once, as the unfiltered answer holds few
+/// of each; only the songs must come.
 pub(super) async fn search(q: &Query, query: &str) -> Result<Page> {
     let (top, songs, videos, artists, albums, playlists) = tokio::join!(
         async { top(&ask(q, query, None).await?) },
@@ -68,8 +68,7 @@ pub(super) async fn search(q: &Query, query: &str) -> Result<Page> {
         sections.extend(card_section("Top result", vec![card], CardLayout::Top));
     }
     sections.extend(track_section("Songs", songs, QueueMode::Radio));
-    // Uploads too: slowed and sped-up edits, mashups and live versions are
-    // videos, not songs, on YouTube Music.
+    // Uploads too, as edits, mashups and live versions are videos there.
     sections.extend(track_section("Videos", all(videos), QueueMode::Radio));
     sections.extend(carousel("Artists", artists));
     sections.extend(carousel("Albums", albums));
@@ -83,7 +82,7 @@ pub(super) async fn search(q: &Query, query: &str) -> Result<Page> {
     })
 }
 
-/// One kind's first page, and the token for the next while there is room.
+/// One kind's first page, and the next one's token while there is room.
 pub(super) async fn search_kind(
     q: &Query,
     query: &str,
@@ -115,8 +114,7 @@ pub(super) async fn search_kind(
     Ok((page, more))
 }
 
-/// Adds the page `token` leads to, and gives the token for another while
-/// YouTube has more and this one added some with room left.
+/// Adds the page `token` leads to; see `add_to`.
 pub(super) async fn search_more(
     q: &Query,
     token: &str,
@@ -126,13 +124,13 @@ pub(super) async fn search_more(
     Ok(add_to(&shelf(&json)?, section))
 }
 
-/// Songs alone, without music videos or uploads.
-pub(super) async fn songs(q: &Query, query: &str) -> Result<Vec<Track>> {
-    let shelf = first_page(q, query, SearchKind::Songs).await?;
-    Ok(tracks(&shelf).filter(|t| !t.video).collect())
+pub(super) async fn song_version(q: &Query, video: &Track) -> Result<Option<Track>> {
+    let query = format!("{} {}", video.title, video.artist_names());
+    let shelf = first_page(q, &query, SearchKind::Songs).await?;
+    Ok(tracks(&shelf).find(|song| !song.video && is_song_version(video, song)))
 }
 
-/// Adds `new` up to `cap`, and says whether it added any with room left.
+/// Adds `new` up to `cap`; says whether it added any with room left.
 fn grow<T>(list: &mut Vec<T>, new: impl Iterator<Item = T>, cap: usize) -> bool {
     let before = list.len();
     list.extend(new.take(cap.saturating_sub(before)));
@@ -159,7 +157,7 @@ struct SectionItem {
     music_card_shelf_renderer: Option<CardShelf>,
 }
 
-/// The top result, leading the unfiltered answer.
+/// The unfiltered answer's top result.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct CardShelf {
@@ -170,15 +168,14 @@ struct CardShelf {
 }
 
 impl Response {
-    /// The first section `pick` takes, parsed no further than that.
+    /// The first section `pick` takes, parsing none past it.
     fn section<T>(&self, pick: impl FnMut(SectionItem) -> Option<T>) -> Option<T> {
         let sections = self.contents.tabbed_search_results_renderer.sections()?;
         each(&sections.contents).find_map(pick)
     }
 }
 
-/// A kind's results, or a continuation's; none when YouTube found nothing,
-/// or answered a continuation without a shelf, which ends the list.
+/// A kind's results or a continuation's; empty for none, ending the list.
 fn shelf(json: &str) -> Result<List> {
     let response: Response = serde_json::from_str(json).map_err(err)?;
     let found = response.section(|s| s.music_shelf_renderer);
@@ -229,8 +226,8 @@ fn cards(list: &List) -> impl Iterator<Item = Card> + '_ {
     rows(list).filter_map(|row| row.card())
 }
 
-/// Adds `list`'s results to `section` up to its cap, and gives the next
-/// page's token while there is one and this page added some with room left.
+/// Adds `list` to `section` up to its cap, and gives the next page's token
+/// while this one added some with room left.
 fn add_to(list: &List, section: &mut Section) -> Option<String> {
     let room = match section {
         Section::Tracks { tracks: t, .. } => grow(t, tracks(list), PLAYLIST_LIMIT),

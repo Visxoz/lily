@@ -288,6 +288,14 @@ impl Page {
             _ => &[],
         }
     }
+
+    /// `header_tracks`, taken out of the page.
+    pub fn into_header_tracks(self) -> Vec<Track> {
+        match self.sections.into_iter().next() {
+            Some(Section::Tracks { tracks, .. }) if self.header.is_some() => tracks,
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
