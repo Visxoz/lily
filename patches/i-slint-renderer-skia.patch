@@ -134,7 +134,16 @@ index 7d7d540..f53ca00 100644
  /// The alpha mode to composite the surface with: a translucent one when the window is
  /// transparent, and `Opaque` when it isn't. Metal (CAMetalLayer) only offers `PostMultiplied`,
  /// so it has to be a fallback. `None` when the surface advertises nothing suitable.
-@@ -144,6 +152,7 @@ impl WGPUSurface {
+@@ -123,6 +131,8 @@ impl WGPUSurface {
+         // and better energy efficiency. `AutoVsync` falls back to FifoRelaxed and then Fifo, so
+         // it is supported everywhere.
+         surface_config.present_mode = wgpu::PresentMode::AutoVsync;
++        // Two window-sized buffers rather than wgpu's three.
++        surface_config.desired_maximum_frame_latency = 1;
+
+         let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+         surface.configure(device, &surface_config);
+@@ -144,6 +154,7 @@ impl WGPUSurface {
              textures_to_transition_for_sampling: RefCell::new(Vec::new()),
              backend,
              alpha_modes: swapchain_capabilities.alpha_modes,
@@ -142,7 +151,7 @@ index 7d7d540..f53ca00 100644
          })
      }
  
-@@ -163,6 +172,7 @@ impl WGPUSurface {
+@@ -163,6 +174,7 @@ impl WGPUSurface {
              textures_to_transition_for_sampling: RefCell::new(Vec::new()),
              backend,
              alpha_modes: vec![],
@@ -150,7 +159,7 @@ index 7d7d540..f53ca00 100644
          }
      }
  
-@@ -236,6 +246,29 @@ impl WGPUSurface {
+@@ -236,6 +248,29 @@ impl WGPUSurface {
              Err("Skia renderer: submitting the rendering to the GPU failed".into())
          }
      }
@@ -180,7 +189,7 @@ index 7d7d540..f53ca00 100644
  }
  
  /// The wgpu stack a surface renders with.
-@@ -363,12 +396,15 @@ impl crate::Surface for WGPUSurface {
+@@ -363,12 +398,15 @@ impl crate::Surface for WGPUSurface {
              }
          }
  
@@ -198,7 +207,7 @@ index 7d7d540..f53ca00 100644
          let wgpu = Rc::new(SharedWgpuState { instance, adapter, device, queue });
          let new_surface = Self::init_with_parts(wgpu.clone(), surface, size, transparent)?;
          if !manual_configuration {
-@@ -489,6 +525,7 @@ impl crate::Surface for WGPUSurface {
+@@ -489,6 +527,7 @@ impl crate::Surface for WGPUSurface {
          self.backend.release_swapchain_surface(gr_context, &mut skia_surface)?;
  
          self.flush_and_submit(gr_context)?;
@@ -206,7 +215,7 @@ index 7d7d540..f53ca00 100644
  
          // Skia drew via the raw queue behind wgpu's back, and `Queue::present` skips its own
          // transition when the tracker already says PRESENT, so nothing would order the
-@@ -627,6 +664,65 @@ impl crate::Surface for WGPUSurface {
+@@ -627,6 +666,65 @@ impl crate::Surface for WGPUSurface {
      }
  }
  
