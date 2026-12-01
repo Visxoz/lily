@@ -2,7 +2,6 @@
 name = "lily"
 version = "0.2.0"
 description = "Lily, a native YouTube Music client for Windows"
-# rustypipe is GPL-3.0, so the app is too.
 license = "GPL-3.0-only"
 repository = "https://github.com/Visxoz/lily"
 edition = "2024"
@@ -38,13 +37,11 @@ oxc_parser = "0.155"
 oxc_semantic = "0.155"
 oxc_span = "0.155"
 raw-window-handle = "0.6.2"
-# gzip and brotli are already in the tree through rustypipe; they let the
-# player endpoint and the player script answer compressed.
+# gzip and brotli let YouTube's answers and the player script come compressed.
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "native-tls-alpn", "http2", "blocking", "gzip", "brotli", "socks", "system-proxy"] }
 # Already built for Slint's SVGs; reads Apple Music's TTML lyrics.
 roxmltree = "0.21"
 rquickjs = "0.9"
-rustypipe = { version = "=0.11.4", features = ["userdata"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 sha1 = "0.10"
@@ -142,9 +139,7 @@ overflow-checks = false
 
 # Crates with patches/<crate>.patch applied; scripts/vendor-patched.ps1 makes
 # them. Slint maps the fallback fonts instead of reading them into memory, and
-# its Skia renderer drops its GPU surface while the window is minimised;
-# rustypipe opens the signed-in user's own playlists.
+# its Skia renderer drops its GPU surface while the window is minimised.
 [patch.crates-io]
 i-slint-common = { path = "vendor/i-slint-common" }
 i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
-rustypipe = { path = "vendor/rustypipe" }

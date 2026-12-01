@@ -1,4 +1,3 @@
-use rustypipe::client::ClientType;
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
@@ -61,17 +60,14 @@ fn youtube_id(id: &str) -> Result<&str> {
 }
 
 impl Api {
-    async fn edit(&self, endpoint: &str, body: &Value) -> Result<String> {
-        self.q()
-            .authenticated()
-            .raw(ClientType::DesktopMusic, endpoint, body)
-            .await
-            .map_err(err)
+    async fn edit(&self, endpoint: &str, body: Value) -> Result<String> {
+        let q = super::signed_in(&self.query())?;
+        super::of_account(q.post(endpoint, body).await.map_err(err)?)
     }
 
     pub async fn rating(&self, video_id: &str) -> Result<Rating> {
         let json = self
-            .edit("next", &json!({ "videoId": super::video_id(video_id)? }))
+            .edit("next", json!({ "videoId": super::video_id(video_id)? }))
             .await?;
         Ok(parse_rating(&json))
     }
@@ -83,7 +79,7 @@ impl Api {
             Rating::None => "like/removelike",
         };
         let video_id = super::video_id(video_id)?;
-        self.edit(endpoint, &json!({ "target": { "videoId": video_id } }))
+        self.edit(endpoint, json!({ "target": { "videoId": video_id } }))
             .await
             .map(drop)
     }
@@ -93,7 +89,7 @@ impl Api {
         let json = self
             .edit(
                 "playlist/get_add_to_playlist",
-                &json!({ "videoIds": [super::video_id(video_id)?] }),
+                json!({ "videoIds": [super::video_id(video_id)?] }),
             )
             .await?;
         parse_playlists(&json).ok_or_else(|| "YouTube did not list your playlists".into())
@@ -107,7 +103,7 @@ impl Api {
             let reply = self
                 .edit(
                     "browse/edit_playlist",
-                    &json!({ "playlistId": playlist_id, "actions": chunk }),
+                    json!({ "playlistId": playlist_id, "actions": chunk }),
                 )
                 .await?;
             // A refused edit, such as a full playlist, still answers 200.
@@ -141,7 +137,7 @@ impl Api {
         let created = self
             .edit(
                 "playlist/create",
-                &json!({
+                json!({
                     "title": title,
                     "privacyStatus": "PRIVATE",
                     "videoIds": first,
@@ -219,7 +215,7 @@ impl Api {
 
     pub async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
         let body = json!({ "playlistId": youtube_id(playlist_id)? });
-        performed(&self.edit("playlist/delete", &body).await?)
+        performed(&self.edit("playlist/delete", body).await?)
     }
 
     /// Saves an album or playlist to the library, by the playlist ID its
@@ -231,7 +227,7 @@ impl Api {
             "like/removelike"
         };
         let body = json!({ "target": { "playlistId": youtube_id(playlist_id)? } });
-        performed(&self.edit(endpoint, &body).await?)
+        performed(&self.edit(endpoint, body).await?)
     }
 
     /// Subscribes to an artist by the channel its header carries, or
@@ -243,7 +239,7 @@ impl Api {
             "subscription/unsubscribe"
         };
         let body = json!({ "channelIds": [youtube_id(channel_id)?] });
-        performed(&self.edit(endpoint, &body).await?)
+        performed(&self.edit(endpoint, body).await?)
     }
 
     pub async fn set_in_library(&self, subscribe: bool, id: &str, on: bool) -> Result<()> {
@@ -394,7 +390,7 @@ mod tests {
         assert_eq!(parse_playlists("{}"), None);
     }
 
-    // Taken from rustypipe's own tests: public, and long-lived.
+    // Public, and long-lived.
     const ALBUMS: &[&str] = &[
         "MPREb_nlBWQROfvjo",
         "MPREb_8QkDeEIawvX",
@@ -459,21 +455,12 @@ mod tests {
     #[ignore = "changes the signed-in account, then puts it back"]
     fn live_saves_and_subscribes() {
         use crate::api::Route;
-        let source = crate::settings::data_dir().join("rustypipe_cache.bin");
-        let dir = std::env::temp_dir().join(format!("lily-live-library-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let _remove = Scratch(dir.clone());
-        if std::fs::copy(&source, dir.join("rustypipe_cache.bin")).is_err() {
-            eprintln!("skipped: no sign-in at {}", source.display());
+        let dir = Scratch::new("library");
+        let Some(api) = dir.signed_in() else {
             return;
-        }
+        };
         let rt = tokio::runtime::Runtime::new().expect("runtime starts");
         let failures = rt.block_on(async {
-            let api = match Api::in_dir(dir.clone(), None) {
-                Ok(api) if api.has_cookie() => api,
-                Ok(_) => return vec!["the copied sign-in holds no cookie".to_owned()],
-                Err(e) => return vec![format!("client: {e}")],
-            };
             if api.cookie_valid().await == Some(false) {
                 return vec!["the sign-in looks stale: YouTube refused the cookie".to_owned()];
             }
@@ -537,6 +524,30 @@ mod tests {
     /// Removes the folder, which holds a copy of the sign-in, however the
     /// test ends.
     struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("lily-live-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("temporary folder made");
+            Self(dir)
+        }
+
+        /// A client signed in by a copy of the app's sign-in, as the old
+        /// file's name too, which it moves over; none without one.
+        fn signed_in(&self) -> Option<Api> {
+            let data = crate::settings::data_dir();
+            let copied = ["sign-in.bin", "rustypipe_cache.bin"]
+                .iter()
+                .any(|file| std::fs::copy(data.join(file), self.0.join(file)).is_ok());
+            let api = Api::in_dir(&self.0, None);
+            if copied && api.has_cookie() {
+                Some(api)
+            } else {
+                eprintln!("skipped: no sign-in in {}", data.display());
+                None
+            }
+        }
+    }
 
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -615,19 +626,10 @@ mod tests {
     #[test]
     #[ignore = "edits the signed-in account; run by hand"]
     fn live_edits_a_scratch_playlist() {
-        let signed_in = crate::settings::data_dir().join("rustypipe_cache.bin");
-        if !signed_in.exists() {
-            eprintln!("skipped: no sign-in at {}", signed_in.display());
+        let dir = Scratch::new("playlist");
+        let Some(api) = dir.signed_in() else {
             return;
-        }
-        let dir = Scratch(std::env::temp_dir().join(format!("lily-live-{}", std::process::id())));
-        std::fs::create_dir_all(&dir.0).expect("temporary folder made");
-        std::fs::copy(&signed_in, dir.0.join("rustypipe_cache.bin")).expect("sign-in copied");
-        let api = Api::in_dir(dir.0.clone(), None).expect("client starts");
-        if !api.has_cookie() {
-            eprintln!("skipped: the sign-in has no cookie");
-            return;
-        }
+        };
         let rt = tokio::runtime::Runtime::new().expect("runtime starts");
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

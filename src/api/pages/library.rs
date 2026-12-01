@@ -1,0 +1,201 @@
+//! The account's library and history, asked signed in.
+
+use crate::api::{
+    Card, CardKind, Result, Track, err,
+    innertube::Query,
+    of_account,
+    parse::{Browsed, Item, UNEXPECTED, continued},
+    signed_in,
+};
+
+/// The first pages of the saved albums and artists, sorted as YouTube Music's
+/// library sorts them; each is a continuation of the library page.
+const ALBUMS: &str = "4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
+const ARTISTS: &str =
+    "4qmFsgIyEh5GRW11c2ljX2xpYnJhcnlfY29ycHVzX2FydGlzdHMaEGdnTUdLZ1FJQUJBQm9BWUI%3D";
+
+pub(super) async fn saved_albums(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
+    more_albums(q, ALBUMS).await
+}
+
+/// A page of saved albums and the next page's token.
+pub(super) async fn more_albums(q: &Query, token: &str) -> Result<(Vec<Card>, Option<String>)> {
+    library_cards(q, token, CardKind::Album).await
+}
+
+/// The first page only.
+pub(super) async fn saved_artists(q: &Query) -> Result<Vec<Card>> {
+    Ok(library_cards(q, ARTISTS, CardKind::Artist).await?.0)
+}
+
+async fn library_cards(
+    q: &Query,
+    token: &str,
+    kind: CardKind,
+) -> Result<(Vec<Card>, Option<String>)> {
+    let json = signed_in(q)?.continuation("browse", token).await;
+    read_cards(&of_account(json.map_err(err)?)?, kind)
+}
+
+/// The page's cards of `kind` and the next page's token; an answer in no known
+/// shape is an error rather than an empty library.
+fn read_cards(json: &str, kind: CardKind) -> Result<(Vec<Card>, Option<String>)> {
+    let list = continued(json)?.ok_or(UNEXPECTED)?;
+    let cards = list
+        .items()
+        .filter_map(Item::card)
+        .filter(|c| c.kind == kind);
+    Ok((cards.collect(), list.next()))
+}
+
+/// The account's YouTube Music history, newest first: the first page alone,
+/// a shelf a day.
+pub(super) async fn history(q: &Query) -> Result<Vec<Track>> {
+    let q = signed_in(q)?;
+    let json = q.browse("FEmusic_history", Some("oggECgIIAQ%3D%3D")).await;
+    read_history(&Browsed::read(&of_account(json.map_err(err)?)?)?)
+}
+
+fn read_history(page: &Browsed) -> Result<Vec<Track>> {
+    let mut tracks = Vec::new();
+    for day in page.sections()?.lists() {
+        tracks.extend(day.items().filter_map(Item::track));
+    }
+    Ok(tracks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn album(id: &str, artist: &str) -> String {
+        format!(
+            r#"{{"musicTwoRowItemRenderer":{{"title":{{"runs":[{{"text":"Album {id}"}}]}},
+            "subtitle":{{"runs":[{{"text":"Album"}},{{"text":" • "}},{{"text":"{artist}","navigationEndpoint":{{"browseEndpoint":{{"browseId":"UC{artist}"}}}}}},{{"text":" • "}},{{"text":"2019"}}]}},
+            "navigationEndpoint":{{"browseEndpoint":{{"browseId":"{id}",
+            "browseEndpointContextSupportedConfigs":{{"browseEndpointContextMusicConfig":{{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}}}}}}}}}}}}"#
+        )
+    }
+
+    fn artist(id: &str, subtitle: &str) -> String {
+        format!(
+            r#"{{"musicResponsiveListItemRenderer":{{"flexColumns":[
+            {{"musicResponsiveListItemFlexColumnRenderer":{{"text":{{"runs":[{{"text":"Artist {id}"}}]}}}}}},
+            {{"musicResponsiveListItemFlexColumnRenderer":{{"text":{{"runs":[{{"text":"{subtitle}"}}]}}}}}}],
+            "navigationEndpoint":{{"browseEndpoint":{{"browseId":"{id}",
+            "browseEndpointContextSupportedConfigs":{{"browseEndpointContextMusicConfig":{{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}}}}}}}}"#
+        )
+    }
+
+    const NEXT: &str = r#"{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"NEXT"}}}}"#;
+
+    fn shown(page: &(Vec<Card>, Option<String>)) -> (Vec<(&str, &str)>, Option<&str>) {
+        let cards = page.0.iter().map(|c| (c.id.as_str(), c.subtitle.as_str()));
+        (cards.collect(), page.1.as_deref())
+    }
+
+    #[test]
+    fn reads_the_first_page_of_saved_albums() {
+        let json = format!(
+            r#"{{"continuationContents":{{"sectionListContinuation":{{"contents":[{{"gridRenderer":{{
+            "items":[{},{}],"continuations":[{{"reloadContinuationData":{{"continuation":"RELOAD"}}}},
+            {{"nextContinuationData":{{"continuation":"NEXT"}}}}]}}}}],
+            "continuations":[{{"reloadContinuationData":{{"continuation":"RELOAD"}}}}]}}}}}}"#,
+            album("MPREb_1", "Beck"),
+            artist("UCx", "1 song")
+        );
+        let page = read_cards(&json, CardKind::Album).unwrap();
+        assert_eq!(
+            shown(&page),
+            (vec![("MPREb_1", "Album • Beck • 2019")], Some("NEXT")),
+            "albums alone, and the next page rather than a reload"
+        );
+    }
+
+    #[test]
+    fn reads_later_pages_in_each_shape() {
+        let grid = format!(
+            r#"{{"continuationContents":{{"gridContinuation":{{"items":[{},{NEXT}]}}}}}}"#,
+            album("MPREb_2", "Air")
+        );
+        let page = read_cards(&grid, CardKind::Album).unwrap();
+        let air = vec![("MPREb_2", "Album • Air • 2019")];
+        assert_eq!(shown(&page), (air, Some("NEXT")));
+
+        let shelf = format!(
+            r#"{{"continuationContents":{{"musicShelfContinuation":{{"contents":[{},{}]}}}}}}"#,
+            artist("UCa", "1.2M subscribers"),
+            artist("UCb", "")
+        );
+        let page = read_cards(&shelf, CardKind::Artist).unwrap();
+        assert_eq!(
+            shown(&page),
+            (vec![("UCa", "1.2M subscribers"), ("UCb", "Artist")], None),
+            "the last page"
+        );
+
+        let appended = format!(
+            r#"{{"onResponseReceivedActions":[{{"appendContinuationItemsAction":{{"continuationItems":[{},{NEXT}]}}}}]}}"#,
+            album("MPREb_3", "Zed")
+        );
+        let page = read_cards(&appended, CardKind::Album).unwrap();
+        let zed = vec![("MPREb_3", "Album • Zed • 2019")];
+        assert_eq!(shown(&page), (zed, Some("NEXT")));
+    }
+
+    #[test]
+    fn an_empty_library_has_nothing_more() {
+        let json = r#"{"continuationContents":{"sectionListContinuation":{
+            "contents":[{"itemSectionRenderer":{"contents":[{"messageRenderer":{"text":{"runs":[{"text":"No albums yet"}]}}}]}}],
+            "continuations":[{"reloadContinuationData":{"continuation":"RELOAD"}}]}}}"#;
+        let empty = read_cards(json, CardKind::Album).unwrap();
+        assert_eq!(empty, (Vec::new(), None));
+        let unknown = read_cards("{}", CardKind::Album);
+        assert!(unknown.is_err(), "an unknown shape");
+        assert!(read_cards("<html>", CardKind::Album).is_err());
+    }
+
+    #[test]
+    fn reads_history_across_its_days() {
+        let row = |id: &str| {
+            format!(
+                r#"{{"musicResponsiveListItemRenderer":{{"playlistItemData":{{"videoId":"{id}"}},
+                "flexColumns":[{{"musicResponsiveListItemFlexColumnRenderer":{{"text":{{"runs":[{{"text":"Song"}}]}}}}}},
+                {{"musicResponsiveListItemFlexColumnRenderer":{{"text":{{"runs":[
+                {{"text":"Lead","navigationEndpoint":{{"browseEndpoint":{{"browseId":"UCl"}}}}}},{{"text":" & "}},{{"text":"Guest"}},
+                {{"text":" • "}},{{"text":"38K views"}}]}}}}}}],
+                "fixedColumns":[{{"musicResponsiveListItemFixedColumnRenderer":{{"text":{{"runs":[{{"text":"3:21"}}]}}}}}}]}}}}"#
+            )
+        };
+        let views = r#"{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"ddddddddddd"},
+            "overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":
+            {"watchEndpoint":{"videoId":"ddddddddddd","watchEndpointMusicSupportedConfigs":
+            {"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_UGC"}}}}}}}},
+            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Clip"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"1.2M views"}]}}}]}}"#;
+        let greyed = r#"{"musicResponsiveListItemRenderer":{"flexColumns":[]}}"#;
+        let day = |title: &str, rows: &[&str]| {
+            format!(
+                r#"{{"musicShelfRenderer":{{"title":{{"runs":[{{"text":"{title}"}}]}},"contents":[{}]}}}}"#,
+                rows.join(",")
+            )
+        };
+        let json = format!(
+            r#"{{"contents":{{"singleColumnBrowseResultsRenderer":{{"tabs":[{{"tabRenderer":{{"content":{{"sectionListRenderer":{{"contents":[{},{}]}}}}}}}}]}}}}}}"#,
+            day("Today", &[&row("aaaaaaaaaaa"), greyed]),
+            day("Yesterday", &[&row("bbbbbbbbbbb"), views])
+        );
+        let tracks = read_history(&Browsed::read(&json).unwrap()).unwrap();
+        let ids: Vec<_> = tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["aaaaaaaaaaa", "bbbbbbbbbbb", "ddddddddddd"],
+            "newest first, greyed out left out"
+        );
+        assert_eq!(tracks[0].duration, Some(201));
+        let guests = tracks[0].artist_names();
+        assert_eq!(guests, "Lead, Guest", "never the view count");
+        let views = &tracks[2].artists;
+        assert!(views.is_empty(), "a view count alone names no one");
+    }
+}

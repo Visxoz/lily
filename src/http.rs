@@ -246,9 +246,8 @@ pub fn proxied(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     }
 }
 
-/// Connection reuse settings shared with rustypipe's client, which talks to
-/// the same hosts.
-pub fn keep_alive(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+/// Connection reuse settings for clients talking to YouTube's hosts.
+fn keep_alive(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     builder
         .pool_idle_timeout(POOL_IDLE)
         .http2_keep_alive_interval(KEEP_ALIVE_EVERY)
@@ -261,6 +260,9 @@ pub fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         proxied(keep_alive(reqwest::Client::builder()))
             .timeout(Duration::from_secs(15))
+            // YouTube's pages carry about 20 KB of headers, past hyper's
+            // 16 KB default, which the sign-in check loads.
+            .http2_max_header_list_size(64 * 1024)
             .redirect(redirects(ALLOWED_DOMAINS))
             .build()
             .expect("HTTP client builds")

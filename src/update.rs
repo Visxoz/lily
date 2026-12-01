@@ -92,16 +92,18 @@ fn version(text: &str) -> Option<(u64, u64, u64)> {
 /// The latest release, if newer than this build. Fails while the repo is
 /// private, as GitHub then answers anonymous requests with not found.
 pub async fn check() -> Result<Option<Update>, String> {
-    let release: Release = client()
+    let body = client()
         .get(LATEST)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send()
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("could not check for updates: {e}"))?
-        .json()
+        .bytes()
         .await
-        .map_err(|e| format!("unexpected release data: {e}"))?;
+        .map_err(|e| format!("could not check for updates: {e}"))?;
+    let release: Release =
+        serde_json::from_slice(&body).map_err(|e| format!("unexpected release data: {e}"))?;
     newer(release, CURRENT, kind())
 }
 

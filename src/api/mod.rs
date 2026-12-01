@@ -3,20 +3,17 @@ mod convert;
 mod format;
 mod history;
 mod home_feed;
+mod innertube;
 mod library;
 pub mod lyrics;
 mod model;
 mod pages;
+mod parse;
 
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
-use rustypipe::{
-    client::{ClientType, RustyPipe, RustyPipeQuery},
-    model::{MusicGenreItem, MusicPlaylist, TrackItem, TrackType, paginator::Paginator},
-};
 use tokio::sync::OnceCell;
 
-use convert::tracks;
 pub use convert::{resize_thumb, sort_by_artist};
 pub use format::{format_duration, playlist_meta, songs};
 pub use history::{Watched, Watchtime, forget_tracking, keep_tracking};
@@ -37,16 +34,25 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Drops playlist entries already listed: YouTube sometimes answers a long
-/// curated playlist's next page from its start again. By entry rather than
-/// song, so a song the playlist holds twice keeps both.
-fn drop_repeats(items: &mut Vec<TrackItem>) {
-    keep_first_entries(items, |t| t.set_video_id.as_deref());
+/// Requests carrying the sign-in; an error without one, for what is the
+/// account's alone.
+fn signed_in(q: &innertube::Query) -> Result<innertube::Query> {
+    let q = q.clone().signed_in();
+    if q.is_signed_in() {
+        Ok(q)
+    } else {
+        Err("not signed in".into())
+    }
 }
 
-fn keep_first_entries<T>(items: &mut Vec<T>, entry: impl Fn(&T) -> Option<&str>) {
-    let mut seen = std::collections::HashSet::new();
-    items.retain(|item| entry(item).is_none_or(|id| seen.insert(id.to_owned())));
+/// `body`, unless YouTube answered it signed out, as once a session ends: no
+/// change was made and nothing of the account's was read.
+fn of_account(body: String) -> Result<String> {
+    if innertube::answered_signed_out(&body) {
+        Err("signed out".into())
+    } else {
+        Ok(body)
+    }
 }
 
 /// Whether `id` is a YouTube video's, as a local file's path never is.
@@ -85,203 +91,49 @@ fn is_song_version(video: &Track, song: &Track) -> bool {
 
 #[derive(Clone)]
 pub struct Api {
-    rp: RustyPipe,
+    tube: innertube::InnerTube,
     /// Moods & genres, asked for once a session: the list is the same for
     /// every account and barely changes, and Home and Explore both show it.
-    genres: Arc<OnceCell<Vec<MusicGenreItem>>>,
+    genres: Arc<OnceCell<Vec<pages::Genre>>>,
     /// Last run's visitor ID, which the first Home request takes.
     saved_visitor: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Api {
-    pub fn new() -> Result<Self> {
-        Self::in_dir(crate::settings::data_dir(), crate::settings::load_visitor())
+    pub fn new() -> Self {
+        Self::in_dir(
+            &crate::settings::data_dir(),
+            crate::settings::load_visitor(),
+        )
     }
 
     /// A client keeping its sign-in in `dir`.
-    fn in_dir(dir: std::path::PathBuf, visitor: Option<String>) -> Result<Self> {
-        let rp = RustyPipe::builder()
-            .storage(Box::new(crate::platform::secret::EncryptedStorage::new(
-                &dir,
-            )))
-            .storage_dir(dir)
-            // Its reports hold whole responses, signed-in ones too, written
-            // unencrypted and never cleared; nothing reads them.
-            .no_reporter()
-            .no_botguard()
-            // YouTube's pages carry about 20 KB of headers, past hyper's
-            // 16 KB default, which signing in and the cookie check load.
-            .build_with_client(crate::http::proxied(crate::http::keep_alive(
-                reqwest::ClientBuilder::new().http2_max_header_list_size(64 * 1024),
-            )))
-            .map_err(err)?;
-        Ok(Self {
-            rp,
+    fn in_dir(dir: &std::path::Path, visitor: Option<String>) -> Self {
+        Self {
+            tube: innertube::InnerTube::new(dir),
             genres: Default::default(),
             saved_visitor: Arc::new(std::sync::Mutex::new(visitor)),
-        })
-    }
-
-    fn q(&self) -> RustyPipeQuery {
-        self.rp.query()
-    }
-
-    /// Sends the sign-in cookie when there is one: private playlists, Liked
-    /// music and radios made from them exist only for their owner.
-    fn user_q(&self) -> RustyPipeQuery {
-        let q = self.q();
-        if q.auth_enabled(ClientType::DesktopMusic) {
-            q.authenticated()
-        } else {
-            q
         }
     }
 
-    /// `fetch` as the account sees it. Should the cookie have gone stale or
-    /// the signed-in request be refused, public pages still open signed out.
-    async fn as_user<T, F>(&self, fetch: impl Fn(RustyPipeQuery) -> F) -> Result<T>
-    where
-        F: Future<Output = std::result::Result<T, rustypipe::error::Error>>,
-    {
-        let q = self.user_q();
-        let signed_in = q.auth_enabled(ClientType::DesktopMusic);
-        match fetch(q).await {
-            Ok(v) => Ok(v),
-            Err(e) if signed_in => fetch(self.q()).await.map_err(|_| err(e)),
-            Err(e) => Err(err(e)),
-        }
+    /// Requests sent signed out.
+    fn query(&self) -> innertube::Query {
+        self.tube.query()
     }
 
-    /// A playlist as its owner sees it: its first page, or up to
-    /// `PLAYLIST_LIMIT` tracks when `full`.
-    async fn fetch_playlist(&self, id: &str, full: bool) -> Result<MusicPlaylist> {
-        self.as_user(|q: RustyPipeQuery| async move {
-            let mut playlist = q.music_playlist(id).await?;
-            if full {
-                let _ = playlist.tracks.extend_limit(&q, PLAYLIST_LIMIT).await;
-                drop_repeats(&mut playlist.tracks.items);
-            }
-            Ok(playlist)
-        })
-        .await
-    }
-
-    /// Tracks of an album or playlist, for playing a card directly.
-    pub async fn card_tracks(&self, kind: CardKind, id: &str) -> Result<Vec<Track>> {
-        match kind {
-            CardKind::Album => Ok(self.album(id).await?.header_tracks().to_vec()),
-            CardKind::Playlist => self.playlist_tracks(id).await,
-            // The top songs only, without the discography the page fetches.
-            CardKind::Artist => {
-                let artist = self.q().music_artist(id, false).await.map_err(err)?;
-                Ok(tracks(artist.tracks))
-            }
-            CardKind::Genre | CardKind::Song => Ok(Vec::new()),
-        }
-    }
-
-    pub async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
-        let playlist = self.fetch_playlist(id, true).await?;
-        Ok(tracks(playlist.tracks.items))
-    }
-
-    pub async fn radio(&self, radio_id: &str) -> Result<Vec<Track>> {
-        let items: Paginator<TrackItem> = self.user_q().music_radio(radio_id).await.map_err(err)?;
-        Ok(tracks(items.items))
-    }
-
-    pub async fn track_radio(&self, video_id: &str) -> Result<Vec<Track>> {
-        let items = self
-            .q()
-            .music_radio_track(self::video_id(video_id)?)
-            .await
-            .map_err(err)?;
-        Ok(tracks(items.items))
-    }
-
-    /// The song a music video is the video of, found by its title and
-    /// artists. Uploads, such as slowed or sped-up edits, have none.
-    pub async fn song_version(&self, video: &Track) -> Result<Option<Track>> {
-        let query = format!("{} {}", video.title, video.artist_names());
-        let found = self.q().music_search_tracks(&query).await.map_err(err)?;
-        Ok(found
-            .items
-            .items
-            .into_iter()
-            .filter(|t| t.track_type == TrackType::Track)
-            .map(convert::track)
-            .find(|song| is_song_version(video, song)))
-    }
-
-    /// YouTube's lyrics, or another site's better ones that agree with them.
-    pub async fn lyrics(&self, track: &Track) -> Result<Option<Lyrics>> {
-        // A local file has none online, and its name never leaves the PC.
-        if !is_video_id(&track.id) {
-            return Ok(None);
-        }
-        let details = async { self.q().music_details(&track.id).await.map_err(err) };
-        // Only other sites, never asked for a music video, need the length.
-        if track.duration.is_some() || track.video {
-            let own = async { self.youtube_lyrics(details.await?.lyrics_id).await };
-            return lyrics::find(track, own).await;
-        }
-        // Home's rows have none, so it's read from YouTube's details first.
-        let details = details.await?;
-        let track = Track {
-            duration: details.track.duration,
-            ..track.clone()
-        };
-        lyrics::find(&track, self.youtube_lyrics(details.lyrics_id)).await
-    }
-
-    /// Where a song is sung, by YouTube's timed lyrics. Never the hub, whose
-    /// pass check a song merely played shouldn't start.
-    pub async fn sung(&self, id: &str) -> Result<Option<Vec<Range<f64>>>> {
-        let details = self.q().music_details(video_id(id)?).await.map_err(err)?;
-        let Some(lyrics_id) = details.lyrics_id else {
-            return Ok(None);
-        };
-        Ok(lyrics::timed(&lyrics_id)
-            .await?
-            .as_ref()
-            .and_then(Lyrics::sung))
-    }
-
-    async fn youtube_lyrics(&self, lyrics_id: Option<String>) -> Result<Option<Lyrics>> {
-        let Some(lyrics_id) = lyrics_id else {
-            return Ok(None);
-        };
-        match lyrics::timed(&lyrics_id).await {
-            Ok(Some(lyrics)) => return Ok(Some(lyrics)),
-            Ok(None) => log::debug!("timed lyrics came in an unknown shape"),
-            Err(e) => log::debug!("timed lyrics failed: {e}"),
-        }
-        match self.q().music_lyrics(&lyrics_id).await {
-            Ok(lyrics) => Ok(Some(Lyrics::plain(&lyrics.body, lyrics.footer))),
-            Err(rustypipe::error::Error::Extraction(
-                rustypipe::error::ExtractionError::NotFound { .. },
-            )) => Ok(None),
-            Err(e) => Err(err(e)),
-        }
-    }
-
-    pub async fn suggestions(&self, query: &str) -> Vec<String> {
-        self.q()
-            .music_search_suggestion(query)
-            .await
-            .map(|s| s.terms)
-            .unwrap_or_default()
+    /// Requests sending the sign-in cookie, should there be one.
+    fn user_query(&self) -> innertube::Query {
+        self.tube.query().signed_in()
     }
 
     /// A YouTube visitor ID, which the player endpoint wants.
     pub async fn visitor_data(&self, fresh: bool) -> Result<String> {
-        self.q().get_visitor_data(fresh).await.map_err(err)
+        self.tube.visitor(fresh).await.map_err(err)
     }
 
-    /// Drops a visitor ID YouTube refused from rustypipe's pool, so later
-    /// songs don't draw it again.
+    /// Drops a visitor ID YouTube refused, so later songs don't send it.
     pub fn forget_visitor(&self, visitor: &str) {
-        self.q().remove_visitor_data(visitor)
+        self.tube.forget_visitor(visitor)
     }
 }
 
@@ -302,24 +154,6 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn drops_a_page_repeated_from_the_start_but_not_songs_listed_twice() {
-        // Entries a, b, c, then a next page starting over at b with one new.
-        let mut entries = vec![
-            ("a", Some("1")),
-            ("b", Some("2")),
-            ("c", Some("3")),
-            ("b", Some("2")),
-            ("c", Some("3")),
-            ("a", Some("4")),
-            ("d", None),
-            ("d", None),
-        ];
-        keep_first_entries(&mut entries, |(_, entry)| *entry);
-        let songs: Vec<_> = entries.iter().map(|(song, _)| *song).collect();
-        assert_eq!(songs, ["a", "b", "c", "a", "d", "d"]);
     }
 
     #[test]

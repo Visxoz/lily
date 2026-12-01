@@ -59,7 +59,7 @@ fn log_path() -> std::path::PathBuf {
     crate::settings::data_dir().join("premium.log")
 }
 
-fn unix_secs() -> u64 {
+pub(crate) fn unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -94,14 +94,14 @@ fn cookie_value<'c>(cookie: &'c str, name: &str) -> Option<&'c str> {
     })
 }
 
-/// The session cookie that names the login, as rustypipe reads it.
+/// The session cookie that names the login.
 pub(crate) fn sapisid(cookie: &str) -> Option<&str> {
     cookie_value(cookie, "SAPISID").or_else(|| cookie_value(cookie, "__Secure-3PAPISID"))
 }
 
 /// The `Authorization` header YouTube's web player sends: SHA-1 hashes of
 /// the session cookies, the time and the origin.
-fn authorization(cookie: &str, origin: &str, now: u64) -> Option<String> {
+pub(crate) fn authorization(cookie: &str, origin: &str, now: u64) -> Option<String> {
     let schemes = [
         ("SAPISIDHASH", sapisid(cookie)),
         ("SAPISID1PHASH", cookie_value(cookie, "__Secure-1PAPISID")),

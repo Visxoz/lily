@@ -1,12 +1,11 @@
 # Rebuilds vendor/<crate> from crates.io with patches/<crate>.patch applied.
-# Run after cloning and after updating Slint or rustypipe.
+# Run after cloning and after updating Slint.
 # CI vendors into a folder outside the repo with -Destination.
 param([string]$Destination)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Destination) { $Destination = Join-Path $root 'vendor' }
 $lock = Get-Content (Join-Path $root 'Cargo.lock') -Raw
-$manifest = Get-Content (Join-Path $root 'Cargo.toml') -Raw
 
 $slintVersion = {
     if ($lock -notmatch 'name = "i-slint-core"\r?\nversion = "([^"]+)"') {
@@ -28,17 +27,6 @@ $crates = @(
         Name    = 'i-slint-renderer-skia'
         Version = $slintVersion
         Hint    = 'Slint changed the renderer. Check whether it still keeps its surface while minimised, and update or drop the patch.'
-    },
-    @{
-        # Pinned with "=" in Cargo.toml.
-        Name    = 'rustypipe'
-        Version = {
-            if ($manifest -notmatch '(?m)^rustypipe = \{ version = "=([^"]+)"') {
-                throw 'rustypipe is not pinned with "=" in Cargo.toml'
-            }
-            $Matches[1]
-        }
-        Hint    = 'rustypipe changed. Check which of the patch''s fixes (playlist headers, privacy and setVideoId, library and subscription state, mix headers, visitor data, session cookies, signed-out answers, refusal retries, no default country) it now has, and update or drop the patch.'
     }
 )
 

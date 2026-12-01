@@ -21,15 +21,10 @@ fn vendored_version(dir: &str, name: &str) -> Option<String> {
 fn check_vendored(lock: &str) {
     println!("cargo:rerun-if-env-changed=YTM_PATCHED_CRATES");
     let dir = std::env::var("YTM_PATCHED_CRATES").unwrap_or_else(|_| "vendor".into());
-    let manifest = read("Cargo.toml");
     let slint = quoted_after(lock, "name = \"i-slint-core\"\nversion = \"");
     let wanted = [
         ("i-slint-common", slint.clone()),
         ("i-slint-renderer-skia", slint),
-        (
-            "rustypipe",
-            quoted_after(&manifest, "\nrustypipe = { version = \"="),
-        ),
     ];
     for (name, version) in wanted {
         let vendored = vendored_version(&dir, name);

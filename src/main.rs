@@ -258,13 +258,7 @@ fn main() {
         .expect("Tokio runtime starts");
     runtime.spawn_blocking(images::prune_disk);
 
-    let api = match api::Api::new() {
-        Ok(api) => api,
-        Err(e) => {
-            log::error!("could not start the YouTube client: {e}");
-            return;
-        }
-    };
+    let api = api::Api::new();
     // Every YouTube request waits for a visitor ID; fetching one now does it
     // while the window is made. It is saved for the next run's first Home.
     let warm = api.clone();

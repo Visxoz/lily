@@ -52,7 +52,7 @@ pub fn move_data_dir() {
 
 /// Renames a temporary file over `path`, so a failed write leaves the old file
 /// whole. Not flushed, as most saves run on the UI thread. Each write has its
-/// own temporary file, as rustypipe saves its cache from any worker.
+/// own temporary file, as saves run from any worker.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_parts(path, |file| io::Write::write_all(file, bytes))
 }

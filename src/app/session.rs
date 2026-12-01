@@ -14,7 +14,6 @@ use crate::{
 /// How long after the last change the session and history are written.
 /// Skipping through songs then costs one write, after the sound starts.
 const PERSIST_AFTER: Duration = Duration::from_secs(2);
-const SAVE_SESSION_FOR: Duration = Duration::from_secs(1);
 /// Heard this long, or half a shorter song, a play reaches Listen again.
 const PLAY_COUNTS_AFTER: Duration = Duration::from_secs(30);
 
@@ -282,8 +281,11 @@ impl App {
         let history = self.state.borrow().history.unsaved();
         let session_ticket = settings::SESSION_SAVES.ticket();
         let history_ticket = settings::HISTORY_SAVES.ticket();
+        let api = self.api.clone();
         self.spawn(
             async move {
+                // Renewed cookies, so a crash loses none; nothing when unchanged.
+                api.save_session();
                 if let Some(session) = session {
                     session.save(session_ticket);
                 }
@@ -315,11 +317,7 @@ impl App {
         state.searches.save();
         state.scrobbler.save();
         drop(state);
-        // Bounded, as it waits on rustypipe's locks, which a request may hold.
-        let api = self.api.clone();
-        let _ = self.rt.block_on(async move {
-            tokio::time::timeout(SAVE_SESSION_FOR, api.save_session()).await
-        });
+        self.api.save_session();
     }
 
     pub(super) fn resume_position(&self) -> f64 {

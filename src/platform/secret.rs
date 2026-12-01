@@ -1,11 +1,7 @@
 //! Keeps sign-in data encrypted at rest with Windows' DPAPI, so other
 //! Windows users and copies of the files on other machines cannot read it.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-    ptr,
-};
+use std::{io, path::Path, ptr};
 
 use windows_sys::Win32::{
     Foundation::LocalFree,
@@ -80,35 +76,6 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
     let data = crypt(text.as_bytes(), true)
         .ok_or_else(|| io::Error::other("Windows could not encrypt the data"))?;
     crate::settings::write_atomic(path, &data)
-}
-
-/// rustypipe's cache, which holds the sign-in cookie.
-pub struct EncryptedStorage {
-    path: PathBuf,
-}
-
-impl EncryptedStorage {
-    pub fn new(dir: &Path) -> Self {
-        Self {
-            path: dir.join("rustypipe_cache.bin"),
-        }
-    }
-}
-
-impl rustypipe::cache::CacheStorage for EncryptedStorage {
-    fn write(&self, data: &str) {
-        if let Err(e) = write(&self.path, data) {
-            log::warn!("could not save rustypipe's cache: {e}");
-            // Signing out: a stale copy would bring the removed cookie back.
-            if !data.contains("\"auth_cookie\"") {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-    }
-
-    fn read(&self) -> Option<String> {
-        read(&self.path)
-    }
 }
 
 #[cfg(test)]

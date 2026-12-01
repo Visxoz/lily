@@ -1,5 +1,4 @@
-pub use rustypipe::model::PlaylistPrivacy;
-use rustypipe::model::{AlbumItem, MusicItem, TrackItem, paginator::Paginator};
+use std::collections::HashSet;
 
 use super::convert::{CARD_THUMB, HEADER_THUMB, join_artists, resize_thumb};
 
@@ -227,6 +226,14 @@ impl Section {
     }
 }
 
+/// Who can see one of the account's playlists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaylistPrivacy {
+    Public,
+    Unlisted,
+    Private,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Header {
     /// "Album", "Playlist", "Artist"…, shown above the title.
@@ -289,17 +296,18 @@ pub enum More {
     Tracks(MoreTracks),
     /// The home feed's further shelves.
     Shelves(super::home_feed::Feed),
-    /// The rest of one kind of search result.
-    Search(Paginator<MusicItem>),
-    /// Library's further saved albums, a page a step; the items already shown
-    /// are taken out.
-    Albums(Paginator<AlbumItem>),
+    /// The rest of one kind of search result, from this token.
+    Search(String),
+    /// Library's further saved albums, a page a step, from this token.
+    Albums(String),
 }
 
 #[derive(Debug, Clone)]
 pub struct MoreTracks {
-    pub(super) tracks: Paginator<TrackItem>,
+    pub(super) token: String,
     pub(super) count: Option<u64>,
+    /// The entries listed, as YouTube may answer a page from the start again.
+    pub(super) seen: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

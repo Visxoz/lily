@@ -1,11 +1,13 @@
-//! The personal home feed (`FEmusic_home`), which rustypipe has no model for.
+//! The personal home feed (`FEmusic_home`).
 //! Shelves are held back until every one ranked above them has arrived.
 
 mod parse;
 
-use rustypipe::client::{ClientType, RustyPipeQuery};
-
-use super::{Card, CardLayout, QueueMode, Section, Track};
+use super::{
+    Card, CardLayout, QueueMode, Section, Track,
+    innertube::{Error, Query},
+    parse::proto::{field, unbase64},
+};
 use parse::{Shelves, first_page, next_page};
 
 /// Continuations fetched at most after the first page; the whole feed is
@@ -62,18 +64,14 @@ const ATTEMPTS: u32 = 4;
 
 /// YouTube refuses a share of signed-in feed requests, in bursts, with "400:
 /// Request contains an invalid argument", and answers the same one moments later.
-fn refused(e: &rustypipe::error::Error) -> bool {
-    matches!(e, rustypipe::error::Error::HttpStatus(400, _))
+fn refused(e: &Error) -> bool {
+    matches!(e, Error::Status(400, _))
 }
 
-async fn browse(
-    q: &RustyPipeQuery,
-    body: &serde_json::Value,
-    attempts: u32,
-) -> Result<String, String> {
+async fn browse(q: &Query, body: &serde_json::Value, attempts: u32) -> Result<String, String> {
     let mut attempt = 1;
     loop {
-        match q.raw(ClientType::DesktopMusic, "browse", body).await {
+        match q.post("browse", body.clone()).await {
             Ok(json) => return Ok(json),
             Err(e) if attempt < attempts && refused(&e) => {
                 log::debug!("the home feed was refused, asking again: {e}");
@@ -84,65 +82,6 @@ async fn browse(
             Err(e) => return Err(e.to_string()),
         }
     }
-}
-
-fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
-    let mut value = 0;
-    for shift in (0..64).step_by(7) {
-        let byte = *bytes.get(*at)?;
-        *at += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte < 0x80 {
-            return Some(value);
-        }
-    }
-    None
-}
-
-/// Where protobuf field `number`'s value lies.
-fn field(bytes: &[u8], number: u64) -> Option<std::ops::Range<usize>> {
-    let mut at = 0;
-    while at < bytes.len() {
-        let key = varint(bytes, &mut at)?;
-        let start = at;
-        let range = match key & 7 {
-            0 => {
-                varint(bytes, &mut at)?;
-                start..at
-            }
-            1 => start..start.checked_add(8)?,
-            2 => {
-                let len = usize::try_from(varint(bytes, &mut at)?).ok()?;
-                at..at.checked_add(len)?
-            }
-            5 => start..start.checked_add(4)?,
-            _ => return None,
-        };
-        if range.end > bytes.len() {
-            return None;
-        }
-        at = range.end;
-        if key >> 3 == number {
-            return Some(range);
-        }
-    }
-    None
-}
-
-/// `text` decoded by the base64 engine that encodes it back exactly.
-fn unbase64(text: &[u8]) -> Option<(Vec<u8>, &'static base64::engine::GeneralPurpose)> {
-    use base64::{Engine as _, engine::general_purpose as gp};
-    [
-        &gp::STANDARD,
-        &gp::STANDARD_NO_PAD,
-        &gp::URL_SAFE,
-        &gp::URL_SAFE_NO_PAD,
-    ]
-    .into_iter()
-    .find_map(|engine| {
-        let bytes = engine.decode(text).ok()?;
-        (engine.encode(&bytes).as_bytes() == text).then_some((bytes, engine))
-    })
 }
 
 /// The first page's continuation token and the next three pages'. YouTube
@@ -199,10 +138,10 @@ pub struct Feed {
 
 impl Feed {
     /// The first page. `q` must send the sign-in cookie: the feed is personal.
-    /// `visitor` replaces one from rustypipe's pool.
-    pub async fn first(q: &RustyPipeQuery, visitor: Option<&str>) -> Result<Self, String> {
+    /// `visitor` replaces the kept one.
+    pub async fn first(q: &Query, visitor: Option<&str>) -> Result<Self, String> {
         let body = serde_json::json!({ "browseId": "FEmusic_home" });
-        let q = q.clone().visitor_data_opt(visitor);
+        let q = q.clone().visitor(visitor);
         let (held, token) = first_page(&browse(&q, &body, ATTEMPTS).await?)?;
         Ok(Self {
             held,
@@ -219,11 +158,11 @@ impl Feed {
 
     /// Reads the next page, or after the first the next `AT_ONCE` together.
     /// Should the next fail, the feed ends with what was read.
-    pub async fn next(&mut self, q: &RustyPipeQuery) -> Result<(), String> {
+    pub async fn next(&mut self, q: &Query) -> Result<(), String> {
         let Some(token) = self.token.take() else {
             return Ok(());
         };
-        let q = q.clone().visitor_data_opt(self.visitor.as_deref());
+        let q = q.clone().visitor(self.visitor.as_deref());
         let page = |token: String, attempts| {
             let q = &q;
             async move {
@@ -507,11 +446,10 @@ mod tests {
 
     #[test]
     fn retries_only_refusals() {
-        use rustypipe::error::Error;
-        assert!(refused(&Error::HttpStatus(400, "invalid argument".into())));
-        assert!(!refused(&Error::HttpStatus(401, "".into())));
-        assert!(!refused(&Error::HttpStatus(404, "".into())));
-        assert!(!refused(&Error::Other("network".into())));
+        assert!(refused(&Error::Status(400, "invalid argument".into())));
+        assert!(!refused(&Error::Status(401, String::new())));
+        assert!(!refused(&Error::Status(404, String::new())));
+        assert!(!refused(&Error::Failed("network".into())));
     }
 
     fn track(id: &str) -> Track {

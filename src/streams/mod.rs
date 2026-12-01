@@ -346,7 +346,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().expect("runtime starts");
         let failures = rt.block_on(async {
             let mut failures = Vec::new();
-            let api = crate::api::Api::new().expect("client starts");
+            let api = crate::api::Api::new();
             let visitor = match api.visitor_data(true).await {
                 Ok(visitor) => visitor,
                 Err(e) => return vec![format!("visitor data: {e}")],

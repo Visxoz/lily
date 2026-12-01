@@ -114,7 +114,7 @@ Everything you see and hear is native code, written in Rust. A browser engine ap
 
 ```mermaid
 flowchart LR
-    yt(["YouTube Music"]) -->|rustypipe| pages["Pages, search,<br/>radio, lyrics"]
+    yt(["YouTube Music"]) -->|InnerTube API| pages["Pages, search,<br/>radio, lyrics"]
     yt -->|player endpoint| url["Stream URL<br/>visionOS, then Android VR, then iOS"]
     premium["Premium<br/>web player's code, cut down by oxc,<br/>run in a throwaway QuickJS"] -.-> url
     url --> dl["Download<br/>1 MB ranges, into memory"]
@@ -136,7 +136,7 @@ It follows a proxy set by hand in Windows' settings, or one of your own in **Set
 <summary><b>Building from source</b></summary>
 <br>
 
-You need Rust with the MSVC toolchain. Three crates are built from `vendor/` with a patch from `patches/` applied, so vendor them once after cloning, and again after updating Slint or rustypipe:
+You need Rust with the MSVC toolchain. Two of Slint's crates are built from `vendor/` with a patch from `patches/` applied, so vendor them once after cloning, and again after updating Slint:
 
 ```powershell
 ./scripts/vendor-patched.ps1
@@ -154,7 +154,7 @@ Every release is built by [GitHub Actions](.github/workflows/release.yml), never
 
 ## Licence
 
-Lily is free software under the [GNU General Public License, version 3](LICENSE). It builds on [rustypipe](https://codeberg.org/ThetaDev/rustypipe), which is GPL-3.0, and on [Slint](https://slint.dev) under its GPL-3.0 option.
+Lily is free software under the [GNU General Public License, version 3](LICENSE). It builds on [Slint](https://slint.dev) under its GPL-3.0 option, and its YouTube Music client draws on [rustypipe](https://codeberg.org/ThetaDev/rustypipe)'s, which is GPL-3.0.
 
 Lyrics come partly from [Better Lyrics](https://github.com/better-lyrics/better-lyrics)' lyrics hub. Thanks to Better Lyrics for it.
 

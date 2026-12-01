@@ -9,7 +9,7 @@ description: >
 runs:
   using: composite
   steps:
-    # Named after the patches, the script and their versions, which Cargo's
+    # Named after the patches, the script and Slint's version, which Cargo's
     # build IDs then depend on, so the sources can be dated back safely below.
     # Not the whole lockfile: each version bump would rebuild all of Slint.
     - name: Name the patched crates' folder
@@ -17,10 +17,9 @@ runs:
       shell: pwsh
       run: |
         $slint = [regex]::Match((Get-Content Cargo.lock -Raw), 'name = "i-slint-core"\r?\nversion = "([^"]+)"').Groups[1].Value
-        $rustypipe = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^rustypipe = \{ version = "=([^"]+)"').Groups[1].Value
-        if (-not $slint -or -not $rustypipe) { throw "could not read the patched crates' versions" }
+        if (-not $slint) { throw "could not read Slint's version" }
         $hash = '${{ hashFiles('patches/*.patch', 'scripts/vendor-patched.ps1') }}'.Substring(0, 12)
-        $id = "$hash-slint-$slint-rustypipe-$rustypipe"
+        $id = "$hash-slint-$slint"
         $dir = (Join-Path '${{ runner.temp }}' "patched-$id") -replace '\\', '/'
         "id=$id" >> $env:GITHUB_OUTPUT
         "path=$dir" >> $env:GITHUB_OUTPUT
@@ -44,7 +43,7 @@ runs:
         $dir = '${{ steps.dir.outputs.path }}'
         Get-ChildItem $dir -Recurse -File |
           ForEach-Object { $_.LastWriteTimeUtc = [datetime]'2000-01-01' }
-        $patches = 'i-slint-common', 'i-slint-renderer-skia', 'rustypipe' |
+        $patches = 'i-slint-common', 'i-slint-renderer-skia' |
           ForEach-Object { "$_ = { path = `"$dir/$_`" }" }
         "YTM_PATCHED_CRATES=$dir" >> $env:GITHUB_ENV
         New-Item -ItemType Directory -Force .cargo | Out-Null

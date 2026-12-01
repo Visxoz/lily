@@ -7,12 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustypipe::client::{ClientType, answered_signed_out};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use url::Url;
 
-use super::{Api, Result, err};
+use super::{Api, Result, err, innertube::answered_signed_out};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,8 +91,8 @@ fn login(cookie: &str) -> Option<u64> {
 }
 
 /// What a play's report can reuse of `json`, a web player answer asked with
-/// `cookie`, with its `tracking`. Not an answer YouTube gave signed out:
-/// rustypipe's sign-in watch never sees this request, so it is checked here.
+/// `cookie`, with its `tracking`. Never an answer YouTube gave signed out,
+/// checked here as the Premium path's request skips `innertube`'s watch.
 fn entry(
     video_id: &str,
     cookie: &str,
@@ -243,16 +242,8 @@ impl Api {
         let tracking = match kept {
             Some(tracking) => tracking,
             None => {
-                let json = self
-                    .q()
-                    .authenticated()
-                    .raw(
-                        ClientType::DesktopMusic,
-                        "player",
-                        &serde_json::json!({ "videoId": super::video_id(video_id)? }),
-                    )
-                    .await
-                    .map_err(err)?;
+                let body = serde_json::json!({ "videoId": super::video_id(video_id)? });
+                let json = self.user_query().post("player", body).await.map_err(err)?;
                 tracking(&json).ok_or("the player response has no playback tracking")?
             }
         };
