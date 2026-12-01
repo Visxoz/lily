@@ -165,6 +165,15 @@ impl App {
         self.report_watchtime(Flush::Due);
     }
 
+    /// The tick may be stopped while paused, so the first after Play would
+    /// otherwise count the jump as heard.
+    pub(super) fn sought_while_paused(&self, position: f64) {
+        let listening = &mut self.state.borrow_mut().playback.listening;
+        if let Some(last) = &mut listening.last_tick {
+            *last = (position, Instant::now());
+        }
+    }
+
     fn report_play(self: &Rc<Self>, id: String, started: Instant) {
         let api = self.api.clone();
         self.spawn(

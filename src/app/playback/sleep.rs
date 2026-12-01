@@ -20,7 +20,7 @@ pub(in crate::app) enum Sleep {
 }
 
 impl App {
-    pub(in crate::app) fn set_sleep(&self, minutes: i32) {
+    pub(in crate::app) fn set_sleep(self: &Rc<Self>, minutes: i32) {
         let sleep = match minutes {
             END_OF_SONG => Some(Sleep::EndOfSong),
             1.. => Some(Sleep::At(
@@ -29,14 +29,18 @@ impl App {
             _ => None,
         };
         self.state.borrow_mut().sleep = sleep;
-        if sleep == Some(Sleep::EndOfSong) {
+        match sleep {
             // Let the song end rather than run on.
-            self.unqueue_next();
+            Some(Sleep::EndOfSong) => self.unqueue_next(),
+            // Counted down by the tick.
+            Some(Sleep::At(_)) => self.wake_tick(),
+            None => {}
         }
         self.show_sleep(if sleep.is_some() { minutes } else { 0 });
     }
 
-    /// Every tick: shows the minutes left, pausing once due.
+    /// Every tick, which runs while it is set: shows the minutes left,
+    /// pausing once due.
     pub(in crate::app) fn check_sleep(self: &Rc<Self>) {
         let Some(Sleep::At(at)) = self.state.borrow().sleep else {
             return;

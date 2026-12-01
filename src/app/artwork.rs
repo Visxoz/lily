@@ -159,7 +159,7 @@ impl App {
     /// hidden, as their models would otherwise hold it past the cache's
     /// budget, and loads it again once shown. The player's stays, as the
     /// mini player shows it.
-    pub fn hide_art(self: &Rc<Self>, hidden: bool) {
+    pub(super) fn hide_art(self: &Rc<Self>, hidden: bool) {
         if self.art_hidden.replace(hidden) == hidden {
             return;
         }

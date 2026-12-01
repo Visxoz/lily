@@ -1,9 +1,9 @@
 //! The main window going to the tray and back, and quitting.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use slint::{
-    CloseRequestResponse, ComponentHandle,
+    CloseRequestResponse, ComponentHandle, Timer, TimerMode,
     winit_030::{WinitWindowAccessor, winit::window::Window},
 };
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
@@ -13,6 +13,12 @@ use crate::{
     Api as ApiGlobal, AppWindow,
     platform::tray::{Action, MenuState, Tray},
 };
+
+/// How long the window stays minimised before the artwork cache shrinks to
+/// what a hidden window needs; going to the tray shrinks it at once.
+const TRIM_ARTWORK_AFTER: Duration = Duration::from_secs(60);
+/// Going to the tray, the frame that drops the GPU surface is drawn by then.
+const HIDE_AFTER: Duration = Duration::from_millis(100);
 
 /// Off, going to the tray and back is immediate.
 fn set_animated(window: &Window, on: bool) {
@@ -83,7 +89,7 @@ impl App {
         }
     }
 
-    pub fn close_requested(&self) -> CloseRequestResponse {
+    pub fn close_requested(self: &Rc<Self>) -> CloseRequestResponse {
         if self.state.borrow().settings.close_to_tray && self.tray.get().is_some() {
             self.hide_to_tray();
             CloseRequestResponse::KeepWindowShown
@@ -94,24 +100,76 @@ impl App {
     }
 
     /// Minimised first, as a hidden window draws no frame for the renderer to
-    /// drop its GPU surface on; `main` hides it after that frame.
-    fn hide_to_tray(&self) {
+    /// drop its GPU surface on, and hidden once that frame is drawn.
+    fn hide_to_tray(self: &Rc<Self>) {
         let ui = self.ui();
         // Now, as quitting may never come, as when Windows shuts down.
         self.save_geometry(&ui);
+        self.hide_pending.set(true);
         ui.window().with_winit_window(|window| {
             set_animated(window, false);
             window.set_minimized(true);
         });
-        self.hide_pending.set(true);
+        let weak = Rc::downgrade(self);
+        Timer::single_shot(HIDE_AFTER, move || {
+            let Some(app) = weak.upgrade() else { return };
+            let ui = app.ui();
+            if !crate::is_minimized(&ui) {
+                app.cancel_hide();
+            } else if app.hide_pending.take() {
+                let _ = ui.hide();
+                app.hide_art(true);
+            }
+        });
     }
 
-    pub fn take_hide_pending(&self) -> bool {
-        self.hide_pending.take()
+    /// Run as the window resizes, which minimising and restoring it are.
+    pub fn window_resized(self: &Rc<Self>) {
+        let ui = self.ui();
+        let minimised = crate::is_minimized(&ui);
+        let api = ui.global::<ApiGlobal>();
+        if api.get_minimised() == minimised {
+            return;
+        }
+        api.set_minimised(minimised);
+        self.sync_eq();
+        if minimised {
+            // The patched renderer drops its GPU surface on this frame. Asked
+            // of winit, as Slint drops its own requests while one is pending.
+            ui.window()
+                .with_winit_window(|window| window.request_redraw());
+            // Not at once, so a quick look elsewhere doesn't cost Back its art.
+            let weak = Rc::downgrade(self);
+            self.art_trim_timer
+                .start(TimerMode::SingleShot, TRIM_ARTWORK_AFTER, move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.hide_art(true);
+                    }
+                });
+            return;
+        }
+        self.art_trim_timer.stop();
+        self.cancel_hide();
+        self.hide_art(false);
+        // Some drivers show a blank window after restoring until something
+        // repaints, so repaint now and after the restore animation, which
+        // can swallow frames.
+        for delay in [0, 150, 500] {
+            let weak = ui.as_weak();
+            Timer::single_shot(Duration::from_millis(delay), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_repaint_flip(!ui.get_repaint_flip());
+                    // Frames skipped while minimised leave Slint's redraw
+                    // tracker dirty, so a property change alone asks for no
+                    // frame.
+                    ui.window().request_redraw();
+                }
+            });
+        }
     }
 
     /// The window came back before reaching the tray, as from its taskbar button.
-    pub fn cancel_hide(&self) {
+    fn cancel_hide(&self) {
         if self.hide_pending.take() {
             self.ui()
                 .window()

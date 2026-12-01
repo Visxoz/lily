@@ -15,16 +15,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{SharedString, Timer};
+use slint::{ComponentHandle, SharedString, Timer};
 
 use super::{App, SongVersion, State};
 use crate::{
+    Api as ApiGlobal,
     audio_cache::AudioCache,
     images,
     queue::Repeat,
     streams::{ResolvedStream, premium},
 };
 use premium_state::{PREMIUM_NO, PREMIUM_YES, premium_dry_run};
+use sleep::Sleep;
 
 /// Stream URLs last about six hours; refresh well before.
 pub(super) const PREFETCH_FRESH: Duration = Duration::from_secs(60 * 60);
@@ -33,6 +35,9 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// `REOPEN_AFTER` longer than the last.
 const MAX_REOPENS: u32 = 3;
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
+/// Idle ticks before the tick stops, so a seek or pause the engine applies
+/// a moment later still shows.
+const IDLE_TICKS: u8 = 4;
 
 impl App {
     pub(super) fn start_current(self: &Rc<Self>) {
@@ -253,6 +258,8 @@ impl App {
     pub(super) fn on_player_event(self: &Rc<Self>, kind: &str, message: &str) {
         match kind {
             "started" => {
+                // One paused while loading starts with its bar to fill.
+                self.wake_tick();
                 let (waited, premium_stream, recorded) = {
                     let mut state = self.state.borrow_mut();
                     let playback = &mut state.playback;
@@ -547,19 +554,50 @@ impl App {
             }
         }
         let started = self.state.borrow().playback.started;
+        let mut filling = false;
         if ui.get_has_track() && started {
             let position = self.player.position();
             ui.set_np_position(position as f32);
             self.show_lyric_line(position);
             self.listened(position);
             let buffered = self.player.buffered();
+            // Only while it moves, as a long stream's or a stalled one's never fills.
+            filling = buffered < 1.0 && buffered != ui.get_np_buffered();
             ui.set_np_buffered(buffered);
             let stalled = self.player.is_buffering() && !self.player.is_paused();
-            ui.set_np_loading(stalled && buffered < 1.0);
+            ui.set_np_loading(stalled && filling);
             self.update_gapless(position);
         }
         self.check_sleep();
         self.sync_mini();
+        // Paused, the bar still fills as the download goes on; Settings shows
+        // the Premium status, which changes off the UI thread.
+        let busy = ui.global::<ApiGlobal>().get_is_playing()
+            || filling
+            || matches!(self.state.borrow().sleep, Some(Sleep::At(_)))
+            || self.mini.borrow().is_some()
+            || ui.get_settings_open();
+        let idle = if busy { 0 } else { self.tick_idle.get() + 1 };
+        self.tick_idle.set(idle);
+        if idle >= IDLE_TICKS {
+            self.tick.stop();
+        }
+    }
+
+    /// Starts the tick again for something that needs it; idle, it stops.
+    /// The first runs at once, so Play moves the bar and the words without
+    /// waiting out a whole tick.
+    pub(in crate::app) fn wake_tick(self: &Rc<Self>) {
+        self.tick_idle.set(0);
+        if !self.tick.running() {
+            self.tick.restart();
+            let weak = Rc::downgrade(self);
+            Timer::single_shot(Duration::ZERO, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.on_tick();
+                }
+            });
+        }
     }
 }
 

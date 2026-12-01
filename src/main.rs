@@ -50,9 +50,6 @@ slint::include_modules!();
 /// The main window's class, by which a second launch finds it; its title
 /// alone would match an Explorer window on a folder named Lily.
 const WINDOW_CLASS: &str = "Lily";
-/// How long the window stays minimised before the artwork cache shrinks to
-/// what a hidden window needs; going to the tray shrinks it at once.
-const TRIM_ARTWORK_AFTER: Duration = Duration::from_secs(60);
 
 fn restore_geometry(ui: &AppWindow, geometry: Option<WindowGeometry>) {
     let Some(g) = geometry else { return };
@@ -140,17 +137,22 @@ fn keep_composed(window: &Window, size: dpi::PhysicalSize<u32>) {
     };
 }
 
-/// Keeps the full player composed, closes the search box on a press outside
-/// it, as rows and cards take no focus, and ends a queue drag released off the
-/// panel; watched in winit's events so the press still does its own work. A
-/// window keeps one winit event filter, so other watchers belong in this one.
-fn watch_window_events(ui: &AppWindow) {
+/// Keeps the full player composed, follows minimising and restoring, closes
+/// the search box on a press outside it, as rows and cards take no focus, and
+/// ends a queue drag released off the panel; watched in winit's events so the
+/// press still does its own work. A window keeps one winit event filter, so
+/// other watchers belong in this one.
+fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
     let weak = ui.as_weak();
+    let app = Rc::downgrade(app);
     let mut cursor = dpi::PhysicalPosition::new(0.0_f64, 0.0);
     ui.window().on_winit_window_event(move |window, event| {
         let pressed_at = match event {
             WindowEvent::Resized(size) => {
                 window.with_winit_window(|w| keep_composed(w, *size));
+                if let Some(app) = app.upgrade() {
+                    app.window_resized();
+                }
                 None
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -322,7 +324,7 @@ fn main() {
         .on_close_requested(move || close_app.close_requested());
 
     ui.show().expect("window shows");
-    watch_window_events(&ui);
+    watch_window_events(&ui, &app);
 
     let start_app = Rc::clone(&app);
     slint::Timer::single_shot(Duration::ZERO, move || start_app.start());
@@ -350,63 +352,6 @@ fn main() {
             }
             if let Some(timer) = timer.upgrade() {
                 timer.stop();
-            }
-        },
-    );
-
-    // Some drivers show a blank window after restoring from minimised until
-    // something repaints, so repaint on restore, and once more shortly after.
-    // One going to the tray is hidden a tick after it minimised.
-    let watch_app = Rc::clone(&app);
-    let restore_timer = slint::Timer::default();
-    let weak = ui.as_weak();
-    let was_minimized = std::cell::Cell::new(false);
-    // When the window last minimised, and whether the artwork cache was cut
-    // down for it since.
-    let minimized_at = std::cell::Cell::new(std::time::Instant::now());
-    let trimmed = std::cell::Cell::new(false);
-    restore_timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(100),
-        move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let minimized = is_minimized(&ui);
-            let was = was_minimized.replace(minimized);
-            ui.global::<Api>().set_minimised(minimized);
-            if !minimized {
-                watch_app.cancel_hide();
-                if trimmed.replace(false) {
-                    watch_app.hide_art(false);
-                }
-            } else if !was {
-                minimized_at.set(std::time::Instant::now());
-                // The patched renderer drops its GPU surface on this frame. Asked
-                // of winit, as Slint drops its own requests while one is pending.
-                ui.window()
-                    .with_winit_window(|window| window.request_redraw());
-            } else if watch_app.take_hide_pending() {
-                let _ = ui.hide();
-                trimmed.set(true);
-                watch_app.hide_art(true);
-            } else if !trimmed.get() && minimized_at.get().elapsed() >= TRIM_ARTWORK_AFTER {
-                // Not at once, so a quick look elsewhere doesn't cost Back its art.
-                trimmed.set(true);
-                watch_app.hide_art(true);
-            }
-            if was && !minimized {
-                // Again after the restore animation, which can swallow frames.
-                for delay in [0, 150, 500] {
-                    let weak = ui.as_weak();
-                    slint::Timer::single_shot(Duration::from_millis(delay), move || {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.set_repaint_flip(!ui.get_repaint_flip());
-                            // Frames skipped while minimised leave Slint's
-                            // redraw tracker dirty, so a property change alone
-                            // asks for no frame.
-                            ui.window().request_redraw();
-                        }
-                    });
-                }
             }
         },
     );

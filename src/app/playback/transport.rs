@@ -165,6 +165,11 @@ impl App {
         if !stopped {
             self.player.seek(secs);
         }
+        if self.player.is_paused() {
+            self.sought_while_paused(secs);
+        }
+        // Shows where the engine lands, and queues the next track near the end.
+        self.wake_tick();
         self.ui().set_np_position(secs as f32);
         self.show_lyric_line(secs);
         self.report_playback_at(secs);

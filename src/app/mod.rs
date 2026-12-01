@@ -81,7 +81,13 @@ pub struct App {
     grid_lines: RefCell<HashMap<usize, (usize, usize)>>,
     /// The page's and the queue's artwork is let go while the window is hidden.
     art_hidden: Cell<bool>,
+    /// Lets go of that artwork once the window has stayed minimised a while.
+    art_trim_timer: Timer,
+    /// Stops itself once idle; `wake_tick` starts it again.
     tick: Timer,
+    /// Ticks in a row with nothing to do.
+    tick_idle: Cell<u8>,
+    /// Runs only while playing on screen (`sync_eq`).
     eq_timer: Timer,
     /// Lights up the next lyric line as it starts, between ticks.
     lyric_timer: Timer,
@@ -242,7 +248,9 @@ impl App {
             queue_art: RowArt::default(),
             grid_lines: RefCell::default(),
             art_hidden: Cell::new(false),
+            art_trim_timer: Timer::default(),
             tick: Timer::default(),
+            tick_idle: Cell::new(0),
             eq_timer: Timer::default(),
             lyric_timer: Timer::default(),
             premium: Arc::new(premium),
@@ -354,7 +362,7 @@ impl App {
         f64::from(self.state.borrow().settings.speed)
     }
 
-    fn show_playing(&self, playing: bool) {
+    fn show_playing(self: &Rc<Self>, playing: bool) {
         let ui = self.ui();
         ui.global::<ApiGlobal>().set_is_playing(playing);
         // The words stop where the sound did, and the next tick starts them again.
@@ -364,6 +372,21 @@ impl App {
             clock.set_rate(0.0);
         }
         self.sync_mini();
+        self.wake_tick();
+        self.sync_eq();
+    }
+
+    /// The playing row's bars move only while playing on screen.
+    fn sync_eq(&self) {
+        let ui = self.ui();
+        let on = ui.global::<ApiGlobal>().get_is_playing() && window::is_shown(&ui);
+        if on != self.eq_timer.running() {
+            if on {
+                self.eq_timer.restart();
+            } else {
+                self.eq_timer.stop();
+            }
+        }
     }
 
     fn toast(self: &Rc<Self>, message: impl Into<String>) {
@@ -397,11 +420,10 @@ impl App {
         self.eq_timer.start(TimerMode::Repeated, EQ_FRAME, move || {
             if let Some(ui) = weak.upgrade() {
                 let api = ui.global::<ApiGlobal>();
-                if api.get_is_playing() {
-                    api.set_eq_phase(api.get_eq_phase().wrapping_add(1));
-                }
+                api.set_eq_phase(api.get_eq_phase().wrapping_add(1));
             }
         });
+        self.sync_eq();
 
         // A stored cookie counts as signed in, so Home loads without waiting
         // for YouTube to confirm it.

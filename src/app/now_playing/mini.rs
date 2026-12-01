@@ -116,6 +116,8 @@ impl App {
         self.ui().set_mini_open(true);
         self.theme_mini();
         self.sync_mini();
+        // Kept in step by the tick, as the song's art lands later.
+        self.wake_tick();
     }
 
     /// Dropped a tick later, as its own callback may be what closes it.
