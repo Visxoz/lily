@@ -91,8 +91,7 @@ fn login(cookie: &str) -> Option<u64> {
 }
 
 /// What a play's report can reuse of `json`, a web player answer asked with
-/// `cookie`, with its `tracking`. Never an answer YouTube gave signed out,
-/// checked here as the Premium path's request skips `innertube`'s watch.
+/// `cookie`. Never one answered signed out, which the Premium path doesn't check.
 fn entry(
     video_id: &str,
     cookie: &str,

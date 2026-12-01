@@ -37,8 +37,7 @@ impl Api {
         self.tube.has_login()
     }
 
-    /// The stored session's `Cookie` header, kept current by signed-in
-    /// answers and by `rotate_cookies`.
+    /// The stored `Cookie` header, kept current by answers and `rotate_cookies`.
     pub fn cookie(&self) -> Option<String> {
         self.tube.cookie()
     }
@@ -74,9 +73,7 @@ impl Api {
         if !crate::http::within(response.url(), &["youtube.com"]) {
             return Err("the renewal was redirected off youtube.com".into());
         }
-        let set_cookie = response.headers().get_all(reqwest::header::SET_COOKIE);
-        let set_cookie = set_cookie.iter().filter_map(|v| v.to_str().ok());
-        if self.tube.take_cookies(&cookie, set_cookie) {
+        if self.tube.take_cookies(&cookie, response.headers()) {
             log::info!("renewed the sign-in");
         }
         self.save_session();

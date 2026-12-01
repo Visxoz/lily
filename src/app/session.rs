@@ -284,7 +284,7 @@ impl App {
         let api = self.api.clone();
         self.spawn(
             async move {
-                // Renewed cookies, so a crash loses none; nothing when unchanged.
+                // So a crash loses no renewed cookie; free when unchanged.
                 api.save_session();
                 if let Some(session) = session {
                     session.save(session_ticket);

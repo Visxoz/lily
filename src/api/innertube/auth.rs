@@ -1,10 +1,9 @@
-//! The sign-in: the account's cookie, which login and channel it asks as,
-//! and keeping it as YouTube renews it.
+//! The sign-in: the cookie, the login and channel it asks as, and its renewals.
 
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Mutex, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -19,7 +18,7 @@ use crate::{
 };
 
 const FILE: &str = "sign-in.bin";
-/// Where versions before 0.2.1 kept it, as `{"auth_cookie": Login}`.
+/// Before 0.2.1, as `{"auth_cookie": Login}`.
 const OLD_FILE: &str = "rustypipe_cache.bin";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -34,7 +33,7 @@ pub(super) struct Login {
 }
 
 impl Login {
-    /// The login's own identity: its first session, and no brand channel.
+    /// The first session's own identity, not a brand channel.
     pub fn is_primary(&self) -> bool {
         self.channel_syncid.is_none() && self.session_index.as_deref().is_none_or(|i| i == "0")
     }
@@ -61,12 +60,11 @@ impl Login {
 /// The login, kept encrypted in the data folder.
 pub(super) struct Store {
     path: PathBuf,
-    login: RwLock<Option<Login>>,
-    /// One save at a time, each of the latest login, so an older copy is
-    /// never written over a newer one.
+    /// Shared, so each signed-in request takes it without copying the cookie.
+    login: RwLock<Option<Arc<Login>>>,
+    /// One save at a time, so an older login never overwrites a newer one.
     saving: Mutex<()>,
-    /// Changed since read or saved, so a file that failed to read is never
-    /// written over.
+    /// Since read or saved, so a file that failed to read is never written over.
     changed: AtomicBool,
 }
 
@@ -74,25 +72,25 @@ impl Store {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(FILE);
         let login = match secret::read(&path) {
-            Some(text) => serde_json::from_str(&text).ok(),
+            Some(text) => serde_json::from_str::<Login>(&text).ok(),
             // Not over one that failed to read.
             None if !path.exists() => migrate(dir, &path),
             None => None,
         };
         Self {
             path,
-            login: RwLock::new(login),
+            login: RwLock::new(login.map(Arc::new)),
             saving: Mutex::default(),
             changed: AtomicBool::default(),
         }
     }
 
-    pub fn get(&self) -> Option<Login> {
+    pub fn get(&self) -> Option<Arc<Login>> {
         self.read().clone()
     }
 
     pub fn set(&self, login: Option<Login>) {
-        *self.login.write().unwrap() = login;
+        *self.login.write().unwrap() = login.map(Arc::new);
         self.changed.store(true, Ordering::Relaxed);
         self.save();
     }
@@ -103,13 +101,13 @@ impl Store {
         if !self.changed.swap(false, Ordering::Relaxed) {
             return;
         }
-        if let Err(e) = save(&self.path, self.get().as_ref()) {
+        if let Err(e) = save(&self.path, self.get().as_deref()) {
             log::warn!("could not save the sign-in: {e}");
             self.changed.store(true, Ordering::Relaxed);
         }
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, Option<Login>> {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Option<Arc<Login>>> {
         self.login.read().unwrap()
     }
 
@@ -118,11 +116,11 @@ impl Store {
     }
 
     pub fn is_primary(&self) -> bool {
-        self.read().as_ref().is_some_and(Login::is_primary)
+        self.read().as_deref().is_some_and(Login::is_primary)
     }
 
-    /// Takes in the `Set-Cookie` values of an answer to a request that sent
-    /// `sent`, as a browser does, unless the login has changed since.
+    /// Takes in `Set-Cookie` values answered to a request that sent `sent`,
+    /// unless the login has changed since.
     pub fn take_cookies<'a>(
         &self,
         sent: &str,
@@ -140,7 +138,7 @@ impl Store {
         };
         match merge_set_cookies(&stored.cookie, set_cookie) {
             Some(cookie) => {
-                stored.cookie = cookie;
+                Arc::make_mut(stored).cookie = cookie;
                 self.changed.store(true, Ordering::Relaxed);
                 true
             }
@@ -153,7 +151,7 @@ fn save(path: &Path, login: Option<&Login>) -> std::io::Result<()> {
     match login {
         Some(login) => secret::write(path, &serde_json::to_string(login)?),
         None => {
-            // An older version's copy left behind would sign back in.
+            // An older version's copy would sign back in.
             let _ = std::fs::remove_file(path.with_file_name(OLD_FILE));
             match std::fs::remove_file(path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -163,8 +161,7 @@ fn save(path: &Path, login: Option<&Login>) -> std::io::Result<()> {
     }
 }
 
-/// Moves an older version's sign-in to `path`, leaving it where it was
-/// should that fail.
+/// Moves an older version's sign-in to `path`, leaving it should that fail.
 fn migrate(dir: &Path, path: &Path) -> Option<Login> {
     #[derive(Deserialize)]
     struct Old {
@@ -186,15 +183,7 @@ pub(super) fn quoted<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     Some(&text[start..start + text[start..].find('"')?])
 }
 
-fn id_like(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// Which login and channel `cookie` asks as, from YouTube's page; `None`
-/// when it signs in as no one.
+/// Which login and channel `cookie` asks as, from YouTube's page; `None` if no one.
 pub(super) async fn session(cookie: String) -> Result<Option<Login>, Error> {
     let request = crate::http::client()
         .get("https://www.youtube.com/results?search_query=")
@@ -205,13 +194,13 @@ pub(super) async fn session(cookie: String) -> Result<Option<Login>, Error> {
     let response = (request.send().await)
         .and_then(reqwest::Response::error_for_status)
         .map_err(fail)?;
-    // A redirect elsewhere drops the cookie, so that page can't say.
+    // A redirect elsewhere drops the cookie, so its page can't say.
     if response.url().host_str() != Some("www.youtube.com") {
         return Err(unexpected());
     }
     let html = response.text().await.map_err(fail)?;
     if !html.contains("\"USER_SESSION_ID\":\"") {
-        // Only a page that says so signs out: not a consent page or a renamed key.
+        // Only a page saying so signs out, not a consent page or a renamed key.
         let signed_out = html.contains("\"LOGGED_IN\":false");
         return if signed_out {
             Ok(None)
@@ -228,7 +217,7 @@ pub(super) async fn session(cookie: String) -> Result<Option<Login>, Error> {
         .ok_or_else(unexpected)?;
     let channel_syncid = match second {
         "" => None,
-        _ if id_like(first) => Some(first.to_owned()),
+        _ if !first.is_empty() && crate::api::id_chars(first) => Some(first.to_owned()),
         // Never the login's own in place of its channel.
         _ => return Err(unexpected()),
     };
@@ -239,7 +228,7 @@ pub(super) async fn session(cookie: String) -> Result<Option<Login>, Error> {
     }))
 }
 
-/// A `Cookie` header's value from one pasted, or from a Netscape cookie file's
+/// A `Cookie` header's value, pasted or from a Netscape cookie file's
 /// youtube.com-wide cookies.
 pub(super) fn cookie_header(text: &str) -> Result<String, Error> {
     let cookie = if text.contains('\t') {
@@ -275,9 +264,8 @@ pub(super) fn cookie_header(text: &str) -> Result<String, Error> {
     Ok(cookie)
 }
 
-/// `cookie` with the youtube.com-wide cookies of `set_cookie` (`Set-Cookie`
-/// values) put in by name, or `None` when that changes nothing. Deletions are
-/// left out, so a session is only ever ended by signing out.
+/// `cookie` with `set_cookie`'s youtube.com-wide cookies put in by name, or
+/// `None` if nothing changes. Never deletions: only signing out ends a session.
 fn merge_set_cookies<'s>(
     cookie: &str,
     set_cookie: impl IntoIterator<Item = &'s str>,
@@ -337,14 +325,12 @@ fn merge_set_cookies<'s>(
     })
 }
 
-/// Whether an answer was served signed out, as YouTube answers a request
-/// whose cookie belongs to a session that has ended.
+/// Whether an answer was served signed out, as one to an ended session is.
 pub fn answered_signed_out(body: &str) -> bool {
     body.contains(r#""key":"logged_in","value":"0""#)
 }
 
-/// Whether an answer was served signed in, so the account's state in it,
-/// such as what is saved, can be read.
+/// Whether an answer was served signed in, so the account's state in it counts.
 pub fn logged_in(body: &str) -> bool {
     body.contains(r#""key":"logged_in","value":"1""#)
 }

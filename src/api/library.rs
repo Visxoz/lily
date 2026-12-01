@@ -48,11 +48,7 @@ fn all_video_ids(ids: &[String]) -> Result<()> {
 /// `id`, should it be in the shape of a playlist's, channel's or playlist
 /// entry's, so nothing else ever goes into a request that edits the account.
 fn youtube_id(id: &str) -> Result<&str> {
-    let valid = (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if valid {
+    if (1..=64).contains(&id.len()) && super::id_chars(id) {
         Ok(id)
     } else {
         Err("not a YouTube ID".into())
@@ -532,8 +528,7 @@ mod tests {
             Self(dir)
         }
 
-        /// A client signed in by a copy of the app's sign-in, as the old
-        /// file's name too, which it moves over; none without one.
+        /// A client on a copy of the app's sign-in, under either file name; `None` without one.
         fn signed_in(&self) -> Option<Api> {
             let data = crate::settings::data_dir();
             let copied = ["sign-in.bin", "rustypipe_cache.bin"]

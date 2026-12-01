@@ -246,7 +246,7 @@ pub fn proxied(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     }
 }
 
-/// Connection reuse settings for clients talking to YouTube's hosts.
+/// Keeps connections to YouTube's hosts open for reuse.
 fn keep_alive(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     builder
         .pool_idle_timeout(POOL_IDLE)
@@ -260,8 +260,7 @@ pub fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         proxied(keep_alive(reqwest::Client::builder()))
             .timeout(Duration::from_secs(15))
-            // YouTube's pages carry about 20 KB of headers, past hyper's
-            // 16 KB default, which the sign-in check loads.
+            // The sign-in check's page sends ~20 KB of headers; hyper allows 16.
             .http2_max_header_list_size(64 * 1024)
             .redirect(redirects(ALLOWED_DOMAINS))
             .build()

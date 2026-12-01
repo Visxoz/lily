@@ -34,8 +34,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Requests carrying the sign-in; an error without one, for what is the
-/// account's alone.
+/// Requests carrying the sign-in, or an error without one, for what is the account's alone.
 fn signed_in(q: &innertube::Query) -> Result<innertube::Query> {
     let q = q.clone().signed_in();
     if q.is_signed_in() {
@@ -45,8 +44,7 @@ fn signed_in(q: &innertube::Query) -> Result<innertube::Query> {
     }
 }
 
-/// `body`, unless YouTube answered it signed out, as once a session ends: no
-/// change was made and nothing of the account's was read.
+/// `body`, unless answered signed out, so neither changed nor read the account.
 fn of_account(body: String) -> Result<String> {
     if innertube::answered_signed_out(&body) {
         Err("signed out".into())
@@ -55,12 +53,15 @@ fn of_account(body: String) -> Result<String> {
     }
 }
 
+/// Whether `id` holds only the characters of YouTube's IDs.
+fn id_chars(id: &str) -> bool {
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Whether `id` is a YouTube video's, as a local file's path never is.
 pub fn is_video_id(id: &str) -> bool {
-    id.len() == VIDEO_ID_LEN
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    id.len() == VIDEO_ID_LEN && id_chars(id)
 }
 
 /// `id`, should it be a video's. Every call that sends a track's ID to

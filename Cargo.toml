@@ -37,7 +37,7 @@ oxc_parser = "0.155"
 oxc_semantic = "0.155"
 oxc_span = "0.155"
 raw-window-handle = "0.6.2"
-# gzip and brotli let YouTube's answers and the player script come compressed.
+# gzip and brotli: YouTube's answers come compressed.
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "native-tls-alpn", "http2", "blocking", "gzip", "brotli", "socks", "system-proxy"] }
 # Already built for Slint's SVGs; reads Apple Music's TTML lyrics.
 roxmltree = "0.21"
