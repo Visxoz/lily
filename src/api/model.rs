@@ -226,7 +226,7 @@ impl Section {
     }
 }
 
-/// Who can see one of the account's playlists.
+/// Who can see an own playlist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaylistPrivacy {
     Public,
@@ -296,9 +296,9 @@ pub enum More {
     Tracks(MoreTracks),
     /// The home feed's further shelves.
     Shelves(super::home_feed::Feed),
-    /// The rest of one kind of search result, from this token.
+    /// One kind of search result's rest, from this token.
     Search(String),
-    /// Library's further saved albums, a page a step, from this token.
+    /// Library's further saved albums, from this token.
     Albums(String),
 }
 
@@ -306,7 +306,7 @@ pub enum More {
 pub struct MoreTracks {
     pub(super) token: String,
     pub(super) count: Option<u64>,
-    /// The entries listed, as YouTube may answer a page from the start again.
+    /// Entries listed, as YouTube may resend a page from the start.
     pub(super) seen: HashSet<String>,
 }
 

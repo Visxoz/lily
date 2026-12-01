@@ -1,4 +1,4 @@
-//! Just enough protobuf to read fields out of YouTube's base64 tokens.
+//! Just enough protobuf to read YouTube's base64 tokens.
 
 use std::ops::Range;
 
@@ -17,7 +17,7 @@ fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     None
 }
 
-/// Where protobuf field `number`'s value lies.
+/// Where field `number`'s value lies.
 pub fn field(bytes: &[u8], number: u64) -> Option<Range<usize>> {
     let mut at = 0;
     while at < bytes.len() {
@@ -47,7 +47,7 @@ pub fn field(bytes: &[u8], number: u64) -> Option<Range<usize>> {
     None
 }
 
-/// `text` decoded by the base64 engine that encodes it back exactly.
+/// `text` decoded, with the engine that encodes it back exactly.
 pub fn unbase64(text: &[u8]) -> Option<(Vec<u8>, &'static gp::GeneralPurpose)> {
     [
         &gp::STANDARD,

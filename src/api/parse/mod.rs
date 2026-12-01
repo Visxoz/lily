@@ -1,7 +1,5 @@
-//! YouTube Music's renderers as serde types, naming only the fields used, and
-//! their shaping into tracks and cards. YouTube leaves out fields a renderer
-//! lacks, so every struct defaults; lists are parsed an item at a time, so one
-//! in an odd shape is skipped rather than failing the page.
+//! YouTube Music's renderers, naming only the fields used. Every struct
+//! defaults, as YouTube leaves out what a renderer lacks.
 
 pub mod proto;
 
@@ -10,17 +8,15 @@ use serde_json::value::RawValue;
 
 use super::{
     ArtistRef, Card, CardKind, Track,
-    convert::{CARD_THUMB, ROW_THUMB, fit_thumb, join_artists},
+    convert::{CARD_THUMB, ROW_THUMB, fit_thumb},
     format::songs,
 };
 
-/// What YouTube says for an answer it was never meant to give.
 pub const UNEXPECTED: &str = "YouTube answered in an unexpected shape";
 
-/// What separates a subtitle's parts.
 pub const DOT: &str = " \u{2022} ";
 
-/// Parses each raw item, dropping those in an unexpected shape.
+/// Parses each item, skipping any in an odd shape rather than failing the page.
 pub fn each<'a, T: Deserialize<'a>>(
     raw: impl IntoIterator<Item = &'a Box<RawValue>>,
 ) -> impl Iterator<Item = T> {
@@ -31,7 +27,7 @@ pub fn each<'a, T: Deserialize<'a>>(
     })
 }
 
-/// A subtitle's parts between its dots.
+/// A subtitle's parts between dots.
 pub fn parts(runs: &[Run]) -> impl DoubleEndedIterator<Item = &[Run]> {
     runs.split(|r| r.text == DOT).filter(|p| !p.is_empty())
 }
@@ -65,15 +61,14 @@ pub fn count(text: &str) -> Option<u64> {
     Some((number.parse::<f64>().ok()? * scale).round() as u64)
 }
 
-/// A list's length, "12 songs" or "492 tracks"; none for a part counting
-/// anything else, such as views.
+/// A list's length, "12 songs" or "492 tracks"; none for other counts, as views.
 pub fn song_count(part: &str) -> Option<u64> {
     let words = [" song", " songs", " track", " tracks"];
     let counted = words.iter().any(|w| part.ends_with(w));
     counted.then(|| count(part))?
 }
 
-/// The kind of release a label or shelf title names, as the app words it.
+/// The release kind a label or shelf title names, as the app words it.
 pub fn release_type(label: &str) -> Option<&'static str> {
     const TYPES: [(&str, &str); 8] = [
         ("album", "Album"),
@@ -91,13 +86,17 @@ pub fn release_type(label: &str) -> Option<&'static str> {
         .map(|&(_, kind)| kind)
 }
 
-/// The artists a part names: those linked, and the unlinked ones between the
-/// joiners (", ", " & "), as collaborators can go unlinked; never "Various
-/// Artists".
-pub fn named(part: &[Run]) -> Vec<ArtistRef> {
+/// The runs naming artists, linked or not (collaborators can go unlinked),
+/// past the joiners and "Various Artists".
+fn named_runs(part: &[Run]) -> impl Iterator<Item = &Run> {
     (part.iter().enumerate())
         .filter(|(i, r)| r.is_artist() || (i % 2 == 0 && r.text != "Various Artists"))
-        .map(|(_, r)| ArtistRef {
+        .map(|(_, r)| r)
+}
+
+pub fn named(part: &[Run]) -> Vec<ArtistRef> {
+    named_runs(part)
+        .map(|r| ArtistRef {
             id: r
                 .browse_id()
                 .filter(|id| id.starts_with("UC"))
@@ -107,8 +106,8 @@ pub fn named(part: &[Run]) -> Vec<ArtistRef> {
         .collect()
 }
 
-/// The artists a song's subtitle leads with, past a type label. A video's
-/// subtitle may hold its views alone, which name no one.
+/// The artists leading a song's subtitle, past any type label; none for a
+/// video's lone views.
 pub fn artists(runs: &[Run]) -> Vec<ArtistRef> {
     let label = |p: &&[Run]| matches!(lone(p), Some("Song" | "Video" | "Episode"));
     let views = |p: &[Run]| lone(p).is_some_and(|t| t.ends_with(" views") || seconds(t).is_some());
@@ -116,42 +115,52 @@ pub fn artists(runs: &[Run]) -> Vec<ArtistRef> {
     part.filter(|p| !views(p)).map(named).unwrap_or_default()
 }
 
-/// A card's subtitle as the app words it, whatever YouTube's says: "Album •
-/// Artist • 2024", an artist's audience, "Playlist • Channel • 12 songs".
+/// A card's subtitle as the app words it: "Album • Artist • 2024", an
+/// artist's audience, "Playlist • Channel • 12 songs".
 pub fn describe(kind: CardKind, runs: &[Run]) -> String {
-    let mut words: Vec<String> = Vec::new();
+    let add = |words: &mut String, word: &str| {
+        words.push_str(DOT);
+        words.push_str(word);
+    };
     match kind {
         CardKind::Album => {
-            let mut parts: Vec<&[Run]> = parts(runs).collect();
-            let label = parts.first().and_then(|p| lone(p)).and_then(release_type);
-            words.push(label.unwrap_or("Album").to_owned());
-            // The year comes last, should there be one.
-            let year = (parts.len() > 1)
-                .then(|| parts.last().and_then(|p| lone(p)).filter(|t| is_year(t)))
-                .flatten()
-                .map(str::to_owned);
-            if year.is_some() {
-                parts.pop();
+            let mut parts = parts(runs);
+            let label = parts.next().and_then(lone).and_then(release_type);
+            let mut words = label.unwrap_or("Album").to_owned();
+            // A year comes last; failing one, the artists may.
+            let last = parts.next_back();
+            let year = last.and_then(lone).filter(|t| is_year(t));
+            let by = parts.next().or(last.filter(|_| year.is_none()));
+            let names: Vec<&str> = (by.into_iter().flat_map(named_runs))
+                .map(|r| r.text.as_str())
+                .collect();
+            let names = names.join(", ");
+            if !names.is_empty() {
+                add(&mut words, &names);
             }
-            let names = parts.get(1).map(|p| join_artists(&named(p)));
-            words.extend(names.filter(|n| !n.is_empty()));
-            words.extend(year);
+            if let Some(year) = year {
+                add(&mut words, year);
+            }
+            words
         }
-        // As YouTube words it: subscribers, or a monthly audience.
+        // Subscribers or a monthly audience, as YouTube words it.
         CardKind::Artist => {
             let counted = parts(runs).find(|p| p[0].text.starts_with(|c: char| c.is_ascii_digit()));
-            return counted.map_or_else(|| "Artist".to_owned(), text);
+            counted.map_or_else(|| "Artist".to_owned(), text)
         }
         CardKind::Playlist => {
-            words.push("Playlist".to_owned());
-            words.extend(runs.iter().find(|r| r.is_artist()).map(|r| r.text.clone()));
+            let mut words = "Playlist".to_owned();
+            if let Some(owner) = runs.iter().find(|r| r.is_artist()) {
+                add(&mut words, &owner.text);
+            }
             // Others' playlists count views instead, which aren't songs.
-            let total = parts(runs).filter_map(lone).find_map(song_count);
-            words.extend(total.map(songs));
+            if let Some(n) = parts(runs).filter_map(lone).find_map(song_count) {
+                add(&mut words, &songs(n));
+            }
+            words
         }
-        CardKind::Genre | CardKind::Song => return text(runs),
+        CardKind::Genre | CardKind::Song => text(runs),
     }
-    words.join(DOT)
 }
 
 /// Seconds from a length such as "3:21" or "1:02:03".
@@ -188,7 +197,7 @@ impl Runs {
         })
     }
 
-    /// A run that is a length, as search results carry in their subtitle.
+    /// A length among the runs, as search subtitles carry.
     pub fn duration(&self) -> Option<u32> {
         self.runs.iter().rev().find_map(|r| seconds(&r.text))
     }
@@ -209,8 +218,7 @@ impl Run {
             .map(|b| b.browse_id.as_str())
     }
 
-    /// Linked to an artist's or a channel's page, as "YouTube Charts" links
-    /// `FEmusic_charts`.
+    /// Links an artist's or channel's page, as "YouTube Charts" links `FEmusic_charts`.
     pub fn is_artist(&self) -> bool {
         self.navigation_endpoint
             .browse_endpoint
@@ -229,6 +237,7 @@ const CHANNEL: &str = "MUSIC_PAGE_TYPE_USER_CHANNEL";
 #[serde(default, rename_all = "camelCase")]
 pub struct Navigation {
     pub watch_endpoint: Option<Watch>,
+    pub watch_playlist_endpoint: Option<Watch>,
     pub browse_endpoint: Option<Browse>,
 }
 
@@ -241,8 +250,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// A video, which may have a song version, rather than a song, an
-    /// episode or the account's own upload.
+    /// A video, which may have a song version; not a song, episode or own upload.
     pub fn is_video(&self) -> bool {
         !matches!(
             self.watch_endpoint_music_supported_configs
@@ -285,7 +293,7 @@ impl Browse {
             .page_type
     }
 
-    /// The kind and ID of a card opening this page; other pages have none.
+    /// The kind and ID of a card opening this page, if one can.
     pub fn card(&self) -> Option<(CardKind, String)> {
         let id = &self.browse_id;
         Some(match self.page_type() {
@@ -344,7 +352,7 @@ impl Thumbnails {
         )
     }
 
-    /// The largest as it is, for wide banners that must keep their aspect.
+    /// The largest, unresized, for banners that keep their aspect.
     pub fn largest(&self) -> Option<String> {
         self.thumbnails
             .iter()
@@ -371,7 +379,7 @@ pub struct TwoRow {
 }
 
 impl TwoRow {
-    /// The song the tile plays, should it play one.
+    /// The song the tile plays, if any.
     pub fn track(&self) -> Option<Track> {
         let watch = (self.navigation_endpoint.watch_endpoint.as_ref())
             .filter(|w| !w.video_id.is_empty())?;
@@ -412,8 +420,7 @@ impl TwoRow {
     }
 }
 
-/// A row in a list: a song, or in search results and the library, an
-/// artist, album or playlist.
+/// A list row: a song, or in search and the library, an artist, album or playlist.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ListItem {
@@ -445,8 +452,7 @@ impl ListItem {
             })
     }
 
-    /// The song, should the row be one; one YouTube greys out as unplayable
-    /// has no ID and is left out.
+    /// The song, if the row is one; a greyed-out unplayable row has no ID, so none.
     pub fn track(&self) -> Option<Track> {
         let watch = self.watch();
         let id = match &self.playlist_item_data.video_id {
@@ -488,8 +494,7 @@ impl ListItem {
     }
 }
 
-/// An artist, album or playlist `open` leads to, its subtitle as the app
-/// words it; anything else has none.
+/// The artist, album or playlist `open` leads to, if it leads to one.
 pub fn browse_card(
     open: &Navigation,
     title: Option<&Runs>,
@@ -567,7 +572,7 @@ pub struct Item {
 }
 
 impl Item {
-    /// An album, artist or playlist, its subtitle as the app words it.
+    /// An album, artist or playlist.
     pub fn card(self) -> Option<Card> {
         if let Some(tile) = self.music_two_row_item_renderer {
             let (title, subtitle) = (Some(&tile.title), Some(&tile.subtitle));
@@ -789,8 +794,7 @@ pub struct Action {
 }
 
 impl ContinuationContents {
-    /// The list continued; an empty one for a section list holding none, as
-    /// an empty library answers.
+    /// The list continued; empty for a section list of none, as an empty library answers.
     pub fn list(self) -> Option<List> {
         (self.grid_continuation)
             .or(self.music_shelf_continuation)
@@ -822,7 +826,7 @@ pub fn continued(json: &str) -> super::Result<Option<List>> {
     Ok(answer.list())
 }
 
-/// The next part's token, in either of the shapes YouTube gives it.
+/// The next part's token, in either of YouTube's shapes.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Continuation {
@@ -868,7 +872,6 @@ impl Continuation {
     }
 }
 
-/// The first token among `continuations`.
 pub fn next_token(continuations: &[Continuation]) -> Option<String> {
     continuations
         .iter()
@@ -1021,6 +1024,22 @@ mod tests {
         assert_eq!(
             album(&[("Show", None), d, ("Host", None)]),
             "Podcast • Host"
+        );
+        assert_eq!(album(&[]), "Album");
+        assert_eq!(album(&[("Single", None)]), "Single");
+        assert_eq!(album(&[("2020", None)]), "Album");
+        assert_eq!(album(&[("Album", None), d, ("", Some("UCx"))]), "Album");
+        let a = ("A", Some("UCa"));
+        let tail = |last| album(&[("Album", None), d, a, d, ("X", None), d, (last, None)]);
+        assert_eq!(album(&[("Album", None), d, a, d, ("X", None)]), "Album • A");
+        assert_eq!(tail("2020"), "Album • A • 2020");
+        assert_eq!(tail("Y"), "Album • A");
+        assert_eq!(
+            describe(
+                CardKind::Playlist,
+                &runs(&[("Playlist", None), d, ("", Some("UCm"))])
+            ),
+            "Playlist • "
         );
 
         let playlist = [

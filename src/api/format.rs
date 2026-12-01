@@ -38,7 +38,12 @@ pub fn format_duration(secs: u32) -> String {
 
 /// Total running time as "1 hr 5 min" or "42 min".
 pub fn total_time(tracks: &[Track]) -> Option<String> {
-    let total: u32 = tracks.iter().filter_map(|t| t.duration).sum();
+    // In u64, as odd rows' lengths could overflow a u32 sum.
+    let total: u64 = tracks
+        .iter()
+        .filter_map(|t| t.duration)
+        .map(u64::from)
+        .sum();
     if total == 0 {
         return None;
     }
@@ -51,9 +56,11 @@ pub fn total_time(tracks: &[Track]) -> Option<String> {
 }
 
 pub fn playlist_meta(count: Option<u64>, tracks: &[Track]) -> String {
-    let mut meta = vec![songs(count.unwrap_or(tracks.len() as u64))];
-    meta.extend(total_time(tracks));
-    meta.join(" • ")
+    let songs = songs(count.unwrap_or(tracks.len() as u64));
+    match total_time(tracks) {
+        Some(time) => format!("{songs} • {time}"),
+        None => songs,
+    }
 }
 
 #[cfg(test)]
@@ -82,5 +89,6 @@ mod tests {
         );
         assert_eq!(total_time(&[t(61)]).as_deref(), Some("2 min"));
         assert_eq!(total_time(&[]), None);
+        assert!(total_time(&[t(u32::MAX), t(u32::MAX)]).is_some());
     }
 }

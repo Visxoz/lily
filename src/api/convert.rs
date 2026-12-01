@@ -15,11 +15,14 @@ pub const CARD_THUMB: u32 = 240;
 pub const HEADER_THUMB: u32 = 544;
 
 pub fn join_artists(artists: &[ArtistRef]) -> String {
-    artists
-        .iter()
-        .map(|a| a.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
+    let mut names = String::new();
+    for (i, artist) in artists.iter().enumerate() {
+        if i > 0 {
+            names.push_str(", ");
+        }
+        names.push_str(&artist.name);
+    }
+    names
 }
 
 /// Of thumbnails given as (width, URL), the smallest at least `edge`
@@ -132,8 +135,7 @@ pub(super) fn map_string<T: MapUnit>(text: &str, flags: u32, invariant: bool) ->
     out
 }
 
-/// From an album card's "Album • Artist • 2024": what lies between the type,
-/// which always leads, and any year.
+/// The artist in an album card's "Album • Artist • 2024", between type and year.
 // shortcut: a four-digit artist without a year reads as one; Card has no artist.
 fn album_artist(subtitle: &str) -> &str {
     let Some((_, rest)) = subtitle.split_once(DOT) else {
