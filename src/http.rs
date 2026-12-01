@@ -426,6 +426,8 @@ pub fn blocking_client() -> &'static reqwest::blocking::Client {
         };
         builder
             .pool_idle_timeout(POOL_IDLE)
+            // So a stream soon leaves a host that won't answer; room for a slow proxy.
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .no_gzip()
             .no_brotli()

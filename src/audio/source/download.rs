@@ -78,19 +78,20 @@ impl Download {
                 }
                 Err(e) => e,
             };
-            {
+            let arrived = {
                 let state = self.state.lock().unwrap();
                 // Nobody reads a cancelled download, so it neither waits nor asks.
                 if state.cancelled {
                     return;
                 }
-                // A range that broke off after some bytes still got somewhere,
-                // so only a stretch with nothing arriving gives up.
-                if state.run_end(offset) > offset {
-                    retries = 0;
-                    drops = 0;
-                    failing_since = None;
-                }
+                state.run_end(offset) > offset
+            };
+            // A range that broke off after some bytes still got somewhere,
+            // so only a stretch with nothing arriving gives up.
+            if arrived {
+                retries = 0;
+                drops = 0;
+                failing_since = None;
             }
             let refused = is_refused(&*error);
             if refused && refreshes < MAX_REFRESHES {
@@ -106,6 +107,16 @@ impl Download {
                 }
             } else if is_connection(&*error) {
                 let failing = *failing_since.get_or_insert_with(Instant::now);
+                // A host that won't answer at all is left at once for the
+                // second one YouTube names, as its web player does.
+                if !arrived
+                    && let Some(url) = second_host(&source.url)
+                    && check_host(&url).is_ok()
+                {
+                    log::warn!("stream host unreachable, trying its second one: {error}");
+                    source.url = url;
+                    continue;
+                }
                 if let Some(delay) = retry_delay(drops, failing.elapsed()) {
                     drops += 1;
                     log::debug!("download lost its connection, retrying ({drops}): {error}");
@@ -282,6 +293,31 @@ fn same_file(a: &str, b: &str) -> bool {
         && ["itag", "clen", "lmt"]
             .iter()
             .all(|name| query_param(a, name) == query_param(b, name))
+}
+
+/// The same googlevideo URL on the second server its `mn` names, numbered by
+/// `fvip`: `None` without one, or once already there.
+fn second_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, tail) = rest.split_at(rest.find(['/', '?'])?);
+    let mn = query_param(url, "mn")?;
+    let (_, names) = mn
+        .split_once(',')
+        .or_else(|| mn.split_once("%2C"))
+        .or_else(|| mn.split_once("%2c"))?;
+    let name = names.split([',', '%']).next()?;
+    let server = query_param(url, "fvip")?;
+    // Checked, as they become the host.
+    if !host.ends_with(".googlevideo.com")
+        || !name.starts_with("sn-")
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || server.is_empty()
+        || !server.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let next = format!("rr{server}---{name}.googlevideo.com");
+    (next != host).then(|| format!("https://{next}{tail}"))
 }
 
 fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
@@ -485,6 +521,39 @@ mod tests {
         assert_eq!(retry_delay(1, secs(1)), Some(RETRY_DELAY * 2));
         assert_eq!(retry_delay(40, secs(30)), Some(MAX_RETRY_DELAY), "capped");
         assert_eq!(retry_delay(0, RIDE_OUT), None, "given up");
+    }
+
+    #[test]
+    fn moves_to_the_second_host_youtube_names_once() {
+        let url =
+            "https://rr1---sn-aa1.googlevideo.com/videoplayback?itag=251&mn=sn-aa1%2Csn-bb2&fvip=4";
+        let moved = second_host(url).unwrap();
+        assert_eq!(
+            moved,
+            "https://rr4---sn-bb2.googlevideo.com/videoplayback?itag=251&mn=sn-aa1%2Csn-bb2&fvip=4"
+        );
+        assert!(crate::http::allowed(&moved));
+        assert_eq!(second_host(&moved), None, "already there, so no bounce");
+        assert_eq!(
+            second_host(&url.replace("%2C", ",")).as_deref(),
+            Some(moved.replace("%2C", ",").as_str()),
+            "a plain comma"
+        );
+        for (from, to, why) in [
+            ("&mn=sn-aa1%2Csn-bb2", "", "no mn"),
+            ("&fvip=4", "", "no fvip"),
+            ("%2Csn-bb2", "", "one name"),
+            ("fvip=4", "fvip=x", "fvip not a number"),
+            ("sn-bb2", "sn-b.evil.com/", "a name that isn't one"),
+            ("sn-bb2", "bb2", "not a server name"),
+            (
+                "rr1---sn-aa1.googlevideo.com",
+                "example.com",
+                "not googlevideo",
+            ),
+        ] {
+            assert_eq!(second_host(&url.replace(from, to)), None, "{why}");
+        }
     }
 
     #[test]
