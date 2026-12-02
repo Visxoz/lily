@@ -4,7 +4,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
-    rc::Rc,
     time::Instant,
 };
 
@@ -19,32 +18,27 @@ use crate::{
     streams::ResolvedStream,
 };
 
-/// Bounded set of song IDs heard this run, evicting the oldest past `PLAYED_LIMIT`.
 pub(super) const PLAYED_LIMIT: usize = 1_000;
 
+/// Song IDs heard this run, evicting the oldest past `PLAYED_LIMIT`.
 #[derive(Default)]
 pub(super) struct Played {
-    set: HashSet<Rc<str>>,
-    order: VecDeque<Rc<str>>,
+    ids: VecDeque<String>,
 }
 
 impl Played {
     pub(super) fn record(&mut self, id: &str) {
-        if self.set.contains(id) {
+        if self.contains(id) {
             return;
         }
-        if self.order.len() >= PLAYED_LIMIT
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.set.remove(&oldest);
+        if self.ids.len() >= PLAYED_LIMIT {
+            self.ids.pop_front();
         }
-        let id: Rc<str> = Rc::from(id);
-        self.order.push_back(Rc::clone(&id));
-        self.set.insert(id);
+        self.ids.push_back(id.to_owned());
     }
 
     pub(super) fn contains(&self, id: &str) -> bool {
-        self.set.contains(id)
+        self.ids.iter().any(|s| s == id)
     }
 }
 
