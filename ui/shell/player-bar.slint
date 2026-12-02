@@ -34,7 +34,7 @@ export component PlayerBar inherits Rectangle {
     in property <bool> queue-active;
     in property <bool> rating-buttons;
     in property <bool> mini-open;
-    /// The sleep timer's minutes left, -1 for the end of the song, 0 for off.
+    /// The sleep timer's minutes left, -1 for end of song, -n for n songs, 0 for off.
     in property <int> sleep-minutes;
     in-out property <bool> full-player;
 
@@ -143,7 +143,11 @@ export component PlayerBar inherits Rectangle {
         x: sleep-button.absolute-position.x - root.absolute-position.x + sleep-button.width - self.width;
         y: -self.height - 4px;
         if root.sleep-minutes != 0: MenuEntry {
-            text: root.sleep-minutes < 0 ? "Turn off (end of song)" : "Turn off (" + root.sleep-minutes + " min left)";
+            text: root.sleep-minutes == -1
+                ? "Turn off (end of song)"
+                : root.sleep-minutes < -1
+                    ? "Turn off (" + (-root.sleep-minutes) + " songs left)"
+                    : "Turn off (" + root.sleep-minutes + " min left)";
             icon: Icons.close;
             activated => { root.set-sleep(0); }
         }
@@ -152,11 +156,18 @@ export component PlayerBar inherits Rectangle {
             text: minutes + " minutes";
             activated => { root.set-sleep(minutes); }
         }
+        MenuDivider { }
         MenuEntry {
             text: "End of song";
-            icon: root.sleep-minutes < 0 ? Icons.check : "";
-            active: root.sleep-minutes < 0;
+            icon: root.sleep-minutes == -1 ? Icons.check : "";
+            active: root.sleep-minutes == -1;
             activated => { root.set-sleep(-1); }
+        }
+        for songs in [2, 3, 5, 10]: MenuEntry {
+            text: "After " + songs + " songs";
+            icon: root.sleep-minutes == -songs ? Icons.check : "";
+            active: root.sleep-minutes == -songs;
+            activated => { root.set-sleep(-songs); }
         }
     }
 

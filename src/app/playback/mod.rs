@@ -248,10 +248,13 @@ impl App {
         ));
         let has_next = self.state.borrow().queue.peek_next().is_some();
         if failures < MAX_CONSECUTIVE_FAILURES && has_next {
-            self.next(true);
+            self.next_after_failure();
         } else {
             // Stopped like any other end, so the device does not run on.
             self.stop();
+            if !has_next {
+                self.clear_song_sleep();
+            }
         }
     }
 

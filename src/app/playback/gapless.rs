@@ -222,6 +222,9 @@ impl App {
             return;
         };
         let current = self.state.borrow_mut().queue.advance(false).cloned();
+        if current.is_some() {
+            self.sleep_song_finished();
+        }
         let Some(track) = current.filter(|t| t.id == id) else {
             // The queue changed under the player; play what it says now.
             self.start_current();

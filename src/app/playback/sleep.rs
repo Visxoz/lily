@@ -1,4 +1,4 @@
-//! Sleep timer: pauses after some minutes or at the song's end.
+//! Sleep timer: pauses after some minutes, songs, or at the song's end.
 
 use std::{
     rc::Rc,
@@ -9,32 +9,36 @@ use slint::SharedString;
 
 use crate::app::App;
 
-/// What the player bar sends for "End of song"; 0 turns the timer off.
+/// What the player bar sends for "End of song"; `-n` is `n` songs, 0 is off.
 const END_OF_SONG: i32 = -1;
 const PAUSED: &str = "Paused by the sleep timer";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Sleep {
     At(Instant),
     EndOfSong,
+    /// Songs left to finish, including the one playing (always >= 2).
+    Songs(u32),
 }
 
 impl App {
     pub(in crate::app) fn set_sleep(self: &Rc<Self>, minutes: i32) {
-        let sleep = match minutes {
-            END_OF_SONG => Some(Sleep::EndOfSong),
-            1.. => Some(Sleep::At(
-                Instant::now() + Duration::from_mins(minutes as u64),
-            )),
-            _ => None,
+        let sleep = sleep_from_code(minutes, Instant::now());
+        let was_end = {
+            let mut state = self.state.borrow_mut();
+            let was_end = state.sleep == Some(Sleep::EndOfSong);
+            state.sleep = sleep;
+            was_end
         };
-        self.state.borrow_mut().sleep = sleep;
         match sleep {
             // Let the song end rather than run on.
             Some(Sleep::EndOfSong) => self.unqueue_next(),
             // Counted down by the tick.
             Some(Sleep::At(_)) => self.wake_tick(),
-            None => {}
+            Some(Sleep::Songs(_)) | None => {}
+        }
+        if was_end && sleep != Some(Sleep::EndOfSong) {
+            self.prefetch_next();
         }
         self.show_sleep(if sleep.is_some() { minutes } else { 0 });
     }
@@ -57,13 +61,42 @@ impl App {
         }
     }
 
+    /// Counts a finished or skipped song against a song-count sleep timer.
+    pub(in crate::app) fn sleep_song_finished(self: &Rc<Self>) {
+        let next = {
+            let mut state = self.state.borrow_mut();
+            if !matches!(state.sleep, Some(Sleep::Songs(_))) {
+                return;
+            }
+            state.sleep = count_down_song(state.sleep);
+            state.sleep
+        };
+        match next {
+            Some(Sleep::EndOfSong) => {
+                // Stop gapless from carrying past the last song.
+                self.unqueue_next();
+                self.show_sleep(END_OF_SONG);
+            }
+            Some(Sleep::Songs(n)) => self.show_sleep(-(n as i32)),
+            Some(Sleep::At(_)) | None => {}
+        }
+    }
+
+    /// Clears a song-count timer when playback stops at the end of the queue.
+    pub(in crate::app) fn clear_song_sleep(self: &Rc<Self>) {
+        if matches!(self.state.borrow().sleep, Some(Sleep::Songs(_))) {
+            self.set_sleep(0);
+        }
+    }
+
     /// Whether it stopped at the song's end, showing the next song for Play.
     pub(in crate::app) fn sleep_at_end(self: &Rc<Self>) -> bool {
         if self.state.borrow().sleep != Some(Sleep::EndOfSong) {
             return false;
         }
-        self.set_sleep(0);
+        // Stop first so clearing `EndOfSong` does not trigger `prefetch_next`.
         self.stop();
+        self.set_sleep(0);
         let next = self.state.borrow_mut().queue.advance(false).cloned();
         if let Some(track) = next {
             self.state.borrow_mut().playback.duration = track.seconds();
@@ -79,9 +112,28 @@ impl App {
         true
     }
 
-    /// Minutes left, `END_OF_SONG`, or 0 for off; Slint skips an unchanged set.
+    /// Minutes left, `END_OF_SONG`, `-n` for `n` songs, or 0 for off.
     fn show_sleep(&self, minutes: i32) {
         self.ui().set_sleep_minutes(minutes);
+    }
+}
+
+/// Parses the player bar's encoding into a timer state.
+fn sleep_from_code(code: i32, now: Instant) -> Option<Sleep> {
+    match code {
+        END_OF_SONG => Some(Sleep::EndOfSong),
+        ..=-2 => Some(Sleep::Songs(code.unsigned_abs())),
+        1.. => Some(Sleep::At(now + Duration::from_mins(code as u64))),
+        0 => None,
+    }
+}
+
+/// Steps a song-count timer down; at 1 it falls through to `EndOfSong`.
+fn count_down_song(sleep: Option<Sleep>) -> Option<Sleep> {
+    match sleep {
+        Some(Sleep::Songs(n)) if n > 2 => Some(Sleep::Songs(n - 1)),
+        Some(Sleep::Songs(_)) => Some(Sleep::EndOfSong),
+        other => other,
     }
 }
 
@@ -101,5 +153,32 @@ mod tests {
         assert_eq!(minutes_left(secs(60)), 1);
         assert_eq!(minutes_left(secs(61)), 2);
         assert_eq!(minutes_left(secs(90 * 60)), 90);
+    }
+
+    #[test]
+    fn parses_sleep_codes() {
+        let now = Instant::now();
+        assert_eq!(sleep_from_code(0, now), None);
+        assert_eq!(sleep_from_code(-1, now), Some(Sleep::EndOfSong));
+        assert_eq!(sleep_from_code(-2, now), Some(Sleep::Songs(2)));
+        assert_eq!(sleep_from_code(-10, now), Some(Sleep::Songs(10)));
+        assert_eq!(
+            sleep_from_code(15, now),
+            Some(Sleep::At(now + Duration::from_mins(15)))
+        );
+    }
+
+    #[test]
+    fn counts_songs_down_into_end_of_song() {
+        let s = Some(Sleep::Songs(3));
+        let s = count_down_song(s);
+        assert_eq!(s, Some(Sleep::Songs(2)));
+        let s = count_down_song(s);
+        assert_eq!(s, Some(Sleep::EndOfSong));
+        // EndOfSong, timed and off stay untouched by song steps.
+        assert_eq!(count_down_song(s), Some(Sleep::EndOfSong));
+        let at = Some(Sleep::At(Instant::now()));
+        assert_eq!(count_down_song(at), at);
+        assert_eq!(count_down_song(None), None);
     }
 }

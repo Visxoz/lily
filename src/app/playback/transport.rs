@@ -35,8 +35,20 @@ impl App {
     }
 
     pub(in crate::app) fn next(self: &Rc<Self>, user: bool) {
+        self.advance(user, true);
+    }
+
+    /// Skips past a failed track without counting it against a sleep timer.
+    pub(in crate::app) fn next_after_failure(self: &Rc<Self>) {
+        self.advance(true, false);
+    }
+
+    fn advance(self: &Rc<Self>, user: bool, count_sleep: bool) {
         let moved = self.state.borrow_mut().queue.advance(user).is_some();
         if moved {
+            if count_sleep {
+                self.sleep_song_finished();
+            }
             self.start_current();
             return;
         }
@@ -70,10 +82,14 @@ impl App {
                             Err(e) => log::warn!("autoplay radio failed: {e}"),
                         }
                         if app.state.borrow_mut().queue.advance(true).is_some() {
+                            if count_sleep {
+                                app.sleep_song_finished();
+                            }
                             app.start_current();
                             return;
                         }
                         app.stop();
+                        app.clear_song_sleep();
                     },
                 );
                 return;
@@ -81,6 +97,7 @@ impl App {
         }
         if !user {
             self.stop();
+            self.clear_song_sleep();
         }
     }
 
