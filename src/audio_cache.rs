@@ -124,8 +124,19 @@ impl AudioCache {
     /// `id`'s kept stream, should it be whole and kept at `quality` or better,
     /// through the Premium path should that be wanted. Blocking.
     pub fn find(&self, id: &str, quality: Quality, premium_path: bool) -> Option<ResolvedStream> {
+        self.find_if(id, |entry| {
+            entry.quality >= quality && (!premium_path || entry.premium_path)
+        })
+    }
+
+    /// `id`'s kept stream at any quality or path, for playing offline. Blocking.
+    pub fn find_any(&self, id: &str) -> Option<ResolvedStream> {
+        self.find_if(id, |_| true)
+    }
+
+    fn find_if(&self, id: &str, accept: impl FnOnce(&Entry) -> bool) -> Option<ResolvedStream> {
         let (entry, audio) = self.whole(id)?;
-        if entry.quality < quality || (premium_path && !entry.premium_path) {
+        if !accept(&entry) {
             return None;
         }
         settings::touch(&audio);
@@ -391,6 +402,20 @@ mod tests {
         assert_eq!(files(&cache).len(), 2, "left for a new copy to replace");
         kept(&cache, &[1; 8], FREE);
         assert_eq!(cache.find(ID, Quality::High, false).unwrap().size, 8);
+        let _ = std::fs::remove_dir_all(&cache.dir);
+    }
+
+    #[test]
+    fn find_any_takes_any_quality_and_path_but_refuses_a_failed_copy() {
+        let cache = cache("find-any");
+        kept(&cache, &[1; 5], (Quality::Low, false));
+        assert!(cache.find(ID, Quality::High, true).is_none());
+        let found = cache.find_any(ID).unwrap();
+        assert_eq!(found.size, 5);
+        assert_eq!(found.file, Some(cache.dir.join(format!("{ID}.audio"))));
+
+        cache.failed_to_play(ID);
+        assert!(cache.find_any(ID).is_none());
         let _ = std::fs::remove_dir_all(&cache.dir);
     }
 

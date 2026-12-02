@@ -365,7 +365,24 @@ pub fn ai_artists_client() -> &'static reqwest::Client {
 /// Sends `request` and reads its answer as text, failing on an error status.
 /// Errors start with `what` and leave out the URL, as premium.log keeps none.
 pub async fn text(request: reqwest::RequestBuilder, what: &str) -> Result<String, String> {
-    let fail = |e: reqwest::Error| format!("{what}: {}", e.without_url());
+    text_checked(request, what).await.map_err(|(msg, _)| msg)
+}
+
+/// Whether a reqwest error means no HTTP answer arrived, excluding blocked
+/// redirects and malformed requests.
+pub fn is_offline(error: &reqwest::Error) -> bool {
+    error.status().is_none() && !error.is_redirect() && !error.is_builder()
+}
+
+/// Like `text`, also reporting whether no HTTP answer arrived (a connection error).
+pub async fn text_checked(
+    request: reqwest::RequestBuilder,
+    what: &str,
+) -> Result<String, (String, bool)> {
+    let fail = |e: reqwest::Error| {
+        let offline = is_offline(&e);
+        (format!("{what}: {}", e.without_url()), offline)
+    };
     request
         .send()
         .await

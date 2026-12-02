@@ -49,6 +49,8 @@ const RETRIES: u32 = 2;
 pub enum Error {
     /// YouTube answered with an error status, and its message.
     Status(u16, String),
+    /// No HTTP answer arrived.
+    Connection(String),
     Failed(String),
 }
 
@@ -57,14 +59,20 @@ impl std::fmt::Display for Error {
         match self {
             Error::Status(code, msg) if msg.is_empty() => write!(f, "YouTube answered {code}"),
             Error::Status(code, msg) => write!(f, "YouTube answered {code}: {msg}"),
-            Error::Failed(msg) => f.write_str(msg),
+            Error::Connection(msg) | Error::Failed(msg) => f.write_str(msg),
         }
     }
 }
 
 impl Error {
     fn request(e: reqwest::Error) -> Self {
-        Error::Failed(e.without_url().to_string())
+        let offline = crate::http::is_offline(&e);
+        let msg = e.without_url().to_string();
+        if offline {
+            Error::Connection(msg)
+        } else {
+            Error::Failed(msg)
+        }
     }
 
     /// A 403 not for want of permission, which YouTube gives in runs and then
@@ -348,7 +356,7 @@ impl Query {
                 .send(client, endpoint, &visitor, &body, login.as_deref())
                 .await;
             let refused = matches!(&result, Err(e) if e.stray_refusal());
-            if self.signed_in && !matches!(result, Err(Error::Failed(_))) {
+            if self.signed_in && !matches!(result, Err(Error::Failed(_) | Error::Connection(_))) {
                 self.tube.answered(refused);
             }
             if login.is_some()
@@ -477,9 +485,15 @@ async fn fetch_visitor() -> Result<String, Error> {
         .header(USER_AGENT, WEB_USER_AGENT)
         // A dismissed consent banner's, so Europe gets the page.
         .header(COOKIE, "SOCS=CAISAiAD");
-    let html = crate::http::text(page, "YouTube Music's page")
+    let html = crate::http::text_checked(page, "YouTube Music's page")
         .await
-        .map_err(Error::Failed)?;
+        .map_err(|(msg, offline)| {
+            if offline {
+                Error::Connection(msg)
+            } else {
+                Error::Failed(msg)
+            }
+        })?;
     auth::quoted(&html, "\"visitorData\":\"")
         .filter(|id| usable_visitor(id))
         .map(str::to_owned)

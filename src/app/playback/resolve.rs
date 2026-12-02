@@ -12,7 +12,7 @@ use crate::{
     audio::{Input, Opening, Refresh, Source, StreamSpec},
     audio_cache::AudioCache,
     settings::Quality,
-    streams::{self, ResolvedStream, premium},
+    streams::{self, ResolveError, ResolvedStream, premium},
 };
 
 /// The web client's stream for `video_id` through the Premium path's
@@ -36,7 +36,8 @@ async fn solved_stream(
         max_kbps,
         false,
     )
-    .await?
+    .await
+    .map_err(|e| e.message)?
     {
         premium::Outcome::Stream(stream) => Ok(stream),
         premium::Outcome::NoPremiumFormats => Err("no Premium formats".into()),
@@ -86,7 +87,7 @@ struct Resolver {
 impl Resolver {
     /// Premium when the account has it, else the free stream; with whether the
     /// Premium path settled it, as a copy kept otherwise is asked for again.
-    async fn resolve(&self) -> Result<(ResolvedStream, bool), String> {
+    async fn resolve(&self) -> Result<(ResolvedStream, bool), ResolveError> {
         let Self {
             api,
             premium,
@@ -98,10 +99,13 @@ impl Resolver {
         } = self;
         let video_id = video_id.as_str();
         if !api::is_video_id(video_id) {
-            return Err("not a YouTube song".into());
+            return Err(ResolveError {
+                message: "not a YouTube song".into(),
+                offline: false,
+            });
         }
         let started = Instant::now();
-        let visitor = api.visitor_data(false).await?;
+        let visitor = api.visitor_data_checked(false).await?;
         let cookie = api.cookie().filter(|_| *want_premium);
         let mut settled = false;
         if let Some(cookie) = cookie.as_deref().filter(|_| !premium.skipped()) {
@@ -141,6 +145,8 @@ impl Resolver {
                             premium.record_miss();
                             settled = true;
                         }
+                        // Offline: don't poison Premium or wait on the free clients.
+                        Err(e) if e.offline => return Err(e),
                         Err(e) => {
                             premium::diag(format!(
                                 "{video_id}: Premium path failed, using the free stream: {e}"
@@ -214,7 +220,7 @@ impl Resolver {
         {
             return Ok(stream);
         }
-        self.free(&visitor, None).await
+        self.free(&visitor, None).await.map_err(|e| e.message)
     }
 
     /// A fresh URL for the same file. A free stream, web-client ones too, is
@@ -228,7 +234,7 @@ impl Resolver {
         ));
         let visitor = self.api.visitor_data(false).await?;
         if !was_premium {
-            return self.free(&visitor, Some(itag)).await;
+            return self.free(&visitor, Some(itag)).await.map_err(|e| e.message);
         }
         self.premium.suspect_player();
         let cookie = self.api.cookie().ok_or("signed out")?;
@@ -238,7 +244,7 @@ impl Resolver {
     /// The first plain-URL client that answers, and signed in, the web
     /// client as a last resort. `itag` holds the plain-URL clients to that
     /// format, but not the web client.
-    async fn free(&self, visitor: &str, itag: Option<u32>) -> Result<ResolvedStream, String> {
+    async fn free(&self, visitor: &str, itag: Option<u32>) -> Result<ResolvedStream, ResolveError> {
         let Self {
             api,
             premium,
@@ -250,10 +256,12 @@ impl Resolver {
         let free = Instant::now();
         let result = match streams::resolve(video_id, visitor, max_kbps, itag).await {
             Ok(stream) => Ok(stream),
+            // No point asking for a fresh visitor ID while the network is down.
+            Err(e) if e.offline => Err(e),
             // YouTube sometimes bot-checks a visitor ID; retry with a fresh one.
             Err(e) => {
-                log::debug!("retrying with a new visitor ID: {e}");
-                let fresh = api.visitor_data(true).await?;
+                log::debug!("retrying with a new visitor ID: {}", e.message);
+                let fresh = api.visitor_data_checked(true).await?;
                 let result = streams::resolve(video_id, &fresh, max_kbps, itag).await;
                 // Only a fresh ID working shows the old one was at fault;
                 // both failing points at the song instead.
@@ -269,6 +277,7 @@ impl Resolver {
         );
         match result {
             Ok(stream) => Ok(stream),
+            Err(e) if e.offline => Err(e),
             // Signed in, the web client's scrambled URLs are a last resort,
             // read by the Premium solver whether or not the account has Premium.
             Err(e) => match api.cookie() {
@@ -347,13 +356,24 @@ impl App {
             }
             match prefetched {
                 Some(stream) => Ok(stream),
-                None => resolver
-                    .resolve()
-                    .await
-                    .map(|(stream, settled)| ResolvedStream {
+                None => match resolver.resolve().await {
+                    Ok((stream, settled)) => Ok(ResolvedStream {
                         asked: Some((quality, want_premium && settled)),
                         ..stream
                     }),
+                    // Offline, any whole cached copy plays rather than failing.
+                    Err(e) if e.offline => {
+                        let id = resolver.video_id;
+                        let any = tokio::task::spawn_blocking(move || {
+                            AudioCache::default().find_any(&id)
+                        });
+                        match any.await {
+                            Ok(Some(stream)) => Ok(stream),
+                            _ => Err(e.message),
+                        }
+                    }
+                    Err(e) => Err(e.message),
+                },
             }
         }
     }

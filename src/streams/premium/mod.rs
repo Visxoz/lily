@@ -125,7 +125,7 @@ async fn player_request(
     visitor_data: &str,
     sts: u32,
     keep_tracking: bool,
-) -> Result<streams::PlayerResponse, String> {
+) -> Result<streams::PlayerResponse, streams::ResolveError> {
     let origin = format!("https://{}", client.host);
     let body = json!({
         "context": {
@@ -162,7 +162,7 @@ async fn player_request(
         }
     }
     let failed = format!("{} player request failed", client.name);
-    let text = crate::http::text(request.body(body.to_string()), &failed).await?;
+    let text = crate::http::text_checked(request.body(body.to_string()), &failed).await?;
     let response = streams::parse_response(&text)?;
     // The stats URLs carry the client's name, which the report sends as WEB_REMIX.
     if keep_tracking
@@ -258,9 +258,10 @@ pub async fn resolve(
     any_format: bool,
     max_kbps: Option<u64>,
     keep_tracking: bool,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, streams::ResolveError> {
     let started = Instant::now();
     let mut last_error = String::from("no clients");
+    let mut all_offline = true;
     for client in CLIENTS {
         let response = match player_request(
             client,
@@ -275,10 +276,12 @@ pub async fn resolve(
             Ok(response) => response,
             Err(e) => {
                 diag(format!("{video_id}: {} failed: {e}", client.name));
-                last_error = e;
+                all_offline &= e.offline;
+                last_error = e.message;
                 continue;
             }
         };
+        all_offline = false;
         let requested = started.elapsed();
         let itags: Vec<u32> = response.audio_formats().iter().map(|f| f.itag).collect();
         let Ok(chosen) = choose(
@@ -319,7 +322,10 @@ pub async fn resolve(
             is_premium,
         )));
     }
-    Err(last_error)
+    Err(streams::ResolveError {
+        message: last_error,
+        offline: all_offline,
+    })
 }
 
 #[cfg(test)]

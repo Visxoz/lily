@@ -132,6 +132,17 @@ impl Api {
         self.tube.visitor(fresh).await.map_err(err)
     }
 
+    /// Like `visitor_data`, also reporting whether a connection error stopped it.
+    pub async fn visitor_data_checked(
+        &self,
+        fresh: bool,
+    ) -> std::result::Result<String, (String, bool)> {
+        self.tube
+            .visitor(fresh)
+            .await
+            .map_err(|e| (err(&e), matches!(e, innertube::Error::Connection(_))))
+    }
+
     /// Drops a visitor ID YouTube refused, so later songs don't send it.
     pub fn forget_visitor(&self, visitor: &str) {
         self.tube.forget_visitor(visitor)
