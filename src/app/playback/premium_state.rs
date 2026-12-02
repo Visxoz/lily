@@ -46,6 +46,8 @@ pub(in crate::app) struct PremiumShared {
     errors: AtomicU8,
     /// When preparing the player last failed, to avoid refetching it per song.
     load_failed: Mutex<Option<Instant>>,
+    /// Last player version that failed to load, skipped until YouTube moves on.
+    failed_player: Mutex<Option<String>>,
     /// The Premium path is skipped until then, after repeated errors.
     paused_until: Mutex<Option<Instant>>,
     /// When an account taken as without Premium is next checked in the
@@ -70,6 +72,7 @@ impl PremiumShared {
             misses: AtomicU8::new(0),
             errors: AtomicU8::new(0),
             load_failed: Mutex::new(None),
+            failed_player: Mutex::new(None),
             paused_until: Mutex::new(None),
             recheck_at: Mutex::new(None),
         }
@@ -149,6 +152,22 @@ impl PremiumShared {
         *checked = now;
         self.player_suspect.store(false, Ordering::Relaxed);
         true
+    }
+
+    /// Whether `id` should replace `held`, skipping one that failed until another appears.
+    fn should_load_player(&self, held: &str, id: &str) -> bool {
+        let mut failed = self.failed_player.lock().unwrap();
+        if failed.as_deref() == Some(id) {
+            return false;
+        }
+        if failed.is_some() {
+            *failed = None;
+        }
+        id != held
+    }
+
+    fn record_failed_player(&self, id: String) {
+        *self.failed_player.lock().unwrap() = Some(id);
     }
 
     /// A Premium stream failed, so check the player sooner.
@@ -235,14 +254,23 @@ fn check_behind(shared: &Arc<PremiumShared>, held: &Arc<premium::Player>, saved:
 /// Songs already resolving keep the one they took.
 async fn recheck_player(shared: &PremiumShared, held: &premium::Player) -> Result<(), String> {
     let id = premium::current_version().await?;
-    if id != held.id {
-        let player = premium::load_player(id).await?;
-        premium::diag(format!("player {} replaces {}", player.id, held.id));
-        *shared.player.lock().await = Some(Arc::new(player));
-    } else {
-        log::debug!("the Premium player {id} is still current");
+    if !shared.should_load_player(&held.id, &id) {
+        log::debug!("the Premium player {id} is still current or unreadable");
+        return Ok(());
     }
-    Ok(())
+    match premium::load_player(id.clone()).await {
+        Ok(player) => {
+            premium::diag(format!("player {} replaces {}", player.id, held.id));
+            *shared.player.lock().await = Some(Arc::new(player));
+            Ok(())
+        }
+        Err(e) => {
+            if matches!(e, premium::LoadError::Unreadable(_)) {
+                shared.record_failed_player(id);
+            }
+            Err(e.to_string())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -345,5 +373,25 @@ mod tests {
             "checked in the background straight away"
         );
         assert!(!shared.take_recheck());
+    }
+
+    #[test]
+    fn skips_a_player_version_that_failed_until_another_appears() {
+        let shared = PremiumShared::new(true, false);
+        assert!(!shared.should_load_player("aaaa", "aaaa"));
+        assert!(shared.should_load_player("aaaa", "bbbb"));
+
+        shared.record_failed_player("bbbb".into());
+        assert!(!shared.should_load_player("aaaa", "bbbb"));
+
+        assert!(shared.should_load_player("aaaa", "cccc"));
+        assert!(shared.should_load_player("aaaa", "bbbb"), "cleared by cccc");
+
+        shared.record_failed_player("bbbb".into());
+        assert!(
+            !shared.should_load_player("aaaa", "aaaa"),
+            "clears on rollback"
+        );
+        assert!(shared.should_load_player("aaaa", "bbbb"));
     }
 }

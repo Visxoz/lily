@@ -1,7 +1,10 @@
 //! YouTube's web player, cut down to its unscrambling code and run in
 //! QuickJS.
 
-use std::time::{Duration, Instant};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 
 use rquickjs::{Context, Runtime};
 use serde::{Deserialize, Serialize};
@@ -65,9 +68,27 @@ pub async fn current_version() -> Result<String, String> {
     player_id(&iframe).ok_or_else(|| "could not find the player version".into())
 }
 
+/// Why loading a player version failed.
+pub enum LoadError {
+    /// Could not fetch `base.js`; transient, so the same version may work later.
+    Fetch(String),
+    /// `base.js` arrived but could not be read, trimmed or verified.
+    Unreadable(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fetch(e) | Self::Unreadable(e) => f.write_str(e),
+        }
+    }
+}
+
 /// The cut-down current player.
 pub async fn load_current() -> Result<Player, String> {
-    load_player(current_version().await?).await
+    load_player(current_version().await?)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The player last cut down and checked, whatever its version. Read off
@@ -79,20 +100,23 @@ pub async fn saved_player() -> Option<Player> {
 }
 
 /// Fetches, cuts down and checks player version `id`, then saves it.
-pub async fn load_player(id: String) -> Result<Player, String> {
+pub async fn load_player(id: String) -> Result<Player, LoadError> {
     let started = Instant::now();
     let source = text(&format!(
         "https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js"
     ))
-    .await?;
+    .await
+    .map_err(LoadError::Fetch)?;
     let fetched = started.elapsed();
-    let sts = signature_timestamp(&source).ok_or("could not find the signature timestamp")?;
+    let sts = signature_timestamp(&source)
+        .ok_or_else(|| LoadError::Unreadable("could not find the signature timestamp".into()))?;
     let (code, trimmed) = tokio::task::spawn_blocking(move || {
         let started = Instant::now();
         trim::trim(&source).map(|code| (code, started.elapsed()))
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| LoadError::Unreadable(e.to_string()))?
+    .map_err(LoadError::Unreadable)?;
 
     // Check both functions work before trusting it, as it is cached until
     // YouTube's next player, and Premium formats always need the signature.
@@ -102,12 +126,17 @@ pub async fn load_player(id: String) -> Result<Player, String> {
     let check = player.clone();
     let (n, sig) = tokio::task::spawn_blocking(move || check.solve(N, Some(SIG)))
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| LoadError::Unreadable(e.to_string()))?
+        .map_err(LoadError::Unreadable)?;
     if n == N {
-        return Err("the player's n function did nothing".into());
+        return Err(LoadError::Unreadable(
+            "the player's n function did nothing".into(),
+        ));
     }
     if sig.as_deref() == Some(SIG) {
-        return Err("the player's signature function did nothing".into());
+        return Err(LoadError::Unreadable(
+            "the player's signature function did nothing".into(),
+        ));
     }
     diag(format!(
         "player {}: fetched in {} ms, trimmed to {} KB in {} ms",
