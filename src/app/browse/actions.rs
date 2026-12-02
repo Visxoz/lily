@@ -549,7 +549,13 @@ mod tests {
         played.record("p2");
 
         let kept = radio_tracks(
-            vec![track("q"), track("p1"), track("new1"), track("p2"), track("new2")],
+            vec![
+                track("q"),
+                track("p1"),
+                track("new1"),
+                track("p2"),
+                track("new2"),
+            ],
             &queued,
             &played,
         );
