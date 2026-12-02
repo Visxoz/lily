@@ -9,7 +9,7 @@ use tokio::task::AbortHandle;
 
 use super::super::{App, TICK, window};
 use crate::{
-    Api as ApiGlobal, AppWindow, LyricLine, LyricWord, LyricsClock, LyricsExtras,
+    AppWindow, LyricLine, LyricWord, LyricsClock, LyricsExtras,
     api::{self, Track, lyrics::hub},
     lyrics_pass,
 };
@@ -52,7 +52,7 @@ pub(in crate::app) enum PassCheck {
 impl App {
     /// Whether lyrics are on screen and the window can be seen.
     fn lyrics_visible(&self, ui: &AppWindow) -> bool {
-        ui.get_lyrics_shown() && !ui.global::<ApiGlobal>().get_minimised() && window::is_shown(ui)
+        ui.get_lyrics_shown() && window::is_shown(ui)
     }
 
     /// Loads and lights the current song's lyrics once the window is shown again.

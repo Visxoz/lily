@@ -17,11 +17,9 @@ const AI_ARTISTS_RETRY: Duration = Duration::from_secs(15 * 60);
 
 /// Whether this load purges the queue, and whether a fresh list is still owed.
 fn ai_purge_decision(owed: bool, due: Option<Duration>) -> (bool, bool) {
-    match (owed, due) {
-        (true, Some(due)) => (true, due.is_zero()),
-        (owed, None) => (false, owed),
-        (false, _) => (false, false),
-    }
+    let purge = owed && due.is_some();
+    let still_owed = owed && due.is_none_or(|d| d.is_zero());
+    (purge, still_owed)
 }
 
 impl App {
@@ -139,15 +137,13 @@ impl App {
             app.ai_artists_purge_owed.set(still_owed);
             let again = match listed {
                 Ok((listed, due)) => {
+                    // First, so Smart Shuffle's top-up after a purge honours it.
+                    (app.state.borrow_mut().settings.blocked_artists)
+                        .set_listed(Some(listed.clone()));
                     if purge {
-                        // First, so Smart Shuffle's top-up after the purge honours it.
-                        (app.state.borrow_mut().settings.blocked_artists)
-                            .set_listed(Some(listed.clone()));
                         let mut only = Blocked::default();
                         only.set_listed(Some(listed));
                         app.leave_out_of_queue(&only);
-                    } else {
-                        (app.state.borrow_mut().settings.blocked_artists).set_listed(Some(listed));
                     }
                     app.ai_artists_failures.set(0);
                     due
