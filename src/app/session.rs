@@ -96,6 +96,7 @@ impl App {
             let reports = state.reports_plays();
             let State {
                 history,
+                played,
                 queue,
                 playback,
                 account,
@@ -105,6 +106,7 @@ impl App {
                 return;
             };
             history.record(track);
+            played.record(&track.id);
             // As YouTube Music does, so the account's recommendations and
             // Listen again follow what plays here too.
             let reported = reports && !track.is_local();

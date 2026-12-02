@@ -225,6 +225,7 @@ impl App {
                 page_cache: HashMap::new(),
                 song_versions: HashMap::new(),
                 history: settings::History::load(),
+                played: state::Played::default(),
                 searches: settings::Searches::load(),
                 smart: playback::smart_shuffle::Smart::default(),
                 rating_generation: 0,

@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
+    rc::Rc,
     time::Instant,
 };
 
@@ -17,6 +18,35 @@ use crate::{
     settings::{self, Settings},
     streams::ResolvedStream,
 };
+
+/// Bounded set of song IDs heard this run, evicting the oldest past `PLAYED_LIMIT`.
+pub(super) const PLAYED_LIMIT: usize = 1_000;
+
+#[derive(Default)]
+pub(super) struct Played {
+    set: HashSet<Rc<str>>,
+    order: VecDeque<Rc<str>>,
+}
+
+impl Played {
+    pub(super) fn record(&mut self, id: &str) {
+        if self.set.contains(id) {
+            return;
+        }
+        if self.order.len() >= PLAYED_LIMIT
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.set.remove(&oldest);
+        }
+        let id: Rc<str> = Rc::from(id);
+        self.order.push_back(Rc::clone(&id));
+        self.set.insert(id);
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.set.contains(id)
+    }
+}
 
 pub(super) struct HistoryEntry {
     pub(super) route: Route,
@@ -197,6 +227,8 @@ pub(super) struct State {
     /// Music videos looked up for a song version, by video ID.
     pub(super) song_versions: HashMap<String, SongVersion>,
     pub(super) history: settings::History,
+    /// Song IDs heard this run (capped at `PLAYED_LIMIT`), so radios prefer unheard tracks.
+    pub(super) played: Played,
     pub(super) searches: settings::Searches,
     pub(super) smart: playback::smart_shuffle::Smart,
     /// Bumped as the playing song changes or is rated, so a rating fetched
@@ -321,5 +353,20 @@ mod tests {
         playback.set_playing("b".into(), stream, Instant::now());
         assert!(playback.has_prefetched("a"));
         assert!(!playback.has_prefetched("b"));
+    }
+
+    #[test]
+    fn played_caps_at_limit_and_evicts_oldest() {
+        let mut played = Played::default();
+        for i in 0..PLAYED_LIMIT {
+            played.record(&format!("t{i}"));
+        }
+        // Re-recording an existing ID does not evict anything.
+        played.record("t0");
+        assert!(played.contains("t0"));
+        played.record("newest");
+        assert!(!played.contains("t0"), "oldest evicted past limit");
+        assert!(played.contains("t1"));
+        assert!(played.contains("newest"));
     }
 }

@@ -1,7 +1,7 @@
 use std::{collections::HashSet, rc::Rc};
 
 use crate::api::{self, ArtistRef, CardKind, Page, QueueMode, Route, Section, Track};
-use crate::app::{App, State, library::pins::shown_cards};
+use crate::app::{App, State, library::pins::shown_cards, state::Played};
 
 pub(in crate::app) fn card_kind(kind: &str) -> Option<CardKind> {
     match kind {
@@ -109,22 +109,25 @@ impl App {
         );
     }
 
-    /// For radios, which may repeat what is queued.
-    pub(in crate::app) fn append_unique(self: &Rc<Self>, tracks: Vec<Track>) {
-        let fresh: Vec<Track> = {
+    /// For radios, which may repeat what is queued or already heard this run.
+    pub(in crate::app) fn append_unique(self: &Rc<Self>, mut tracks: Vec<Track>) {
+        let fresh = {
             let state = self.state.borrow();
-            let known: HashSet<&str> = state.queue.items().map(|t| t.id.as_str()).collect();
-            tracks
-                .into_iter()
-                .filter(|t| !known.contains(t.id.as_str()))
-                .collect()
+            // Blocked artists go first so they cannot prevent the played fallback.
+            state.settings.blocked_artists.leave_out(&mut tracks, None);
+            let queued: HashSet<&str> = state.queue.items().map(|t| t.id.as_str()).collect();
+            radio_tracks(tracks, &queued, &state.played)
         };
-        self.append(fresh);
+        self.append_filtered(fresh);
     }
 
     /// Leaves out blocked artists' songs, as none of these was chosen.
     fn append(self: &Rc<Self>, mut tracks: Vec<Track>) {
         (self.state.borrow().settings.blocked_artists).leave_out(&mut tracks, None);
+        self.append_filtered(tracks);
+    }
+
+    fn append_filtered(self: &Rc<Self>, tracks: Vec<Track>) {
         if tracks.is_empty() {
             return;
         }
@@ -510,5 +513,53 @@ impl App {
             "block" => self.toggle_block(track.artists.into_iter().next()),
             _ => {}
         }
+    }
+}
+
+/// Drops songs already queued, and prefers ones not heard this run; falls back
+/// to the unqueued ones if every one was already heard.
+fn radio_tracks(mut tracks: Vec<Track>, queued: &HashSet<&str>, played: &Played) -> Vec<Track> {
+    tracks.retain(|t| !queued.contains(t.id.as_str()));
+    if tracks.iter().any(|t| !played.contains(&t.id)) {
+        tracks.retain(|t| !played.contains(&t.id));
+    }
+    tracks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            ..Default::default()
+        }
+    }
+
+    fn ids(tracks: Vec<Track>) -> Vec<String> {
+        tracks.into_iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn radio_leaves_out_played_songs_unless_nothing_else_remains() {
+        let queued: HashSet<&str> = ["q"].into_iter().collect();
+        let mut played = Played::default();
+        played.record("p1");
+        played.record("p2");
+
+        let kept = radio_tracks(
+            vec![track("q"), track("p1"), track("new1"), track("p2"), track("new2")],
+            &queued,
+            &played,
+        );
+        assert_eq!(ids(kept), vec!["new1", "new2"]);
+
+        // All unqueued tracks were heard this run: fall back without re-queueing `q`.
+        let fallback = radio_tracks(vec![track("q"), track("p1"), track("p2")], &queued, &played);
+        assert_eq!(ids(fallback), vec!["p1", "p2"]);
+
+        let empty = radio_tracks(vec![track("q")], &queued, &played);
+        assert!(empty.is_empty());
     }
 }
