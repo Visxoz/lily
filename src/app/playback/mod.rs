@@ -340,20 +340,25 @@ impl App {
     pub(super) fn prefetch_next(self: &Rc<Self>) {
         // A skip that stopped for a radio on its way carries on into it, as
         // it would had the radio landed first.
-        let skipped = {
+        let (skipped, started) = {
             let state = &mut *self.state.borrow_mut();
             let due = state.playback.skip_due();
             let blocked = &state.settings.blocked_artists;
-            (state.queue.current().filter(|_| due)).map(|t| {
+            let skipped = (state.queue.current().filter(|_| due)).map(|t| {
                 let uid = state.queue.current_uid().filter(|_| blocked.has(t));
                 (t.id.clone(), uid)
-            })
+            });
+            (skipped, state.playback.started)
         };
         if let Some((id, blocked_uid)) = skipped {
             self.skip_past(&id);
             // A blocked artist's entry goes, as when skipped at once.
             let row = blocked_uid.and_then(|uid| self.state.borrow().queue.find_uid(uid));
             self.queue_remove(row.into_iter().collect());
+            return;
+        }
+        // Let the current song have the network until it sounds.
+        if !started {
             return;
         }
         // Smart Shuffle places its recommendations first, as the next track
