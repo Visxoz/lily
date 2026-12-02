@@ -17,12 +17,25 @@ fn section(shelf: List) -> Option<Section> {
         .map_or_else(|| title.text(), str::to_owned);
     let mut tracks = Vec::new();
     let mut cards = Vec::new();
+    let mut quick_picks = false;
+    let unknown = super::slot(&title).is_none();
     // Tracks win over cards, so neither is read past the point it can count.
     for item in shelf.items() {
         if let Some(list) = item.music_responsive_list_item_renderer {
-            tracks.extend(list.track());
-            if tracks.len() == SHELF_SONGS {
-                break;
+            if let Some(track) = list.track() {
+                // Quick picks carries an `RDAMVM` radio playlist on the title
+                // link; the play button may hold a plain `watchEndpoint`.
+                if tracks.is_empty() && unknown {
+                    quick_picks = list
+                        .column(0)
+                        .and_then(|c| c.runs.first())
+                        .and_then(|r| r.navigation_endpoint.watch_endpoint.as_ref())
+                        .is_some_and(|w| w.playlist_id.starts_with("RDAMVM"));
+                }
+                tracks.push(track);
+                if tracks.len() == SHELF_SONGS {
+                    break;
+                }
             }
         } else if tracks.is_empty()
             && let Some(two_row) = item.music_two_row_item_renderer
@@ -30,8 +43,13 @@ fn section(shelf: List) -> Option<Section> {
             cards.extend(two_row.card());
         }
     }
-    track_section(&title, tracks, QueueMode::Section)
-        .or_else(|| card_section(&title, cards, CardLayout::Carousel))
+    let title = if quick_picks {
+        super::SONG_MIXES
+    } else {
+        &title
+    };
+    track_section(title, tracks, QueueMode::Section)
+        .or_else(|| card_section(title, cards, CardLayout::Carousel))
 }
 
 fn shelves(list: &Sections) -> (Vec<Section>, Option<String>) {
@@ -121,6 +139,54 @@ mod tests {
         );
         let (sections, _) = first_page(&json).unwrap();
         assert_eq!(sections[0].title(), "Listen again");
+    }
+
+    #[test]
+    fn knows_renamed_quick_picks_by_its_radio_playlist() {
+        // Play button has a plain watchEndpoint; RDAMVM sits on the title link.
+        let json = PAGE
+            .replace(r#""text":"Quick picks""#, r#""text":"Start radio from a song""#)
+            .replace(
+                r#""playlistItemData":{"videoId":"TjsfgUkT0eg"},"#,
+                r#""playlistItemData":{"videoId":"TjsfgUkT0eg"},"overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":{"watchEndpoint":{"videoId":"TjsfgUkT0eg"}}}}}},"#,
+            )
+            .replace(
+                r#""text":"Plug Walk""#,
+                r#""text":"Plug Walk","navigationEndpoint":{"watchEndpoint":{"videoId":"TjsfgUkT0eg","playlistId":"RDAMVMTjsfgUkT0eg"}}"#,
+            );
+        let (sections, token) = first_page(&json).unwrap();
+        assert!(token.is_some());
+        assert_eq!(sections[1].title(), super::super::SONG_MIXES);
+
+        // Releases in Quick picks' place before the rest of the feed arrives.
+        let mut feed = super::super::Feed {
+            held: sections,
+            next: 0,
+            token,
+            pages_left: 4,
+            visitor: None,
+        };
+        feed.held.push(Section::Tracks {
+            title: "Forgotten favorites".to_owned(),
+            tracks: vec![crate::api::Track::default()],
+            mode: QueueMode::Section,
+            numbered: false,
+        });
+        assert!(!feed.done());
+        let shown = feed.release();
+        let titles: Vec<&str> = shown.iter().map(Section::title).collect();
+        assert_eq!(
+            titles,
+            ["Listen again", "Song mixes", "Forgotten favorites"]
+        );
+
+        // A known shelf keeps its own title even if its songs start RDAMVM radios.
+        let known = json.replace(
+            r#""text":"Start radio from a song""#,
+            r#""text":"Forgotten favorites""#,
+        );
+        let (sections, _) = first_page(&known).unwrap();
+        assert_eq!(sections[1].title(), "Forgotten favorites");
     }
 
     #[test]

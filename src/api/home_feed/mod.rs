@@ -20,13 +20,14 @@ const AT_ONCE: usize = 4;
 /// listening, each by every English title YouTube has given it.
 const SHELVES: [&[&str]; 6] = [
     &[LISTEN_AGAIN],
-    &["Song mixes", "Quick picks"],
+    &[SONG_MIXES, "Quick picks"],
     &["Forgotten favorites"],
     &["Trending songs for you"],
     &[MIXED_FOR_YOU],
     &["Fresh finds, old favorites"],
 ];
 const LISTEN_AGAIN: &str = "Listen again";
+const SONG_MIXES: &str = "Song mixes";
 const MIXED_FOR_YOU: &str = "Mixed for you";
 /// Song mixes' place in `SHELVES`.
 const SONG_LIST: usize = 1;
