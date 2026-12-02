@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use auth::{Login, Store};
 pub use auth::{answered_signed_out, logged_in};
 
-use crate::streams::premium::WEB_USER_AGENT;
+use crate::{http::FetchError, streams::premium::WEB_USER_AGENT};
 
 /// A web client YouTube answers pages to.
 #[derive(Clone, Copy)]
@@ -49,9 +49,7 @@ const RETRIES: u32 = 2;
 pub enum Error {
     /// YouTube answered with an error status, and its message.
     Status(u16, String),
-    /// No HTTP answer arrived.
-    Connection(String),
-    Failed(String),
+    Failed(FetchError),
 }
 
 impl std::fmt::Display for Error {
@@ -59,20 +57,29 @@ impl std::fmt::Display for Error {
         match self {
             Error::Status(code, msg) if msg.is_empty() => write!(f, "YouTube answered {code}"),
             Error::Status(code, msg) => write!(f, "YouTube answered {code}: {msg}"),
-            Error::Connection(msg) | Error::Failed(msg) => f.write_str(msg),
+            Error::Failed(e) => f.write_str(&e.message),
+        }
+    }
+}
+
+impl From<FetchError> for Error {
+    fn from(error: FetchError) -> Self {
+        Error::Failed(error)
+    }
+}
+
+impl From<Error> for FetchError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Failed(e) => e,
+            status @ Error::Status(..) => Self::from(status.to_string()),
         }
     }
 }
 
 impl Error {
     fn request(e: reqwest::Error) -> Self {
-        let offline = crate::http::is_offline(&e);
-        let msg = e.without_url().to_string();
-        if offline {
-            Error::Connection(msg)
-        } else {
-            Error::Failed(msg)
-        }
+        Error::Failed(e.into())
     }
 
     /// A 403 not for want of permission, which YouTube gives in runs and then
@@ -356,7 +363,7 @@ impl Query {
                 .send(client, endpoint, &visitor, &body, login.as_deref())
                 .await;
             let refused = matches!(&result, Err(e) if e.stray_refusal());
-            if self.signed_in && !matches!(result, Err(Error::Failed(_) | Error::Connection(_))) {
+            if self.signed_in && !matches!(result, Err(Error::Failed(_))) {
                 self.tube.answered(refused);
             }
             if login.is_some()
@@ -485,15 +492,7 @@ async fn fetch_visitor() -> Result<String, Error> {
         .header(USER_AGENT, WEB_USER_AGENT)
         // A dismissed consent banner's, so Europe gets the page.
         .header(COOKIE, "SOCS=CAISAiAD");
-    let html = crate::http::text_checked(page, "YouTube Music's page")
-        .await
-        .map_err(|(msg, offline)| {
-            if offline {
-                Error::Connection(msg)
-            } else {
-                Error::Failed(msg)
-            }
-        })?;
+    let html = crate::http::text(page, "YouTube Music's page").await?;
     auth::quoted(&html, "\"visitorData\":\"")
         .filter(|id| usable_visitor(id))
         .map(str::to_owned)

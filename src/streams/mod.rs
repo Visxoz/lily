@@ -18,6 +18,8 @@ pub use head::warm;
 use response::parse;
 pub(crate) use response::{Format, PlayerResponse, best_audio, parse_response};
 
+use crate::http::FetchError;
+
 /// A client YouTube hands plain URLs to, as yt-dlp describes it.
 struct Client {
     name: &'static str,
@@ -166,33 +168,6 @@ pub struct ResolvedStream {
     pub asked: Option<(crate::settings::Quality, bool)>,
 }
 
-/// Why resolving a stream failed; `offline` is set only when no client got an answer.
-pub struct ResolveError {
-    pub message: String,
-    pub offline: bool,
-}
-
-impl std::fmt::Display for ResolveError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl From<(String, bool)> for ResolveError {
-    fn from((message, offline): (String, bool)) -> Self {
-        Self { message, offline }
-    }
-}
-
-impl From<String> for ResolveError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            offline: false,
-        }
-    }
-}
-
 /// With `itag`, that format only, so a download can carry on from another
 /// client's URL. The first client's error is reported when none works, as
 /// it is the usual one.
@@ -201,7 +176,7 @@ pub async fn resolve(
     visitor_data: &str,
     max_kbps: Option<u64>,
     itag: Option<u32>,
-) -> Result<ResolvedStream, ResolveError> {
+) -> Result<ResolvedStream, FetchError> {
     let mut first_error = None;
     let mut all_offline = true;
     let mut failing = Vec::new();
@@ -220,7 +195,7 @@ pub async fn resolve(
         }
         let outcome = match result {
             Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(e)) => Err((e, false)),
+            Ok(Err(e)) => Err(FetchError::from(e)),
             Err(e) => Err(e),
         };
         match outcome {
@@ -231,14 +206,14 @@ pub async fn resolve(
                 }
                 return Ok(stream);
             }
-            Err((e, offline)) => {
+            Err(e) => {
                 log::debug!("{video_id}: {} client: {e}", client.name);
-                all_offline &= offline;
-                first_error.get_or_insert(e);
+                all_offline &= e.offline;
+                first_error.get_or_insert(e.message);
             }
         }
     }
-    Err(ResolveError {
+    Err(FetchError {
         offline: first_error.is_some() && all_offline,
         message: first_error.unwrap_or_else(|| "no clients".into()),
     })
@@ -251,7 +226,7 @@ async fn resolve_with(
     visitor_data: &str,
     max_kbps: Option<u64>,
     itag: Option<u32>,
-) -> Result<Result<ResolvedStream, String>, (String, bool)> {
+) -> Result<Result<ResolvedStream, String>, FetchError> {
     let mut context = json!({
         "clientName": client.name,
         "clientVersion": client.version,
@@ -279,7 +254,7 @@ async fn resolve_with(
         visitor_data,
     )
     .body(body.to_string());
-    let text = crate::http::text_checked(request, "player request failed").await?;
+    let text = crate::http::text(request, "player request failed").await?;
     Ok(
         parse(&text, client.user_agent, max_kbps, itag).map(|stream| ResolvedStream {
             client: Some(client.name),
@@ -391,7 +366,7 @@ mod tests {
             let mut whole = 0;
             for client in CLIENTS {
                 let resolved = resolve_with(client, VIDEO, &visitor, None, None).await;
-                match resolved.map_err(|(e, _)| e).flatten() {
+                match resolved.map_err(String::from).flatten() {
                     Ok(stream) => match probe(&stream).await {
                         Ok(()) => {
                             eprint!(

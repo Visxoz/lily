@@ -59,7 +59,9 @@ async fn text(url: &str) -> Result<String, String> {
     let request = crate::http::client()
         .get(url)
         .header(reqwest::header::USER_AGENT, WEB_USER_AGENT);
-    crate::http::text(request, "could not fetch the player").await
+    crate::http::text(request, "could not fetch the player")
+        .await
+        .map_err(Into::into)
 }
 
 /// YouTube's current player version.

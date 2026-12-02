@@ -14,7 +14,10 @@ use std::{
 use serde_json::json;
 use sha1::{Digest, Sha1};
 
-use crate::streams::{self, ResolvedStream};
+use crate::{
+    http::FetchError,
+    streams::{self, ResolvedStream},
+};
 
 pub use player::{LoadError, Player, current_version, load_current, load_player, saved_player};
 
@@ -125,7 +128,7 @@ async fn player_request(
     visitor_data: &str,
     sts: u32,
     keep_tracking: bool,
-) -> Result<streams::PlayerResponse, streams::ResolveError> {
+) -> Result<streams::PlayerResponse, FetchError> {
     let origin = format!("https://{}", client.host);
     let body = json!({
         "context": {
@@ -162,7 +165,7 @@ async fn player_request(
         }
     }
     let failed = format!("{} player request failed", client.name);
-    let text = crate::http::text_checked(request.body(body.to_string()), &failed).await?;
+    let text = crate::http::text(request.body(body.to_string()), &failed).await?;
     let response = streams::parse_response(&text)?;
     // The stats URLs carry the client's name, which the report sends as WEB_REMIX.
     if keep_tracking
@@ -258,7 +261,7 @@ pub async fn resolve(
     any_format: bool,
     max_kbps: Option<u64>,
     keep_tracking: bool,
-) -> Result<Outcome, streams::ResolveError> {
+) -> Result<Outcome, FetchError> {
     let started = Instant::now();
     let mut last_error = String::from("no clients");
     let mut all_offline = true;
@@ -322,7 +325,7 @@ pub async fn resolve(
             is_premium,
         )));
     }
-    Err(streams::ResolveError {
+    Err(FetchError {
         message: last_error,
         offline: all_offline,
     })

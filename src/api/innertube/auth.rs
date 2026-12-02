@@ -189,7 +189,8 @@ pub(super) async fn session(cookie: String) -> Result<Option<Login>, Error> {
         .get("https://www.youtube.com/results?search_query=")
         .header(USER_AGENT, WEB_USER_AGENT)
         .header(COOKIE, &cookie);
-    let fail = |e: reqwest::Error| Error::Failed(format!("the sign-in check: {}", e.without_url()));
+    let fail =
+        |e: reqwest::Error| Error::Failed(format!("the sign-in check: {}", e.without_url()).into());
     let unexpected = || Error::Failed("YouTube's page has changed".into());
     let response = (request.send().await)
         .and_then(reqwest::Response::error_for_status)

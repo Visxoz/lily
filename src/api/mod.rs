@@ -128,19 +128,11 @@ impl Api {
     }
 
     /// A YouTube visitor ID, which the player endpoint wants.
-    pub async fn visitor_data(&self, fresh: bool) -> Result<String> {
-        self.tube.visitor(fresh).await.map_err(err)
-    }
-
-    /// Like `visitor_data`, also reporting whether a connection error stopped it.
-    pub async fn visitor_data_checked(
+    pub async fn visitor_data(
         &self,
         fresh: bool,
-    ) -> std::result::Result<String, (String, bool)> {
-        self.tube
-            .visitor(fresh)
-            .await
-            .map_err(|e| (err(&e), matches!(e, innertube::Error::Connection(_))))
+    ) -> std::result::Result<String, crate::http::FetchError> {
+        self.tube.visitor(fresh).await.map_err(Into::into)
     }
 
     /// Drops a visitor ID YouTube refused, so later songs don't send it.

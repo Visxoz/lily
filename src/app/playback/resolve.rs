@@ -11,8 +11,9 @@ use crate::{
     api::{self, Api},
     audio::{Input, Opening, Refresh, Source, StreamSpec},
     audio_cache::AudioCache,
+    http::FetchError,
     settings::Quality,
-    streams::{self, ResolveError, ResolvedStream, premium},
+    streams::{self, ResolvedStream, premium},
 };
 
 /// The web client's stream for `video_id` through the Premium path's
@@ -36,8 +37,7 @@ async fn solved_stream(
         max_kbps,
         false,
     )
-    .await
-    .map_err(|e| e.message)?
+    .await?
     {
         premium::Outcome::Stream(stream) => Ok(stream),
         premium::Outcome::NoPremiumFormats => Err("no Premium formats".into()),
@@ -87,7 +87,7 @@ struct Resolver {
 impl Resolver {
     /// Premium when the account has it, else the free stream; with whether the
     /// Premium path settled it, as a copy kept otherwise is asked for again.
-    async fn resolve(&self) -> Result<(ResolvedStream, bool), ResolveError> {
+    async fn resolve(&self) -> Result<(ResolvedStream, bool), FetchError> {
         let Self {
             api,
             premium,
@@ -99,13 +99,10 @@ impl Resolver {
         } = self;
         let video_id = video_id.as_str();
         if !api::is_video_id(video_id) {
-            return Err(ResolveError {
-                message: "not a YouTube song".into(),
-                offline: false,
-            });
+            return Err("not a YouTube song".into());
         }
         let started = Instant::now();
-        let visitor = api.visitor_data_checked(false).await?;
+        let visitor = api.visitor_data(false).await?;
         let cookie = api.cookie().filter(|_| *want_premium);
         let mut settled = false;
         if let Some(cookie) = cookie.as_deref().filter(|_| !premium.skipped()) {
@@ -220,7 +217,7 @@ impl Resolver {
         {
             return Ok(stream);
         }
-        self.free(&visitor, None).await.map_err(|e| e.message)
+        self.free(&visitor, None).await.map_err(Into::into)
     }
 
     /// A fresh URL for the same file. A free stream, web-client ones too, is
@@ -234,7 +231,7 @@ impl Resolver {
         ));
         let visitor = self.api.visitor_data(false).await?;
         if !was_premium {
-            return self.free(&visitor, Some(itag)).await.map_err(|e| e.message);
+            return self.free(&visitor, Some(itag)).await.map_err(Into::into);
         }
         self.premium.suspect_player();
         let cookie = self.api.cookie().ok_or("signed out")?;
@@ -244,7 +241,7 @@ impl Resolver {
     /// The first plain-URL client that answers, and signed in, the web
     /// client as a last resort. `itag` holds the plain-URL clients to that
     /// format, but not the web client.
-    async fn free(&self, visitor: &str, itag: Option<u32>) -> Result<ResolvedStream, ResolveError> {
+    async fn free(&self, visitor: &str, itag: Option<u32>) -> Result<ResolvedStream, FetchError> {
         let Self {
             api,
             premium,
@@ -261,7 +258,7 @@ impl Resolver {
             // YouTube sometimes bot-checks a visitor ID; retry with a fresh one.
             Err(e) => {
                 log::debug!("retrying with a new visitor ID: {}", e.message);
-                let fresh = api.visitor_data_checked(true).await?;
+                let fresh = api.visitor_data(true).await?;
                 let result = streams::resolve(video_id, &fresh, max_kbps, itag).await;
                 // Only a fresh ID working shows the old one was at fault;
                 // both failing points at the song instead.
