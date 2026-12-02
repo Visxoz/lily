@@ -193,8 +193,8 @@ pub const CROSSFADE_SECS: [f32; 9] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 1
 
 /// The audio cache's sizes Settings offers, in MB of a million bytes.
 pub const AUDIO_CACHE_MB: [u32; 7] = [20, 40, 100, 250, 500, 1000, 2000];
-/// About ten songs.
-pub const DEFAULT_AUDIO_CACHE_MB: u32 = 40;
+/// About a hundred songs.
+pub const DEFAULT_AUDIO_CACHE_MB: u32 = 500;
 
 /// One of those sizes in bytes.
 pub const fn mb_bytes(mb: u32) -> u64 {
@@ -536,11 +536,12 @@ mod tests {
     #[test]
     fn reads_only_an_audio_cache_size_settings_offers() {
         let mb = |json: &str| Settings::parse(json.as_bytes()).audio_cache_mb;
+        assert_eq!(mb(r#"{"audio_cache_mb":40}"#), 40);
         assert_eq!(mb(r#"{"audio_cache_mb":250}"#), 250);
         assert_eq!(mb(r#"{"audio_cache_mb":300}"#), DEFAULT_AUDIO_CACHE_MB);
         assert_eq!(mb(r#"{"audio_cache_mb":"big"}"#), DEFAULT_AUDIO_CACHE_MB);
         assert!(AUDIO_CACHE_MB.contains(&DEFAULT_AUDIO_CACHE_MB));
-        assert_eq!(mb_bytes(Settings::default().audio_cache_mb), 40_000_000);
+        assert_eq!(mb_bytes(Settings::default().audio_cache_mb), 500_000_000);
     }
 
     #[test]
