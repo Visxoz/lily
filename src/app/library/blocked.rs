@@ -15,6 +15,15 @@ use crate::settings::Blocked;
 /// for each in a row up to a day.
 const AI_ARTISTS_RETRY: Duration = Duration::from_secs(15 * 60);
 
+/// Whether this load purges the queue, and whether a fresh list is still owed.
+fn ai_purge_decision(owed: bool, due: Option<Duration>) -> (bool, bool) {
+    match (owed, due) {
+        (true, Some(due)) => (true, due.is_zero()),
+        (owed, None) => (false, owed),
+        (false, _) => (false, false),
+    }
+}
+
 impl App {
     /// The artist a menu blocks: a song's first, an artist card's, pinned
     /// ones too, or the artist page's from `"header"`. Song rows go by
@@ -96,6 +105,7 @@ impl App {
             }
         });
         self.ai_artists_failures.set(0);
+        self.ai_artists_purge_owed.set(on);
         if on {
             self.load_ai_artists(true);
         } else {
@@ -107,8 +117,8 @@ impl App {
     }
 
     /// Leaves out the AI music list's artists while the setting is on, and
-    /// arms its next fetch. `asked`, from the switch, takes the list's songs
-    /// out of the queue and toasts a failure, as the user is waiting.
+    /// arms its next fetch. `asked`, from the switch, toasts a failure as
+    /// the user is waiting; queue purging follows `ai_artists_purge_owed`.
     pub(in crate::app) fn load_ai_artists(self: &Rc<Self>, asked: bool) {
         let held = {
             let settings = &self.state.borrow().settings;
@@ -122,16 +132,22 @@ impl App {
             if !app.state.borrow().settings.block_ai {
                 return;
             }
+            let (purge, still_owed) = ai_purge_decision(
+                app.ai_artists_purge_owed.get(),
+                listed.as_ref().ok().map(|(_, due)| *due),
+            );
+            app.ai_artists_purge_owed.set(still_owed);
             let again = match listed {
                 Ok((listed, due)) => {
-                    // First, so Smart Shuffle's top-up after the purge honours it.
-                    (app.state.borrow_mut().settings.blocked_artists)
-                        .set_listed(Some(listed.clone()));
-                    // Only from the switch, by the list alone; refreshes leave the queue as it is.
-                    if asked {
+                    if purge {
+                        // First, so Smart Shuffle's top-up after the purge honours it.
+                        (app.state.borrow_mut().settings.blocked_artists)
+                            .set_listed(Some(listed.clone()));
                         let mut only = Blocked::default();
                         only.set_listed(Some(listed));
                         app.leave_out_of_queue(&only);
+                    } else {
+                        (app.state.borrow_mut().settings.blocked_artists).set_listed(Some(listed));
                     }
                     app.ai_artists_failures.set(0);
                     due
@@ -196,5 +212,45 @@ impl App {
         // once the skip carries on.
         let row = self.state.borrow().queue.find_uid(uid);
         self.queue_remove(row.into_iter().collect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn purges_after_stale_copy_and_again_once_fresh() {
+        let (purge, owed) = ai_purge_decision(true, Some(Duration::ZERO));
+        assert!(purge);
+        assert!(owed);
+
+        let (purge, owed) = ai_purge_decision(owed, Some(crate::ai_artists::FRESH_FOR));
+        assert!(purge);
+        assert!(!owed);
+    }
+
+    #[test]
+    fn keeps_purge_owed_past_a_failure_until_success() {
+        let (purge, owed) = ai_purge_decision(true, None);
+        assert!(!purge);
+        assert!(owed);
+
+        let (purge, owed) = ai_purge_decision(owed, Some(crate::ai_artists::FRESH_FOR));
+        assert!(purge);
+        assert!(!owed);
+    }
+
+    #[test]
+    fn refresh_without_owed_purge_leaves_queue_alone() {
+        assert_eq!(
+            ai_purge_decision(false, Some(Duration::ZERO)),
+            (false, false)
+        );
+        assert_eq!(
+            ai_purge_decision(false, Some(crate::ai_artists::FRESH_FOR)),
+            (false, false)
+        );
+        assert_eq!(ai_purge_decision(false, None), (false, false));
     }
 }
