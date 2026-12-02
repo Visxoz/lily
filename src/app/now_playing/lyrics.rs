@@ -9,7 +9,7 @@ use tokio::task::AbortHandle;
 
 use super::super::{App, TICK, window};
 use crate::{
-    LyricLine, LyricWord, LyricsClock, LyricsExtras,
+    Api as ApiGlobal, AppWindow, LyricLine, LyricWord, LyricsClock, LyricsExtras,
     api::{self, Track, lyrics::hub},
     lyrics_pass,
 };
@@ -50,8 +50,26 @@ pub(in crate::app) enum PassCheck {
 }
 
 impl App {
+    /// Whether lyrics are on screen and the window can be seen.
+    fn lyrics_visible(&self, ui: &AppWindow) -> bool {
+        ui.get_lyrics_shown() && !ui.global::<ApiGlobal>().get_minimised() && window::is_shown(ui)
+    }
+
+    /// Loads and lights the current song's lyrics once the window is shown again.
+    pub(in crate::app) fn restore_lyrics(self: &Rc<Self>) {
+        let ui = self.ui();
+        if !self.lyrics_visible(&ui) {
+            return;
+        }
+        self.load_lyrics();
+        self.show_lyric_line(f64::from(ui.get_np_position()));
+    }
+
     /// Shows the playing song's lyrics, unless they are shown or loading.
     pub(in crate::app) fn load_lyrics(self: &Rc<Self>) {
+        if !self.lyrics_visible(&self.ui()) {
+            return;
+        }
         let mut guard = self.state.borrow_mut();
         let state = &mut *guard;
         let lyrics = &mut state.lyrics;
@@ -101,7 +119,7 @@ impl App {
     /// as it starts. A music video is left for its song version, which plays
     /// instead.
     pub(in crate::app) fn prefetch_lyrics(self: &Rc<Self>) {
-        if !self.ui().get_lyrics_shown() {
+        if !self.lyrics_visible(&self.ui()) {
             return;
         }
         let next = {
@@ -234,7 +252,7 @@ impl App {
     /// before the next tick is lit by a timer, so it lands on the beat.
     pub(in crate::app) fn show_lyric_line(self: &Rc<Self>, position: f64) {
         let ui = self.ui();
-        if !ui.get_lyrics_shown() {
+        if !self.lyrics_visible(&ui) {
             return;
         }
         let (line, wait, sung_until, speed, started) = {
@@ -355,6 +373,7 @@ impl App {
     /// cache is dropped and the song shown looked up again, its lyrics staying
     /// until the new ones arrive.
     fn refetch_lyrics(self: &Rc<Self>) {
+        let visible = self.lyrics_visible(&self.ui());
         let track = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
@@ -368,6 +387,10 @@ impl App {
             // One in flight started without the pass.
             if let Some(handle) = track.as_ref().and_then(|t| lyrics.fetching.remove(&t.id)) {
                 handle.abort();
+            }
+            if !visible {
+                lyrics.shown_for = None;
+                return;
             }
             track
         };

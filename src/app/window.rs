@@ -105,6 +105,7 @@ impl App {
         let ui = self.ui();
         // Now, as quitting may never come, as when Windows shuts down.
         self.save_geometry(&ui);
+        self.lyric_timer.stop();
         self.hide_pending.set(true);
         ui.window().with_winit_window(|window| {
             set_animated(window, false);
@@ -134,6 +135,7 @@ impl App {
         api.set_minimised(minimised);
         self.sync_eq();
         if minimised {
+            self.lyric_timer.stop();
             // The patched renderer drops its GPU surface on this frame. Asked
             // of winit, as Slint drops its own requests while one is pending.
             ui.window()
@@ -151,6 +153,7 @@ impl App {
         self.art_trim_timer.stop();
         self.cancel_hide();
         self.hide_art(false);
+        self.restore_lyrics();
         // Some drivers show a blank window after restoring until something
         // repaints, so repaint now and after the restore animation, which
         // can swallow frames.
@@ -177,7 +180,7 @@ impl App {
         }
     }
 
-    pub(super) fn show_window(&self) {
+    pub(super) fn show_window(self: &Rc<Self>) {
         let ui = self.ui();
         self.hide_pending.set(false);
         if !ui.window().is_visible() {
@@ -188,6 +191,7 @@ impl App {
             window.focus_window();
             set_animated(window, true);
         });
+        self.restore_lyrics();
     }
 
     pub fn quit(&self) {

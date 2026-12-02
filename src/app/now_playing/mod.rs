@@ -79,9 +79,7 @@ impl App {
             self.load_rating(track.id.clone());
             self.leave_lyrics();
         }
-        if ui.get_lyrics_shown() {
-            self.load_lyrics();
-        }
+        self.load_lyrics();
         // The same song again keeps its lyrics; light the line it starts at.
         self.show_lyric_line(position);
         self.sync_mini();
