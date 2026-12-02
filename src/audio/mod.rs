@@ -144,6 +144,8 @@ pub enum PlayerEvent {
     Dropped(String),
     /// The device playing was unplugged, so the player paused itself.
     Unplugged,
+    /// No output device could be opened; the engine is keeping the track and retrying.
+    NoDevice,
 }
 
 enum Command {

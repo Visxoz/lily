@@ -335,12 +335,7 @@ impl Engine {
             }
             self.previous = self.track.replace(track);
         } else {
-            if let Err(e) = self.ensure_stream(rate, channels) {
-                // Dropped, or the finished track would then report it ended.
-                self.track = None;
-                (self.on_event)(PlayerEvent::Error(e));
-                return;
-            }
+            self.open_stream_or_wait(rate, channels);
             self.shared.output.lock().unwrap().reset(skipped_secs);
             self.shared.set_loudness(loudness);
             self.track = Some(track);

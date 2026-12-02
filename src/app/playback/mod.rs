@@ -322,6 +322,7 @@ impl App {
                 self.set_paused(true);
                 self.toast("Paused, as the device playing was unplugged");
             }
+            "no-device" => self.toast("No audio output device"),
             "error" => {
                 let title = self
                     .state

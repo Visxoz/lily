@@ -32,6 +32,25 @@ fn recheck_after(failures: u32) -> Duration {
 }
 
 impl Engine {
+    /// Opens the device, or waits for one rather than failing the track.
+    pub(super) fn open_stream_or_wait(&mut self, rate: u32, channels: usize) {
+        match self.ensure_stream(rate, channels) {
+            Ok(()) => {
+                self.retry_at = None;
+                self.no_device_reported = false;
+            }
+            Err(e) => {
+                log::debug!("{e}");
+                self.retry_at = Some(Instant::now() + DEVICE_RETRY);
+                self.shared.device_lost.store(true, Ordering::Relaxed);
+                if !self.shared.paused.load(Ordering::Relaxed) && !self.no_device_reported {
+                    self.no_device_reported = true;
+                    (self.on_event)(PlayerEvent::NoDevice);
+                }
+            }
+        }
+    }
+
     /// Opens the device at the track's format; Windows resamples if needed.
     pub(super) fn ensure_stream(&mut self, rate: u32, channels: usize) -> Result<(), String> {
         let lost = self.shared.device_lost.load(Ordering::Relaxed);
@@ -179,11 +198,7 @@ impl Engine {
             let output = self.shared.output.lock().unwrap();
             (output.rate, output.channels)
         };
-        if let Err(e) = self.ensure_stream(rate, channels) {
-            log::debug!("{e}");
-            self.retry_at = Some(Instant::now() + DEVICE_RETRY);
-            self.shared.device_lost.store(true, Ordering::Relaxed);
-        }
+        self.open_stream_or_wait(rate, channels);
     }
 
     /// Moves back to the chosen device once it opens again, as cpal reports no
@@ -246,6 +261,10 @@ impl Engine {
     pub(super) fn apply_paused(&mut self) {
         self.paused = self.shared.paused.load(Ordering::Relaxed);
         let Some((stream, ..)) = &self.stream else {
+            // So resuming tries opening a device at once rather than waiting out the backoff.
+            if self.paused {
+                self.retry_at = None;
+            }
             return;
         };
         if self.shared.paused.load(Ordering::Relaxed) {

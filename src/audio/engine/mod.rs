@@ -65,6 +65,8 @@ pub(super) struct Engine {
     chosen_failures: u32,
     /// When to try again to open a device, after none would open.
     retry_at: Option<Instant>,
+    /// Whether `PlayerEvent::NoDevice` was sent for the current wait.
+    no_device_reported: bool,
     /// The pause last applied. The shared flag runs ahead of its command, so a
     /// loss found as Play wakes the engine was heard while paused, and one
     /// found as Pause wakes it came after the user's pause.
@@ -96,6 +98,7 @@ impl Engine {
             chosen_since: None,
             chosen_failures: 0,
             retry_at: None,
+            no_device_reported: false,
             paused: false,
             started_at: None,
         }
@@ -117,7 +120,8 @@ impl Engine {
                     Err(_) => return,
                 }
             } else {
-                match self.rx.recv_timeout(IDLE_POLL) {
+                let wait = if settled { self.poll_wait() } else { IDLE_POLL };
+                match self.rx.recv_timeout(wait) {
                     Ok(command) => Some(command),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -140,9 +144,13 @@ impl Engine {
                     self.chosen_since = None;
                     self.chosen_failures = 0;
                     self.started_at = None;
-                    if self.stream.is_some() {
+                    self.retry_at = None;
+                    self.no_device_reported = false;
+                    if self.stream.is_some() || self.track.is_some() {
                         self.shared.device_lost.store(true, Ordering::Relaxed);
                         self.reopen_lost_device();
+                    } else {
+                        self.shared.device_lost.store(false, Ordering::Relaxed);
                     }
                 }
                 None => {
@@ -166,12 +174,28 @@ impl Engine {
     /// Whether only a command can change anything, so the thread may block on
     /// one: paused or stopped, the device stopped, no queued track opening.
     /// Holds only while everything done in these states arrives as a command.
+    fn next_opening(&self) -> bool {
+        self.next.as_ref().is_some_and(|n| n.ready.is_none())
+    }
+
     fn idle(&self) -> bool {
-        let opening = self.next.as_ref().is_some_and(|n| n.ready.is_none());
         let stopped = self.track.is_none() && self.previous.is_none();
         self.pause_at.is_none()
-            && !opening
+            && !self.next_opening()
             && (stopped || self.shared.paused.load(Ordering::Relaxed))
+    }
+
+    /// Sleeps straight to the next device retry while only waiting for a device.
+    fn poll_wait(&self) -> Duration {
+        if let Some(at) = self.retry_at
+            && self.stream.is_none()
+            && !self.next_opening()
+            && self.pause_at.is_none()
+        {
+            at.saturating_duration_since(Instant::now())
+        } else {
+            IDLE_POLL
+        }
     }
 
     fn clear(&mut self) {
@@ -181,6 +205,11 @@ impl Engine {
         // Freed rather than emptied, as a crossfade's hold is megabytes.
         self.held = VecDeque::new();
         self.fade = None;
+        self.retry_at = None;
+        self.no_device_reported = false;
+        if self.stream.is_none() {
+            self.shared.device_lost.store(false, Ordering::Relaxed);
+        }
         self.shared.output.lock().unwrap().reset(0.0);
     }
 
@@ -212,10 +241,7 @@ impl Engine {
                 return;
             }
         };
-        if let Err(e) = self.ensure_stream(decoder.rate, decoder.channels) {
-            (self.on_event)(PlayerEvent::Error(e));
-            return;
-        }
+        self.open_stream_or_wait(decoder.rate, decoder.channels);
         log::debug!(
             "playing {} at {} Hz, {} ch",
             opening.mime,

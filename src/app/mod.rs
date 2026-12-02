@@ -174,6 +174,7 @@ impl App {
                 PlayerEvent::Error(e) => ("error", e),
                 PlayerEvent::Dropped(e) => ("dropped", e),
                 PlayerEvent::Unplugged => ("unplugged", String::new()),
+                PlayerEvent::NoDevice => ("no-device", String::new()),
             };
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 ui.invoke_player_event(kind.into(), message.into())
