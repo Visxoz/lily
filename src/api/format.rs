@@ -55,8 +55,13 @@ pub fn total_time(tracks: &[Track]) -> Option<String> {
     })
 }
 
-pub fn playlist_meta(count: Option<u64>, tracks: &[Track]) -> String {
-    let songs = songs(count.unwrap_or(tracks.len() as u64));
+pub fn playlist_meta(count: Option<u64>, tracks: &[Track], whole: bool) -> String {
+    let Some(songs) = count
+        .or_else(|| whole.then_some(tracks.len() as u64))
+        .map(songs)
+    else {
+        return String::new();
+    };
     match total_time(tracks) {
         Some(time) => format!("{songs} • {time}"),
         None => songs,
@@ -90,5 +95,22 @@ mod tests {
         assert_eq!(total_time(&[t(61)]).as_deref(), Some("2 min"));
         assert_eq!(total_time(&[]), None);
         assert!(total_time(&[t(u32::MAX), t(u32::MAX)]).is_some());
+    }
+
+    #[test]
+    fn playlist_meta_omits_count_until_whole() {
+        let t = |d| Track {
+            duration: d,
+            ..Default::default()
+        };
+        let timed = [t(Some(180)), t(Some(180))];
+        let untimed = [t(None), t(None)];
+
+        assert_eq!(playlist_meta(Some(10), &timed, false), "10 songs • 6 min");
+        assert_eq!(playlist_meta(Some(1), &untimed, false), "1 song");
+        assert_eq!(playlist_meta(None, &timed, true), "2 songs • 6 min");
+        assert_eq!(playlist_meta(None, &untimed, true), "2 songs");
+        assert_eq!(playlist_meta(None, &timed, false), "");
+        assert_eq!(playlist_meta(None, &untimed, false), "");
     }
 }

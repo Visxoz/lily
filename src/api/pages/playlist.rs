@@ -448,7 +448,7 @@ fn playlist_page(body: &str, id: &str) -> Result<(Page, Option<MoreTracks>)> {
         label: "Playlist".to_owned(),
         title,
         subtitle: header.map(DetailHeader::owner).unwrap_or_default(),
-        meta: playlist_meta(count, &tracks),
+        meta: playlist_meta(count, &tracks, token.is_none()),
         thumb,
         radio_id: Some(format!("RDAMPL{id}")),
         count,
@@ -591,7 +591,7 @@ impl Album {
         for track in tracks.iter_mut().filter(|t| t.thumb.is_none()) {
             track.thumb.clone_from(&self.row_cover);
         }
-        let meta = playlist_meta(None, &tracks);
+        let meta = playlist_meta(None, &tracks, true);
         let meta = match self.year {
             Some(year) => format!("{year}{DOT}{meta}"),
             None => meta,
@@ -816,7 +816,7 @@ mod tests {
         assert!(rest.is_some());
         let header = page.header.unwrap();
         assert_eq!(header.count, None);
-        assert_eq!(header.meta, "2 songs \u{2022} 6 min");
+        assert_eq!(header.meta, "");
     }
 
     #[test]

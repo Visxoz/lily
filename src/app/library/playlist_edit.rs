@@ -29,7 +29,7 @@ fn songs(page: &mut Page) -> Option<&mut Vec<Track>> {
 /// the ones loaded.
 fn recount(page: &mut Page, change: i64) {
     let count = song_count(page).map(|n| n.saturating_add_signed(change));
-    let meta = api::playlist_meta(count, page.header_tracks());
+    let meta = api::playlist_meta(count, page.header_tracks(), page.more.is_none());
     if let Some(header) = &mut page.header {
         header.count = count;
         header.meta = meta;
@@ -513,7 +513,7 @@ mod tests {
         Page {
             header: Some(Header {
                 count: Some(entries.len() as u64 + 500),
-                meta: api::playlist_meta(Some(entries.len() as u64 + 500), &tracks),
+                meta: api::playlist_meta(Some(entries.len() as u64 + 500), &tracks, true),
                 ..Default::default()
             }),
             sections: vec![Section::Tracks {

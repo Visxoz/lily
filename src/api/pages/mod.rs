@@ -220,7 +220,7 @@ impl Api {
                 if let Some(Section::Tracks { tracks, .. }) = page.sections.first_mut() {
                     tracks.extend(extra);
                 }
-                let meta = playlist_meta(count, page.header_tracks());
+                let meta = playlist_meta(count, page.header_tracks(), whole);
                 if let Some(header) = &mut page.header {
                     header.meta = meta;
                 }
