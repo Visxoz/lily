@@ -124,7 +124,7 @@ impl Download {
                     continue;
                 }
                 self.state.lock().unwrap().dropped = true;
-            } else if !refused && retries < MAX_RETRIES {
+            } else if is_retryable(&*error) && retries < MAX_RETRIES {
                 retries += 1;
                 log::debug!("download chunk failed, retrying ({retries}): {error}");
                 self.wait(RETRY_DELAY * retries);
@@ -204,7 +204,7 @@ impl Download {
         // Anything but a partial answer starts at the file's first byte,
         // which must not follow the bytes already held.
         if offset > 0 && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-            return Err("the answer does not follow the bytes held".into());
+            return Err(Box::new(WholeFile));
         }
         if total == 0 {
             self.state.lock().unwrap().total = response.content_length().unwrap_or(0);
@@ -267,12 +267,29 @@ fn is_connection(error: &(dyn std::error::Error + 'static)) -> bool {
             .is_some_and(|e| e.status().is_none())
 }
 
+/// The server sent a whole file for a range past byte 0; retrying won't help.
+#[derive(Debug)]
+struct WholeFile;
+
+impl std::fmt::Display for WholeFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the answer does not follow the bytes held")
+    }
+}
+
+impl std::error::Error for WholeFile {}
+
 /// Whether googlevideo refused the URL itself rather than one request.
 fn is_refused(error: &(dyn std::error::Error + 'static)) -> bool {
     error
         .downcast_ref::<reqwest::Error>()
         .and_then(reqwest::Error::status)
         == Some(reqwest::StatusCode::FORBIDDEN)
+}
+
+/// Whether another try on the same URL could succeed.
+fn is_retryable(error: &(dyn std::error::Error + 'static)) -> bool {
+    !is_refused(error) && !error.is::<WholeFile>()
 }
 
 /// A fresh URL for the file `old` serves. It must be the same encode, as
@@ -414,6 +431,12 @@ mod tests {
         assert!(is_connection(&io::Error::from(
             io::ErrorKind::ConnectionReset
         )));
+        assert!(!is_retryable(&answer(403)));
+        assert!(is_retryable(&answer(503)));
+        assert!(is_retryable(&*other));
+        assert!(!is_retryable(&WholeFile));
+        assert!(!is_connection(&WholeFile));
+        assert!(!is_refused(&WholeFile));
     }
 
     #[test]
