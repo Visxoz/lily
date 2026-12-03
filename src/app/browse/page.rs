@@ -237,6 +237,7 @@ impl Built {
                         CardLayout::Carousel => RowKind::Carousel,
                         CardLayout::Grid => RowKind::Grid,
                         CardLayout::Chips => RowKind::Chips,
+                        CardLayout::Tiles => RowKind::Tiles,
                         CardLayout::Top => RowKind::Top,
                     },
                     cards: model,

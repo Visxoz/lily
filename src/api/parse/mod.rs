@@ -403,7 +403,6 @@ impl TwoRow {
                 title: track.title.clone(),
                 subtitle,
                 thumb,
-                color: None,
                 track: Some(track),
             });
         }
@@ -414,7 +413,6 @@ impl TwoRow {
             title: self.title.text(),
             subtitle,
             thumb,
-            color: None,
             track: None,
         })
     }
@@ -508,7 +506,6 @@ pub fn browse_card(
         title: title.map(Runs::text).unwrap_or_default(),
         subtitle: describe(kind, subtitle.map_or(&[], |s| &s.runs)),
         thumb: thumb.pick(CARD_THUMB),
-        color: None,
         track: None,
     })
 }

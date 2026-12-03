@@ -301,7 +301,6 @@ impl App {
                         title,
                         subtitle: format!("Playlist \u{2022} {}", api::songs(count)),
                         thumb,
-                        color: None,
                         track: None,
                     };
                     app.edit_library(move |cards| {

@@ -8,6 +8,8 @@ export global Layout {
     out property <length> chip-min-width: 190px;
     out property <length> chip-height: 96px;
     out property <length> chip-gap: 16px;
+    /// Rows of a sideways shelf of genre tiles.
+    out property <int> tile-rows: 2;
     out property <length> header-height: 300px;
     /// A non-banner header's artwork, centred in its height.
     out property <length> header-art: 232px;
@@ -96,6 +98,9 @@ export global Rows {
         }
         if row.kind == RowKind.songs {
             return min(row.tracks.length, Layout.song-rows) * Layout.song-height + 8px;
+        }
+        if row.kind == RowKind.tiles {
+            return min(row.cards.length, Layout.tile-rows) * (Layout.chip-height + Layout.chip-gap);
         }
         if row.kind == RowKind.top {
             return Layout.top-height;

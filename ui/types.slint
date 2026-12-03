@@ -20,12 +20,11 @@ export struct CardItem {
     subtitle: string,
     art: image,
     round: bool,
-    tint: color,
     /// Pinned to Library, marked in the sidebar and on Library's cards.
     pinned: bool,
 }
 
-export enum RowKind { greeting, header, title, columns, track, carousel, grid, chips, top, songs }
+export enum RowKind { greeting, header, title, columns, track, carousel, grid, chips, tiles, top, songs }
 
 /// One row of the virtualised page list.
 export struct RowItem {

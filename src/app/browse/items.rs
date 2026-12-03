@@ -1,4 +1,4 @@
-use crate::app::{opaque, s};
+use crate::app::s;
 use crate::{
     CardItem, RowItem, RowKind, TrackItem,
     api::{self, Card, CardKind, Track},
@@ -53,14 +53,12 @@ pub(in crate::app) fn card_item(card: &Card, edge: u32) -> CardItem {
 
 /// `card_item` without its art, for a lazy grid to load once near the screen.
 pub(in crate::app) fn bare_card(card: &Card) -> CardItem {
-    let tint = card.color.map_or(slint::Color::default(), opaque);
     CardItem {
         kind: s(card.kind.as_str()),
         id: s(&card.id),
         title: s(&card.title),
         subtitle: s(&card.subtitle),
         round: card.kind == CardKind::Artist,
-        tint,
         ..Default::default()
     }
 }

@@ -113,8 +113,6 @@ pub struct Card {
     #[serde(default)]
     pub subtitle: String,
     pub thumb: Option<String>,
-    /// Genre chips carry YouTube's accent colour.
-    pub color: Option<u32>,
     /// The song a song card plays.
     pub track: Option<Track>,
 }
@@ -128,7 +126,6 @@ impl Card {
             title: title.into(),
             subtitle: String::new(),
             thumb: None,
-            color: None,
             track: None,
         }
     }
@@ -141,7 +138,6 @@ impl Card {
             title: track.title.clone(),
             subtitle: track.artist_names(),
             thumb: (track.thumb.as_deref()).map(|url| resize_thumb(url, CARD_THUMB)),
-            color: None,
             track: Some(track.clone()),
         }
     }
@@ -165,7 +161,6 @@ impl Card {
             title: header.title.clone(),
             subtitle: header.subtitle.clone(),
             thumb: (header.thumb.as_deref()).map(|url| resize_thumb(url, CARD_THUMB)),
-            color: None,
             track: None,
         })
     }
@@ -185,6 +180,8 @@ pub enum CardLayout {
     Carousel,
     Grid,
     Chips,
+    /// Genre tiles in two rows that scroll sideways.
+    Tiles,
     /// One large card for the best search match.
     Top,
 }

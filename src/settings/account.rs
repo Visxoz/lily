@@ -157,7 +157,6 @@ mod tests {
                     title: track.title.clone(),
                     subtitle: "Song".into(),
                     thumb: None,
-                    color: Some(0x5c0f1c),
                     track: Some(track.clone()),
                 }],
                 layout: CardLayout::Carousel,
@@ -182,7 +181,6 @@ mod tests {
         assert_eq!(title, "Listen again");
         assert_eq!(*layout, CardLayout::Carousel);
         assert_eq!(cards[0].kind, CardKind::Song);
-        assert_eq!(cards[0].color, Some(0x5c0f1c));
         assert!(cards[0].track.as_ref().is_some_and(|t| t.video));
         assert!(matches!(
             &back[1],

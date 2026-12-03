@@ -654,7 +654,6 @@ fn liked_card(body: &str) -> Option<Card> {
         title: "Liked music".to_owned(),
         subtitle: count.map_or_else(|| label.to_owned(), |n| format!("{label}{DOT}{}", songs(n))),
         thumb: detail.header.and_then(|h| h.thumbnail.pick(CARD_THUMB)),
-        color: None,
         track: None,
     })
 }

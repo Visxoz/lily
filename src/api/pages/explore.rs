@@ -25,14 +25,7 @@ struct ButtonItem {
 #[serde(default, rename_all = "camelCase")]
 struct GenreButton {
     button_text: Runs,
-    solid: Solid,
     click_command: Navigation,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct Solid {
-    left_stripe_color: Option<u32>,
 }
 
 async fn browse(q: &Query, id: &str, params: Option<&str>) -> Result<Browsed> {
@@ -55,10 +48,7 @@ fn read_genres(page: &Browsed) -> Result<Vec<Genre>> {
             let button = item.music_navigation_button_renderer?;
             let params = button.click_command.browse_endpoint?.params;
             (!params.is_empty()).then(|| Genre {
-                card: Card {
-                    color: button.solid.left_stripe_color,
-                    ..Card::bare(CardKind::Genre, params, button.button_text.text())
-                },
+                card: Card::bare(CardKind::Genre, params, button.button_text.text()),
                 mood: i == 0,
             })
         })
@@ -185,11 +175,11 @@ mod tests {
         ];
         let genres = read_genres(&page(&sections.join(","))).unwrap();
         let shown: Vec<_> = (genres.iter())
-            .map(|g| (g.card.id.as_str(), g.mood, g.card.color))
+            .map(|g| (g.card.id.as_str(), g.mood))
             .collect();
         assert_eq!(
             shown,
-            [("chill", true, Some(4293020416)), ("jazz", false, None)],
+            [("chill", true), ("jazz", false)],
             "the pick and a chip opening nothing are left out"
         );
         assert_eq!(genres[0].card.kind, CardKind::Genre);

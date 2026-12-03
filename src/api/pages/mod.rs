@@ -22,12 +22,12 @@ use super::{
 const HOME_SHELF: usize = 20;
 const HOME_GENRES: usize = 12;
 
-fn chips<'a>(title: &str, genres: impl Iterator<Item = &'a Genre>) -> Option<Section> {
-    card_section(
-        title,
-        genres.map(|g| g.card.clone()).collect(),
-        CardLayout::Chips,
-    )
+fn genre_section<'a>(
+    title: &str,
+    genres: impl Iterator<Item = &'a Genre>,
+    layout: CardLayout,
+) -> Option<Section> {
+    card_section(title, genres.map(|g| g.card.clone()).collect(), layout)
 }
 
 fn sections_page(sections: Vec<Section>) -> Page {
@@ -142,7 +142,11 @@ impl Api {
                 CardLayout::Carousel,
             ),
             card_section("Top artists", artists, CardLayout::Carousel),
-            chips("Browse moods & genres", genres.iter().take(HOME_GENRES)),
+            genre_section(
+                "Browse moods & genres",
+                genres.iter().take(HOME_GENRES),
+                CardLayout::Chips,
+            ),
         ];
         Ok(sections_page(sections.into_iter().flatten().collect()))
     }
@@ -156,8 +160,16 @@ impl Api {
         );
         let genres = genres?;
         let sections = [
-            chips("Moods & moments", genres.iter().filter(|g| g.mood)),
-            chips("Genres", genres.iter().filter(|g| !g.mood)),
+            genre_section(
+                "Moods & moments",
+                genres.iter().filter(|g| g.mood),
+                CardLayout::Tiles,
+            ),
+            genre_section(
+                "Genres",
+                genres.iter().filter(|g| !g.mood),
+                CardLayout::Tiles,
+            ),
             card_section(
                 "New albums & singles",
                 new_albums.unwrap_or_default(),

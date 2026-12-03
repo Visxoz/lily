@@ -1,7 +1,7 @@
 import { Icons, Theme } from "../theme.slint";
 import { CardItem, TrackItem } from "../types.slint";
 import { IconButton } from "../widgets/buttons.slint";
-import { Card } from "cards.slint";
+import { Card, GenreTile } from "cards.slint";
 import { Layout } from "layout.slint";
 import { TrackRow } from "track-row.slint";
 
@@ -78,22 +78,24 @@ export component Carousel {
     }
 }
 
-/// Home's songs, in columns of `Layout.song-rows` that page sideways as a
-/// carousel does, so a long shelf needs no "more".
-export component SongShelf {
-    in property <[TrackItem]> tracks;
-    in property <int> section;
-    property <int> columns: ceil(root.tracks.length / Layout.song-rows);
+/// `count` items in columns of `rows`, placed by the caller at `step`, that
+/// page sideways as a carousel does, so a long shelf needs no "more".
+component Shelf {
+    in property <int> count;
+    in property <int> rows;
+    /// The least width of a column, and the gap between two.
+    in property <length> column-min;
+    in property <length> gap;
+    property <int> columns: ceil(root.count / root.rows);
     /// Whole columns fill the width, so an arrow pages by whole columns; too
     /// few to fill it widen.
-    property <int> shown: max(1, min(root.columns, floor((root.width + Layout.song-gap) / (Layout.song-width + Layout.song-gap))));
-    property <length> column-width: (root.width - (root.shown - 1) * Layout.song-gap) / root.shown;
-    property <length> step: root.column-width + Layout.song-gap;
+    property <int> shown: max(1, min(root.columns, floor((root.width + root.gap) / (root.column-min + root.gap))));
+    out property <length> column-width: (root.width - (root.shown - 1) * root.gap) / root.shown;
+    out property <length> step: root.column-width + root.gap;
     property <int> last-first: max(0, root.columns - root.shown);
     /// The first column in view, kept in columns so a resize keeps it.
     property <int> first;
     property <int> at: min(root.first, root.last-first);
-    height: min(root.tracks.length, Layout.song-rows) * Layout.song-height;
 
     Rectangle {
         clip: true;
@@ -103,16 +105,7 @@ export component SongShelf {
                 duration: 400ms;
                 easing: ease-in-out;
             }
-            for track[i] in root.tracks: TrackRow {
-                x: floor(i / Layout.song-rows) * root.step;
-                y: mod(i, Layout.song-rows) * Layout.song-height;
-                width: root.column-width;
-                height: Layout.song-height;
-                track: track;
-                compact: true;
-                section: root.section;
-                index: i;
-            }
+            @children
         }
     }
 
@@ -127,5 +120,54 @@ export component SongShelf {
         y: (root.height - self.height) / 2;
         icon: Icons.forward;
         clicked => { root.first = min(root.last-first, root.at + root.shown); }
+    }
+}
+
+/// Home's songs, in columns of `Layout.song-rows`.
+export component SongShelf {
+    in property <[TrackItem]> tracks;
+    in property <int> section;
+    height: min(root.tracks.length, Layout.song-rows) * Layout.song-height;
+
+    shelf := Shelf {
+        // Bare components take their preferred size, which here is none.
+        width: 100%;
+        height: 100%;
+        count: root.tracks.length;
+        rows: Layout.song-rows;
+        column-min: Layout.song-width;
+        gap: Layout.song-gap;
+        for track[i] in root.tracks: TrackRow {
+            x: floor(i / Layout.song-rows) * shelf.step;
+            y: mod(i, Layout.song-rows) * Layout.song-height;
+            width: shelf.column-width;
+            height: Layout.song-height;
+            track: track;
+            compact: true;
+            section: root.section;
+            index: i;
+        }
+    }
+}
+
+/// Explore's moods or genres, in columns of `Layout.tile-rows` tiles.
+export component TileShelf {
+    in property <[CardItem]> cards;
+    height: min(root.cards.length, Layout.tile-rows) * (Layout.chip-height + Layout.chip-gap) - Layout.chip-gap;
+
+    shelf := Shelf {
+        width: 100%;
+        height: 100%;
+        count: root.cards.length;
+        rows: Layout.tile-rows;
+        column-min: Layout.chip-min-width;
+        gap: Layout.chip-gap;
+        for card[i] in root.cards: GenreTile {
+            x: floor(i / Layout.tile-rows) * shelf.step;
+            y: mod(i, Layout.tile-rows) * (Layout.chip-height + Layout.chip-gap);
+            width: shelf.column-width;
+            card: card;
+            index: i;
+        }
     }
 }

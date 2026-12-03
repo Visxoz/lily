@@ -175,12 +175,38 @@ export component Card {
     }
 }
 
+/// A tile glowing in the accent, shaded towards its violet by its place.
 export component GenreTile inherits Rectangle {
     in property <CardItem> card;
+    in property <int> index;
+    property <color> colour: Theme.accent.mix(Theme.home-glow, mod(root.index, 6) / 5);
+    property <color> glow: root.colour.brighter(0.5);
+    // Where the glows sit, varied by place so neighbours differ.
+    property <int> a: mod(root.index, 5);
+    property <int> b: mod(floor(root.index / 5), 5);
     height: Layout.chip-height;
-    border-radius: 8px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.on-colour.with-alpha(0.18);
     clip: true;
-    background: @linear-gradient(135deg, root.card.tint 0%, root.card.tint.darker(0.45) 100%);
+    background: @linear-gradient(135deg, root.colour 0%, root.colour.darker(0.45) 100%);
+
+    Rectangle {
+        width: 100px + 10px * root.a;
+        height: self.width;
+        x: parent.width - self.width + 30px - 6px * root.b;
+        y: parent.height - self.height + 50px - 5px * root.a;
+        background: @radial-gradient(circle, root.glow.with-alpha(0.6) 0%, root.glow.with-alpha(0) 70%);
+    }
+
+    Rectangle {
+        width: 48px + 8px * root.b;
+        height: self.width;
+        x: parent.width - self.width - 60px - 8px * root.a;
+        y: parent.height - self.height + 18px - 4px * root.b;
+        background: @radial-gradient(circle, root.glow.with-alpha(0.6) 0%, root.glow.with-alpha(0) 70%);
+    }
+
     Text {
         x: 16px;
         y: 14px;
@@ -191,16 +217,6 @@ export component GenreTile inherits Rectangle {
         font-weight: 700;
         font-family: Theme.display-font;
         color: Theme.on-colour;
-    }
-
-    Rectangle {
-        x: parent.width - 52px;
-        y: parent.height - 44px;
-        width: 64px;
-        height: 64px;
-        border-radius: 8px;
-        background: Theme.on-colour.with-alpha(0.133);
-        transform-rotation: 25deg;
     }
 
     Rectangle {
@@ -251,5 +267,6 @@ export component GenreGrid {
         y: floor(i / root.columns) * (Layout.chip-height + Layout.chip-gap);
         width: root.cell;
         card: card;
+        index: i;
     }
 }

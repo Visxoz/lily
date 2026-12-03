@@ -77,6 +77,7 @@ export component PagePlaceholder inherits Placeholder {
     // Signed out, 20 trending songs (`public_home`), then New releases and
     // Top artists.
     property <bool> charts: root.shape == "trending";
+    // Explore's two shelves of tiles, each titled.
     property <bool> chips: root.shape == "chips";
     property <bool> grid: root.shape == "grid" || root.shape == "cards";
     // One kind of search result: songs under their column labels, or cards, untitled.
@@ -115,7 +116,8 @@ export component PagePlaceholder inherits Placeholder {
         : root.grid ? Layout.card-height(root.cell) + Layout.card-gap
         : root.genre ? root.shelf-height : 56px;
     property <int> fits: max(0, (root.height - root.header) / root.step + 1);
-    property <int> count: root.greeted ? min(Layout.song-rows, root.fits) : root.fits;
+    property <int> count: root.greeted ? min(Layout.song-rows, root.fits)
+        : root.chips ? min(2 * Layout.tile-rows, root.fits) : root.fits;
     // Past the number column, then the art unless numbered; a shelf's column
     // has no number, and no duration at its end.
     property <length> text-x: root.greeted ? 64px : root.pad + (root.numbered ? 56px : 108px);
@@ -192,6 +194,10 @@ export component PagePlaceholder inherits Placeholder {
         y: root.header - 32px;
         pulse: root.pulse;
     }
+    if root.chips: Heading {
+        y: root.header + Layout.tile-rows * root.step + 68px - 32px;
+        pulse: root.pulse;
+    }
 
     if root.home: Shelf {
         // Below the greeting.
@@ -209,7 +215,7 @@ export component PagePlaceholder inherits Placeholder {
     }
 
     for i in root.count: Rectangle {
-        y: root.header + i * root.step;
+        y: root.header + i * root.step + (root.chips && i >= Layout.tile-rows ? 68px : 0);
         height: root.step;
         if root.genre: Shelf {
             pulse: root.pulse;
@@ -219,7 +225,7 @@ export component PagePlaceholder inherits Placeholder {
             y: root.chips ? 0 : Layout.card-padding;
             width: root.chips ? root.cell : root.cell - 2 * Layout.card-padding;
             height: root.chips ? Layout.chip-height : self.width;
-            border-radius: root.chips ? 8px : 6px;
+            border-radius: root.chips ? 14px : 6px;
             pulse: root.pulse;
         }
         // One column of songs, or a shelf's columns side by side.

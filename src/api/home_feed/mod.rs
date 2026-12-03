@@ -470,7 +470,6 @@ mod tests {
                     title: (*id).to_owned(),
                     subtitle: String::new(),
                     thumb: None,
-                    color: None,
                     track: Some(track(id)),
                 })
                 .collect(),

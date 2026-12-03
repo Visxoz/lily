@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
 import { Api, RowItem, RowKind } from "../types.slint";
 import { CardGrid, GenreGrid } from "cards.slint";
-import { Carousel, SongShelf } from "carousel.slint";
+import { Carousel, SongShelf, TileShelf } from "carousel.slint";
 import { PageHeader, TopResult } from "header.slint";
 import { Rows } from "layout.slint";
 import { Columns, TrackRow } from "track-row.slint";
@@ -144,6 +144,12 @@ export component PageRow {
         y: 0;
         width: root.inner;
         height: root.height;
+        cards: root.data.cards;
+    }
+    if root.data.kind == RowKind.tiles: TileShelf {
+        x: Theme.page-padding;
+        y: 0;
+        width: root.inner;
         cards: root.data.cards;
     }
     if root.data.kind == RowKind.top: TopResult {
