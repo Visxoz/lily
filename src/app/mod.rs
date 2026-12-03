@@ -115,6 +115,8 @@ pub struct App {
     ai_artists_load: Cell<Option<AbortHandle>>,
     /// Set by the switch until a fresh list lands or the switch goes off.
     ai_artists_purge_owed: Cell<bool>,
+    /// A song stopped on a lost connection waiting for the network.
+    network_wait: Cell<Option<AbortHandle>>,
     persist_timer: Timer,
     /// Retries scrobbles a service could not take.
     scrobble_timer: Timer,
@@ -275,6 +277,7 @@ impl App {
             ai_artists_failures: Cell::new(0),
             ai_artists_load: Cell::new(None),
             ai_artists_purge_owed: Cell::new(false),
+            network_wait: Cell::new(None),
             persist_timer: Timer::default(),
             scrobble_timer: Timer::default(),
             home_ahead: RefCell::new(home_ahead),

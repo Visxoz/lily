@@ -117,6 +117,7 @@ impl App {
     }
 
     pub(in crate::app) fn stop(self: &Rc<Self>) {
+        self.forget_carry_on();
         self.state.borrow_mut().playback.started = false;
         self.player.stop();
         self.player.set_paused(true);
@@ -139,7 +140,14 @@ impl App {
         }
         if self.stopped() {
             // Replay the current track after it stopped at the queue's end.
-            self.state.borrow_mut().playback.failures = 0;
+            {
+                let playback = &mut self.state.borrow_mut().playback;
+                playback.failures = 0;
+                // So a later drop may carry on again.
+                if let Some((.., carried)) = &mut playback.reopen {
+                    *carried = false;
+                }
+            }
             self.start_current();
             return;
         }
@@ -157,6 +165,7 @@ impl App {
         self.show_playing(!paused);
         self.report_playback();
         if paused {
+            self.forget_carry_on();
             self.report_watchtime(Flush::Now);
         }
     }

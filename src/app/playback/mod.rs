@@ -12,7 +12,7 @@ mod transport;
 
 use std::{
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use slint::{ComponentHandle, SharedString, Timer};
@@ -22,6 +22,7 @@ use crate::{
     Api as ApiGlobal,
     audio_cache::AudioCache,
     images,
+    platform::network::Online,
     queue::Repeat,
     streams::{ResolvedStream, premium},
 };
@@ -35,6 +36,9 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// `REOPEN_AFTER` longer than the last.
 const MAX_REOPENS: u32 = 3;
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
+/// How long a song stopped on a lost connection waits for the network
+/// before it is left to Play, so music never starts hours later.
+const CARRY_ON_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// Idle ticks before the tick stops, so a seek or pause the engine applies
 /// a moment later still shows.
 const IDLE_TICKS: u8 = 4;
@@ -45,6 +49,7 @@ impl App {
             self.stop();
             return;
         };
+        self.forget_carry_on();
         let generation = {
             let mut state = self.state.borrow_mut();
             let playback = &mut state.playback;
@@ -120,11 +125,12 @@ impl App {
     }
 
     /// Opens the song again where it stopped, a few times while the
-    /// connection is gone, then stops on it, so Play carries on.
+    /// connection is gone, then stops on it, so Play carries on, as does the
+    /// network coming back.
     fn connection_lost(self: &Rc<Self>, error: &str) {
         log::warn!("lost the connection: {error}");
         let position = self.player.position();
-        let (id, sounded, tries, generation) = {
+        let (id, sounded, tries, generation, may_carry_on) = {
             let mut state = self.state.borrow_mut();
             let Some(id) = state.queue.current().map(|t| t.id.clone()) else {
                 return;
@@ -133,13 +139,24 @@ impl App {
             let sounded = playback.started;
             let tries = playback.reopen_try(&id, position);
             playback.started = false;
-            (id, sounded, tries, playback.generation)
+            (
+                id,
+                sounded,
+                tries,
+                playback.generation,
+                playback.may_carry_on(),
+            )
         };
-        if self.player.is_paused() || tries > MAX_REOPENS {
+        let paused = self.player.is_paused();
+        if paused || tries > MAX_REOPENS {
             if tries > MAX_REOPENS {
                 self.toast("Lost the connection. Press play to carry on.");
             }
             self.stop();
+            // Gave up while playing, not the user's pause.
+            if !paused && may_carry_on {
+                self.carry_on_when_online();
+            }
             return;
         }
         if tries == 1 {
@@ -172,6 +189,49 @@ impl App {
                 app.start_current();
             }
         });
+    }
+
+    /// Carries on the song just stopped on a lost connection once Windows
+    /// says the internet is back, should nothing have happened to it since.
+    fn carry_on_when_online(self: &Rc<Self>) {
+        let Some(online) = Online::watch() else {
+            return;
+        };
+        let generation = self.state.borrow().playback.generation;
+        // The clock, as the PC may sleep through the wait and wake online.
+        let armed = SystemTime::now();
+        let wait = self.spawn(
+            async move {
+                tokio::time::timeout(CARRY_ON_WITHIN, online.back())
+                    .await
+                    .ok()
+            },
+            move |app, back| {
+                let due = {
+                    let state = app.state.borrow();
+                    let playback = &state.playback;
+                    back.is_some()
+                        && armed.elapsed().is_ok_and(|e| e < CARRY_ON_WITHIN)
+                        && playback.generation == generation
+                        && (state.queue.current()).is_some_and(|t| playback.reopening(&t.id))
+                };
+                // Taken, as by a pause, after this had already finished.
+                if !due || !app.stopped() || app.network_wait.take().is_none() {
+                    return;
+                }
+                app.state.borrow_mut().playback.carry_on();
+                app.toast("Back online; carrying on");
+                app.start_current();
+            },
+        );
+        self.network_wait.set(Some(wait));
+    }
+
+    /// Leaves a song stopped on a lost connection to Play.
+    pub(in crate::app) fn forget_carry_on(&self) {
+        if let Some(wait) = self.network_wait.take() {
+            wait.abort();
+        }
     }
 
     fn playback_failed(self: &Rc<Self>, title: &str, error: &str) {

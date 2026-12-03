@@ -90,8 +90,9 @@ pub(super) struct Playback {
     /// The track last tried for queueing, so a failure is not retried
     /// every tick; it then loads as usual when the current one ends.
     pub(super) queue_tried: Option<String>,
-    /// A song whose connection dropped, and the tries at opening it again.
-    pub(super) reopen: Option<(String, u32)>,
+    /// A song whose connection dropped, the tries at opening it again, and
+    /// whether it carried on as the network came back, once until it sounds.
+    pub(super) reopen: Option<(String, u32, bool)>,
 }
 
 impl Playback {
@@ -147,16 +148,29 @@ impl Playback {
             self.resume = Some((id.to_owned(), position));
             self.play_recorded = Some(self.generation);
         }
-        let (_, tries) = match &mut self.reopen {
+        let (_, tries, _) = match &mut self.reopen {
             Some(reopen) if reopen.0 == id => reopen,
-            slot => slot.insert((id.to_owned(), 0)),
+            slot => slot.insert((id.to_owned(), 0, false)),
         };
         *tries += 1;
         *tries
     }
 
     pub(super) fn reopening(&self, id: &str) -> bool {
-        self.reopen.as_ref().is_some_and(|(r, _)| r == id)
+        self.reopen.as_ref().is_some_and(|(r, ..)| r == id)
+    }
+
+    /// Whether the song being opened again may still carry on by itself.
+    pub(super) fn may_carry_on(&self) -> bool {
+        self.reopen.as_ref().is_some_and(|(.., carried)| !carried)
+    }
+
+    /// Opens the song again with a full run of tries, as the network is back.
+    pub(super) fn carry_on(&mut self) {
+        if let Some((_, tries, carried)) = &mut self.reopen {
+            *tries = 0;
+            *carried = true;
+        }
     }
 
     /// Whether the radio a skip stopped for has landed, or failed; true once.
@@ -298,6 +312,25 @@ mod tests {
             Some(("a".into(), 42.0)),
             "b never sounded, so has no place to carry on from"
         );
+    }
+
+    #[test]
+    fn a_dropped_song_carries_on_by_itself_once_until_it_sounds() {
+        let mut playback = Playback::default();
+        assert!(!playback.may_carry_on(), "nothing dropped");
+        for _ in 0..4 {
+            playback.reopen_try("a", 0.0);
+        }
+        assert!(playback.may_carry_on());
+        playback.carry_on();
+        assert_eq!(playback.reopen_try("a", 0.0), 1, "every try again");
+        assert!(!playback.may_carry_on(), "dropped again before it sounded");
+        playback.reopen = None;
+        playback.reopen_try("a", 0.0);
+        assert!(playback.may_carry_on(), "it sounded, so a new drop");
+        playback.carry_on();
+        playback.reopen_try("b", 0.0);
+        assert!(playback.may_carry_on(), "another song");
     }
 
     #[test]
