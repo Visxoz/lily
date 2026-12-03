@@ -311,6 +311,7 @@ export component SettingsDialog inherits Dialog {
     callback unblock-artist(index: int);
     callback set-block-ai(value: bool);
     callback set-proxy(address: string) -> string;
+    callback open-data-folder();
     /// The address field going with its tab or the dialog, which would
     /// otherwise leave the window's keys with nothing focused.
     callback release-focus();
@@ -758,6 +759,17 @@ export component SettingsDialog inherits Dialog {
                 y: (parent.height - self.height) / 2;
                 checked: root.check-updates;
                 toggled(v) => { root.set-check-updates(v); }
+            }
+        }
+
+        SettingRow {
+            label: "Log";
+            detail: "Lily's log is in its data folder, to send with a problem report.";
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: "Open folder";
+                small: true;
+                clicked => { root.open-data-folder(); }
             }
         }
 

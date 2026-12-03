@@ -280,6 +280,8 @@ export component AppWindow inherits Window {
     /// Saves a proxy for the next start, or Windows' for an empty address,
     /// answering why the address won't do, or nothing.
     callback set-proxy(address: string) -> string;
+    /// Opens the data folder, which holds the log, in Explorer.
+    callback open-data-folder();
     callback pick-playlist(index: int);
     callback rename-playlist(id: string, name: string);
     callback delete-playlist(id: string);
@@ -741,6 +743,7 @@ export component AppWindow inherits Window {
             block-ai-open <=> root.block-ai-open;
             set-block-ai(v) => { root.set-block-ai(v); }
             set-proxy(address) => { return root.set-proxy(address); }
+            open-data-folder => { root.open-data-folder(); }
             release-focus => { keys.focus(); }
             sign-out => { root.sign-out(); }
         }

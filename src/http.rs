@@ -2,24 +2,11 @@
 //! Music needs, and sharing connections per host.
 
 use std::{
-    ptr::null,
     sync::{Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use reqwest::{Url, redirect};
-use windows_sys::{
-    Win32::{
-        System::Com::{
-            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-        },
-        UI::{
-            Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
-            WindowsAndMessaging::SW_SHOWNORMAL,
-        },
-    },
-    core::w,
-};
 
 /// Domains the app talks to, with their subdomains: YouTube's API and
 /// player, the audio streams, and artwork.
@@ -44,40 +31,7 @@ pub fn open_in_browser(url: &Url) {
         log::warn!("refused to open a link in the browser");
         return;
     }
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let url = wide(url.as_str());
-    // A browser this starts would otherwise keep the app's folder open as
-    // its working directory, so the folder couldn't be removed.
-    let dir =
-        wide(&std::env::var("SystemRoot").map_or_else(|_| String::new(), |r| r + r"\System32"));
-    // On its own thread, as the shell can wait on the browser to start.
-    std::thread::spawn(move || {
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            // Asked for on threads without a message loop, such as this one.
-            fMask: SEE_MASK_NOASYNC,
-            lpVerb: w!("open"),
-            lpFile: url.as_ptr(),
-            lpDirectory: dir.as_ptr(),
-            nShow: SW_SHOWNORMAL,
-            ..Default::default()
-        };
-        let com = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
-        // SAFETY: COM is set up for this thread around the call, as
-        // ShellExecuteEx asks, and taken down only if that succeeded. `info`
-        // and the NUL-terminated strings it points at outlive the call.
-        let error = unsafe {
-            let started = CoInitializeEx(null(), com) >= 0;
-            let error = (ShellExecuteExW(&mut info) == 0).then(std::io::Error::last_os_error);
-            if started {
-                CoUninitialize();
-            }
-            error
-        };
-        if let Some(e) = error {
-            log::warn!("could not open a link in the browser: {e}");
-        }
-    });
+    crate::platform::shell_open(url.as_str().as_ref());
 }
 
 /// Only web links, as the shell runs whatever it's given, and none with a `"`,

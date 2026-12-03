@@ -283,6 +283,9 @@ impl App {
         on!(on_unblock_artist, |app, index| app
             .unblock_at(index as usize));
         on!(on_set_proxy, |app, address| app.set_proxy(&address));
+        ui.on_open_data_folder(|| {
+            crate::platform::shell_open(crate::settings::data_dir().as_os_str());
+        });
         on!(on_player_event, |app, kind, message| app
             .on_player_event(&kind, &message));
         on!(on_local_files_changed, |app| app.local_files_changed());
