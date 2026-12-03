@@ -485,6 +485,7 @@ impl App {
                     }
                 };
                 if empty {
+                    self.state.borrow_mut().playback.chosen(&track.id);
                     self.start_current();
                 } else {
                     self.queue_inserted(at);

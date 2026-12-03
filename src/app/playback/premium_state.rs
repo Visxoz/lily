@@ -83,12 +83,13 @@ impl PremiumShared {
     }
 
     /// Signing in or out says nothing yet about Premium, and leaves none of
-    /// the last session's play tracking.
+    /// the last session's play tracking or refused songs.
     pub(in crate::app) fn reset(&self) {
         self.status.store(PREMIUM_UNKNOWN, Ordering::Relaxed);
         self.misses.store(0, Ordering::Relaxed);
         *self.recheck_at.lock().unwrap() = None;
         crate::api::forget_tracking();
+        crate::streams::forget_refusals();
     }
 
     /// Whether to go straight to the free stream.

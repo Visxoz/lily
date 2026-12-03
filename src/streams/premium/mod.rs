@@ -265,6 +265,7 @@ pub async fn resolve(
     let started = Instant::now();
     let mut last_error = String::from("no clients");
     let mut all_offline = true;
+    let mut all_lasting = true;
     for client in CLIENTS {
         let response = match player_request(
             client,
@@ -280,6 +281,7 @@ pub async fn resolve(
             Err(e) => {
                 diag(format!("{video_id}: {} failed: {e}", client.name));
                 all_offline &= e.offline;
+                all_lasting &= e.lasting;
                 last_error = e.message;
                 continue;
             }
@@ -301,6 +303,7 @@ pub async fn resolve(
         };
         let Some(format) = chosen else {
             last_error = "no audio formats".into();
+            all_lasting = false;
             continue;
         };
         let solve_player = Arc::clone(player);
@@ -328,6 +331,7 @@ pub async fn resolve(
     Err(FetchError {
         message: last_error,
         offline: all_offline,
+        lasting: all_lasting,
     })
 }
 

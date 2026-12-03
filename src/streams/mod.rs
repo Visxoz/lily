@@ -133,6 +133,79 @@ fn clients(cut: &[usize], failed: &[Option<Instant>], now: Instant) -> Vec<usize
     open.into_iter().chain(cut.iter().copied()).collect()
 }
 
+/// Songs YouTube refused for good lately, so a queue coming to one again
+/// within `REFUSED_FOR` fails it at once rather than asking every client.
+static REFUSED: Mutex<Refused> = Mutex::new(Refused {
+    songs: Vec::new(),
+    epoch: 0,
+});
+const REFUSED_FOR: Duration = Duration::from_secs(60 * 60);
+const REFUSED_LIMIT: usize = 100;
+
+struct Refused {
+    /// Song, YouTube's reason and when, oldest first.
+    songs: Vec<(String, String, Instant)>,
+    /// Bumped as the account changes, so a refusal asked for under the old
+    /// one is never kept.
+    epoch: u64,
+}
+
+impl Refused {
+    fn reason(&self, id: &str, now: Instant) -> Option<&str> {
+        (self.songs.iter())
+            .find(|(song, _, at)| song == id && now.saturating_duration_since(*at) < REFUSED_FOR)
+            .map(|(_, reason, _)| reason.as_str())
+    }
+
+    /// Drops those expired, then the oldest when full.
+    fn insert(&mut self, id: &str, reason: &str, now: Instant) {
+        self.songs
+            .retain(|(song, _, at)| song != id && now.saturating_duration_since(*at) < REFUSED_FOR);
+        if self.songs.len() >= REFUSED_LIMIT {
+            self.songs.remove(0);
+        }
+        self.songs.push((id.to_owned(), reason.to_owned(), now));
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.songs.retain(|(song, ..)| song != id);
+    }
+
+    fn clear(&mut self) {
+        self.songs.clear();
+        self.epoch += 1;
+    }
+}
+
+/// YouTube's reason should it have refused `video_id` for good within the
+/// hour, else the epoch for `refuse`.
+pub fn refusal(video_id: &str) -> Result<u64, String> {
+    let refused = REFUSED.lock().unwrap();
+    match refused.reason(video_id, Instant::now()) {
+        Some(reason) => Err(reason.to_owned()),
+        None => Ok(refused.epoch),
+    }
+}
+
+/// Remembers that YouTube refused `video_id` for good, unless the account
+/// changed since `epoch`.
+pub fn refuse(video_id: &str, reason: &str, epoch: u64) {
+    let mut refused = REFUSED.lock().unwrap();
+    if refused.epoch == epoch {
+        refused.insert(video_id, reason, Instant::now());
+    }
+}
+
+/// So a song chosen gets a real try.
+pub fn forget_refusal(video_id: &str) {
+    REFUSED.lock().unwrap().forget(video_id);
+}
+
+/// For another account, which YouTube may refuse less.
+pub fn forget_refusals() {
+    REFUSED.lock().unwrap().clear();
+}
+
 /// Saved with a download without what only streaming needs, so it plays
 /// from the file as it was resolved.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -179,6 +252,8 @@ pub async fn resolve(
 ) -> Result<ResolvedStream, FetchError> {
     let mut first_error = None;
     let mut all_offline = true;
+    // Lasting only if every client refuses, as one may play what another won't.
+    let mut all_lasting = true;
     let mut failing = Vec::new();
     let order = clients(
         &CUT_OFF.lock().unwrap(),
@@ -193,12 +268,7 @@ pub async fn resolve(
         if result.is_err() {
             failing.push(i);
         }
-        let outcome = match result {
-            Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(e)) => Err(FetchError::from(e)),
-            Err(e) => Err(e),
-        };
-        match outcome {
+        match result.flatten() {
             Ok(stream) => {
                 if first_error.is_some() {
                     log::info!("{video_id}: the {} client served the stream", client.name);
@@ -209,12 +279,14 @@ pub async fn resolve(
             Err(e) => {
                 log::debug!("{video_id}: {} client: {e}", client.name);
                 all_offline &= e.offline;
+                all_lasting &= e.lasting;
                 first_error.get_or_insert(e.message);
             }
         }
     }
     Err(FetchError {
         offline: first_error.is_some() && all_offline,
+        lasting: first_error.is_some() && all_lasting,
         message: first_error.unwrap_or_else(|| "no clients".into()),
     })
 }
@@ -226,7 +298,7 @@ async fn resolve_with(
     visitor_data: &str,
     max_kbps: Option<u64>,
     itag: Option<u32>,
-) -> Result<Result<ResolvedStream, String>, FetchError> {
+) -> Result<Result<ResolvedStream, FetchError>, FetchError> {
     let mut context = json!({
         "clientName": client.name,
         "clientVersion": client.version,
@@ -348,6 +420,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forgets_a_refusal_after_an_hour_and_the_oldest_when_full() {
+        let t = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut refused = Refused {
+            songs: Vec::new(),
+            epoch: 0,
+        };
+        refused.insert("a", "gone", t);
+        assert_eq!(refused.reason("a", t + REFUSED_FOR - second), Some("gone"));
+        assert_eq!(refused.reason("a", t + REFUSED_FOR), None);
+        refused.insert("a", "gone", t + second);
+        assert_eq!(refused.songs.len(), 1, "kept once");
+
+        for i in 0..REFUSED_LIMIT {
+            refused.insert(&i.to_string(), "gone", t + second * (i as u32 + 2));
+        }
+        let now = t + second * 200;
+        assert_eq!(refused.reason("a", now), None, "the oldest made room");
+        assert_eq!(refused.reason("0", now), Some("gone"));
+        assert_eq!(refused.songs.len(), REFUSED_LIMIT);
+        refused.forget("0");
+        assert_eq!(refused.reason("0", now), None);
+        refused.clear();
+        assert!(refused.songs.is_empty() && refused.epoch == 1);
+    }
+
     /// Checks every plain-URL client and the Premium player trim against
     /// YouTube itself; the canary workflow runs it daily.
     #[test]
@@ -366,7 +465,7 @@ mod tests {
             let mut whole = 0;
             for client in CLIENTS {
                 let resolved = resolve_with(client, VIDEO, &visitor, None, None).await;
-                match resolved.map_err(String::from).flatten() {
+                match resolved.flatten() {
                     Ok(stream) => match probe(&stream).await {
                         Ok(()) => {
                             eprint!(

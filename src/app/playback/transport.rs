@@ -140,13 +140,8 @@ impl App {
         }
         if self.stopped() {
             // Replay the current track after it stopped at the queue's end.
-            {
-                let playback = &mut self.state.borrow_mut().playback;
-                playback.failures = 0;
-                // So a later drop may carry on again.
-                if let Some((.., carried)) = &mut playback.reopen {
-                    *carried = false;
-                }
+            if let Some(id) = self.playing_id() {
+                self.state.borrow_mut().playback.chosen(&id);
             }
             self.start_current();
             return;

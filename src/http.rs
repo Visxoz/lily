@@ -440,11 +440,13 @@ pub fn ai_artists_client() -> &'static reqwest::Client {
     })
 }
 
-/// Why an HTTP fetch failed; `offline` is set only when no HTTP answer arrived.
+/// Why an HTTP fetch failed; `offline` is set only when no HTTP answer arrived,
+/// `lasting` when YouTube refused a song for a reason no retry soon changes.
 #[derive(Debug, Clone)]
 pub struct FetchError {
     pub message: String,
     pub offline: bool,
+    pub lasting: bool,
 }
 
 impl From<reqwest::Error> for FetchError {
@@ -453,6 +455,7 @@ impl From<reqwest::Error> for FetchError {
         Self {
             message: error.without_url().to_string(),
             offline,
+            lasting: false,
         }
     }
 }
@@ -468,6 +471,7 @@ impl From<String> for FetchError {
         Self {
             message,
             offline: false,
+            lasting: false,
         }
     }
 }
@@ -498,6 +502,7 @@ pub async fn text(request: reqwest::RequestBuilder, what: &str) -> Result<String
         FetchError {
             message: format!("{what}: {}", e.without_url()),
             offline,
+            lasting: false,
         }
     };
     request

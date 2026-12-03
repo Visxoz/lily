@@ -22,8 +22,14 @@ impl App {
     pub(in crate::app) fn queue_clicked(self: &Rc<Self>, index: usize, control: bool, shift: bool) {
         if !(control || shift) {
             self.clear_selection();
-            if self.state.borrow_mut().queue.jump(index).is_some() {
-                self.state.borrow_mut().playback.failures = 0;
+            let chosen = self
+                .state
+                .borrow_mut()
+                .queue
+                .jump(index)
+                .map(|t| t.id.clone());
+            if let Some(id) = chosen {
+                self.state.borrow_mut().playback.chosen(&id);
                 self.start_current();
             }
             return;

@@ -173,6 +173,16 @@ impl Playback {
         }
     }
 
+    /// A song the user chose gets a real try: past failures and a lasting
+    /// refusal are forgotten, and a later drop may carry on again.
+    pub(super) fn chosen(&mut self, id: &str) {
+        self.failures = 0;
+        crate::streams::forget_refusal(id);
+        if let Some((.., carried)) = &mut self.reopen {
+            *carried = false;
+        }
+    }
+
     /// Whether the radio a skip stopped for has landed, or failed; true once.
     pub(super) fn skip_due(&mut self) -> bool {
         !self.extending && self.skip_waits.take() == Some(self.generation)
@@ -271,12 +281,14 @@ impl State {
 
     /// Replaces the queue, dropping Smart Shuffle's batch for the old one.
     pub(super) fn set_queue(&mut self, tracks: Vec<Track>, start: usize, shuffle: bool) {
-        self.playback.failures = 0;
         // Chosen afresh, a song that dropped starts over.
         if self.playback.reopen.take().is_some() {
             self.playback.resume = None;
         }
         self.queue.set(tracks, start, shuffle);
+        if let Some(track) = self.queue.current() {
+            self.playback.chosen(&track.id);
+        }
         self.queue_generation += 1;
         self.playback.autoplayed = None;
         self.smart.reset();

@@ -26,7 +26,7 @@ async fn solved_stream(
     visitor: &str,
     any_format: bool,
     max_kbps: Option<u64>,
-) -> Result<ResolvedStream, String> {
+) -> Result<ResolvedStream, FetchError> {
     let player = premium_player(shared).await?;
     match premium::resolve(
         video_id,
@@ -52,7 +52,7 @@ async fn web_fallback(
     cookie: &str,
     visitor: &str,
     max_kbps: Option<u64>,
-) -> Result<ResolvedStream, String> {
+) -> Result<ResolvedStream, FetchError> {
     let stream = solved_stream(shared, video_id, cookie, visitor, true, max_kbps).await?;
     premium::diag(format!(
         "{video_id}: no client gave a plain URL; playing through the web client"
@@ -87,6 +87,7 @@ struct Resolver {
 impl Resolver {
     /// Premium when the account has it, else the free stream; with whether the
     /// Premium path settled it, as a copy kept otherwise is asked for again.
+    /// A song refused for good within the hour fails again at once.
     async fn resolve(&self) -> Result<(ResolvedStream, bool), FetchError> {
         let Self {
             api,
@@ -101,10 +102,12 @@ impl Resolver {
         if !api::is_video_id(video_id) {
             return Err("not a YouTube song".into());
         }
+        let epoch = streams::refusal(video_id)?;
         let started = Instant::now();
         let visitor = api.visitor_data(false).await?;
         let cookie = api.cookie().filter(|_| *want_premium);
         let mut settled = false;
+        let mut web_refused = false;
         if let Some(cookie) = cookie.as_deref().filter(|_| !premium.skipped()) {
             match premium_player(premium).await {
                 Ok(player) => {
@@ -144,6 +147,11 @@ impl Resolver {
                         }
                         // Offline: don't poison Premium or wait on the free clients.
                         Err(e) if e.offline => return Err(e),
+                        // The song's fault, not the account's or the player's.
+                        Err(e) if e.lasting => {
+                            premium::diag(format!("{video_id}: Premium path refused it: {e}"));
+                            web_refused = true;
+                        }
                         Err(e) => {
                             premium::diag(format!(
                                 "{video_id}: Premium path failed, using the free stream: {e}"
@@ -196,7 +204,13 @@ impl Resolver {
                 dry.elapsed().as_millis()
             ));
         }
-        Ok((self.free(&visitor, None).await?, settled))
+        let result = self.free(&visitor, None, !web_refused).await;
+        if let Err(e) = &result
+            && e.lasting
+        {
+            streams::refuse(video_id, &e.message, epoch);
+        }
+        Ok((result?, settled))
     }
 
     /// The stream to download. Counts nothing towards the Premium state, as
@@ -217,7 +231,7 @@ impl Resolver {
         {
             return Ok(stream);
         }
-        self.free(&visitor, None).await.map_err(Into::into)
+        self.free(&visitor, None, true).await.map_err(Into::into)
     }
 
     /// A fresh URL for the same file. A free stream, web-client ones too, is
@@ -231,17 +245,27 @@ impl Resolver {
         ));
         let visitor = self.api.visitor_data(false).await?;
         if !was_premium {
-            return self.free(&visitor, Some(itag)).await.map_err(Into::into);
+            return self
+                .free(&visitor, Some(itag), true)
+                .await
+                .map_err(Into::into);
         }
         self.premium.suspect_player();
         let cookie = self.api.cookie().ok_or("signed out")?;
-        solved_stream(&self.premium, video_id, &cookie, &visitor, false, None).await
+        solved_stream(&self.premium, video_id, &cookie, &visitor, false, None)
+            .await
+            .map_err(Into::into)
     }
 
-    /// The first plain-URL client that answers, and signed in, the web
-    /// client as a last resort. `itag` holds the plain-URL clients to that
-    /// format, but not the web client.
-    async fn free(&self, visitor: &str, itag: Option<u32>) -> Result<ResolvedStream, FetchError> {
+    /// The first plain-URL client that answers (at `itag`, if given), then
+    /// signed in the web client unless `ask_web` is off; lasting only if all
+    /// refused for good.
+    async fn free(
+        &self,
+        visitor: &str,
+        itag: Option<u32>,
+        ask_web: bool,
+    ) -> Result<ResolvedStream, FetchError> {
         let Self {
             api,
             premium,
@@ -253,8 +277,9 @@ impl Resolver {
         let free = Instant::now();
         let result = match streams::resolve(video_id, visitor, max_kbps, itag).await {
             Ok(stream) => Ok(stream),
-            // No point asking for a fresh visitor ID while the network is down.
-            Err(e) if e.offline => Err(e),
+            // No point asking for a fresh visitor ID while the network is
+            // down, or for a song every client refused for good.
+            Err(e) if e.offline || e.lasting => Err(e),
             // YouTube sometimes bot-checks a visitor ID; retry with a fresh one.
             Err(e) => {
                 log::debug!("retrying with a new visitor ID: {}", e.message);
@@ -277,12 +302,15 @@ impl Resolver {
             Err(e) if e.offline => Err(e),
             // Signed in, the web client's scrambled URLs are a last resort,
             // read by the Premium solver whether or not the account has Premium.
-            Err(e) => match api.cookie() {
+            Err(e) => match api.cookie().filter(|_| ask_web) {
                 Some(cookie) => web_fallback(premium, video_id, &cookie, visitor, max_kbps)
                     .await
                     .map_err(|web| {
                         log::debug!("{video_id}: web client fallback failed: {web}");
-                        e
+                        FetchError {
+                            lasting: e.lasting && web.lasting,
+                            ..e
+                        }
                     }),
                 None => Err(e),
             },

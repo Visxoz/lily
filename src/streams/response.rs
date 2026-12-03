@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use super::ResolvedStream;
+use crate::http::FetchError;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,9 +20,12 @@ pub(crate) struct PlayerResponse {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PlayabilityStatus {
     status: String,
     reason: Option<String>,
+    /// Any shape, as it only words a refusal.
+    error_screen: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -147,17 +151,54 @@ impl PlayerResponse {
 }
 
 /// Parses a player response, failing with YouTube's reason if unplayable.
-pub(crate) fn parse_response(json: &str) -> Result<PlayerResponse, String> {
+pub(crate) fn parse_response(json: &str) -> Result<PlayerResponse, FetchError> {
     let response: PlayerResponse =
         serde_json::from_str(json).map_err(|e| format!("unexpected player response: {e}"))?;
-    if response.playability_status.status != "OK" {
-        return Err(response
-            .playability_status
-            .reason
-            .clone()
-            .unwrap_or_else(|| format!("not playable ({})", response.playability_status.status)));
+    let status = &response.playability_status;
+    if status.status != "OK" {
+        let reason = status.reason.as_deref().unwrap_or_default();
+        let detail = status
+            .error_screen
+            .as_ref()
+            .map(subreason)
+            .unwrap_or_default();
+        return Err(FetchError {
+            lasting: lasting(&status.status, &format!("{reason} {detail}")),
+            message: status
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("not playable ({})", status.status)),
+            offline: false,
+        });
     }
     Ok(response)
+}
+
+/// The detail under a refusal's reason, which may say why, as throttling's
+/// "try again later" does.
+fn subreason(screen: &serde_json::Value) -> String {
+    let text = &screen["playerErrorMessageRenderer"]["subreason"];
+    match text["simpleText"].as_str() {
+        Some(simple) => simple.to_owned(),
+        None => (text["runs"].as_array().into_iter().flatten())
+            .filter_map(|run| run["text"].as_str())
+            .collect(),
+    }
+}
+
+/// Taken down, private, blocked here or age-gated, which no retry soon changes;
+/// never the bot check, throttling or a client YouTube stopped serving.
+fn lasting(status: &str, words: &str) -> bool {
+    let words = words.to_lowercase();
+    let says = |phrases: &[&str]| phrases.iter().any(|p| words.contains(p));
+    if says(&["try again", "content isn", "content is not", "this app"]) {
+        return false;
+    }
+    match status {
+        "ERROR" | "UNPLAYABLE" | "AGE_CHECK_REQUIRED" | "AGE_VERIFICATION_REQUIRED" => true,
+        "LOGIN_REQUIRED" => says(&["your age", "age-restricted", "inappropriate", "private"]),
+        _ => false,
+    }
 }
 
 /// The best plain-URL stream of a player response, or with `itag`, that
@@ -167,7 +208,7 @@ pub(super) fn parse(
     user_agent: &str,
     max_kbps: Option<u64>,
     itag: Option<u32>,
-) -> Result<ResolvedStream, String> {
+) -> Result<ResolvedStream, FetchError> {
     let response = parse_response(json)?;
     let formats = response.audio_formats();
     let format = match itag {
@@ -292,7 +333,9 @@ mod tests {
     #[test]
     fn scrambled_urls_count_as_none() {
         assert_eq!(
-            parse(&response(PREMIUM), UA, None, None).unwrap_err(),
+            parse(&response(PREMIUM), UA, None, None)
+                .unwrap_err()
+                .message,
             "no playable audio stream"
         );
     }
@@ -337,13 +380,57 @@ mod tests {
     #[test]
     fn reports_unplayable_reason() {
         let json = r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}"#;
-        assert_eq!(
-            parse(json, UA, None, None).unwrap_err(),
-            "Sign in to confirm your age"
+        let refused = parse(json, UA, None, None).unwrap_err();
+        assert_eq!(refused.message, "Sign in to confirm your age");
+        assert!(refused.lasting);
+        let none = parse(&response(VIDEO), UA, None, None).unwrap_err();
+        assert_eq!(none.message, "no playable audio stream");
+        assert!(!none.lasting);
+    }
+
+    #[test]
+    fn tells_lasting_refusals_from_passing_ones() {
+        assert!(lasting("ERROR", "Video unavailable"));
+        assert!(lasting(
+            "UNPLAYABLE",
+            "The uploader has not made this video available in your country"
+        ));
+        assert!(lasting("LOGIN_REQUIRED", "This video is private"));
+        assert!(
+            !lasting(
+                "LOGIN_REQUIRED",
+                "Sign in to confirm you\u{2019}re not a bot"
+            ),
+            "a bot check"
         );
-        assert_eq!(
-            parse(&response(VIDEO), UA, None, None).unwrap_err(),
-            "no playable audio stream"
+        assert!(
+            !lasting("ERROR", "This content isn't available, try again later."),
+            "throttling"
+        );
+        assert!(
+            !lasting("UNPLAYABLE", "This content isn\u{2019}t available."),
+            "throttling without a word of when"
+        );
+        assert!(
+            !lasting(
+                "UNPLAYABLE",
+                "The following content is not available on this app."
+            ),
+            "a client cut off"
+        );
+        assert!(!lasting("LIVE_STREAM_OFFLINE", ""));
+
+        let throttled = r#"{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable",
+            "errorScreen":{"playerErrorMessageRenderer":{"subreason":{"runs":[
+                {"text":"This content isn't available, "},{"text":"try again later."}]}}}}}"#;
+        let error = parse(throttled, UA, None, None).unwrap_err();
+        assert_eq!(error.message, "Video unavailable");
+        assert!(!error.lasting, "said in the detail");
+        let odd = r#"{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable",
+            "errorScreen":{"playerErrorMessageRenderer":{"subreason":7}}}}"#;
+        assert!(
+            parse(odd, UA, None, None).unwrap_err().lasting,
+            "read leniently"
         );
     }
 }
