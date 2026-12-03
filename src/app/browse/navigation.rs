@@ -85,10 +85,8 @@ impl App {
         }
 
         if route == Route::Library && !signed_in {
-            // No page takes it, so it would scroll the next one.
-            self.state.borrow_mut().restore_scroll = None;
             ui.set_page_loading(false);
-            ui.set_page_error("Sign in to see your playlists, albums and artists.".into());
+            self.show_error("Sign in to see your playlists, albums and artists.".into());
             ui.set_sign_in_open(true);
             return;
         }
@@ -171,8 +169,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!("page failed: {e}");
-                self.state.borrow_mut().restore_scroll = None;
-                ui.set_page_error(e.into());
+                self.show_error(e.into());
             }
         }
     }
@@ -392,12 +389,22 @@ impl App {
                 ui.set_page_error(SharedString::new());
                 self.show_page(page)
             }
-            None => {
-                // No page takes it, so it would scroll the next one.
-                self.state.borrow_mut().restore_scroll = None;
-                ui.set_page_error(empty.into());
-            }
+            None => self.show_error(empty.into()),
         }
+    }
+
+    /// A message in place of the page, which keeps no scroll or tint for it.
+    fn show_error(&self, error: SharedString) {
+        let tint = {
+            let mut state = self.state.borrow_mut();
+            // No page takes it, so it would scroll the next one.
+            state.restore_scroll = None;
+            super::page::route_tint(&state.route)
+        };
+        let ui = self.ui();
+        // Or the last page's tint would stay at its top.
+        ui.set_accent(tint);
+        ui.set_page_error(error);
     }
 
     /// A cached Library with part of its albums loads the rest once they go by

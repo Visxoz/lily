@@ -5,13 +5,15 @@ export component Art inherits Rectangle {
     in property <image> source;
     in property <bool> round;
     in property <length> radius: 4px;
+    /// Shown on the accent while there is no artwork, in place of the note.
+    in property <string> icon;
     border-radius: root.round ? min(self.width, self.height) / 2 : root.radius;
     clip: true;
-    background: Theme.highlight;
+    background: root.icon != "" ? Theme.accent-gradient : Theme.highlight;
     if root.source.width == 0: Icon {
-        path: Icons.note;
-        size: min(root.width, root.height) * 0.38;
-        color: Theme.text-dim;
+        path: root.icon != "" ? root.icon : Icons.note;
+        size: min(root.width, root.height) * (root.icon != "" ? 0.45 : 0.38);
+        color: root.icon != "" ? Theme.on-colour : Theme.text-dim;
     }
     Image {
         width: 100%;

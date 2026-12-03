@@ -250,6 +250,7 @@ export component PageHeader {
             width: Layout.header-art;
             height: Layout.header-art;
             source: root.data.art;
+            icon: root.data.icon == "history" ? Icons.history : root.data.icon == "downloads" ? Icons.download : "";
             round: root.data.round;
             radius: 8px;
             drop-shadow-blur: 48px;

@@ -34,6 +34,8 @@ export global Theme {
     out property <color> home-glow: root.accent.mix(#9b5cff, 0.4);
     /// The icon's orchid-to-violet gradient, as its SVG lays it across the square.
     out property <brush> lily: @linear-gradient(141deg, #f472d0 20%, #9b5cff 80%);
+    /// The accent run to violet as `lily` runs, behind a page's icon in place of artwork.
+    out property <brush> accent-gradient: @linear-gradient(141deg, root.accent 20%, root.home-glow 80%);
 
     out property <length> gap: 8px;
     out property <length> panel-radius: 8px;
