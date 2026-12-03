@@ -140,9 +140,7 @@ impl App {
         }
         if self.stopped() {
             // Replay the current track after it stopped at the queue's end.
-            if let Some(id) = self.playing_id() {
-                self.state.borrow_mut().playback.chosen(&id);
-            }
+            self.state.borrow_mut().current_chosen();
             self.start_current();
             return;
         }

@@ -152,30 +152,23 @@ impl PlayerResponse {
 
 /// Parses a player response, failing with YouTube's reason if unplayable.
 pub(crate) fn parse_response(json: &str) -> Result<PlayerResponse, FetchError> {
-    let response: PlayerResponse =
+    let mut response: PlayerResponse =
         serde_json::from_str(json).map_err(|e| format!("unexpected player response: {e}"))?;
-    let status = &response.playability_status;
+    let status = &mut response.playability_status;
     if status.status != "OK" {
-        let reason = status.reason.as_deref().unwrap_or_default();
-        let detail = status
-            .error_screen
-            .as_ref()
-            .map(subreason)
-            .unwrap_or_default();
+        let reason =
+            (status.reason.take()).unwrap_or_else(|| format!("not playable ({})", status.status));
+        let detail = (status.error_screen.as_ref().map(subreason)).unwrap_or_default();
         return Err(FetchError {
             lasting: lasting(&status.status, &format!("{reason} {detail}")),
-            message: status
-                .reason
-                .clone()
-                .unwrap_or_else(|| format!("not playable ({})", status.status)),
+            message: reason,
             offline: false,
         });
     }
     Ok(response)
 }
 
-/// The detail under a refusal's reason, which may say why, as throttling's
-/// "try again later" does.
+/// The detail under a refusal's reason, such as throttling's "try again later".
 fn subreason(screen: &serde_json::Value) -> String {
     let text = &screen["playerErrorMessageRenderer"]["subreason"];
     match text["simpleText"].as_str() {
@@ -186,8 +179,8 @@ fn subreason(screen: &serde_json::Value) -> String {
     }
 }
 
-/// Taken down, private, blocked here or age-gated, which no retry soon changes;
-/// never the bot check, throttling or a client YouTube stopped serving.
+/// Taken down, private, region-blocked or age-gated; never a bot check,
+/// throttling or a client cut off.
 fn lasting(status: &str, words: &str) -> bool {
     let words = words.to_lowercase();
     let says = |phrases: &[&str]| phrases.iter().any(|p| words.contains(p));

@@ -115,7 +115,7 @@ pub struct App {
     ai_artists_load: Cell<Option<AbortHandle>>,
     /// Set by the switch until a fresh list lands or the switch goes off.
     ai_artists_purge_owed: Cell<bool>,
-    /// A song stopped on a lost connection waiting for the network.
+    /// A song stopped offline, waiting for the network.
     network_wait: Cell<Option<AbortHandle>>,
     persist_timer: Timer,
     /// Retries scrobbles a service could not take.
@@ -462,9 +462,7 @@ impl App {
             }
         }
         self.warm_premium();
-        // The restored song, so the first Play needn't wait on YouTube; once
-        // `signed_in` is known, as it decides the Premium path. A Play before
-        // it lands asks again, as a skip to a song still prefetching does.
+        // So the first Play needn't wait; after `signed_in`, which picks the path.
         if let Some(id) = self.playing_id() {
             let generation = self.state.borrow().playback.generation;
             self.resolve_ahead(id, Some(generation));

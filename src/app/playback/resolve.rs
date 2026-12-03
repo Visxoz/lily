@@ -87,7 +87,7 @@ struct Resolver {
 impl Resolver {
     /// Premium when the account has it, else the free stream; with whether the
     /// Premium path settled it, as a copy kept otherwise is asked for again.
-    /// A song refused for good within the hour fails again at once.
+    /// A song refused lately fails at once.
     async fn resolve(&self) -> Result<(ResolvedStream, bool), FetchError> {
         let Self {
             api,
@@ -257,9 +257,8 @@ impl Resolver {
             .map_err(Into::into)
     }
 
-    /// The first plain-URL client that answers (at `itag`, if given), then
-    /// signed in the web client unless `ask_web` is off; lasting only if all
-    /// refused for good.
+    /// The first plain-URL client to answer (at `itag`, if given), then,
+    /// signed in and with `ask_web`, the web client.
     async fn free(
         &self,
         visitor: &str,
@@ -277,8 +276,7 @@ impl Resolver {
         let free = Instant::now();
         let result = match streams::resolve(video_id, visitor, max_kbps, itag).await {
             Ok(stream) => Ok(stream),
-            // No point asking for a fresh visitor ID while the network is
-            // down, or for a song every client refused for good.
+            // A fresh visitor ID helps neither offline nor a song refused for good.
             Err(e) if e.offline || e.lasting => Err(e),
             // YouTube sometimes bot-checks a visitor ID; retry with a fresh one.
             Err(e) => {

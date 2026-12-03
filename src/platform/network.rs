@@ -1,5 +1,4 @@
-//! Hears Windows say the internet is reachable again, for a song stopped on
-//! a lost connection to carry on.
+//! Hears Windows say the internet is back, for a song stopped offline.
 
 use std::{
     ffi::c_void,
@@ -25,8 +24,8 @@ use windows_sys::{
     s, w,
 };
 
-/// `NotifyNetworkConnectivityHintChange`, only in Windows 10 2004 and later,
-/// so looked up: an import would keep older ones from starting the app.
+/// `NotifyNetworkConnectivityHintChange`, looked up, as importing it would
+/// stop the app starting before Windows 10 2004.
 type NotifyHintChange = unsafe extern "system" fn(
     PNETWORK_CONNECTIVITY_HINT_CHANGE_CALLBACK,
     *const c_void,
@@ -37,15 +36,14 @@ type NotifyHintChange = unsafe extern "system" fn(
 #[derive(Default)]
 struct Context {
     back: Notify,
-    /// Seen without the internet, so a change while still online, such as
-    /// a VPN coming up, says nothing.
+    /// So a change while still online, such as a VPN coming up, says nothing.
     offline: AtomicBool,
 }
 
 /// Registered for Windows' network changes until dropped.
 pub struct Online {
     handle: HANDLE,
-    /// An `Arc` for a pointer that stays valid as `Online` moves.
+    /// On the heap, so its address holds as `Online` moves.
     context: Arc<Context>,
 }
 
@@ -59,12 +57,12 @@ impl Online {
         let context = Arc::new(Context::default());
         let mut handle = std::ptr::null_mut();
         // SAFETY: `context` outlives the registration, which `Drop` cancels
-        // before letting it go; the out pointer is to a live local. The
-        // first callback says where the network stands now.
+        // before letting it go; the out pointer is to a live local.
         let error = unsafe {
             notify(
                 Some(changed),
                 Arc::as_ptr(&context).cast(),
+                // The first callback says where things stand, setting `offline`.
                 true,
                 &mut handle,
             )
@@ -76,7 +74,7 @@ impl Online {
         Some(Self { handle, context })
     }
 
-    /// Waits for the internet to be reachable again, then stops listening.
+    /// Waits for the internet, then stops listening.
     pub async fn back(self) {
         self.context.back.notified().await;
     }
@@ -84,8 +82,8 @@ impl Online {
 
 impl Drop for Online {
     fn drop(&mut self) {
-        // SAFETY: the handle `watch` registered, cancelled only here; on
-        // success this waits out a callback running, so none reads `context` after.
+        // SAFETY: `watch`'s handle, cancelled only here; success waits out a
+        // running callback, so none reads `context` after.
         let error = unsafe { CancelMibChangeNotify2(self.handle) };
         if error != NO_ERROR {
             // Still registered, so callbacks may yet read it.
@@ -103,7 +101,7 @@ unsafe extern "system" fn changed(context: *const c_void, hint: NL_NETWORK_CONNE
     }
 }
 
-/// Whether the internet is reachable at `level` after being seen without it.
+/// Whether `level` has the internet after it was seen without.
 fn came_back(offline: &AtomicBool, level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) -> bool {
     let online = level == NetworkConnectivityLevelHintInternetAccess;
     offline.swap(!online, Ordering::Relaxed) && online
@@ -112,8 +110,7 @@ fn came_back(offline: &AtomicBool, level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) ->
 fn notify_hint_change() -> Option<NotifyHintChange> {
     static FOUND: OnceLock<Option<NotifyHintChange>> = OnceLock::new();
     *FOUND.get_or_init(|| {
-        // SAFETY: a null-terminated literal; only System32 is searched. Never
-        // freed, as the app links IP Helper anyway.
+        // SAFETY: a null-terminated literal, from System32 only; never freed.
         let module = unsafe {
             LoadLibraryExW(
                 w!("iphlpapi.dll"),

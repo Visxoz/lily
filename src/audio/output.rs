@@ -77,7 +77,7 @@ const RELEASE_SECS: f32 = 1.0;
 /// keeps its loudest channel at 1, then rises back linearly, so it lands
 /// exactly on idle and leaves samples already within full scale untouched.
 fn limit(samples: &mut [f32], limiting: &mut f32, rate: u32, channels: usize) {
-    // Idle and within full scale, the loop below changes nothing.
+    // Idle and within full scale: nothing to change.
     if *limiting == 0.0 && !samples.iter().any(|s| s.abs() > 1.0) {
         return;
     }
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(samples, [0.5, 0.5, 1.0, -0.25]);
         assert_eq!(limiting, 0.5);
 
-        // A release in progress still lowers what is within full scale, and goes on letting go.
+        // A release under way still lowers samples within full scale.
         let mut samples = [0.5; 4];
         limit(&mut samples, &mut limiting, 48_000, 2);
         assert!(samples.iter().all(|&s| s < 0.5 && s > 0.25));

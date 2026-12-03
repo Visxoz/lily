@@ -90,8 +90,7 @@ pub(super) struct Playback {
     /// The track last tried for queueing, so a failure is not retried
     /// every tick; it then loads as usual when the current one ends.
     pub(super) queue_tried: Option<String>,
-    /// A song whose connection dropped, the tries at opening it again, and
-    /// whether it carried on as the network came back, once until it sounds.
+    /// A dropped song, its reopen tries, and whether it carried on once online.
     pub(super) reopen: Option<(String, u32, bool)>,
 }
 
@@ -160,12 +159,12 @@ impl Playback {
         self.reopen.as_ref().is_some_and(|(r, ..)| r == id)
     }
 
-    /// Whether the song being opened again may still carry on by itself.
+    /// Whether the song reopening may yet carry on by itself.
     pub(super) fn may_carry_on(&self) -> bool {
         self.reopen.as_ref().is_some_and(|(.., carried)| !carried)
     }
 
-    /// Opens the song again with a full run of tries, as the network is back.
+    /// A full run of tries again, as the network is back.
     pub(super) fn carry_on(&mut self) {
         if let Some((_, tries, carried)) = &mut self.reopen {
             *tries = 0;
@@ -173,8 +172,8 @@ impl Playback {
         }
     }
 
-    /// A song the user chose gets a real try: past failures and a lasting
-    /// refusal are forgotten, and a later drop may carry on again.
+    /// A song the user chose gets a real try: failures and its refusal are
+    /// forgotten, and a drop may carry on again.
     pub(super) fn chosen(&mut self, id: &str) {
         self.failures = 0;
         crate::streams::forget_refusal(id);
@@ -286,12 +285,17 @@ impl State {
             self.playback.resume = None;
         }
         self.queue.set(tracks, start, shuffle);
-        if let Some(track) = self.queue.current() {
-            self.playback.chosen(&track.id);
-        }
+        self.current_chosen();
         self.queue_generation += 1;
         self.playback.autoplayed = None;
         self.smart.reset();
+    }
+
+    /// `Playback::chosen` for the current song.
+    pub(super) fn current_chosen(&mut self) {
+        if let Some(track) = self.queue.current() {
+            self.playback.chosen(&track.id);
+        }
     }
 }
 

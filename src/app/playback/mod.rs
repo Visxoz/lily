@@ -36,8 +36,8 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// `REOPEN_AFTER` longer than the last.
 const MAX_REOPENS: u32 = 3;
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
-/// How long a song stopped on a lost connection waits for the network
-/// before it is left to Play, so music never starts hours later.
+/// How long a song stopped offline waits for the network, so music never
+/// starts hours later.
 const CARRY_ON_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// Idle ticks before the tick stops, so a seek or pause the engine applies
 /// a moment later still shows.
@@ -124,9 +124,8 @@ impl App {
         (self.state.borrow_mut().playback).set_playing(id.to_owned(), stream, resolved_at);
     }
 
-    /// Opens the song again where it stopped, a few times while the
-    /// connection is gone, then stops on it, so Play carries on, as does the
-    /// network coming back.
+    /// Opens the song again where it stopped, a few times, then stops on it
+    /// for Play, or the network coming back, to carry on.
     fn connection_lost(self: &Rc<Self>, error: &str) {
         log::warn!("lost the connection: {error}");
         let position = self.player.position();
@@ -191,14 +190,14 @@ impl App {
         });
     }
 
-    /// Carries on the song just stopped on a lost connection once Windows
-    /// says the internet is back, should nothing have happened to it since.
+    /// Carries on the song just stopped offline once Windows says the
+    /// internet is back, if left alone since.
     fn carry_on_when_online(self: &Rc<Self>) {
         let Some(online) = Online::watch() else {
             return;
         };
         let generation = self.state.borrow().playback.generation;
-        // The clock, as the PC may sleep through the wait and wake online.
+        // Wall-clock, as the PC may sleep through the wait.
         let armed = SystemTime::now();
         let wait = self.spawn(
             async move {
@@ -215,7 +214,7 @@ impl App {
                         && playback.generation == generation
                         && (state.queue.current()).is_some_and(|t| playback.reopening(&t.id))
                 };
-                // Taken, as by a pause, after this had already finished.
+                // Taken, as by a pause, after the wait ended.
                 if !due || !app.stopped() || app.network_wait.take().is_none() {
                     return;
                 }
@@ -227,7 +226,7 @@ impl App {
         self.network_wait.set(Some(wait));
     }
 
-    /// Leaves a song stopped on a lost connection to Play.
+    /// Leaves a song stopped offline to Play.
     pub(in crate::app) fn forget_carry_on(&self) {
         if let Some(wait) = self.network_wait.take() {
             wait.abort();
@@ -478,9 +477,8 @@ impl App {
         self.resolve_ahead(next.id, None);
     }
 
-    /// Resolves `id`'s stream and warms its first bytes. With a `generation`,
-    /// kept only while nothing has started since, so a late answer never
-    /// takes the head of the real next song's.
+    /// Resolves `id`'s stream and warms its first bytes; with `generation`,
+    /// kept only if nothing started since.
     pub(super) fn resolve_ahead(self: &Rc<Self>, id: String, generation: Option<u64>) {
         (self.state.borrow_mut().playback.prefetching).insert(id.clone());
         let resolve = self.resolve_future(id.clone(), None);

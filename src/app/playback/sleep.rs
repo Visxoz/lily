@@ -55,7 +55,7 @@ impl App {
             return;
         }
         self.set_sleep(0);
-        // A song stopped on a lost connection stays stopped.
+        // A song stopped offline stays stopped.
         self.forget_carry_on();
         if !self.player.is_paused() && !self.stopped() {
             self.set_paused(true);

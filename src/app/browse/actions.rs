@@ -116,8 +116,8 @@ impl App {
         self.append_filtered(picks);
     }
 
-    /// A radio's songs as the settings ask, with `unqueued` leaving out those
-    /// queued. Blocked artists go first so the fallbacks never bring them back.
+    /// A radio's songs as the settings ask, less those queued if `unqueued`.
+    /// Blocked artists go first so no fallback brings them back.
     fn radio_picks(&self, mut tracks: Vec<Track>, unqueued: bool) -> Vec<Track> {
         let state = self.state.borrow();
         state.settings.blocked_artists.leave_out(&mut tracks, None);
@@ -165,7 +165,7 @@ impl App {
     fn play_queue(self: &Rc<Self>, mut tracks: Vec<Track>, start: Option<usize>) {
         let start = (self.state.borrow().settings.blocked_artists).leave_out(&mut tracks, start);
         if tracks.is_empty() {
-            self.toast(ALL_BLOCKED);
+            self.toast("Every song here is by a blocked artist");
             return;
         }
         {
@@ -186,14 +186,9 @@ impl App {
         self.spawn(
             async move { api.radio(&radio_id).await },
             |app, result| match result {
-                Ok(tracks) => {
-                    let any = !tracks.is_empty();
-                    // The filters never empty a list, so only blocking can.
-                    match app.radio_picks(tracks, false) {
-                        picks if any && picks.is_empty() => app.toast(ALL_BLOCKED),
-                        picks => app.play_tracks(picks, false),
-                    }
-                }
+                Ok(tracks) if tracks.is_empty() => app.play_tracks(tracks, false),
+                // Only blocking empties it, which `play_queue` says.
+                Ok(tracks) => app.play_queue(app.radio_picks(tracks, false), None),
                 Err(e) => app.toast(format!("Couldn't start the radio: {e}")),
             },
         );
@@ -531,11 +526,8 @@ impl App {
     }
 }
 
-const ALL_BLOCKED: &str = "Every song here is by a blocked artist";
-
 /// Leaves out songs over the length set (unknown lengths stay), videos if
-/// asked, and songs heard this run, bringing back heard songs should none be
-/// left, then the rest, so a radio is never emptied.
+/// asked and songs heard this run, falling back to heard songs, then all.
 fn radio_tracks(mut tracks: Vec<Track>, played: &Played, settings: &Settings) -> Vec<Track> {
     let longest = match settings.radio_max_minutes {
         0 => u32::MAX,

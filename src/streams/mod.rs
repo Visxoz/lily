@@ -133,8 +133,8 @@ fn clients(cut: &[usize], failed: &[Option<Instant>], now: Instant) -> Vec<usize
     open.into_iter().chain(cut.iter().copied()).collect()
 }
 
-/// Songs YouTube refused for good lately, so a queue coming to one again
-/// within `REFUSED_FOR` fails it at once rather than asking every client.
+/// Songs YouTube refused for good lately, failed at once rather than asking
+/// every client again.
 static REFUSED: Mutex<Refused> = Mutex::new(Refused {
     songs: Vec::new(),
     epoch: 0,
@@ -145,8 +145,7 @@ const REFUSED_LIMIT: usize = 100;
 struct Refused {
     /// Song, YouTube's reason and when, oldest first.
     songs: Vec<(String, String, Instant)>,
-    /// Bumped as the account changes, so a refusal asked for under the old
-    /// one is never kept.
+    /// Bumped per account, so a refusal asked as the last one is dropped.
     epoch: u64,
 }
 
@@ -177,8 +176,7 @@ impl Refused {
     }
 }
 
-/// YouTube's reason should it have refused `video_id` for good within the
-/// hour, else the epoch for `refuse`.
+/// YouTube's reason if `video_id` was refused, else the epoch for `refuse`.
 pub fn refusal(video_id: &str) -> Result<u64, String> {
     let refused = REFUSED.lock().unwrap();
     match refused.reason(video_id, Instant::now()) {
@@ -187,8 +185,7 @@ pub fn refusal(video_id: &str) -> Result<u64, String> {
     }
 }
 
-/// Remembers that YouTube refused `video_id` for good, unless the account
-/// changed since `epoch`.
+/// Keeps a refusal, unless the account changed since `epoch`.
 pub fn refuse(video_id: &str, reason: &str, epoch: u64) {
     let mut refused = REFUSED.lock().unwrap();
     if refused.epoch == epoch {
@@ -252,7 +249,7 @@ pub async fn resolve(
 ) -> Result<ResolvedStream, FetchError> {
     let mut first_error = None;
     let mut all_offline = true;
-    // Lasting only if every client refuses, as one may play what another won't.
+    // One client may play what another won't.
     let mut all_lasting = true;
     let mut failing = Vec::new();
     let order = clients(

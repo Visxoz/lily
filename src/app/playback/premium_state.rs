@@ -82,8 +82,8 @@ impl PremiumShared {
         self.status.load(Ordering::Relaxed)
     }
 
-    /// Signing in or out says nothing yet about Premium, and leaves none of
-    /// the last session's play tracking or refused songs.
+    /// For signing in or out: Premium is unknown again, and the last
+    /// account's play tracking and refused songs go.
     pub(in crate::app) fn reset(&self) {
         self.status.store(PREMIUM_UNKNOWN, Ordering::Relaxed);
         self.misses.store(0, Ordering::Relaxed);
