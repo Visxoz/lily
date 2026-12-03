@@ -475,19 +475,23 @@ impl App {
             }
             next
         };
-        self.state
-            .borrow_mut()
-            .playback
-            .prefetching
-            .insert(next.id.clone());
-        let resolve = self.resolve_future(next.id.clone(), None);
+        self.resolve_ahead(next.id, None);
+    }
+
+    /// Resolves `id`'s stream and warms its first bytes. With a `generation`,
+    /// kept only while nothing has started since, so a late answer never
+    /// takes the head of the real next song's.
+    pub(super) fn resolve_ahead(self: &Rc<Self>, id: String, generation: Option<u64>) {
+        (self.state.borrow_mut().playback.prefetching).insert(id.clone());
+        let resolve = self.resolve_future(id.clone(), None);
         self.spawn(resolve, move |app, result| {
             let mut state = app.state.borrow_mut();
-            state.playback.prefetching.remove(&next.id);
+            state.playback.prefetching.remove(&id);
             match result {
+                Ok(_) if generation.is_some_and(|g| g != state.playback.generation) => {}
                 Ok(stream) => {
                     app.warm_stream(&stream);
-                    state.playback.store_prefetched(next.id, stream);
+                    state.playback.store_prefetched(id, stream);
                 }
                 Err(e) => log::debug!("prefetch failed: {e}"),
             }

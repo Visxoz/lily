@@ -454,6 +454,13 @@ impl App {
             }
         }
         self.warm_premium();
+        // The restored song, so the first Play needn't wait on YouTube; once
+        // `signed_in` is known, as it decides the Premium path. A Play before
+        // it lands asks again, as a skip to a song still prefetching does.
+        if let Some(id) = self.playing_id() {
+            let generation = self.state.borrow().playback.generation;
+            self.resolve_ahead(id, Some(generation));
+        }
         self.show_scrobbling();
         // Plays left over from a run that could not reach a service.
         self.send_scrobbles();
