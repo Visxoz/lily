@@ -50,9 +50,16 @@ impl App {
             return;
         };
         self.forget_carry_on();
-        let generation = {
+        let (generation, fades) = {
             let mut state = self.state.borrow_mut();
+            let fade_on_skip = state.settings.fade_on_skip;
             let playback = &mut state.playback;
+            // Another song chosen as one plays, not a failure or retry moving on.
+            let fades = fade_on_skip
+                && playback.started
+                && playback.failures == 0
+                && (playback.playing.as_ref()).is_some_and(|(id, ..)| *id != track.id)
+                && !self.player.is_paused();
             let recorded = playback.play_recorded == Some(playback.generation);
             playback.generation += 1;
             playback.started = false;
@@ -76,13 +83,20 @@ impl App {
             } else if recorded {
                 playback.play_recorded = Some(playback.generation);
             }
-            playback.generation
+            (playback.generation, fades)
         };
         // A whole download played again is kept; any other is cancelled now,
         // so a decoder blocked on it wakes.
         let held = self.held_stream(&track.id);
-        if held.is_some() {
+        let replay = held.is_some();
+        let prefetched =
+            held.or_else(|| self.state.borrow_mut().playback.take_prefetched(&track.id));
+        if replay {
             self.player.halt();
+        } else if fades && prefetched.is_some() {
+            // Only with its stream at hand, as one still resolving would
+            // leave the fade to silence.
+            self.player.skip();
         } else {
             self.player.stop();
         }
@@ -98,8 +112,6 @@ impl App {
         ui.set_np_quality(SharedString::new());
         ui.set_np_premium(false);
 
-        let prefetched =
-            held.or_else(|| self.state.borrow_mut().playback.take_prefetched(&track.id));
         let resolved_at = prefetched.as_ref().map_or_else(Instant::now, |(_, at)| *at);
         let resolve = self.resolve_future(track.id.clone(), prefetched.map(|(stream, _)| stream));
         self.spawn(resolve, move |app, result| {

@@ -1,5 +1,6 @@
 //! The engine thread: decodes the current track into the sample queue, and
-//! moves on to the queued one without a gap, with a crossfade or by Automix.
+//! moves on to the queued one without a gap, with a crossfade or by Automix,
+//! or on a skip fades into the one loaded.
 
 mod automix;
 mod device;
@@ -37,6 +38,16 @@ struct Track {
     started: bool,
 }
 
+/// A skip's fade, as the device plays it out.
+#[derive(Clone, Copy)]
+enum Skip {
+    /// With nothing decoding, for the next load to start under.
+    Fading,
+    /// Waiting for the loaded track's first samples, which take its start
+    /// and loudness as they join the fade.
+    Into(f64, f32),
+}
+
 pub(super) struct Engine {
     rx: Receiver<Command>,
     shared: Arc<Shared>,
@@ -54,6 +65,7 @@ pub(super) struct Engine {
     /// queued one may fade in over them.
     held: VecDeque<f32>,
     fade: Option<Fade>,
+    skip: Option<Skip>,
     scratch: Vec<f32>,
     /// When to stop the device after a pause.
     pause_at: Option<Instant>,
@@ -92,6 +104,7 @@ impl Engine {
             previous: None,
             held: VecDeque::new(),
             fade: None,
+            skip: None,
             scratch: Vec::new(),
             pause_at: None,
             fallback_since: None,
@@ -138,6 +151,7 @@ impl Engine {
                 Some(Command::ClearNext) => self.drop_next(),
                 Some(Command::Seek(secs)) => self.seek(secs),
                 Some(Command::Stop) => self.clear(),
+                Some(Command::Skip) => self.fade_out(),
                 Some(Command::Pause) => self.apply_paused(),
                 Some(Command::Reopen) => {
                     // Asked for, so not a failure to start however soon after one.
@@ -199,18 +213,24 @@ impl Engine {
     }
 
     fn clear(&mut self) {
+        self.drop_tracks();
+        self.shared.output.lock().unwrap().reset(0.0);
+    }
+
+    /// Stops decoding anything, leaving the device's queue as it is.
+    fn drop_tracks(&mut self) {
         self.track = None;
         self.next = None;
         self.previous = None;
         // Freed rather than emptied, as a crossfade's hold is megabytes.
         self.held = VecDeque::new();
         self.fade = None;
+        self.skip = None;
         self.retry_at = None;
         self.no_device_reported = false;
         if self.stream.is_none() {
             self.shared.device_lost.store(false, Ordering::Relaxed);
         }
-        self.shared.output.lock().unwrap().reset(0.0);
     }
 
     fn wants_samples(&self) -> bool {
@@ -227,12 +247,11 @@ impl Engine {
     }
 
     fn load(&mut self, opening: Opening, download: Arc<Download>) {
-        self.clear();
-        self.shared.set_loudness(loudness_gain(opening.loudness_db));
-
+        // Opened before anything stops, so a skip's fade plays on meanwhile.
         let mut decoder = match Decoder::open(download.reader(), &opening.mime) {
             Ok(decoder) => decoder,
             Err(e) => {
+                self.clear();
                 // A newer load cancelled this one; stay quiet.
                 if !self.is_current(&download) {
                     return;
@@ -241,18 +260,30 @@ impl Engine {
                 return;
             }
         };
-        self.open_stream_or_wait(decoder.rate, decoder.channels);
-        log::debug!(
-            "playing {} at {} Hz, {} ch",
-            opening.mime,
-            decoder.rate,
-            decoder.channels
-        );
+        let (rate, channels) = (decoder.rate, decoder.channels);
+        log::debug!("playing {} at {rate} Hz, {channels} ch", opening.mime);
+        let mut start = 0.0;
         if opening.start_at > 0.0 {
             match decoder.seek(opening.start_at) {
-                Ok(reached) => self.shared.output.lock().unwrap().reset(reached),
+                Ok(reached) => start = reached,
                 Err(e) => log::warn!("could not resume at {:.0} s: {e}", opening.start_at),
             }
+        }
+        self.begin(decoder, download, start, loudness_gain(opening.loudness_db));
+        self.open_stream_or_wait(rate, channels);
+    }
+
+    /// Makes `decoder` the track, from `start`: under what is left of a
+    /// skip's fade, should one play at its format, otherwise afresh.
+    fn begin(&mut self, decoder: Decoder, download: Arc<Download>, start: f64, loudness: f32) {
+        let under = matches!(self.skip, Some(Skip::Fading))
+            && gapless::same_format(&decoder, &self.shared.output.lock().unwrap());
+        self.drop_tracks();
+        if under {
+            self.skip = Some(Skip::Into(start, loudness));
+        } else {
+            self.shared.output.lock().unwrap().reset(start);
+            self.shared.set_loudness(loudness);
         }
         self.track = Some(Track {
             decoder,
@@ -285,6 +316,10 @@ impl Engine {
                 track.finished = false;
                 self.held.clear();
                 self.fade = None;
+                // Cuts a skip's fade still waiting for the track's first samples.
+                if let Some(Skip::Into(_, loudness)) = self.skip.take() {
+                    self.shared.set_loudness(loudness);
+                }
                 self.shared.output.lock().unwrap().reset(reached);
             }
             Err(e) => log::warn!("{e}"),

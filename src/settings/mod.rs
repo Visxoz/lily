@@ -271,6 +271,8 @@ pub struct Settings {
     pub crossfade_secs: f32,
     /// Blends tracks by their sound, in place of the crossfade.
     pub automix: bool,
+    /// A song chosen while another plays fades in over a moment, rather than cutting.
+    pub fade_on_skip: bool,
     /// Pauses as the device playing is unplugged, rather than carrying on
     /// through the default.
     pub pause_on_unplug: bool,
@@ -492,6 +494,7 @@ impl Default for Settings {
             // Long enough to blend two songs, short enough to keep most of an ending.
             crossfade_secs: 6.0,
             automix: false,
+            fade_on_skip: false,
             pause_on_unplug: true,
             speed: 1.0,
             audio_cache_mb: DEFAULT_AUDIO_CACHE_MB,

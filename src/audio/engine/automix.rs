@@ -962,7 +962,7 @@ fn fold(mut period: f64, to: f64) -> f64 {
 
 /// Equal-power curves in and out at `t` through a blend, keeping the
 /// loudness steady where linear ones dip midway.
-fn equal_power(t: f32) -> (f32, f32) {
+pub(super) fn equal_power(t: f32) -> (f32, f32) {
     (t * FRAC_PI_2).sin_cos()
 }
 

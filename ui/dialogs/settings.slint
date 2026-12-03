@@ -227,6 +227,7 @@ export component SettingsDialog inherits Dialog {
     in property <[string]> crossfade-lengths;
     in property <int> crossfade-secs;
     in property <bool> automix;
+    in property <bool> fade-on-skip;
     in property <bool> pause-on-unplug;
     in property <[string]> output-devices;
     in property <int> output-device;
@@ -282,6 +283,7 @@ export component SettingsDialog inherits Dialog {
     callback set-crossfade(value: bool);
     callback set-crossfade-secs(index: int);
     callback set-automix(value: bool);
+    callback set-fade-on-skip(value: bool);
     callback set-pause-on-unplug(value: bool);
     callback set-output-device(index: int);
     callback list-output-devices();
@@ -396,6 +398,13 @@ export component SettingsDialog inherits Dialog {
                 checked: root.crossfade;
                 toggled(v) => { root.set-crossfade(v); }
             }
+        }
+
+        ToggleRow {
+            label: "Fade on skip";
+            detail: "Blends briefly into the next or previous song, rather than cutting.";
+            checked: root.fade-on-skip;
+            toggled(v) => { root.set-fade-on-skip(v); }
         }
 
         ToggleRow {

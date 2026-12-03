@@ -158,6 +158,7 @@ export component AppWindow inherits Window {
     in property <[string]> crossfade-lengths;
     in property <int> crossfade-secs;
     in property <bool> automix;
+    in property <bool> fade-on-skip;
     in property <bool> pause-on-unplug;
     in property <bool> close-to-tray;
     in property <bool> albums-by-artist;
@@ -313,6 +314,7 @@ export component AppWindow inherits Window {
     callback set-crossfade(value: bool);
     callback set-crossfade-secs(index: int);
     callback set-automix(value: bool);
+    callback set-fade-on-skip(value: bool);
     callback set-pause-on-unplug(value: bool);
     callback set-close-to-tray(value: bool);
     callback set-albums-by-artist(value: bool);
@@ -706,6 +708,7 @@ export component AppWindow inherits Window {
             crossfade-lengths: root.crossfade-lengths;
             crossfade-secs: root.crossfade-secs;
             automix: root.automix;
+            fade-on-skip: root.fade-on-skip;
             pause-on-unplug: root.pause-on-unplug;
             output-devices: root.output-devices;
             output-device: root.output-device;
@@ -765,6 +768,7 @@ export component AppWindow inherits Window {
             set-crossfade(v) => { root.set-crossfade(v); }
             set-crossfade-secs(i) => { root.set-crossfade-secs(i); }
             set-automix(v) => { root.set-automix(v); }
+            set-fade-on-skip(v) => { root.set-fade-on-skip(v); }
             set-pause-on-unplug(v) => { root.set-pause-on-unplug(v); }
             set-autoplay(v) => { root.set-autoplay(v); }
             radio-lengths: root.radio-lengths;

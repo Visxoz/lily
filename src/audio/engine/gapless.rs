@@ -1,5 +1,6 @@
 //! Gapless and crossfaded moves to the queued track: opening it ahead, holding
-//! back the current track's tail, mixing the fade and switching the decoder.
+//! back the current track's tail, mixing the fade and switching the decoder;
+//! and a skip's short fade into the track chosen.
 
 use std::{
     collections::VecDeque,
@@ -11,8 +12,8 @@ use std::{
 };
 
 use super::{
-    BUFFER_AHEAD_SECS, Engine, Track,
-    automix::{self, Analysis, Mixer, Style, Voices},
+    BUFFER_AHEAD_SECS, Engine, Skip, Track,
+    automix::{self, Analysis, Mixer, Style, Voices, equal_power},
     varispeed,
 };
 use crate::audio::{
@@ -29,6 +30,8 @@ use crate::audio::{
 const LOW_WATER_SECS: f64 = 1.0;
 /// About -60 dBFS: quieter than this, a frame counts as silence.
 const SILENCE: f32 = 0.001;
+/// A skip's fade: long enough not to cut, short enough not to drag.
+const SKIP_FADE_SECS: f64 = 0.4;
 
 /// The queued track, whose decoder opens on a side thread, as opening reads
 /// the first of the download and would block the engine.
@@ -108,7 +111,7 @@ fn to_spill(held: usize, hold: usize, queued: usize, low: usize, ahead: usize) -
     held.saturating_sub(hold.saturating_sub(short)).min(room)
 }
 
-fn same_format(decoder: &Decoder, output: &Output) -> bool {
+pub(super) fn same_format(decoder: &Decoder, output: &Output) -> bool {
     decoder.rate == output.rate && decoder.channels == output.channels
 }
 
@@ -499,6 +502,13 @@ impl Engine {
     /// Passes decoded samples on to the device, mixed under the tail of the
     /// track fading out, and held back while the queued track may fade in.
     pub(super) fn push(&mut self, samples: &mut [f32]) {
+        if !samples.is_empty()
+            && let Some(Skip::Into(start, loudness)) = self.skip
+        {
+            self.skip = None;
+            self.push_under_skip(samples, start, loudness);
+            return;
+        }
         self.mix_fade(samples);
         if self.held.is_empty() && self.hold() == 0 {
             let mut output = self.shared.output.lock().unwrap();
@@ -551,6 +561,81 @@ impl Engine {
         if self.held.is_empty() && self.hold() == 0 {
             self.held = VecDeque::new();
         }
+    }
+
+    /// Stops for a skip, fading out the first `SKIP_FADE_SECS` the device has
+    /// queued, short of any queued track's start, for the track loaded next
+    /// to start under.
+    pub(super) fn fade_out(&mut self) {
+        let faded = {
+            let mut output = self.shared.output.lock().unwrap();
+            let channels = output.channels.max(1);
+            let before =
+                (output.switch_at).map_or(u64::MAX, |at| at.saturating_sub(output.frames_played));
+            let frames = (output.samples.len() / channels)
+                .min(samples_in(SKIP_FADE_SECS, output.rate, 1))
+                .min(before.try_into().unwrap_or(usize::MAX));
+            if frames > 0 {
+                output.samples.truncate(frames * channels);
+                let faded = output.samples.make_contiguous().chunks_exact_mut(channels);
+                for (i, frame) in faded.enumerate() {
+                    let gain = equal_power(i as f32 / frames as f32).1;
+                    frame.iter_mut().for_each(|sample| *sample *= gain);
+                }
+                // The new track's time from here, though it starts later.
+                output.switch_at = None;
+                output.warp = None;
+                output.base_secs = 0.0;
+                output.frames_played = 0;
+            }
+            frames > 0
+        };
+        if faded {
+            self.drop_tracks();
+            self.skip = Some(Skip::Fading);
+        } else {
+            self.clear();
+        }
+    }
+
+    /// Starts the track's first samples under what is left of the skip's
+    /// fade, which fades under them again, so a slow start never leaves both
+    /// loud; in one hold of the lock, so the device doesn't run dry between.
+    /// shortcut: the rest of the fade then reaches the device only as the new
+    /// track decodes, so a download stalling within it stalls the fade too;
+    /// mix in the device queue in place should that be heard.
+    fn push_under_skip(&mut self, samples: &mut [f32], start: f64, loudness: f32) {
+        // The device's, which the track shares, read before the allocation.
+        let (rate, channels) = {
+            let output = self.shared.output.lock().unwrap();
+            (output.rate, output.channels)
+        };
+        let mut tail = Vec::with_capacity(samples_in(SKIP_FADE_SECS, rate, channels));
+        let mut output = self.shared.output.lock().unwrap();
+        let old_gain = self.shared.loudness() / self.shared.correction(loudness);
+        self.shared.set_loudness(loudness);
+        if output.samples.is_empty() {
+            // Played out already, so the track starts as after any stop.
+            output.reset(start);
+        } else {
+            tail.extend(output.samples.drain(..));
+            // Counted from the track's start, as after `reset`, but at the
+            // levels playing, as the fade carries on through it.
+            output.base_secs = start;
+            output.frames_played = 0;
+            output.gain /= old_gain;
+            let frames = tail.len() / channels;
+            self.fade
+                .insert(Fade {
+                    tail,
+                    mixed: 0,
+                    old_gain,
+                    mixer: Mixer::new(frames, Style::CROSSFADE, rate, channels),
+                    original: None,
+                })
+                .mix(samples);
+        }
+        output.samples.extend(samples.iter());
     }
 
     /// The current track's download becomes the audible one, for progress.
@@ -901,6 +986,64 @@ mod tests {
         for at in [Undo::Before, Undo::During, Undo::After] {
             undoes_varispeed(at);
         }
+    }
+
+    /// Skips a second into one track to a second 6 dB louder, loaded once
+    /// `played` frames of the skip's fade have reached the device, and checks
+    /// every sample heard: the first track whole up to the skip, fading out
+    /// alone, then under the second, which then plays whole at its loudness.
+    fn skips(name: &str, played: usize) {
+        let (a, first) = track(&format!("{name}-a"), 7, 10.0);
+        let (b, second) = track(&format!("{name}-b"), 8, 5.0);
+        let mut run = Run::new(&a);
+        run.play(|_, heard| heard >= 8_000);
+        let skipped = run.heard.len();
+        run.engine.fade_out();
+        assert!(
+            matches!(run.engine.skip, Some(Skip::Fading)),
+            "{name}: fading"
+        );
+        run.play(|_, heard| heard >= skipped + played);
+        let position = || run.shared.output.lock().unwrap().position();
+        assert_eq!(
+            position(),
+            played as f64 / 8_000.0,
+            "{name}: the new song's time"
+        );
+        let download = Download::open(b.clone());
+        let decoder = Decoder::open(download.reader(), "").unwrap();
+        let loudness = crate::audio::loudness_gain(Some(6.0));
+        run.engine.begin(decoder, download, 0.0, loudness);
+        run.play(|_, _| false);
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+        let position = run.shared.output.lock().unwrap().position();
+        assert_eq!(
+            position,
+            second.len() as f64 / 8_000.0,
+            "{name}: ends at its end"
+        );
+
+        let fade = samples_in(SKIP_FADE_SECS, 8_000, 1);
+        let rest = fade - played;
+        let gain = run.shared.correction(loudness);
+        let out = |j: usize| first[skipped + j] * equal_power(j as f32 / fade as f32).1;
+        let mut expected = first[..skipped].to_vec();
+        expected.extend((0..played).map(out));
+        expected.extend((0..rest).map(|t| {
+            let (fade_in, fade_out) = equal_power(t as f32 * (1.0 / rest as f32));
+            gain * second[t] * fade_in + out(played + t) * fade_out
+        }));
+        expected.extend(second[rest..].iter().map(|s| gain * s));
+        assert_eq!(run.heard.len(), expected.len(), "{name}: nothing lost");
+        let worst = (run.heard.iter().zip(&expected)).fold(0f32, |m, (h, e)| m.max((h - e).abs()));
+        assert!(worst < 1e-5, "{name}: off by {worst}");
+        assert_eq!(run.events(), ["Started", "Started", "Ended"], "{name}");
+    }
+
+    #[test]
+    fn a_skip_fades_into_the_track_chosen() {
+        skips("skip-at-once", 0);
+        skips("skip-later", 800);
     }
 
     /// Mixes each audio file in `LILY_MIX_DIR`, else the app's downloads,

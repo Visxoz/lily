@@ -160,6 +160,8 @@ enum Command {
     ClearNext,
     Seek(f64),
     Stop,
+    /// Stops with a short fade for the next load to start under.
+    Skip,
     /// Pauses or resumes the device to match `Shared::paused`.
     Pause,
     /// Opens the device again, as another or a new speed was chosen.
@@ -376,10 +378,21 @@ impl Player {
         self.halt();
     }
 
+    /// Stops as `stop` does, but fades out what the device has queued over a
+    /// moment, for the track loaded next to start under.
+    pub fn skip(&self) {
+        self.shared.cancel_current();
+        self.halt_with(Command::Skip);
+    }
+
     /// Stops the sound but keeps the current download, for a replay to load.
     pub fn halt(&self) {
+        self.halt_with(Command::Stop);
+    }
+
+    fn halt_with(&self, command: Command) {
         self.shared.cancel_next();
-        let _ = self.tx.send(Command::Stop);
+        let _ = self.tx.send(command);
     }
 
     pub fn seek(&self, secs: f64) {
