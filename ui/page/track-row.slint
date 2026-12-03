@@ -138,6 +138,12 @@ export component TrackRow inherits Rectangle {
             activated => { Api.track-action("remove-from-playlist", root.section, root.index); }
         }
 
+        if Api.history-shown && root.section == 0: MenuEntry {
+            text: "Remove from history";
+            icon: Icons.close;
+            activated => { Api.track-action("remove-from-history", root.section, root.index); }
+        }
+
         MenuDivider { }
 
         MenuEntry {

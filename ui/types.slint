@@ -161,6 +161,8 @@ export global Api {
     in property <bool> own-playlist;
     in property <int> own-songs;
     in property <int> own-privacy;
+    /// The page is History, whose songs' menus take a play off it.
+    in property <bool> history-shown;
 
     /// The rating known for `id`: only the playing song's is.
     public pure function rating-of(id: string) -> int {

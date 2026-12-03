@@ -18,7 +18,8 @@ use crate::{
         network,
     },
     settings::{
-        self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, Look, RADIO_MINUTES, Settings,
+        self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, Look, PLAY_COUNT_SECS,
+        RADIO_MINUTES, Settings,
     },
 };
 
@@ -44,6 +45,12 @@ impl App {
         );
         ui.set_radio_songs_only(settings.radio_songs_only);
         ui.set_youtube_history(settings.youtube_history);
+        ui.set_history_paused(settings.history_paused);
+        ui.set_play_counts_after(
+            (PLAY_COUNT_SECS.iter())
+                .position(|&s| s == settings.play_counts_after)
+                .unwrap_or_default() as i32,
+        );
         ui.set_rating_buttons(settings.rating_buttons);
         ui.set_quality(settings.quality.index());
         // 0 for the same, then each quality.

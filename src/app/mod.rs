@@ -95,6 +95,12 @@ pub struct App {
     premium: Arc<PremiumShared>,
     premium_shown: Cell<u8>,
     toast_timer: Timer,
+    /// A play taken off History while its toast offers Undo; a `Cell`, so a
+    /// toast shown under a `state` borrow can still send it.
+    history_removal: Cell<Option<session::Removal>>,
+    /// Its send, which an account change aborts, as its retries would go
+    /// with the next cookie.
+    history_removal_send: Cell<Option<AbortHandle>>,
     suggest_timer: Timer,
     sign_in_window: RefCell<Option<SignIn>>,
     sign_in_timer: Timer,
@@ -242,6 +248,7 @@ impl App {
                 page_cache: HashMap::new(),
                 song_versions: HashMap::new(),
                 history: settings::History::load(),
+                history_shown: None,
                 played: state::Played::default(),
                 searches: settings::Searches::load(),
                 smart: playback::smart_shuffle::Smart::default(),
@@ -277,6 +284,8 @@ impl App {
             premium: Arc::new(premium),
             premium_shown: Cell::new(u8::MAX),
             toast_timer: Timer::default(),
+            history_removal: Cell::new(None),
+            history_removal_send: Cell::new(None),
             suggest_timer: Timer::default(),
             sign_in_window: RefCell::new(None),
             sign_in_timer: Timer::default(),
@@ -429,18 +438,32 @@ impl App {
     }
 
     fn toast(self: &Rc<Self>, message: impl Into<String>) {
-        let message = message.into();
+        self.toast_with(message.into(), "");
+    }
+
+    /// `action` names a button on the toast, which runs `toast_acted`.
+    fn toast_with(self: &Rc<Self>, message: String, action: &str) {
+        // Its Undo goes with the toast it replaces.
+        self.send_history_removal(false, |_| {});
         log::info!("{message}");
         let ui = self.ui();
         ui.set_toast(message.into());
+        ui.set_toast_action(action.into());
         ui.set_toast_visible(true);
-        let weak = self.ui.clone();
+        let weak = Rc::downgrade(self);
         self.toast_timer
             .start(TimerMode::SingleShot, TOAST_FOR, move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_toast_visible(false);
+                if let Some(app) = weak.upgrade() {
+                    app.ui().set_toast_visible(false);
+                    app.send_history_removal(false, |_| {});
                 }
             });
+    }
+
+    fn toast_acted(self: &Rc<Self>) {
+        self.toast_timer.stop();
+        self.ui().set_toast_visible(false);
+        self.undo_history_removal();
     }
 
     /// Starts background work once the event loop runs.
@@ -539,7 +562,7 @@ impl App {
             tray.set_visible(false);
         }
         self.persist();
-        self.player.stop();
         self.presence.shutdown();
+        self.send_history_removal_on_exit();
     }
 }

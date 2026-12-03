@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Icons, Theme } from "../theme.slint";
 import { AccentChoice, Api } from "../types.slint";
 import { IconButton, PillButton, PillGroup } from "../widgets/buttons.slint";
@@ -205,13 +206,17 @@ component RemovableList {
     }
 }
 
-/// One tab's rows, all tabs the same height so the dialog keeps its size
-/// when switching between them: Playback's with Crossfade shown, and short
-/// enough for the dialog to fit the smallest window.
-component Tab inherits VerticalLayout {
-    spacing: 18px;
-    alignment: start;
-    min-height: 420px;
+/// One tab's rows, every tab as tall so the dialog keeps its size between
+/// them, scrolling should the window be too short for its rows.
+component Tab inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: rows.preferred-height;
+    rows := VerticalLayout {
+        width: root.visible-width;
+        spacing: 18px;
+        alignment: start;
+        @children
+    }
 }
 
 export component SettingsDialog inherits Dialog {
@@ -239,6 +244,10 @@ export component SettingsDialog inherits Dialog {
     in property <string> audio-cache-detail;
     in property <bool> equaliser;
     in property <string> eq-preset-name;
+    /// The output device's AutoEq model, and whether its correction is on.
+    in property <string> hp-model;
+    in property <bool> hp-on;
+    property <string> correction: root.hp-on ? root.hp-model : "";
     in property <bool> crossfeed;
     in property <bool> mono;
     in property <float> balance;
@@ -252,6 +261,8 @@ export component SettingsDialog inherits Dialog {
     in property <int> radio-length;
     in property <bool> radio-songs-only;
     in property <bool> youtube-history;
+    in property <bool> history-paused;
+    in property <int> play-counts-after;
     in property <bool> rating-buttons;
     in property <bool> discord;
     in property <string> update-status;
@@ -296,6 +307,8 @@ export component SettingsDialog inherits Dialog {
     callback set-radio-length(index: int);
     callback set-radio-songs-only(value: bool);
     callback set-youtube-history(value: bool);
+    callback set-history-paused(value: bool);
+    callback set-play-counts-after(index: int);
     callback set-rating-buttons(value: bool);
     callback set-discord(value: bool);
     callback set-check-updates(value: bool);
@@ -325,6 +338,8 @@ export component SettingsDialog inherits Dialog {
     callback release-focus();
     property <int> tab;
     property <string> proxy-error;
+    /// Room for the tallest tab, less the card's title, tabs and padding.
+    property <length> tab-height: min(540px, root.height - 200px);
 
     changed tab => {
         root.proxy-error = "";
@@ -342,6 +357,7 @@ export component SettingsDialog inherits Dialog {
     }
 
     if root.tab == 0: Tab {
+        height: root.tab-height;
         SettingRow {
             label: "Audio quality";
             detail: root.quality == 0 ? "About 50 kbps, a third of the data of Normal."
@@ -438,6 +454,7 @@ export component SettingsDialog inherits Dialog {
     }
 
     if root.tab == 1: Tab {
+        height: root.tab-height;
         SettingRow {
             label: "Output device";
             detail: root.output-detail;
@@ -477,7 +494,9 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: "Equaliser";
-            detail: root.equaliser ? root.eq-preset-name : "Off";
+            detail: root.correction == "" ? (root.equaliser ? root.eq-preset-name : "Off")
+                : root.equaliser ? root.eq-preset-name + " · " + root.correction
+                : root.correction + " correction";
             PillButton {
                 y: (parent.height - self.height) / 2;
                 text: "Adjust";
@@ -532,6 +551,7 @@ export component SettingsDialog inherits Dialog {
     }
 
     if root.tab == 2: Tab {
+        height: root.tab-height;
         SettingRow {
             label: "Audio cache";
             detail: root.audio-cache-detail;
@@ -598,6 +618,7 @@ export component SettingsDialog inherits Dialog {
     }
 
     if root.tab == 3: Tab {
+        height: root.tab-height;
         SettingRow {
             label: "Theme";
             PillGroup {
@@ -675,6 +696,7 @@ export component SettingsDialog inherits Dialog {
     }
 
     if root.tab == 4: Tab {
+        height: root.tab-height;
         SettingRow {
             label: Api.signed-in ? "Signed in" : "Not signed in";
             detail: Api.signed-in ? "Your library and history come from your YouTube account." : "Sign in to see your library and history.";
@@ -693,7 +715,27 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
-        if Api.signed-in: ToggleRow {
+        SettingRow {
+            label: "History";
+            detail: root.history-paused ? "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
+                : Api.signed-in ? "A play reaches Listen again once heard this long, or half a shorter song."
+                : "Keeps the songs you play on this PC, under History.";
+            if Api.signed-in && !root.history-paused: ChoiceButton {
+                text: self.choices[self.current];
+                choices: ["10 s", "30 s", "60 s"];
+                current: root.play-counts-after;
+                menu-width: 120px;
+                picked(i) => { root.set-play-counts-after(i); }
+            }
+            Toggle {
+                y: (parent.height - self.height) / 2;
+                checked: !root.history-paused;
+                toggled(v) => { root.set-history-paused(!v); }
+            }
+        }
+
+        // Paused, nothing goes there.
+        if Api.signed-in && !root.history-paused: ToggleRow {
             label: "YouTube history";
             detail: "Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them.";
             checked: root.youtube-history;
@@ -759,6 +801,7 @@ export component SettingsDialog inherits Dialog {
     }
 
     if root.tab == 5: Tab {
+        height: root.tab-height;
         SettingRow {
             label: "Proxy";
             detail: root.proxy-error != "" ? root.proxy-error : root.proxy-detail;

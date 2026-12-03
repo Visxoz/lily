@@ -220,6 +220,10 @@ pub const DEFAULT_AUDIO_CACHE_MB: u32 = 500;
 /// Radios' longest songs Settings offers, in minutes, 0 for any.
 pub const RADIO_MINUTES: [u32; 5] = [0, 5, 8, 10, 15];
 
+/// How long a play must be heard to count, as Settings offers, in seconds.
+pub const PLAY_COUNT_SECS: [u32; 3] = [10, 30, 60];
+const DEFAULT_PLAY_COUNT_SECS: u32 = 30;
+
 /// One of those sizes in bytes.
 pub const fn mb_bytes(mb: u32) -> u64 {
     mb as u64 * 1_000_000
@@ -250,6 +254,13 @@ pub struct Settings {
     pub radio_songs_only: bool,
     /// Report songs played to the signed-in account's YouTube history.
     pub youtube_history: bool,
+    /// Plays go to neither this PC's history nor YouTube's; scrobbling
+    /// carries on.
+    pub history_paused: bool,
+    /// Seconds a song must be heard, or half a shorter one, before its play
+    /// reaches Listen again.
+    #[serde(deserialize_with = "play_counts_after")]
+    pub play_counts_after: u32,
     pub rating_buttons: bool,
     pub shuffle: bool,
     /// Shuffle with recommended tracks mixed in; a kind of shuffle, so it
@@ -363,6 +374,16 @@ fn radio_minutes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error
         minutes
     } else {
         0
+    })
+}
+
+/// A delay Settings doesn't offer is the default.
+fn play_counts_after<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let secs = u32::deserialize(d)?;
+    Ok(if PLAY_COUNT_SECS.contains(&secs) {
+        secs
+    } else {
+        DEFAULT_PLAY_COUNT_SECS
     })
 }
 
@@ -482,6 +503,8 @@ impl Default for Settings {
             radio_max_minutes: 0,
             radio_songs_only: false,
             youtube_history: true,
+            history_paused: false,
+            play_counts_after: DEFAULT_PLAY_COUNT_SECS,
             rating_buttons: true,
             shuffle: false,
             smart_shuffle: false,
@@ -949,6 +972,16 @@ mod tests {
         assert_eq!(minutes(r#"{"radio_max_minutes":8}"#), 8);
         assert_eq!(minutes(r#"{"radio_max_minutes":7}"#), 0);
         assert!(!Settings::parse(b"{}").radio_songs_only);
+    }
+
+    #[test]
+    fn reads_only_a_play_delay_settings_offers() {
+        let after = |json: &str| Settings::parse(json.as_bytes()).play_counts_after;
+        assert_eq!(after("{}"), 30, "as before the setting");
+        assert_eq!(after(r#"{"play_counts_after":60}"#), 60);
+        assert_eq!(after(r#"{"play_counts_after":45}"#), 30);
+        assert!(!Settings::parse(b"{}").history_paused);
+        assert!(Settings::parse(br#"{"history_paused":true}"#).history_paused);
     }
 
     #[test]

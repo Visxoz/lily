@@ -149,6 +149,9 @@ export component AppWindow inherits Window {
     in property <int> radio-length;
     in property <bool> radio-songs-only;
     in property <bool> youtube-history;
+    in property <bool> history-paused;
+    /// The index of how long a play must be heard to count: 10, 30 or 60 s.
+    in property <int> play-counts-after;
     in property <bool> rating-buttons;
     /// 0 low, 1 normal, 2 high.
     in property <int> quality: 2;
@@ -209,7 +212,7 @@ export component AppWindow inherits Window {
     in property <float> eq-max-db;
     property <bool> eq-naming;
     /// The headphone correction for the output device: the device's name, or
-    /// empty while unknown; AutoEq's model, or empty; and searching for one.
+    /// empty with no device; AutoEq's model, or empty; and searching for one.
     property <bool> hp-open;
     in property <string> hp-device;
     in property <string> hp-model;
@@ -249,6 +252,8 @@ export component AppWindow inherits Window {
     in property <string> proxy-address;
 
     in property <string> toast;
+    /// The toast's button, as Undo, or none.
+    in property <string> toast-action;
     in property <bool> toast-visible;
     /// Flipped after restoring from minimised: the full-window background
     /// changes by one shade, forcing a complete repaint.
@@ -310,6 +315,9 @@ export component AppWindow inherits Window {
     callback set-radio-length(index: int);
     callback set-radio-songs-only(value: bool);
     callback set-youtube-history(value: bool);
+    callback set-history-paused(value: bool);
+    callback set-play-counts-after(index: int);
+    callback toast-acted();
     callback set-rating-buttons(value: bool);
     callback set-quality(value: int);
     callback set-metered-quality(value: int);
@@ -728,6 +736,8 @@ export component AppWindow inherits Window {
             clear-audio-cache => { root.clear-audio-cache(); }
             equaliser: root.equaliser;
             eq-preset-name: root.eq-preset-name;
+            hp-model: root.hp-model;
+            hp-on: root.hp-on;
             crossfeed: root.crossfeed;
             mono: root.mono;
             balance: root.balance;
@@ -783,6 +793,10 @@ export component AppWindow inherits Window {
             set-radio-songs-only(v) => { root.set-radio-songs-only(v); }
             youtube-history: root.youtube-history;
             set-youtube-history(v) => { root.set-youtube-history(v); }
+            history-paused: root.history-paused;
+            set-history-paused(v) => { root.set-history-paused(v); }
+            play-counts-after: root.play-counts-after;
+            set-play-counts-after(i) => { root.set-play-counts-after(i); }
             rating-buttons: root.rating-buttons;
             set-rating-buttons(v) => { root.set-rating-buttons(v); }
             set-discord(v) => { root.set-discord(v); }
@@ -886,13 +900,16 @@ export component AppWindow inherits Window {
             sign-in-browser() => { root.sign-in-browser(); }
         }
 
-        // Over the dialogs, so a toast from Settings shows; it takes no input.
+        // Over the dialogs, so a toast from Settings shows; it takes no input
+        // but its button.
         Toast {
             x: (root.width - self.width) / 2;
             y: root.height - Theme.player-bar - self.height - self.lift;
             limit: min(480px, root.width - 64px);
             shown: root.toast-visible;
             text: root.toast;
+            action: root.toast-action;
+            acted => { root.toast-acted(); }
         }
     }
 }

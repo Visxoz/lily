@@ -179,7 +179,7 @@ impl Api {
             "action": "ACTION_MOVE_VIDEO_BEFORE",
             "setVideoId": youtube_id(set_video_id)?,
         });
-        // Without a successor YouTube moves it last (ytmusicapi's edit_playlist).
+        // Without a successor YouTube moves it last.
         if let Some(before) = before {
             action["movedSetVideoIdSuccessor"] = youtube_id(before)?.into();
         }
@@ -245,6 +245,27 @@ impl Api {
             self.save_to_library(id, on).await
         }
     }
+
+    /// Takes a play out of the account's YouTube history by its History
+    /// row's token, which YouTube can't undo.
+    pub async fn remove_from_history(&self, token: &str) -> Result<()> {
+        let reply = self
+            .edit("feedback", json!({ "feedbackTokens": [token] }))
+            .await?;
+        if history_kept(&reply) {
+            Err("YouTube kept the song in your history".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Only an answer saying so is a refusal, as YouTube's carries little else.
+fn history_kept(reply: &str) -> bool {
+    serde_json::from_str::<Value>(reply).is_ok_and(|v| {
+        (v["feedbackResponses"].as_array())
+            .is_some_and(|r| r.iter().any(|r| r["isProcessed"] == false))
+    })
 }
 
 fn succeeded(reply: &str) -> bool {
@@ -252,7 +273,7 @@ fn succeeded(reply: &str) -> bool {
 }
 
 /// For answers without a status: a change YouTube held back comes with a
-/// dialog instead (ytmusicapi's validate_write_response).
+/// dialog instead.
 fn performed(reply: &str) -> Result<()> {
     let v: Value = serde_json::from_str(reply).map_err(err)?;
     match v.pointer("/actions/0/showEngagementPanelEndpoint") {
@@ -334,6 +355,15 @@ mod tests {
         ));
         assert!(!succeeded(r#"{"status":"STATUS_FAILED"}"#));
         assert!(!succeeded("{}"));
+    }
+
+    #[test]
+    fn only_an_answer_saying_so_keeps_a_play() {
+        let answer =
+            |processed| format!(r#"{{"feedbackResponses":[{{"isProcessed":{processed}}}]}}"#);
+        assert!(!history_kept(&answer(true)));
+        assert!(!history_kept("{}"));
+        assert!(history_kept(&answer(false)));
     }
 
     #[test]

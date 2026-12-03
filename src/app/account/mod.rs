@@ -33,6 +33,11 @@ impl App {
         let ui = self.ui();
         ui.set_signing_in(true);
         ui.set_sign_in_error(SharedString::new());
+        // A play just taken off History goes while the old cookie still works.
+        self.send_history_removal(true, move |app| app.swap_sign_in(cookie));
+    }
+
+    fn swap_sign_in(self: &Rc<Self>, cookie: String) {
         let api = self.api.clone();
         self.spawn(
             async move { api.sign_in(&cookie).await },
@@ -47,6 +52,8 @@ impl App {
                             state.account += 1;
                             state.page_cache.clear();
                         }
+                        // Its token would go with this account's cookie.
+                        app.drop_history_removal();
                         // It may be another account's.
                         settings::remove_account_data();
                         // Fresh, so a restart within the hour renews them no sooner.
@@ -352,6 +359,8 @@ impl App {
             state.page_cache.clear();
             state.library.clear();
         }
+        // Its token would go with the next account's cookie.
+        self.drop_history_removal();
         settings::remove_account_data();
         self.library.set_vec(Vec::new());
         let ui = self.ui();
@@ -430,12 +439,23 @@ impl App {
     }
 
     pub(super) fn sign_out(self: &Rc<Self>) {
-        let api = self.api.clone();
-        self.spawn(async move { api.sign_out().await }, |app, ()| {
-            app.show_signed_out();
-            app.ui().set_settings_open(false);
-            app.toast("Signed out");
-            app.show_fresh(Route::Home);
+        let account = self.state.borrow().account;
+        // A play just taken off History goes while the cookie still works.
+        self.send_history_removal(true, move |app| {
+            // Signed out or in again meanwhile, by a click that didn't wait.
+            if app.state.borrow().account != account {
+                return;
+            }
+            let api = app.api.clone();
+            app.spawn(async move { api.sign_out().await }, move |app, ()| {
+                if app.state.borrow().account != account {
+                    return;
+                }
+                app.show_signed_out();
+                app.ui().set_settings_open(false);
+                app.toast("Signed out");
+                app.show_fresh(Route::Home);
+            });
         });
     }
 }

@@ -5,23 +5,27 @@ use std::{
 
 use slint::TimerMode;
 
-use super::{App, State, TICK};
+use super::{App, State, TICK, library::playlist_edit::songs};
 use crate::{
-    api::{Page, Watched, Watchtime},
+    api::{Page, Track, Watched, Watchtime},
     settings,
 };
 
 /// How long after the last change the session and history are written.
 /// Skipping through songs then costs one write, after the sound starts.
 const PERSIST_AFTER: Duration = Duration::from_secs(2);
-/// Heard this long, or half a shorter song, a play reaches Listen again.
-const PLAY_COUNTS_AFTER: Duration = Duration::from_secs(30);
+/// How long YouTube is waited on to take a play off its history.
+const REMOVAL_WAIT: Duration = Duration::from_secs(3);
+const NO_HISTORY: &str = "Songs you play will show up here.";
 
 /// The song playing, and how much of it has been heard.
 #[derive(Default)]
 pub(super) struct Listening {
-    /// The song's ID, until its play counts.
+    /// The song's ID, until its play counts; none while history is paused.
     unheard: Option<String>,
+    /// The setting as the play started: heard this long, or half a shorter
+    /// song, the play reaches Listen again.
+    counts_after: Duration,
     heard: Duration,
     /// The position at the last tick, and when that was, so only time
     /// played through counts, not stalls or seeks.
@@ -45,6 +49,50 @@ pub(super) struct Watch {
     segments: Vec<(f64, f64)>,
     /// The end of the last stretch heard.
     position: f64,
+}
+
+/// A play taken off History while its toast offers Undo.
+pub(super) struct Removal {
+    /// With YouTube's token as `set_video_id`, unless the page was this PC's
+    /// history.
+    track: Track,
+    /// Its row on the page it was taken from.
+    row: usize,
+    /// The row that followed it, which it goes back before, as rows above may
+    /// have gone since.
+    next: Option<String>,
+    /// The song as this PC's history had it, and where.
+    local: Option<(Track, usize)>,
+    /// The History visit it was taken from, which alone gets the row back.
+    page: u64,
+    account: u64,
+}
+
+/// Puts `track` back among `rows` before the row `next`, else at `row`;
+/// not should they hold it already, as a fresh copy would.
+fn put_back_row(rows: &mut Vec<Track>, track: Track, next: Option<&str>, row: usize) {
+    if rows.iter().any(|t| t.set_video_id == track.set_video_id) {
+        return;
+    }
+    let next =
+        next.and_then(|next| (rows.iter()).position(|t| t.set_video_id.as_deref() == Some(next)));
+    let at = next.unwrap_or(row.min(rows.len()));
+    rows.insert(at, track);
+}
+
+/// Bounded when `waited_on`, as quitting, signing in or out and opening
+/// History are; `None` for no answer by then, perhaps held in a back-off.
+async fn send_removal(
+    api: crate::api::Api,
+    token: String,
+    waited_on: bool,
+) -> Option<crate::api::Result<()>> {
+    let send = api.remove_from_history(&token);
+    if waited_on {
+        tokio::time::timeout(REMOVAL_WAIT, send).await.ok()
+    } else {
+        Some(send.await)
+    }
 }
 
 #[derive(PartialEq)]
@@ -77,11 +125,11 @@ fn played_through(moved: f64, elapsed: Duration, speed: f64) -> Duration {
     }
 }
 
-/// A song of unknown length counts after the full 30 s.
-fn play_counts(heard: Duration, length: Duration) -> bool {
+/// After `after`, or half a shorter song; one of unknown length takes all of `after`.
+fn play_counts(heard: Duration, length: Duration, after: Duration) -> bool {
     let needed = match length {
-        Duration::ZERO => PLAY_COUNTS_AFTER,
-        length => PLAY_COUNTS_AFTER.min(length / 2),
+        Duration::ZERO => after,
+        length => after.min(length / 2),
     };
     heard >= needed
 }
@@ -100,12 +148,16 @@ impl App {
                 queue,
                 playback,
                 account,
+                settings,
                 ..
             } = &mut *state;
             let Some(track) = queue.current() else {
                 return;
             };
-            history.record(track);
+            let kept = !settings.history_paused;
+            if kept {
+                history.record(track);
+            }
             played.record(&track.id);
             // As YouTube Music does, so the account's recommendations and
             // Listen again follow what plays here too.
@@ -121,7 +173,8 @@ impl App {
             });
             let reported = watch.as_ref().map(|w| (track.id.clone(), w.started));
             playback.listening = Listening {
-                unheard: Some(track.id.clone()),
+                unheard: kept.then(|| track.id.clone()),
+                counts_after: Duration::from_secs(settings.play_counts_after.into()),
                 watch,
                 ..Listening::default()
             };
@@ -158,7 +211,8 @@ impl App {
                 }
             }
             let heard = listening.heard;
-            if let Some(id) = listening.unheard.take_if(|_| play_counts(heard, length)) {
+            let counts = play_counts(heard, length, listening.counts_after);
+            if let Some(id) = listening.unheard.take_if(|_| counts) {
                 history.mark_heard(&id);
             }
             (heard, length)
@@ -276,6 +330,170 @@ impl App {
         super::browse::page::track_list_page("Recently played", "History", tracks)
     }
 
+    /// This PC's History, or the message in its place.
+    pub(super) fn show_local_history(self: &Rc<Self>) {
+        self.show_or_empty(self.history_page(), NO_HISTORY);
+    }
+
+    /// Takes the play at `index` off History at once, from this PC's history
+    /// too; YouTube's, which has no undo, is told once the toast's Undo goes.
+    pub(super) fn remove_from_history(self: &Rc<Self>, index: usize, track: Track) {
+        // Rows still shown while History loads are the last page's.
+        let loading = self.ui().get_page_loading();
+        let (page, online, next, local, account) = {
+            let mut state = self.state.borrow_mut();
+            let Some((page, online)) = state.history_shown.filter(|_| !loading) else {
+                return;
+            };
+            let mut next = None;
+            if online {
+                if track.set_video_id.is_none() {
+                    drop(state);
+                    return self.toast("YouTube offers no way to remove this play");
+                }
+                let Some(rows) =
+                    songs(&mut state.page).filter(|rows| rows.get(index) == Some(&track))
+                else {
+                    return;
+                };
+                rows.remove(index);
+                next = rows.get(index).and_then(|t| t.set_video_id.clone());
+            }
+            let local = state.history.remove(&track.id);
+            (page, online, next, local, state.account)
+        };
+        if !online && local.is_none() {
+            return;
+        }
+        self.show_history(online);
+        // First, as it sends the removal before this one.
+        self.toast_with("Removed from history".into(), "Undo");
+        self.history_removal.set(Some(Removal {
+            track,
+            row: index,
+            next,
+            local,
+            page,
+            account,
+        }));
+        self.persist_soon();
+    }
+
+    /// The History page on screen again, as it is now.
+    fn show_history(self: &Rc<Self>, online: bool) {
+        self.prepare_reshow();
+        if online {
+            let page = self.state.borrow().page.clone();
+            self.show_page(page);
+        } else {
+            self.show_local_history();
+        }
+    }
+
+    pub(super) fn undo_history_removal(self: &Rc<Self>) {
+        if let Some(removal) = self.history_removal.take() {
+            self.put_back_play(removal);
+        }
+    }
+
+    /// Undone, or refused by YouTube: back in this PC's history, and on the
+    /// page it was taken from should that still show.
+    fn put_back_play(self: &Rc<Self>, removal: Removal) {
+        let Removal {
+            track,
+            row,
+            next,
+            local,
+            page,
+            account,
+        } = removal;
+        let online = track.set_video_id.is_some();
+        let shown = {
+            let mut state = self.state.borrow_mut();
+            if let Some((track, at)) = local {
+                state.history.put_back(track, at);
+            }
+            let shown = state.history_shown == Some((page, online)) && state.account == account;
+            if shown
+                && online
+                && let Some(rows) = songs(&mut state.page)
+            {
+                put_back_row(rows, track, next.as_deref(), row);
+            }
+            shown
+        };
+        self.persist_soon();
+        if shown {
+            self.show_history(online);
+        }
+    }
+
+    /// Tells YouTube of the play taken off History, as its toast goes or
+    /// another takes its place, then runs `then`, soon if `waited_on`.
+    pub(super) fn send_history_removal(
+        self: &Rc<Self>,
+        waited_on: bool,
+        then: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        let Some(removal) = self.history_removal.take() else {
+            return then(self);
+        };
+        // Too late for Undo.
+        self.ui().set_toast_action(slint::SharedString::new());
+        let Some(token) = removal.track.set_video_id.clone() else {
+            return then(self);
+        };
+        let send = send_removal(self.api.clone(), token, waited_on);
+        let sending = self.spawn(send, move |app, result| {
+            // Unanswered, it may have gone or still be held, so isn't put back.
+            let Some(result) = result else {
+                log::warn!("YouTube didn't answer a removal from history in time");
+                return then(app);
+            };
+            if let Err(e) = result {
+                let title = removal.track.title.clone();
+                app.put_back_play(removal);
+                let message =
+                    format!("Couldn't remove \u{201c}{title}\u{201d} from your history: {e}");
+                // Toasting would send a later removal and lose its Undo;
+                // the play showing again says as much.
+                let pending = app.history_removal.take();
+                let later = pending.is_some();
+                app.history_removal.set(pending);
+                if later {
+                    log::warn!("{message}");
+                } else {
+                    app.toast(message);
+                }
+            }
+            then(app);
+        });
+        self.history_removal_send.set(Some(sending));
+    }
+
+    /// Drops the pending removal and stops one being sent, as the account changes.
+    pub(super) fn drop_history_removal(&self) {
+        self.history_removal.take();
+        if let Some(sending) = self.history_removal_send.take() {
+            sending.abort();
+        }
+    }
+
+    /// The pending removal, sent before the runtime stops, waiting a little.
+    pub(super) fn send_history_removal_on_exit(&self) {
+        let Some(token) = (self.history_removal.take()).and_then(|r| r.track.set_video_id) else {
+            return;
+        };
+        let task = self.rt.spawn(send_removal(self.api.clone(), token, true));
+        let sent = (self.rt.block_on(task).map_err(|e| e.to_string()))
+            .and_then(|sent| sent.unwrap_or_else(|| Err("YouTube didn't answer".into())));
+        if let Err(e) = sent {
+            log::warn!("could not remove a play from YouTube's history: {e}");
+        }
+        // Any cookie its answer renewed.
+        self.api.save_session();
+    }
+
     pub(super) fn persist_soon(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.persist_timer
@@ -323,11 +541,13 @@ impl App {
         );
     }
 
-    /// As on exit; the recent searches are saved again in case an earlier
-    /// save failed.
+    /// On exit, stopping the sound once its place is read; the recent
+    /// searches are saved again in case an earlier save failed.
     pub(super) fn persist(&self) {
         self.persist_timer.stop();
-        if let Some(session) = self.session() {
+        let session = self.session();
+        self.player.stop();
+        if let Some(session) = session {
             session.save(settings::SESSION_SAVES.ticket());
         }
         let mut state = self.state.borrow_mut();
@@ -411,6 +631,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_refused_removal_goes_back_before_the_row_that_followed_it() {
+        let row = |token: &str| Track {
+            set_video_id: Some(token.into()),
+            ..Default::default()
+        };
+        let order = |rows: &[Track]| {
+            (rows.iter())
+                .map(|t| t.set_video_id.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        // "c" was taken from row 2 before "d", then "a" from above it.
+        let mut rows = vec![row("b"), row("d")];
+        put_back_row(&mut rows, row("c"), Some("d"), 2);
+        assert_eq!(order(&rows), ["b", "c", "d"]);
+        put_back_row(&mut rows, row("e"), None, 9);
+        assert_eq!(order(&rows), ["b", "c", "d", "e"], "last, as it was");
+        put_back_row(&mut rows, row("a"), Some("gone"), 0);
+        assert_eq!(order(&rows), ["a", "b", "c", "d", "e"], "where it was");
+        put_back_row(&mut rows, row("c"), Some("d"), 2);
+        assert_eq!(rows.len(), 5, "a fresh copy holding it");
+    }
+
+    #[test]
     fn counts_only_time_played_through() {
         let ms = Duration::from_millis;
         assert_eq!(played_through(0.25, ms(250), 1.0), ms(250), "a tick");
@@ -430,14 +673,21 @@ mod tests {
     }
 
     #[test]
-    fn a_play_counts_after_thirty_seconds_or_half_a_short_song() {
+    fn a_play_counts_after_its_delay_or_half_a_short_song() {
         let secs = Duration::from_secs;
-        assert!(!play_counts(secs(1), secs(200)), "a skip");
-        assert!(!play_counts(secs(29), secs(200)));
-        assert!(play_counts(secs(30), secs(200)));
-        assert!(play_counts(secs(10), secs(20)), "half a short song");
-        assert!(!play_counts(secs(0), Duration::ZERO), "an unknown length");
-        assert!(play_counts(secs(30), Duration::ZERO));
+        let counts = |heard, length| play_counts(secs(heard), secs(length), secs(30));
+        assert!(!counts(1, 200), "a skip");
+        assert!(!counts(29, 200));
+        assert!(counts(30, 200));
+        assert!(counts(10, 20), "half a short song");
+        assert!(!counts(0, 0), "an unknown length");
+        assert!(counts(30, 0));
+        assert!(play_counts(secs(10), secs(200), secs(10)));
+        assert!(!play_counts(secs(59), secs(200), secs(60)));
+        assert!(
+            play_counts(secs(45), secs(90), secs(60)),
+            "half a song shorter than two delays"
+        );
     }
 
     #[test]

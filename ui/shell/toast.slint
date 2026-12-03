@@ -1,9 +1,13 @@
 import { Theme } from "../theme.slint";
 import { FloatingCard } from "../widgets/floating-card.slint";
 
+/// Takes no input but its action, so the page beneath stays clickable.
 export component Toast inherits FloatingCard {
     in property <string> text;
+    /// A button's label, as Undo, or none.
+    in property <string> action;
     in property <length> limit;
+    callback acted();
     width: min(row.preferred-width, root.limit);
     height: row.preferred-height;
 
@@ -24,6 +28,23 @@ export component Toast inherits FloatingCard {
             font-weight: 600;
             color: Theme.text;
             wrap: word-wrap;
+        }
+
+        if root.action != "": Text {
+            text: root.action;
+            font-size: 14px;
+            font-weight: 700;
+            color: touch.has-hover ? Theme.text : Theme.accent;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: root.action;
+            accessible-action-default => { root.acted(); }
+            touch := TouchArea {
+                // Gone with the toast, though it lingers as it fades.
+                enabled: root.shown;
+                mouse-cursor: pointer;
+                clicked => { root.acted(); }
+            }
         }
     }
 }

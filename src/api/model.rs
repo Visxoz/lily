@@ -24,9 +24,8 @@ pub struct Track {
     /// Premium formats.
     #[serde(default)]
     pub video: bool,
-    /// The entry's own ID in the account's playlist it came from, which
-    /// removing or moving it takes. Never saved, as it means nothing away
-    /// from that playlist's page.
+    /// The row's own ID on its page: an own playlist's entry, or a History
+    /// play's removal token. Never saved, as it means nothing elsewhere.
     #[serde(skip)]
     pub set_video_id: Option<String>,
 }

@@ -18,7 +18,7 @@ struct Target {
     account: u64,
 }
 
-fn songs(page: &mut Page) -> Option<&mut Vec<Track>> {
+pub(in crate::app) fn songs(page: &mut Page) -> Option<&mut Vec<Track>> {
     match page.sections.first_mut() {
         Some(Section::Tracks { tracks, .. }) => Some(tracks),
         _ => None,

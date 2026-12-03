@@ -534,6 +534,7 @@ impl App {
             }
             "copy-link" if !track.is_local() => self.copy_link(api::link("song", &track.id)),
             "remove-from-playlist" => self.remove_from_playlist(section, track),
+            "remove-from-history" if section == 0 => self.remove_from_history(index, track),
             "block" => self.toggle_block(track.artists.into_iter().next()),
             _ => {}
         }

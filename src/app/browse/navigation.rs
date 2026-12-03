@@ -43,6 +43,9 @@ impl App {
             }
             state.route = route.clone();
             state.page_generation += 1;
+            let online = state.account_history();
+            state.history_shown =
+                (route == Route::History).then_some((state.page_generation, online));
             state.page_generation
         };
         self.update_nav(&ui);
@@ -69,6 +72,7 @@ impl App {
         );
         ui.set_page_loading(true);
         let global = ui.global::<ApiGlobal>();
+        global.set_history_shown(route == Route::History);
         // Until the page loads and says whether it is one.
         global.set_own_playlist(false);
         global.set_more_paused(false);
@@ -92,10 +96,10 @@ impl App {
         }
         // Signed in, the History page is the account's own, fetched fresh
         // each visit; the local one stands in when plays aren't sent there.
-        let online_history = self.state.borrow().reports_plays();
+        let online_history = self.state.borrow().account_history();
         match route {
             Route::History if !online_history => {
-                self.show_or_empty(self.history_page(), "Songs you play will show up here.");
+                self.show_local_history();
                 return;
             }
             Route::Downloads => {
@@ -124,6 +128,19 @@ impl App {
             return;
         }
 
+        if route == Route::History {
+            // First, so the page leaves out a play just taken off.
+            self.send_history_removal(true, move |app| {
+                if app.state.borrow().page_generation == generation {
+                    app.fetch_page(route, signed_in, generation);
+                }
+            });
+        } else {
+            self.fetch_page(route, signed_in, generation);
+        }
+    }
+
+    fn fetch_page(self: &Rc<Self>, route: Route, signed_in: bool, generation: u64) {
         let api = self.api.clone();
         let asked = route.clone();
         self.spawn(

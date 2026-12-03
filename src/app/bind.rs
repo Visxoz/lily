@@ -257,6 +257,14 @@ impl App {
             .disconnect_scrobbling(Service::ListenBrainz));
         on!(on_set_youtube_history, |app, value| app
             .update_settings(|s| s.youtube_history = value));
+        on!(on_set_history_paused, |app, value| app
+            .update_settings(|s| s.history_paused = value));
+        on!(on_set_play_counts_after, |app, index| {
+            if let Some(&secs) = crate::settings::PLAY_COUNT_SECS.get(index as usize) {
+                app.update_settings(|s| s.play_counts_after = secs);
+            }
+        });
+        on!(on_toast_acted, |app| app.toast_acted());
         on!(on_set_rating_buttons, |app, value| app
             .update_settings(|s| s.rating_buttons = value));
         let extras = ui.global::<LyricsExtras>();

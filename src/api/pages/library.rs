@@ -4,7 +4,7 @@ use crate::api::{
     Card, CardKind, Result, Track, err,
     innertube::Query,
     of_account,
-    parse::{Browsed, Item, UNEXPECTED, continued},
+    parse::{Browsed, Item, UNEXPECTED, continued, each},
     signed_in,
 };
 
@@ -61,9 +61,40 @@ pub(super) async fn history(q: &Query) -> Result<Vec<Track>> {
 fn read_history(page: &Browsed) -> Result<Vec<Track>> {
     let mut tracks = Vec::new();
     for day in page.sections()?.lists() {
-        tracks.extend(day.items().filter_map(Item::track));
+        tracks.extend(day.contents.iter().filter_map(|row| {
+            let mut track = each::<Item>([row]).next()?.track()?;
+            track.set_video_id = removal_token(row.get());
+            Some(track)
+        }));
     }
     Ok(tracks)
+}
+
+/// A History row's menu alone, the rest skipped unread.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryRow {
+    music_responsive_list_item_renderer: RowMenu,
+}
+
+#[derive(serde::Deserialize)]
+struct RowMenu {
+    menu: serde_json::Value,
+}
+
+/// The row's Remove from history token, found by its icon as the entries
+/// vary; only sane base64, as it goes into an edit.
+fn removal_token(row: &str) -> Option<String> {
+    let row: HistoryRow = serde_json::from_str(row).ok()?;
+    let menu = row.music_responsive_list_item_renderer.menu;
+    let items = menu.pointer("/menuRenderer/items")?;
+    let token = (items.as_array()?.iter())
+        .map(|item| &item["menuServiceItemRenderer"])
+        .find(|item| item["icon"]["iconType"] == "REMOVE_FROM_HISTORY")?
+        .pointer("/serviceEndpoint/feedbackEndpoint/feedbackToken")?
+        .as_str()?;
+    let base64 = |b: u8| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b);
+    ((1..=1024).contains(&token.len()) && token.bytes().all(base64)).then(|| token.to_owned())
 }
 
 #[cfg(test)]
@@ -226,5 +257,27 @@ mod tests {
         assert_eq!(guests, "Lead, Guest", "never the view count");
         let views = &tracks[2].artists;
         assert!(views.is_empty(), "a view count alone names no one");
+    }
+
+    #[test]
+    fn keeps_each_plays_removal_token() {
+        let row = |token: &str| {
+            format!(
+                r#"{{"musicResponsiveListItemRenderer":{{"playlistItemData":{{"videoId":"aaaaaaaaaaa"}},
+                "menu":{{"menuRenderer":{{"items":[
+                {{"menuServiceItemRenderer":{{"icon":{{"iconType":"QUEUE_PLAY_NEXT"}},"serviceEndpoint":{{"queueAddEndpoint":{{}}}}}}}},
+                {{"menuServiceItemRenderer":{{"icon":{{"iconType":"REMOVE_FROM_HISTORY"}},
+                "serviceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"{token}"}}}}}}}}]}}}}}}}}"#
+            )
+        };
+        assert_eq!(
+            removal_token(&row("AB9zfp-_+/=")).as_deref(),
+            Some("AB9zfp-_+/=")
+        );
+        assert_eq!(removal_token(&row(r#"A\"B"#)), None, "not base64");
+        assert_eq!(removal_token(&row("")), None);
+        assert_eq!(removal_token(&row(&"A".repeat(1025))), None, "too long");
+        let no_menu = r#"{"musicResponsiveListItemRenderer":{}}"#;
+        assert_eq!(removal_token(no_menu), None);
     }
 }
