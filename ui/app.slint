@@ -1,4 +1,4 @@
-import { EqualiserDialog } from "dialogs/equaliser.slint";
+import { EqualiserDialog, HeadphonesDialog } from "dialogs/equaliser.slint";
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
 import { AnimatedArtDialog, BlockAiDialog, SettingsDialog } from "dialogs/settings.slint";
@@ -197,8 +197,9 @@ export component AppWindow inherits Window {
     in-out property <bool> equaliser;
     in property <[float]> eq-gains;
     in property <[string]> eq-bands;
-    /// The built-in presets, and the user's own offered after them.
+    /// The built-in presets.
     in property <[string]> eq-presets;
+    /// The user's own, offered after them.
     in property <[string]> eq-own;
     /// The preset the gains match, counting through both lists, or -1, and
     /// its name or "Custom".
@@ -206,6 +207,14 @@ export component AppWindow inherits Window {
     in property <string> eq-preset-name;
     in property <float> eq-max-db;
     property <bool> eq-naming;
+    /// The headphone correction for the output device: the device's name, or
+    /// empty while unknown; AutoEq's model, or empty; and searching for one.
+    property <bool> hp-open;
+    in property <string> hp-device;
+    in property <string> hp-model;
+    in-out property <bool> hp-on;
+    in property <string> hp-note;
+    in property <[string]> hp-results;
     in property <bool> crossfeed;
     in property <bool> mono;
     in property <float> balance;
@@ -330,6 +339,11 @@ export component AppWindow inherits Window {
     callback save-eq-preset(name: string);
     /// The user's own preset at `index`.
     callback delete-eq-preset(index: int);
+    callback hp-shown();
+    callback hp-search(query: string);
+    callback hp-pick(index: int);
+    callback hp-remove();
+    callback hp-set-on(on: bool);
     /// A band's slider, from 0 to 1, moved; `done` once it is let go.
     callback set-eq-band(band: int, value: float, done: bool);
     callback set-crossfeed(on: bool);
@@ -361,6 +375,11 @@ export component AppWindow inherits Window {
             keys.focus();
         }
     }
+    changed hp-open => {
+        if !root.hp-open {
+            keys.focus();
+        }
+    }
 
     changed full-player => {
         root.queue-drawer = false;
@@ -389,7 +408,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.rename-open || root.delete-open || root.block-ai-open || root.animated-art-open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.block-ai-open || root.animated-art-open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -444,8 +463,9 @@ export component AppWindow inherits Window {
                 return accept;
             }
             // Over the equaliser, which stays open beneath it.
-            if ev.text == Key.Escape && root.eq-naming {
+            if ev.text == Key.Escape && (root.eq-naming || root.hp-open) {
                 root.eq-naming = false;
+                root.hp-open = false;
                 return accept;
             }
             if ev.text == Key.Escape && root.dialog-open {
@@ -800,10 +820,27 @@ export component AppWindow inherits Window {
             eq-preset-name: root.eq-preset-name;
             eq-max-db: root.eq-max-db;
             eq-naming <=> root.eq-naming;
+            hp-model: root.hp-model;
+            hp-on: root.hp-on;
+            hp-open <=> root.hp-open;
             set-equaliser(on) => { root.set-equaliser(on); }
             set-eq-preset(index) => { root.set-eq-preset(index); }
             delete-eq-preset(index) => { root.delete-eq-preset(index); }
             set-eq-band(band, value, done) => { root.set-eq-band(band, value, done); }
+        }
+
+        HeadphonesDialog {
+            hp-open <=> root.hp-open;
+            hp-device: root.hp-device;
+            hp-model: root.hp-model;
+            hp-on <=> root.hp-on;
+            hp-note: root.hp-note;
+            hp-results: root.hp-results;
+            showing => { root.hp-shown(); }
+            search(query) => { root.hp-search(query); }
+            pick(index) => { root.hp-pick(index); }
+            remove => { root.hp-remove(); }
+            set-on(on) => { root.hp-set-on(on); }
         }
 
         if eq-naming-linger.shown: RenameDialog {

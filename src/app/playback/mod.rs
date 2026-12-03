@@ -385,6 +385,14 @@ impl App {
                 self.toast("Paused, as the device playing was unplugged");
             }
             "no-device" => self.toast("No audio output device"),
+            "output" => {
+                *self.playing_on.borrow_mut() = Some(message.to_owned());
+                // Windows' default as opened, newer than the last listing.
+                if self.state.borrow().settings.output_device.is_none() {
+                    *self.default_output.borrow_mut() = Some(message.to_owned());
+                }
+                self.output_changed();
+            }
             "error" => {
                 let title = self
                     .state

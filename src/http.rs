@@ -378,20 +378,25 @@ pub async fn send_unless_busy(
     Ok(response)
 }
 
-/// Where the list of artists making AI-generated music is kept.
-const AI_ARTISTS_HOSTS: &[&str] = &["raw.githubusercontent.com"];
+/// Where the AI music list and AutoEq's corrections are kept.
+const GITHUB_HOSTS: &[&str] = &["raw.githubusercontent.com"];
 
-/// For that list.
-pub fn ai_artists_client() -> &'static reqwest::Client {
+/// A file from `GITHUB_HOSTS`, refused past `limit` bytes. Errors leave out
+/// the URL.
+pub async fn github_file(url: impl reqwest::IntoUrl, limit: usize) -> Result<Vec<u8>, String> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
+    let client = CLIENT.get_or_init(|| {
         site_client(
             crate::scrobbling::USER_AGENT,
             Duration::from_secs(10),
             Duration::from_secs(10),
-            AI_ARTISTS_HOSTS,
+            GITHUB_HOSTS,
         )
-    })
+    });
+    let response = (client.get(url).send().await)
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| e.without_url().to_string())?;
+    body(response, limit).await
 }
 
 /// Why an HTTP fetch failed; `offline` when no HTTP answer arrived, `lasting`

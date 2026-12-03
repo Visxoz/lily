@@ -4,7 +4,7 @@
 
 mod apple;
 mod hls;
-mod names;
+pub mod names;
 mod spotify;
 pub mod video;
 

@@ -184,6 +184,15 @@ impl App {
             }
         });
         on!(on_save_eq_preset, |app, name| app.save_eq_preset(&name));
+        // Listed for the device's name, as it may be one Settings hasn't listed.
+        on!(on_hp_shown, |app| {
+            app.show_headphones();
+            app.list_output_devices();
+        });
+        on!(on_hp_search, |app, query| app.search_headphones(query));
+        on!(on_hp_pick, |app, index| app.pick_headphones(index as usize));
+        on!(on_hp_remove, |app| app.remove_headphones());
+        on!(on_hp_set_on, |app, on| app.set_headphones_on(on));
         on!(on_delete_eq_preset, |app, index| app
             .delete_eq_preset(index as usize));
         on!(on_set_eq_band, |app, band, value, done| {

@@ -168,6 +168,10 @@ impl Engine {
             .map_err(|e| format!("could not start audio output: {e}"))?;
         self.stream = Some((stream, rate, channels));
         self.playing_on = device.id().ok();
+        // Each time, as the app forgets it on a choice of device.
+        if let Some(id) = &self.playing_on {
+            (self.on_event)(PlayerEvent::Output(id.to_string()));
+        }
         self.started_at = Some(Instant::now());
         // A format change reached while paused opens a stream that must not run.
         self.apply_paused();

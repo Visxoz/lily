@@ -6,6 +6,7 @@ mod api;
 mod app;
 mod audio;
 mod audio_cache;
+mod autoeq;
 mod downloads;
 mod google_sign_in;
 mod http;

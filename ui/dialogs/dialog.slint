@@ -135,8 +135,10 @@ export component SettingRow inherits HorizontalLayout {
         alignment: center;
         horizontal-stretch: 1;
         spacing: 2px;
+        // Elided, as a device's name can be long.
         Text {
             text: root.label;
+            overflow: elide;
             font-size: 15px;
             font-weight: 600;
             color: Theme.text;

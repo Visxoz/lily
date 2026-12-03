@@ -5,6 +5,7 @@ mod account;
 mod artwork;
 mod bind;
 mod browse;
+mod headphones;
 mod library;
 mod now_playing;
 mod playback;
@@ -131,6 +132,16 @@ pub struct App {
     local_shown: Cell<u64>,
     /// Settings' devices after "System default": cpal ID and name.
     output_devices: RefCell<Vec<(String, String)>>,
+    /// The cpal ID of the device the engine last opened, until another is chosen.
+    playing_on: RefCell<Option<String>>,
+    /// Windows' default device as last listed.
+    default_output: RefCell<Option<String>>,
+    /// AutoEq's models the last search found, at most a page.
+    headphones_found: RefCell<Vec<crate::autoeq::Model>>,
+    /// The search in flight, aborted as the next key comes.
+    headphones_search: Cell<Option<AbortHandle>>,
+    /// Bumped by each pick and Remove, so only the last pick's correction lands.
+    headphones_pick: Cell<u64>,
     /// Bumped as the audio cache is measured, so only the last shows.
     audio_cache_asks: Cell<u64>,
     tray: OnceCell<crate::platform::tray::Tray>,
@@ -177,6 +188,7 @@ impl App {
                 PlayerEvent::Dropped(e) => ("dropped", e),
                 PlayerEvent::Unplugged => ("unplugged", String::new()),
                 PlayerEvent::NoDevice => ("no-device", String::new()),
+                PlayerEvent::Output(id) => ("output", id),
             };
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 ui.invoke_player_event(kind.into(), message.into())
@@ -184,7 +196,9 @@ impl App {
         });
         player.set_volume(if settings.muted { 0.0 } else { settings.volume });
         player.set_normalise(settings.normalise);
-        player.set_equaliser(settings.equaliser());
+        player.set_equaliser(
+            settings.equaliser(settings.output_device.as_ref().map(|d| d.id.as_str())),
+        );
         player.set_crossfeed(settings.crossfeed);
         player.set_mono(settings.mono);
         player.set_balance(settings.balance);
@@ -286,6 +300,11 @@ impl App {
             local_check: Cell::new(None),
             local_shown: Cell::new(0),
             output_devices: RefCell::default(),
+            playing_on: RefCell::default(),
+            default_output: RefCell::default(),
+            headphones_found: RefCell::default(),
+            headphones_search: Cell::new(None),
+            headphones_pick: Cell::new(0),
             audio_cache_asks: Cell::new(0),
             tray: OnceCell::new(),
             hide_pending: Cell::new(false),
@@ -326,6 +345,7 @@ impl App {
         let presets: Vec<SharedString> = eq::PRESETS.iter().map(|(name, _)| s(name)).collect();
         ui.set_eq_presets(ModelRc::new(VecModel::from(presets)));
         app.show_eq_presets();
+        app.show_headphones();
         let accents: Vec<AccentChoice> = Accent::ALL
             .iter()
             .map(|accent| AccentChoice {

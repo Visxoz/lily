@@ -182,8 +182,7 @@ impl App {
 
     pub(super) fn change_equaliser(&self, save: bool, change: impl FnOnce(&mut Settings)) {
         self.change_settings(save, change);
-        self.player
-            .set_equaliser(self.state.borrow().settings.equaliser());
+        self.apply_equaliser();
     }
 
     /// Lists the user's own presets, after the built-in ones; run as they change.
@@ -227,9 +226,11 @@ impl App {
         });
         self.spawn(
             async move { rx.await.unwrap_or_default() },
-            |app, devices| {
+            |app, (devices, default)| {
                 *app.output_devices.borrow_mut() = devices;
+                *app.default_output.borrow_mut() = default;
                 app.show_output_device();
+                app.output_changed();
             },
         );
     }
@@ -399,7 +400,7 @@ impl App {
         }
         let player = &self.player;
         player.set_normalise(new.normalise);
-        player.set_equaliser(new.equaliser());
+        self.apply_equaliser();
         player.set_crossfeed(new.crossfeed);
         player.set_mono(new.mono);
         player.set_balance(new.balance);
@@ -472,6 +473,9 @@ impl App {
             .set_output_device(device.as_ref().map(|d| d.id.clone()));
         self.update_settings(|s| s.output_device = device);
         self.show_output_device();
+        // Until the engine says where it opened, the chosen one is taken.
+        self.playing_on.take();
+        self.output_changed();
     }
 }
 

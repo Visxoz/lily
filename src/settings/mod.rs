@@ -289,6 +289,9 @@ pub struct Settings {
     /// The user's own presets, oldest first, offered after the built-in ones.
     #[serde(deserialize_with = "eq_presets")]
     pub equaliser_presets: Vec<EqPreset>,
+    /// AutoEq's corrections by output device, oldest first; this PC's own.
+    #[serde(deserialize_with = "headphones")]
+    pub headphones: Vec<Headphones>,
     pub crossfeed: bool,
     pub mono: bool,
     /// From -1, the left side alone, to 1, the right.
@@ -421,6 +424,43 @@ fn eq_presets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<EqPreset>, D
         .collect())
 }
 
+/// Devices kept a correction, the oldest dropped past it.
+const MAX_HEADPHONES: usize = 20;
+
+/// AutoEq's correction for one output device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Headphones {
+    /// The device's cpal ID.
+    pub device: String,
+    /// The AutoEq model shown.
+    pub name: String,
+    pub gains: crate::audio::eq::Gains,
+    pub on: bool,
+}
+
+/// Far longer than a cpal ID.
+const MAX_DEVICE_ID: usize = 512;
+
+/// Each correction read on its own, keeping the newest for each device.
+fn headphones<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Headphones>, D::Error> {
+    let mut stored: Vec<serde_json::Value> = Vec::deserialize(d)?;
+    stored.reverse();
+    let mut kept: Vec<Headphones> = Vec::new();
+    for fix in each_read::<Headphones>(stored) {
+        if kept.len() == MAX_HEADPHONES {
+            break;
+        }
+        if fix.name.len() <= crate::autoeq::MAX_NAME
+            && fix.device.len() <= MAX_DEVICE_ID
+            && !kept.iter().any(|k| k.device == fix.device)
+        {
+            kept.push(fix);
+        }
+    }
+    kept.reverse();
+    Ok(kept)
+}
+
 /// An output device by cpal's ID, with its name for while it is unplugged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputDevice {
@@ -460,6 +500,7 @@ impl Default for Settings {
             equaliser: false,
             equaliser_gains: Default::default(),
             equaliser_presets: Vec::new(),
+            headphones: Vec::new(),
             crossfeed: false,
             mono: false,
             balance: 0.0,
@@ -541,7 +582,7 @@ impl Settings {
         settings
     }
 
-    /// `backup` keeping this PC's own (folders, device, window, account) and
+    /// `backup` keeping this PC's own (folders, devices, window, account) and
     /// the player's state, so the song playing carries on.
     pub fn restoring(&self, mut backup: Settings) -> Settings {
         backup.volume = self.volume;
@@ -556,6 +597,7 @@ impl Settings {
         backup.mini_position = self.mini_position;
         backup.local_folders.clone_from(&self.local_folders);
         backup.output_device.clone_from(&self.output_device);
+        backup.headphones.clone_from(&self.headphones);
         backup.account_photo.clone_from(&self.account_photo);
         // The run's AI music list.
         backup
@@ -621,8 +663,29 @@ impl Settings {
         }
     }
 
-    pub fn equaliser(&self) -> Option<crate::audio::eq::Gains> {
-        self.equaliser.then_some(self.equaliser_gains)
+    /// The bands played through `device`: the user's while on, plus the
+    /// device's correction while that is on, left for the equaliser to clamp.
+    pub fn equaliser(&self, device: Option<&str>) -> Option<crate::audio::eq::Gains> {
+        let own = self.equaliser.then_some(self.equaliser_gains);
+        let Some(fix) = self.headphones(device).filter(|h| h.on) else {
+            return own;
+        };
+        Some(own.map_or(fix.gains, |own| {
+            std::array::from_fn(|band| own[band] + fix.gains[band])
+        }))
+    }
+
+    pub fn headphones(&self, device: Option<&str>) -> Option<&Headphones> {
+        let device = device?;
+        self.headphones.iter().find(|h| h.device == device)
+    }
+
+    /// Replaces the device's correction, as the newest.
+    pub fn save_headphones(&mut self, headphones: Headphones) {
+        self.headphones.retain(|h| h.device != headphones.device);
+        self.headphones.push(headphones);
+        let over = self.headphones.len().saturating_sub(MAX_HEADPHONES);
+        self.headphones.drain(..over);
     }
 
     /// The built-in presets, then the user's own, as the menu lists them.
@@ -765,6 +828,84 @@ mod tests {
         );
         assert_eq!(settings.volume, 0.5);
         assert!(Settings::parse(b"{}").equaliser_presets.is_empty());
+    }
+
+    fn buds(device: &str) -> Headphones {
+        Headphones {
+            device: device.into(),
+            name: "Buds".into(),
+            gains: [6.0, 0.0, -4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, -12.0],
+            on: true,
+        }
+    }
+
+    #[test]
+    fn adds_the_correction_on_its_device_alone() {
+        let mut settings = Settings {
+            equaliser_gains: [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0, -2.0],
+            ..Default::default()
+        };
+        settings.save_headphones(buds("buds"));
+        assert_eq!(settings.equaliser(Some("speakers")), None, "as before");
+        assert_eq!(settings.equaliser(None), None);
+        assert_eq!(
+            settings.equaliser(Some("buds")),
+            Some(buds("buds").gains),
+            "alone with the equaliser off"
+        );
+        settings.equaliser = true;
+        assert_eq!(
+            settings.equaliser(Some("buds")),
+            Some([9.0, 0.0, -4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 15.0, -14.0]),
+            "the equaliser clamps the sum"
+        );
+        settings.headphones[0].on = false;
+        assert_eq!(
+            settings.equaliser(Some("buds")),
+            Some(settings.equaliser_gains)
+        );
+    }
+
+    #[test]
+    fn keeps_one_correction_per_device_and_the_newest() {
+        let mut settings = Settings::default();
+        for n in 0..=MAX_HEADPHONES {
+            settings.save_headphones(buds(&n.to_string()));
+        }
+        settings.save_headphones(Headphones {
+            name: "Again".into(),
+            ..buds("5")
+        });
+        assert_eq!(settings.headphones.len(), MAX_HEADPHONES);
+        assert!(settings.headphones(Some("0")).is_none(), "the oldest went");
+        assert_eq!(settings.headphones.last().unwrap().name, "Again");
+        let json = br#"{"headphones": [{"device": "a", "name": "A", "gains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 1], "on": true},
+            {"device": "c", "name": "Old", "gains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "on": true},
+            {"device": "b", "name": "B", "gains": [1, 2], "on": true}, {"device": 4},
+            {"device": "c", "name": "New", "gains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "on": true}]}"#;
+        let read = Settings::parse(json).headphones;
+        let names: Vec<&str> = read.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["A", "New"],
+            "only whole ones, the newest per device"
+        );
+        let long = |device: &str, name: &str| {
+            let json = format!(
+                r#"{{"headphones": [{{"device": "{device}", "name": "{name}", "gains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "on": true}}]}}"#
+            );
+            Settings::parse(json.as_bytes()).headphones.len()
+        };
+        assert_eq!(long("d", &"n".repeat(crate::autoeq::MAX_NAME)), 1);
+        assert_eq!(long("d", &"n".repeat(crate::autoeq::MAX_NAME + 1)), 0);
+        assert_eq!(long(&"d".repeat(MAX_DEVICE_ID + 1), "n"), 0);
+        let many: Vec<String> = (0..=MAX_HEADPHONES)
+            .map(|n| serde_json::to_string(&buds(&n.to_string())).unwrap())
+            .collect();
+        let json = format!(r#"{{"headphones": [{}]}}"#, many.join(","));
+        let read = Settings::parse(json.as_bytes()).headphones;
+        assert_eq!(read.len(), MAX_HEADPHONES);
+        assert_eq!(read[0].device, "1", "the oldest went");
     }
 
     #[test]
@@ -927,12 +1068,13 @@ mod tests {
                 id: "device-id".into(),
                 name: "Speakers".into(),
             }),
+            headphones: vec![buds("buds-id")],
             premium_account: true,
             volume: 0.3,
             ..Default::default()
         };
         let json = String::from_utf8(here.backup().unwrap()).unwrap();
-        for own in ["photo.example", "Mine", "device-id"] {
+        for own in ["photo.example", "Mine", "device-id", "buds-id"] {
             assert!(!json.contains(own), "{own} is left out");
         }
         assert_eq!(round_trip(&here), Settings::default());
@@ -948,6 +1090,7 @@ mod tests {
         assert_eq!(restored.look, Look::Dark);
         assert_eq!(restored.volume, 0.3);
         assert_eq!(restored.local_folders, here.local_folders);
+        assert_eq!(restored.headphones, here.headphones);
         assert_eq!(restored.account_photo, here.account_photo);
         assert!(restored.premium_account);
         assert!(

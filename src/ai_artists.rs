@@ -57,10 +57,7 @@ async fn read_kept() -> Option<Listed> {
 }
 
 async fn fetch() -> Result<(Listed, Vec<u8>), String> {
-    let response = (crate::http::ai_artists_client().get(URL).send().await)
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| format!("the list of AI artists: {}", e.without_url()))?;
-    let csv = (crate::http::body(response, LIMIT).await)
+    let csv = (crate::http::github_file(URL, LIMIT).await)
         .map_err(|e| format!("the list of AI artists: {e}"))?;
     let listed = (std::str::from_utf8(&csv).ok())
         .and_then(parse)

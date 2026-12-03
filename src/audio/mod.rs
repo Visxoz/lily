@@ -100,21 +100,25 @@ pub struct Sung {
     pub next: Option<Vec<Range<f64>>>,
 }
 
-/// The output devices plugged in, as cpal ID and name. Slow, and cpal sets up
-/// COM on the calling thread, so best called on one of its own.
-pub fn output_devices() -> Vec<(String, String)> {
+/// The output devices plugged in, as cpal ID and name, and the default's ID.
+/// Slow, and cpal sets up COM on the calling thread, so best called on one of
+/// its own.
+pub fn output_devices() -> (Vec<(String, String)>, Option<String>) {
     use cpal::traits::{DeviceTrait, HostTrait};
-    let Ok(devices) = cpal::default_host().output_devices() else {
-        return Vec::new();
+    let host = cpal::default_host();
+    let default = (host.default_output_device()).and_then(|d| Some(d.id().ok()?.to_string()));
+    let Ok(devices) = host.output_devices() else {
+        return (Vec::new(), default);
     };
-    devices
+    let devices = devices
         .filter_map(|d| {
             Some((
                 d.id().ok()?.to_string(),
                 d.description().ok()?.name().to_owned(),
             ))
         })
-        .collect()
+        .collect();
+    (devices, default)
 }
 
 /// The whole stream, fetched on this thread, which may block, for keeping:
@@ -146,6 +150,8 @@ pub enum PlayerEvent {
     Unplugged,
     /// No output device could be opened; the engine is keeping the track and retrying.
     NoDevice,
+    /// An output device opened, by its cpal ID.
+    Output(String),
 }
 
 enum Command {

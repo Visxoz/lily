@@ -1,3 +1,4 @@
+import { LineEdit } from "std-widgets.slint";
 import { Icons, Theme } from "../theme.slint";
 import { PillButton } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
@@ -11,8 +12,9 @@ export component EqualiserDialog inherits Dialog {
     in-out property <bool> equaliser;
     in property <[float]> eq-gains;
     in property <[string]> eq-bands;
-    /// The built-in presets, and the user's own offered after them.
+    /// The built-in presets.
     in property <[string]> eq-presets;
+    /// The user's own, offered after them.
     in property <[string]> eq-own;
     /// The preset the gains match, counting through both lists, or -1, and
     /// its name or "Custom".
@@ -21,6 +23,11 @@ export component EqualiserDialog inherits Dialog {
     in property <float> eq-max-db;
     /// Opens the box naming a new preset.
     in-out property <bool> eq-naming;
+    /// The device's headphone correction: AutoEq's model, or empty, whether
+    /// it is on, and its dialog.
+    in property <string> hp-model;
+    in property <bool> hp-on;
+    in-out property <bool> hp-open;
     callback set-equaliser(on: bool);
     callback set-eq-preset(index: int);
     /// The user's own preset at `index`.
@@ -88,6 +95,18 @@ export component EqualiserDialog inherits Dialog {
         }
     }
 
+    SettingRow {
+        label: "Headphone correction";
+        detail: root.hp-model == "" ? "AutoEq's correction for the headphones playing, on top of the bands below."
+            : root.hp-on ? root.hp-model : "Off";
+        PillButton {
+            y: (parent.height - self.height) / 2;
+            text: "Choose";
+            small: true;
+            clicked => { root.hp-open = true; }
+        }
+    }
+
     // Closer together than the dialog's rows, so ten bands fit.
     VerticalLayout {
         spacing: 8px;
@@ -118,5 +137,84 @@ export component EqualiserDialog inherits Dialog {
                 color: root.equaliser ? Theme.text : Theme.text-dim;
             }
         }
+    }
+}
+
+/// Finds the headphones playing in AutoEq's list, for their correction,
+/// kept for the output device they play through.
+export component HeadphonesDialog inherits Dialog {
+    in-out property <bool> hp-open;
+    /// The device's name, or empty with no output device.
+    in property <string> hp-device;
+    in property <string> hp-model;
+    in-out property <bool> hp-on;
+    /// What the search or a pick last came to, or empty.
+    in property <string> hp-note;
+    in property <[string]> hp-results;
+    callback showing();
+    callback search(query: string);
+    callback pick(index: int);
+    callback remove();
+    callback set-on(on: bool);
+
+    title: "Headphone correction";
+    dialog-width: 480px;
+    open: root.hp-open;
+    close => { root.hp-open = false; }
+    // Kept while hidden, so the search starts afresh.
+    opened => {
+        field.text = "";
+        root.search("");
+        field.focus();
+        root.showing();
+    }
+    SettingRow {
+        label: root.hp-device != "" ? root.hp-device : "System default";
+        detail: root.hp-device == "" ? "No output device was found."
+            : root.hp-model != "" ? root.hp-model : "Find your headphones below to correct their sound.";
+        if root.hp-model != "": PillButton {
+            y: (parent.height - self.height) / 2;
+            text: "Remove";
+            small: true;
+            clicked => { root.remove(); }
+        }
+        // Two-way, as the toggle sets its own state when clicked.
+        if root.hp-model != "": Toggle {
+            y: (parent.height - self.height) / 2;
+            checked <=> root.hp-on;
+            toggled(v) => { root.set-on(v); }
+        }
+    }
+
+    field := LineEdit {
+        placeholder-text: "Find your headphones";
+        enabled: root.hp-device != "";
+        edited(text) => { root.search(text); }
+    }
+
+    // One line, so the list below never moves.
+    Text {
+        text: root.hp-note;
+        height: 18px;
+        overflow: elide;
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+
+    // A fixed height, so the dialog keeps its size as results come and go.
+    results := ListView {
+        height: 5 * 36px;
+        for name[i] in root.hp-results: MenuEntry {
+            width: results.visible-width;
+            text: name;
+            activated => { root.pick(i); }
+        }
+    }
+
+    Text {
+        text: "Corrections come from AutoEq, which works them out from published measurements of each model.";
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Theme.text-secondary;
     }
 }
