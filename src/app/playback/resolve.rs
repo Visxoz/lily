@@ -12,6 +12,7 @@ use crate::{
     audio::{Input, Opening, Refresh, Source, StreamSpec},
     audio_cache::AudioCache,
     http::FetchError,
+    platform::network,
     settings::Quality,
     streams::{self, ResolvedStream, premium},
 };
@@ -76,7 +77,8 @@ struct Resolver {
     premium: Arc<PremiumShared>,
     video_id: String,
     want_premium: bool,
-    max_kbps: Option<u64>,
+    /// As asked for as it was made, metered or not.
+    quality: Quality,
     /// Opening a song again after its connection dropped, whose failures
     /// say nothing about Premium.
     reopening: bool,
@@ -269,10 +271,10 @@ impl Resolver {
             api,
             premium,
             video_id,
-            max_kbps,
+            quality,
             ..
         } = self;
-        let (video_id, max_kbps) = (video_id.as_str(), *max_kbps);
+        let (video_id, max_kbps) = (video_id.as_str(), quality.max_kbps());
         let free = Instant::now();
         let result = match streams::resolve(video_id, visitor, max_kbps, itag).await {
             Ok(stream) => Ok(stream),
@@ -316,11 +318,17 @@ impl Resolver {
     }
 }
 
+/// Whether a stream resolved ahead was asked for at `quality`, which a
+/// connection gone metered, or back, may have changed since.
+fn asked_at(stream: &ResolvedStream, quality: Quality) -> bool {
+    stream.asked.is_none_or(|(asked, _)| asked == quality)
+}
+
 impl App {
-    fn resolver(&self, video_id: String) -> Resolver {
+    fn resolver(&self, video_id: String, quality: Quality) -> Resolver {
         let state = self.state.borrow();
         let want_premium = state.signed_in
-            && state.settings.quality == Quality::High
+            && quality == Quality::High
             && state.playback.force_free.as_deref() != Some(video_id.as_str());
         Resolver {
             api: self.api.clone(),
@@ -329,7 +337,7 @@ impl App {
             reports_play: state.reports_plays(),
             video_id,
             want_premium,
-            max_kbps: state.settings.quality.max_kbps(),
+            quality,
         }
     }
 
@@ -355,8 +363,8 @@ impl App {
         let held = prefetched
             .as_ref()
             .is_some_and(|s| self.player.holds(&s.url));
-        let quality = self.state.borrow().settings.quality;
-        let resolver = self.resolver(video_id);
+        let quality = self.state.borrow().settings.quality_now(network::metered);
+        let resolver = self.resolver(video_id, quality);
         let want_premium = resolver.want_premium;
         // An account taken as without Premium plays any copy kept, but one
         // found to have it after all asks again for those kept meanwhile.
@@ -367,7 +375,7 @@ impl App {
             }
             let prefetched = match prefetched {
                 Some(stream) if held => return Ok(stream),
-                prefetched => prefetched,
+                prefetched => prefetched.filter(|s| asked_at(s, quality)),
             };
             let id = resolver.video_id.clone();
             // Off Tokio's workers, as a sleeping disk can take a while.
@@ -401,12 +409,13 @@ impl App {
         }
     }
 
-    /// `video_id`'s stream to download, from YouTube.
+    /// `video_id`'s stream to download, from YouTube, at the quality set
+    /// whether metered or not, as it is kept for good.
     pub(in crate::app) fn keeping_future(
         &self,
         video_id: String,
     ) -> impl Future<Output = Result<ResolvedStream, String>> + Send + 'static {
-        let resolver = self.resolver(video_id);
+        let resolver = self.resolver(video_id, self.state.borrow().settings.quality);
         async move { resolver.for_keeping().await }
     }
 
@@ -446,7 +455,9 @@ impl App {
         video_id: &str,
         stream: ResolvedStream,
     ) -> (Source, Refresh) {
-        let resolver = Arc::new(self.resolver(video_id.to_owned()));
+        // As it was asked for; a download's is the quality set.
+        let quality = (stream.asked).map_or(self.state.borrow().settings.quality, |(q, _)| q);
+        let resolver = Arc::new(self.resolver(video_id.to_owned(), quality));
         let (rt, was_premium, itag) = (self.rt.clone(), stream.premium, stream.itag);
         let mut client = stream.client;
         let refresh = Box::new(move |again| {
@@ -471,7 +482,9 @@ impl App {
     pub(in crate::app) fn warm_premium(self: &Rc<Self>) {
         let wanted = {
             let state = self.state.borrow();
-            state.signed_in && state.settings.quality == Quality::High && self.api.has_cookie()
+            state.signed_in
+                && state.settings.quality_now(network::metered) == Quality::High
+                && self.api.has_cookie()
         };
         if !wanted && !premium_dry_run() {
             return;
@@ -482,5 +495,22 @@ impl App {
                 premium::diag(format!("could not prepare the player: {e}"));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_resolved_ahead_must_match_the_quality_now() {
+        let at = |asked| ResolvedStream {
+            asked,
+            ..Default::default()
+        };
+        assert!(asked_at(&at(Some((Quality::Low, false))), Quality::Low));
+        assert!(!asked_at(&at(Some((Quality::High, true))), Quality::Low));
+        assert!(!asked_at(&at(Some((Quality::Low, false))), Quality::High));
+        assert!(asked_at(&at(None), Quality::Low), "not asked for here");
     }
 }

@@ -1,7 +1,8 @@
-//! Hears Windows say the internet is back, for a song stopped offline.
+//! Hears Windows say the internet is back, for a song stopped offline, and
+//! whether the connection is metered.
 
 use std::{
-    ffi::c_void,
+    ffi::{CStr, c_void},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -16,22 +17,42 @@ use windows_sys::{
             CancelMibChangeNotify2, PNETWORK_CONNECTIVITY_HINT_CHANGE_CALLBACK,
         },
         Networking::WinSock::{
-            NL_NETWORK_CONNECTIVITY_HINT, NL_NETWORK_CONNECTIVITY_LEVEL_HINT,
-            NetworkConnectivityLevelHintInternetAccess,
+            NL_NETWORK_CONNECTIVITY_COST_HINT, NL_NETWORK_CONNECTIVITY_HINT,
+            NL_NETWORK_CONNECTIVITY_LEVEL_HINT, NetworkConnectivityCostHintFixed,
+            NetworkConnectivityCostHintVariable, NetworkConnectivityLevelHintInternetAccess,
         },
         System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     },
-    s, w,
+    w,
 };
 
-/// `NotifyNetworkConnectivityHintChange`, looked up, as importing it would
-/// stop the app starting before Windows 10 2004.
+/// `NotifyNetworkConnectivityHintChange` and `GetNetworkConnectivityHint`,
+/// looked up, as importing them would stop the app starting before Windows
+/// 10 2004.
 type NotifyHintChange = unsafe extern "system" fn(
     PNETWORK_CONNECTIVITY_HINT_CHANGE_CALLBACK,
     *const c_void,
     bool,
     *mut HANDLE,
 ) -> WIN32_ERROR;
+type GetHint = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR;
+
+/// Whether Windows takes the internet connection as metered, as one set so
+/// in its settings or a mobile one; not where it can't say.
+pub fn metered() -> bool {
+    let Some(get) = get_hint() else {
+        return false;
+    };
+    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
+    // SAFETY: Windows' own function, writing only to a live local.
+    let error = unsafe { get(&mut hint) };
+    error == NO_ERROR && costs(hint.ConnectivityCost)
+}
+
+/// Whether data costs by the byte or past a cap, as Windows' metered does.
+fn costs(cost: NL_NETWORK_CONNECTIVITY_COST_HINT) -> bool {
+    cost == NetworkConnectivityCostHintFixed || cost == NetworkConnectivityCostHintVariable
+}
 
 #[derive(Default)]
 struct Context {
@@ -110,24 +131,38 @@ fn came_back(offline: &AtomicBool, level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) ->
 fn notify_hint_change() -> Option<NotifyHintChange> {
     static FOUND: OnceLock<Option<NotifyHintChange>> = OnceLock::new();
     *FOUND.get_or_init(|| {
-        // SAFETY: a null-terminated literal, from System32 only; never freed.
-        let module = unsafe {
-            LoadLibraryExW(
-                w!("iphlpapi.dll"),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if module.is_null() {
-            return None;
-        }
-        // SAFETY: a null-terminated literal, and `module` is loaded.
-        let found = unsafe { GetProcAddress(module, s!("NotifyNetworkConnectivityHintChange")) }?;
+        let found = look_up(c"NotifyNetworkConnectivityHintChange")?;
         // SAFETY: Windows' own signature for it; both are function pointers.
-        Some(unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, NotifyHintChange>(found)
-        })
+        Some(unsafe { std::mem::transmute::<RawFn, NotifyHintChange>(found) })
     })
+}
+
+fn get_hint() -> Option<GetHint> {
+    static FOUND: OnceLock<Option<GetHint>> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let found = look_up(c"GetNetworkConnectivityHint")?;
+        // SAFETY: Windows' own signature for it; both are function pointers.
+        Some(unsafe { std::mem::transmute::<RawFn, GetHint>(found) })
+    })
+}
+
+type RawFn = unsafe extern "system" fn() -> isize;
+
+/// `name` from iphlpapi.dll.
+fn look_up(name: &CStr) -> Option<RawFn> {
+    // SAFETY: a null-terminated literal, from System32 only; never freed.
+    let module = unsafe {
+        LoadLibraryExW(
+            w!("iphlpapi.dll"),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: `name` is null-terminated, and `module` is loaded.
+    unsafe { GetProcAddress(module, name.as_ptr().cast()) }
 }
 
 #[cfg(test)]
@@ -153,5 +188,16 @@ mod tests {
         ));
         assert!(came_back(&offline, online));
         assert!(!came_back(&offline, online), "once");
+    }
+
+    #[test]
+    fn only_a_cost_is_metered() {
+        use windows_sys::Win32::Networking::WinSock::{
+            NetworkConnectivityCostHintUnknown, NetworkConnectivityCostHintUnrestricted,
+        };
+        assert!(costs(NetworkConnectivityCostHintFixed));
+        assert!(costs(NetworkConnectivityCostHintVariable));
+        assert!(!costs(NetworkConnectivityCostHintUnrestricted));
+        assert!(!costs(NetworkConnectivityCostHintUnknown));
     }
 }

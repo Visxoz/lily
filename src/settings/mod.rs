@@ -258,6 +258,9 @@ pub struct Settings {
     pub repeat: i32,
     pub sidebar_collapsed: bool,
     pub quality: Quality,
+    /// In place of `quality` while Windows says the connection is metered;
+    /// none for the same.
+    pub metered_quality: Option<Quality>,
     /// The signed-in account has been served Premium formats, so songs
     /// without them, such as music videos, never mark it as not Premium.
     pub premium_account: bool,
@@ -407,6 +410,7 @@ impl Default for Settings {
             repeat: 0,
             sidebar_collapsed: false,
             quality: Quality::High,
+            metered_quality: None,
             premium_account: false,
             no_premium: false,
             crossfade: false,
@@ -566,6 +570,14 @@ impl Settings {
         self.quality = quality;
     }
 
+    /// The quality to ask for now, asking `metered` only should it matter.
+    pub fn quality_now(&self, metered: impl FnOnce() -> bool) -> Quality {
+        match self.metered_quality {
+            Some(quality) if metered() => quality,
+            _ => self.quality,
+        }
+    }
+
     pub fn equaliser(&self) -> Option<crate::audio::eq::Gains> {
         self.equaliser.then_some(self.equaliser_gains)
     }
@@ -698,6 +710,20 @@ mod tests {
             Quality::Normal
         );
         assert_eq!(Quality::High.max_kbps(), None);
+    }
+
+    #[test]
+    fn a_metered_quality_applies_only_while_metered() {
+        let mut settings = Settings::parse(br#"{"quality":"normal"}"#);
+        assert_eq!(settings.metered_quality, None, "the same until chosen");
+        let now = settings.quality_now(|| panic!("asked though unset"));
+        assert_eq!(now, Quality::Normal);
+        settings.metered_quality = Some(Quality::Low);
+        assert_eq!(settings.quality_now(|| true), Quality::Low);
+        assert_eq!(settings.quality_now(|| false), Quality::Normal);
+        let json = serde_json::to_string(&settings).unwrap();
+        let back = Settings::parse(json.as_bytes()).metered_quality;
+        assert_eq!(back, Some(Quality::Low));
     }
 
     #[test]

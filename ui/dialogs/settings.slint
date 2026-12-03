@@ -219,6 +219,8 @@ export component SettingsDialog inherits Dialog {
     in-out property <bool> eq-open;
     in-out property <bool> sign-in-open;
     in property <int> quality;
+    /// 0 for the same as `quality`, then Low, Normal and High.
+    in property <int> metered-quality;
     in property <string> premium-status;
     in property <int> normalise;
     in property <bool> crossfade;
@@ -276,6 +278,7 @@ export component SettingsDialog inherits Dialog {
     /// The saved proxy without any password, or none.
     in property <string> proxy-address;
     callback set-quality(value: int);
+    callback set-metered-quality(value: int);
     callback set-normalise(value: int);
     callback set-crossfade(value: bool);
     callback set-crossfade-secs(index: int);
@@ -338,7 +341,7 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 0: Tab {
         SettingRow {
             label: "Audio quality";
-            detail: root.quality == 0 ? "About 50 kbps, a third of the data of Normal. For a metered connection."
+            detail: root.quality == 0 ? "About 50 kbps, a third of the data of Normal."
                 : root.quality == 1 ? "About 130 kbps, as YouTube Music plays without Premium."
                 : root.premium-status;
             PillGroup {
@@ -347,6 +350,15 @@ export component SettingsDialog inherits Dialog {
                 labels: ["Low", "Normal", "High"];
                 current: root.quality;
                 picked(i) => { root.set-quality(i); }
+            }
+
+            // One word, so the detail keeps its lines whatever is picked.
+            ChoiceButton {
+                text: "Metered";
+                choices: ["Same as usual", "Low", "Normal", "High"];
+                current: root.metered-quality;
+                menu-width: 160px;
+                picked(i) => { root.set-metered-quality(i); }
             }
         }
 

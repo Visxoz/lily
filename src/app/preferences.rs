@@ -14,7 +14,10 @@ use crate::{
     audio::eq,
     audio_cache::AudioCache,
     images, local,
-    platform::file_dialog::{self, Pick},
+    platform::{
+        file_dialog::{self, Pick},
+        network,
+    },
     settings::{
         self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, Look, RADIO_MINUTES, Settings,
     },
@@ -44,6 +47,8 @@ impl App {
         ui.set_youtube_history(settings.youtube_history);
         ui.set_rating_buttons(settings.rating_buttons);
         ui.set_quality(settings.quality.index());
+        // 0 for the same, then each quality.
+        ui.set_metered_quality(settings.metered_quality.map_or(0, |q| q.index() + 1));
         ui.set_crossfade(settings.crossfade);
         ui.set_crossfade_secs(
             CROSSFADE_SECS
@@ -367,7 +372,8 @@ impl App {
         if new.speed != old.speed {
             self.speed_changed();
         }
-        if new.quality != old.quality {
+        let metered = network::metered();
+        if new.quality_now(|| metered) != old.quality_now(|| metered) {
             self.quality_changed();
         }
         if new.audio_cache_mb != old.audio_cache_mb {

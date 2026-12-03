@@ -8,6 +8,7 @@ use crate::{
     api::{Rating, Route, SearchKind},
     audio::eq,
     audio_cache::AudioCache,
+    platform::network,
     scrobbling::Service,
     settings::{Accent, Look, Quality},
 };
@@ -145,6 +146,16 @@ impl App {
             let quality = Quality::from_index(index);
             app.update_settings(|s| s.set_quality(quality));
             app.quality_changed();
+        });
+        on!(on_set_metered_quality, |app, index| {
+            let quality = (index > 0).then(|| Quality::from_index(index - 1));
+            let metered = network::metered();
+            let before = app.state.borrow().settings.quality_now(|| metered);
+            app.update_settings(|s| s.metered_quality = quality);
+            // Streams resolved ahead stay while the quality in force does.
+            if app.state.borrow().settings.quality_now(|| metered) != before {
+                app.quality_changed();
+            }
         });
         on!(on_set_crossfade, |app, value| app
             .change_transition(|s| s.crossfade = value));

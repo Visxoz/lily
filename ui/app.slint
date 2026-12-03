@@ -152,6 +152,7 @@ export component AppWindow inherits Window {
     in property <bool> rating-buttons;
     /// 0 low, 1 normal, 2 high.
     in property <int> quality: 2;
+    in property <int> metered-quality;
     in property <bool> crossfade;
     /// The lengths offered, and the index of the one chosen, or -1.
     in property <[string]> crossfade-lengths;
@@ -294,6 +295,7 @@ export component AppWindow inherits Window {
     callback set-youtube-history(value: bool);
     callback set-rating-buttons(value: bool);
     callback set-quality(value: int);
+    callback set-metered-quality(value: int);
     callback set-crossfade(value: bool);
     callback set-crossfade-secs(index: int);
     callback set-automix(value: bool);
@@ -656,6 +658,7 @@ export component AppWindow inherits Window {
             eq-open <=> root.eq-open;
             sign-in-open <=> root.sign-in-open;
             quality: root.quality;
+            metered-quality: root.metered-quality;
             premium-status: root.premium-status;
             normalise: root.normalise;
             crossfade: root.crossfade;
@@ -709,6 +712,7 @@ export component AppWindow inherits Window {
             lastfm-user: root.lastfm-user;
             lastfm-connecting: root.lastfm-connecting;
             set-quality(i) => { root.set-quality(i); }
+            set-metered-quality(i) => { root.set-metered-quality(i); }
             lastfm-connect => { root.lastfm-connect(); }
             lastfm-disconnect => { root.lastfm-disconnect(); }
             listenbrainz-user: root.listenbrainz-user;
