@@ -196,6 +196,9 @@ pub const AUDIO_CACHE_MB: [u32; 7] = [20, 40, 100, 250, 500, 1000, 2000];
 /// About a hundred songs.
 pub const DEFAULT_AUDIO_CACHE_MB: u32 = 500;
 
+/// The longest songs radios may add that Settings offers, in minutes, 0 for any.
+pub const RADIO_MINUTES: [u32; 5] = [0, 5, 8, 10, 15];
+
 /// One of those sizes in bytes.
 pub const fn mb_bytes(mb: u32) -> u64 {
     mb as u64 * 1_000_000
@@ -219,6 +222,11 @@ pub struct Settings {
     pub normalise: crate::audio::Normalise,
     pub discord: bool,
     pub autoplay: bool,
+    /// Radios and autoplay leave out songs longer than this, 0 for none.
+    #[serde(deserialize_with = "radio_minutes")]
+    pub radio_max_minutes: u32,
+    /// Radios and autoplay leave out videos.
+    pub radio_songs_only: bool,
     /// Report songs played to the signed-in account's YouTube history.
     pub youtube_history: bool,
     pub rating_buttons: bool,
@@ -315,6 +323,16 @@ fn audio_cache_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Er
     })
 }
 
+/// A length Settings doesn't offer is no limit.
+fn radio_minutes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let minutes = u32::deserialize(d)?;
+    Ok(if RADIO_MINUTES.contains(&minutes) {
+        minutes
+    } else {
+        0
+    })
+}
+
 /// Older versions had six bands, which are carried over to the ten by
 /// interpolating in log-frequency between their centres, to the whole dB
 /// the sliders step in, so the old presets land on the new ones.
@@ -359,6 +377,8 @@ impl Default for Settings {
             normalise: crate::audio::Normalise::Normal,
             discord: true,
             autoplay: true,
+            radio_max_minutes: 0,
+            radio_songs_only: false,
             youtube_history: true,
             rating_buttons: true,
             shuffle: false,
@@ -542,6 +562,15 @@ mod tests {
         assert_eq!(mb(r#"{"audio_cache_mb":"big"}"#), DEFAULT_AUDIO_CACHE_MB);
         assert!(AUDIO_CACHE_MB.contains(&DEFAULT_AUDIO_CACHE_MB));
         assert_eq!(mb_bytes(Settings::default().audio_cache_mb), 500_000_000);
+    }
+
+    #[test]
+    fn reads_only_a_radio_length_settings_offers() {
+        let minutes = |json: &str| Settings::parse(json.as_bytes()).radio_max_minutes;
+        assert_eq!(minutes("{}"), 0, "no limit until chosen");
+        assert_eq!(minutes(r#"{"radio_max_minutes":8}"#), 8);
+        assert_eq!(minutes(r#"{"radio_max_minutes":7}"#), 0);
+        assert!(!Settings::parse(b"{}").radio_songs_only);
     }
 
     #[test]

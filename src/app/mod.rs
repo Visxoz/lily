@@ -36,7 +36,7 @@ use crate::{
     platform::media_controls::{Action, Controls},
     presence::PresenceHandle,
     queue::{Queue, Repeat},
-    settings::{self, AUDIO_CACHE_MB, Accent, CROSSFADE_SECS, Settings},
+    settings::{self, AUDIO_CACHE_MB, Accent, CROSSFADE_SECS, RADIO_MINUTES, Settings},
     update,
 };
 use artwork::RowArt;
@@ -346,6 +346,14 @@ impl App {
             .map(|secs| format!("{secs} s").into())
             .collect();
         ui.set_crossfade_lengths(ModelRc::new(VecModel::from(lengths)));
+        let lengths: Vec<SharedString> = RADIO_MINUTES
+            .iter()
+            .map(|&minutes| match minutes {
+                0 => s("Any length"),
+                _ => format!("Up to {minutes} min").into(),
+            })
+            .collect();
+        ui.set_radio_lengths(ModelRc::new(VecModel::from(lengths)));
         let sizes: Vec<SharedString> = AUDIO_CACHE_MB
             .iter()
             .map(|&mb| preferences::size_text(settings::mb_bytes(mb)).into())

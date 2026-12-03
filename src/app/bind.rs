@@ -251,6 +251,13 @@ impl App {
             .set_albums_by_artist(value));
         on!(on_set_autoplay, |app, value| app
             .update_settings(|s| s.autoplay = value));
+        on!(on_set_radio_length, |app, index| {
+            if let Some(&minutes) = crate::settings::RADIO_MINUTES.get(index as usize) {
+                app.update_settings(|s| s.radio_max_minutes = minutes);
+            }
+        });
+        on!(on_set_radio_songs_only, |app, value| app
+            .update_settings(|s| s.radio_songs_only = value));
         on!(on_set_check_updates, |app, value| {
             app.update_settings(|s| s.check_updates = value);
             app.ui().set_update_status(up_to_date_status(value).into());

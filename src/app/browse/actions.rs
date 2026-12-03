@@ -2,6 +2,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use crate::api::{self, ArtistRef, CardKind, Page, QueueMode, Route, Section, Track};
 use crate::app::{App, State, library::pins::shown_cards, state::Played};
+use crate::settings::Settings;
 
 pub(in crate::app) fn card_kind(kind: &str) -> Option<CardKind> {
     match kind {
@@ -110,15 +111,21 @@ impl App {
     }
 
     /// For radios, which may repeat what is queued or already heard this run.
-    pub(in crate::app) fn append_unique(self: &Rc<Self>, mut tracks: Vec<Track>) {
-        let fresh = {
-            let state = self.state.borrow();
-            // Blocked artists go first so they cannot prevent the played fallback.
-            state.settings.blocked_artists.leave_out(&mut tracks, None);
+    pub(in crate::app) fn append_unique(self: &Rc<Self>, tracks: Vec<Track>) {
+        let picks = self.radio_picks(tracks, true);
+        self.append_filtered(picks);
+    }
+
+    /// A radio's songs as the settings ask, with `unqueued` leaving out those
+    /// queued. Blocked artists go first so the fallbacks never bring them back.
+    fn radio_picks(&self, mut tracks: Vec<Track>, unqueued: bool) -> Vec<Track> {
+        let state = self.state.borrow();
+        state.settings.blocked_artists.leave_out(&mut tracks, None);
+        if unqueued {
             let queued: HashSet<&str> = state.queue.items().map(|t| t.id.as_str()).collect();
-            radio_tracks(tracks, &queued, &state.played)
-        };
-        self.append_filtered(fresh);
+            tracks.retain(|t| !queued.contains(t.id.as_str()));
+        }
+        radio_tracks(tracks, &state.played, &state.settings)
     }
 
     /// Leaves out blocked artists' songs, as none of these was chosen.
@@ -158,7 +165,7 @@ impl App {
     fn play_queue(self: &Rc<Self>, mut tracks: Vec<Track>, start: Option<usize>) {
         let start = (self.state.borrow().settings.blocked_artists).leave_out(&mut tracks, start);
         if tracks.is_empty() {
-            self.toast("Every song here is by a blocked artist");
+            self.toast(ALL_BLOCKED);
             return;
         }
         {
@@ -179,7 +186,14 @@ impl App {
         self.spawn(
             async move { api.radio(&radio_id).await },
             |app, result| match result {
-                Ok(tracks) => app.play_tracks(tracks, false),
+                Ok(tracks) => {
+                    let any = !tracks.is_empty();
+                    // The filters never empty a list, so only blocking can.
+                    match app.radio_picks(tracks, false) {
+                        picks if any && picks.is_empty() => app.toast(ALL_BLOCKED),
+                        picks => app.play_tracks(picks, false),
+                    }
+                }
                 Err(e) => app.toast(format!("Couldn't start the radio: {e}")),
             },
         );
@@ -517,12 +531,23 @@ impl App {
     }
 }
 
-/// Drops songs already queued, and prefers ones not heard this run; falls back
-/// to the unqueued ones if every one was already heard.
-fn radio_tracks(mut tracks: Vec<Track>, queued: &HashSet<&str>, played: &Played) -> Vec<Track> {
-    tracks.retain(|t| !queued.contains(t.id.as_str()));
-    if tracks.iter().any(|t| !played.contains(&t.id)) {
-        tracks.retain(|t| !played.contains(&t.id));
+const ALL_BLOCKED: &str = "Every song here is by a blocked artist";
+
+/// Leaves out songs over the length set (unknown lengths stay), videos if
+/// asked, and songs heard this run, bringing back heard songs should none be
+/// left, then the rest, so a radio is never emptied.
+fn radio_tracks(mut tracks: Vec<Track>, played: &Played, settings: &Settings) -> Vec<Track> {
+    let longest = match settings.radio_max_minutes {
+        0 => u32::MAX,
+        minutes => minutes * 60,
+    };
+    let wanted =
+        |t: &Track| t.duration.unwrap_or(0) <= longest && !(settings.radio_songs_only && t.video);
+    let fresh = |t: &Track| wanted(t) && !played.contains(&t.id);
+    if tracks.iter().any(fresh) {
+        tracks.retain(fresh);
+    } else if tracks.iter().any(wanted) {
+        tracks.retain(wanted);
     }
     tracks
 }
@@ -542,31 +567,69 @@ mod tests {
         tracks.into_iter().map(|t| t.id).collect()
     }
 
+    fn song(id: &str, secs: Option<u32>, video: bool) -> Track {
+        Track {
+            duration: secs,
+            video,
+            ..track(id)
+        }
+    }
+
     #[test]
     fn radio_leaves_out_played_songs_unless_nothing_else_remains() {
-        let queued: HashSet<&str> = ["q"].into_iter().collect();
         let mut played = Played::default();
         played.record("p1");
         played.record("p2");
+        let settings = Settings::default();
 
         let kept = radio_tracks(
-            vec![
-                track("q"),
-                track("p1"),
-                track("new1"),
-                track("p2"),
-                track("new2"),
-            ],
-            &queued,
+            vec![track("p1"), track("new1"), track("p2"), track("new2")],
             &played,
+            &settings,
         );
         assert_eq!(ids(kept), vec!["new1", "new2"]);
 
-        // All unqueued tracks were heard this run: fall back without re-queueing `q`.
-        let fallback = radio_tracks(vec![track("q"), track("p1"), track("p2")], &queued, &played);
+        let fallback = radio_tracks(vec![track("p1"), track("p2")], &played, &settings);
         assert_eq!(ids(fallback), vec!["p1", "p2"]);
+    }
 
-        let empty = radio_tracks(vec![track("q")], &queued, &played);
-        assert!(empty.is_empty());
+    #[test]
+    fn radio_leaves_out_long_songs_and_videos_as_asked() {
+        let mut played = Played::default();
+        played.record("heard");
+        let radio = vec![
+            song("heard", Some(60), false),
+            song("long", Some(601), false),
+            song("video", Some(60), true),
+            song("unknown", None, false),
+            song("ten", Some(600), false),
+        ];
+        let mut settings = Settings {
+            radio_max_minutes: 10,
+            radio_songs_only: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            ids(radio_tracks(radio.clone(), &played, &settings)),
+            vec!["unknown", "ten"]
+        );
+        // Heard songs come back before the settings give way.
+        let heard_only = vec![radio[0].clone(), radio[2].clone()];
+        assert_eq!(
+            ids(radio_tracks(heard_only, &played, &settings)),
+            vec!["heard"]
+        );
+        // A radio the settings would empty plays whole.
+        let filtered_out = vec![radio[1].clone(), radio[2].clone()];
+        assert_eq!(
+            ids(radio_tracks(filtered_out, &played, &settings)),
+            vec!["long", "video"]
+        );
+        settings.radio_max_minutes = 0;
+        settings.radio_songs_only = false;
+        assert_eq!(
+            ids(radio_tracks(radio, &played, &settings)),
+            vec!["long", "video", "unknown", "ten"]
+        );
     }
 }

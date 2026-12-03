@@ -14,7 +14,7 @@ use crate::{
     audio::eq,
     audio_cache::AudioCache,
     images, local,
-    settings::{self, AUDIO_CACHE_MB, Accent, CROSSFADE_SECS, Look, Settings},
+    settings::{self, AUDIO_CACHE_MB, Accent, CROSSFADE_SECS, Look, RADIO_MINUTES, Settings},
 };
 
 impl App {
@@ -32,6 +32,12 @@ impl App {
         extras.set_translate(settings.lyrics_translation);
         extras.set_romanise(settings.lyrics_romanisation);
         ui.set_autoplay(settings.autoplay);
+        ui.set_radio_length(
+            (RADIO_MINUTES.iter())
+                .position(|&m| m == settings.radio_max_minutes)
+                .map_or(0, |i| i as i32),
+        );
+        ui.set_radio_songs_only(settings.radio_songs_only);
         ui.set_youtube_history(settings.youtube_history);
         ui.set_rating_buttons(settings.rating_buttons);
         ui.set_quality(settings.quality.index());

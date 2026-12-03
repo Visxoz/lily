@@ -144,6 +144,10 @@ export component AppWindow inherits Window {
     in property <int> normalise: 2;
     in property <bool> discord;
     in property <bool> autoplay;
+    /// The longest radio songs offered, and the index of the one chosen.
+    in property <[string]> radio-lengths;
+    in property <int> radio-length;
+    in property <bool> radio-songs-only;
     in property <bool> youtube-history;
     in property <bool> rating-buttons;
     /// 0 low, 1 normal, 2 high.
@@ -280,6 +284,8 @@ export component AppWindow inherits Window {
     callback rename-playlist(id: string, name: string);
     callback delete-playlist(id: string);
     callback set-autoplay(value: bool);
+    callback set-radio-length(index: int);
+    callback set-radio-songs-only(value: bool);
     callback set-youtube-history(value: bool);
     callback set-rating-buttons(value: bool);
     callback set-quality(value: int);
@@ -712,6 +718,11 @@ export component AppWindow inherits Window {
             set-automix(v) => { root.set-automix(v); }
             set-pause-on-unplug(v) => { root.set-pause-on-unplug(v); }
             set-autoplay(v) => { root.set-autoplay(v); }
+            radio-lengths: root.radio-lengths;
+            radio-length: root.radio-length;
+            radio-songs-only: root.radio-songs-only;
+            set-radio-length(i) => { root.set-radio-length(i); }
+            set-radio-songs-only(v) => { root.set-radio-songs-only(v); }
             youtube-history: root.youtube-history;
             set-youtube-history(v) => { root.set-youtube-history(v); }
             rating-buttons: root.rating-buttons;

@@ -244,6 +244,9 @@ export component SettingsDialog inherits Dialog {
     callback set-mono(value: bool);
     callback set-balance(value: float, done: bool);
     in property <bool> autoplay;
+    in property <[string]> radio-lengths;
+    in property <int> radio-length;
+    in property <bool> radio-songs-only;
     in property <bool> youtube-history;
     in property <bool> rating-buttons;
     in property <bool> discord;
@@ -284,6 +287,8 @@ export component SettingsDialog inherits Dialog {
     callback set-audio-cache(index: int);
     callback clear-audio-cache();
     callback set-autoplay(value: bool);
+    callback set-radio-length(index: int);
+    callback set-radio-songs-only(value: bool);
     callback set-youtube-history(value: bool);
     callback set-rating-buttons(value: bool);
     callback set-discord(value: bool);
@@ -380,17 +385,30 @@ export component SettingsDialog inherits Dialog {
         }
 
         ToggleRow {
-            label: "Pause when unplugged";
-            detail: "Pauses when headphones or the device playing are unplugged, rather than carrying on through another.";
-            checked: root.pause-on-unplug;
-            toggled(v) => { root.set-pause-on-unplug(v); }
-        }
-
-        ToggleRow {
             label: "Autoplay";
             detail: "Keeps playing similar music when the queue ends.";
             checked: root.autoplay;
             toggled(v) => { root.set-autoplay(v); }
+        }
+
+        SettingRow {
+            label: "Radios";
+            detail: "What radios and autoplay add to the queue.";
+            ChoiceButton {
+                text: root.radio-lengths[root.radio-length];
+                choices: root.radio-lengths;
+                current: root.radio-length;
+                menu-width: 140px;
+                picked(i) => { root.set-radio-length(i); }
+            }
+
+            ChoiceButton {
+                text: root.radio-songs-only ? "Songs only" : "Songs and videos";
+                choices: ["Songs and videos", "Songs only"];
+                current: root.radio-songs-only ? 1 : 0;
+                menu-width: 180px;
+                picked(i) => { root.set-radio-songs-only(i == 1); }
+            }
         }
     }
 
@@ -408,6 +426,13 @@ export component SettingsDialog inherits Dialog {
                 opening => { root.list-output-devices(); }
                 picked(i) => { root.set-output-device(i); }
             }
+        }
+
+        ToggleRow {
+            label: "Pause when unplugged";
+            detail: "Pauses when the device playing is unplugged.";
+            checked: root.pause-on-unplug;
+            toggled(v) => { root.set-pause-on-unplug(v); }
         }
 
         SettingRow {
