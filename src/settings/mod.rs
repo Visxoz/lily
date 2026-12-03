@@ -11,6 +11,7 @@ mod blocked;
 mod files;
 mod history;
 mod lyrics_picks;
+mod pages;
 mod pins;
 mod searches;
 mod session;
@@ -27,6 +28,7 @@ pub use files::{
 pub(crate) use files::{read_json, read_json_within, save_json};
 pub use history::History;
 pub use lyrics_picks::{LyricsPicks, MAX_TENTHS, Pick};
+pub use pages::{keeps_page, load_page, page_ticket, save_page, sweep_pages, worth_saving};
 pub use pins::Pins;
 pub use searches::Searches;
 pub use session::Session;

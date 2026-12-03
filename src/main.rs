@@ -260,6 +260,7 @@ fn main() {
         .build()
         .expect("Tokio runtime starts");
     runtime.spawn_blocking(images::prune_disk);
+    runtime.spawn_blocking(settings::sweep_pages);
 
     let api = api::Api::new();
     // Every YouTube request waits for a visitor ID; fetching one now does it

@@ -135,20 +135,58 @@ impl App {
                     app.fetch_page(route, signed_in, generation);
                 }
             });
+        } else if settings::keeps_page(&route) {
+            self.load_kept_page(route, signed_in, generation);
         } else {
             self.fetch_page(route, signed_in, generation);
         }
     }
 
+    /// The copy kept on disk shows at once, as expired, while a fresh one
+    /// loads behind it; without one, the page loads as any other.
+    fn load_kept_page(self: &Rc<Self>, route: Route, signed_in: bool, generation: u64) {
+        let asked = route.clone();
+        let (account, revision, edits) = {
+            let state = self.state.borrow();
+            let edits = state.page_edits.get(&route).copied();
+            (state.account, state.library_revision, edits)
+        };
+        let shown = move |app: &Rc<Self>, kept: Option<Page>| {
+            let stands = {
+                let state = app.state.borrow();
+                if state.page_generation != generation {
+                    return;
+                }
+                // Anything changed meanwhile is newer than the disk's copy.
+                state.account == account
+                    && state.library_revision == revision
+                    && state.page_edits.get(&route).copied() == edits
+                    && !state.page_cache.contains_key(&route)
+            };
+            let Some(page) = kept.filter(|_| stands) else {
+                return app.fetch_page(route, signed_in, generation);
+            };
+            let at = (Instant::now().checked_sub(PAGE_FRESH_FOR)).unwrap_or_else(Instant::now);
+            app.admit_page(route.clone(), page.clone(), at);
+            app.ui().set_page_loading(false);
+            app.show_page(page);
+            app.refresh_page(route, signed_in, generation, at);
+        };
+        let load = self.rt.spawn_blocking(move || settings::load_page(&asked));
+        self.spawn(load, move |app, kept| shown(app, kept.ok().flatten()));
+    }
+
     fn fetch_page(self: &Rc<Self>, route: Route, signed_in: bool, generation: u64) {
         let api = self.api.clone();
         let asked = route.clone();
+        let account = self.state.borrow().account;
         self.spawn(
             async move { api.page(&asked, signed_in).await },
-            // The history isn't cached, so a song just played shows.
             move |app, result| {
-                let cache_as = (route != Route::History).then_some(route);
-                app.page_loaded(generation, result, cache_as)
+                // The history isn't cached, so a song just played shows, nor
+                // a page of an account since signed out of.
+                let ours = route != Route::History && app.state.borrow().account == account;
+                app.page_loaded(generation, result, ours.then_some(route))
             },
         );
     }
@@ -379,7 +417,14 @@ impl App {
     }
 
     pub(in crate::app) fn cache_page(&self, route: Route, page: Page) {
+        self.admit_page(route.clone(), page, Instant::now());
+        self.keep_on_disk(&route);
+    }
+
+    /// Into the memory cache alone, as cached at `at`.
+    fn admit_page(&self, route: Route, page: Page, at: Instant) {
         let mut state = self.state.borrow_mut();
+        let state = &mut *state;
         let cache = &mut state.page_cache;
         // Expired pages are kept to show while they reload, but not those
         // `navigate` loads afresh.
@@ -388,12 +433,40 @@ impl App {
             && cache.len() >= PAGE_CACHE_SIZE
             && let Some(oldest) = cache
                 .iter()
+                // Never the page shown, whose refresh may be on its way.
+                .filter(|(kept, _)| **kept != state.route)
                 .min_by_key(|(_, (_, at))| *at)
                 .map(|(r, _)| r.clone())
         {
             cache.remove(&oldest);
         }
-        cache.insert(route, (page, Instant::now()));
+        cache.insert(route, (page, at));
+    }
+
+    /// Saves the cached copy to disk off the UI thread, else removes the
+    /// disk's, so it never shows what an edit since changed.
+    pub(in crate::app) fn keep_on_disk(&self, route: &Route) {
+        if !settings::keeps_page(route) {
+            return;
+        }
+        let page = (self.state.borrow().page_cache.get(route))
+            .map(|(page, _)| page)
+            .filter(|page| settings::worth_saving(page))
+            .cloned();
+        let ticket = settings::page_ticket(route);
+        let route = route.clone();
+        self.rt
+            .spawn_blocking(move || settings::save_page(&route, page, ticket));
+    }
+
+    /// Out of the cache and off the disk, so it next loads afresh.
+    pub(in crate::app) fn forget_page(&self, route: &Route) {
+        let mut state = self.state.borrow_mut();
+        state.page_cache.remove(route);
+        // So a copy on its way from the disk, or a step from YouTube, is dropped.
+        *state.page_edits.entry(route.clone()).or_default() += 1;
+        drop(state);
+        self.keep_on_disk(route);
     }
 
     /// A page built on this PC, or the message in its place.
@@ -460,7 +533,7 @@ impl App {
 
     pub(in crate::app) fn reload(self: &Rc<Self>) {
         let route = self.state.borrow().route.clone();
-        self.state.borrow_mut().page_cache.remove(&route);
+        self.forget_page(&route);
         self.navigate(route, false);
     }
 

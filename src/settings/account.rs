@@ -1,6 +1,6 @@
 //! What belongs to the account signed in when it was saved: the Home feed,
-//! the sidebar's playlists, the visitor ID and when the sign-in was renewed,
-//! dropped on signing in or out.
+//! the sidebar's playlists, the pages kept, the visitor ID and when the
+//! sign-in was renewed, dropped on signing in or out.
 
 use std::{
     path::{Path, PathBuf},
@@ -24,9 +24,10 @@ pub fn save_home(sections: &[crate::api::Section]) {
     save_json(&home_path(), &sections, "the home feed");
 }
 
-/// Drops the saved feed, sidebar, visitor ID and renewal time, which belong
-/// to the account signed in when they were saved.
+/// Drops the saved feed, sidebar, pages, visitor ID and renewal time, which
+/// belong to the account signed in when they were saved.
 pub fn remove_account_data() {
+    super::pages::remove_pages();
     let _ = std::fs::remove_file(home_path());
     let _ = std::fs::remove_file(library_path());
     let _ = std::fs::remove_file(visitor_path());

@@ -765,7 +765,7 @@ impl App {
                     }
                 } else if !whole && page.more.is_none() {
                     // Cut short, it would play and show as whole; the next visit asks again.
-                    app.state.borrow_mut().page_cache.remove(&route);
+                    app.forget_page(&route);
                 } else {
                     // Edited since it was asked, the cached copy is newer.
                     let mut state = app.state.borrow_mut();
@@ -782,6 +782,8 @@ impl App {
                             *at = Instant::now();
                         }
                     }
+                    drop(state);
+                    app.keep_on_disk(&route);
                 }
                 if current {
                     app.extend_page(page, route, generation);

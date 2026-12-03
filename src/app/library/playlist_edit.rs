@@ -177,7 +177,10 @@ impl App {
             // As fresh as YouTube's, which may not show the edit yet.
             *at = Instant::now();
         }
-        shown.then(|| edit(&mut state.page))
+        let given = shown.then(|| edit(&mut state.page));
+        drop(state);
+        self.keep_on_disk(&route);
+        given
     }
 
     pub(in crate::app) fn header_changed(&self) {
@@ -374,10 +377,10 @@ impl App {
                     return;
                 }
                 let route = Route::Playlist(id.clone());
+                app.forget_page(&route);
                 let (shown, back) = {
                     let mut state = app.state.borrow_mut();
                     let state = &mut *state;
-                    state.page_cache.remove(&route);
                     state.page_cache.remove(&Route::Library);
                     // Neither Back nor Forward is to land on it.
                     let back = forget(&mut state.back, &mut state.forward, &route, &state.route);

@@ -225,14 +225,15 @@ impl Section {
 }
 
 /// Who can see an own playlist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlaylistPrivacy {
     Public,
     Unlisted,
     Private,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Header {
     /// "Album", "Playlist", "Artist"…, shown above the title.
     pub label: String,

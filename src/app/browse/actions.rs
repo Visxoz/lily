@@ -405,9 +405,10 @@ impl App {
             self.play_card_tracks(tracks, radio);
         }
         // Read once the queue is set, so it is this queue's.
-        let (queue_generation, account) = {
+        let (queue_generation, account, edits) = {
             let state = self.state.borrow();
-            (state.queue_generation, state.account)
+            let edits = state.page_edits.get(&route).copied();
+            (state.queue_generation, state.account, edits)
         };
         if !more || shown == 0 {
             return;
@@ -416,11 +417,18 @@ impl App {
         self.spawn(
             async move { api.complete(page).await },
             move |app, (mut page, whole)| {
-                let keep = whole && app.state.borrow().account == account;
+                // Edited since it was asked, the cached copy is newer.
+                let keep = whole && {
+                    let state = app.state.borrow();
+                    state.account == account && state.page_edits.get(&route).copied() == edits
+                };
                 if keep && let Some((cached, _)) = app.state.borrow_mut().page_cache.get_mut(&route)
                 {
                     super::page::keep_library_state(&mut page, Some(cached));
                     *cached = page.clone();
+                }
+                if keep {
+                    app.keep_on_disk(&route);
                 }
                 if app.state.borrow().queue_generation != queue_generation {
                     return;

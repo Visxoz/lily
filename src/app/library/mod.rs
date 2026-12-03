@@ -77,10 +77,7 @@ impl App {
             move |app, result| match result {
                 Ok(()) => {
                     // Liked music, the "LM" playlist, is shown afresh when next opened.
-                    app.state
-                        .borrow_mut()
-                        .page_cache
-                        .remove(&Route::Playlist("LM".into()));
+                    app.forget_page(&Route::Playlist("LM".into()));
                     app.toast(match (rating, before) {
                         (Rating::Like, _) => "Added to your liked songs",
                         (Rating::Dislike, _) => "Disliked",
@@ -199,6 +196,7 @@ impl App {
         // `set` matches the ID too, as the last page stays while one loads.
         let shown = state.route == *route && set(state.page.header.as_mut());
         drop(state);
+        self.keep_on_disk(route);
         if shown
             && let Some(i) = self.find_row(RowKind::Header)
             && let Some(mut row) = self.rows().row_data(i)
@@ -272,10 +270,7 @@ impl App {
             move |app, result| match result {
                 Ok(()) => {
                     // Shown afresh, with the song, when next opened.
-                    app.state
-                        .borrow_mut()
-                        .page_cache
-                        .remove(&Route::Playlist(playlist.id));
+                    app.forget_page(&Route::Playlist(playlist.id));
                     app.toast(format!("Saved to \u{201c}{}\u{201d}", playlist.title));
                 }
                 Err(e) => app.toast(format!(
