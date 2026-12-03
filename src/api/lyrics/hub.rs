@@ -12,7 +12,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Lyrics, formats, sites};
+use super::{Lyrics, Source, formats, sites};
 use crate::api::Track;
 
 pub const HOST: &str = "lyrics.api.dacubeking.com";
@@ -151,15 +151,15 @@ impl Answer {
         let text = |key| results.get(key).and_then(Value::as_str);
         self.slots[slot] = match PROVIDERS[slot] {
             "golyrics" => text("lyrics")
-                .and_then(|t| formats::ttml(&unwrapped(t, "ttml"), "Source: Better Lyrics")),
-            "spicy" => text("lyrics").and_then(|t| formats::ttml(t, "Source: Spicy Lyrics")),
+                .and_then(|t| formats::ttml(&unwrapped(t, "ttml"), Source::BetterLyrics.label())),
+            "spicy" => text("lyrics").and_then(|t| formats::ttml(t, Source::SpicyLyrics.label())),
             "binimum" => text("lyrics").and_then(|t| formats::ttml(t, sites::LRC_RED)),
             // QRC, bare or in QQ Music's XML.
             "qq" => text("lyrics").and_then(|t| {
                 let t = unwrapped(t, "lyrics");
                 formats::qrc(
                     &formats::qrc_content(&t).map_or(t, Cow::Owned),
-                    "Source: QQ Music",
+                    Source::QqMusic.label(),
                 )
             }),
             "kugou" => {

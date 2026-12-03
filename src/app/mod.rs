@@ -220,7 +220,7 @@ impl App {
                 queue,
                 queue_generation: 0,
                 playback: Playback::default(),
-                lyrics: Default::default(),
+                lyrics: now_playing::lyrics::Lyrics::load(),
                 sung_spans: HashMap::new(),
                 sung_fetching: HashMap::new(),
                 suggest_generation: 0,
@@ -384,7 +384,8 @@ impl App {
         // The words stop where the sound did, and the next tick starts them again.
         if !playing {
             let clock = ui.global::<crate::LyricsClock>();
-            clock.set_at(self.player.position() as f32);
+            let at = self.state.borrow().lyrics.time(self.player.position());
+            clock.set_at(at as f32);
             clock.set_rate(0.0);
         }
         self.sync_mini();

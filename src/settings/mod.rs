@@ -10,6 +10,7 @@ mod account;
 mod blocked;
 mod files;
 mod history;
+mod lyrics_picks;
 mod pins;
 mod searches;
 mod session;
@@ -20,11 +21,12 @@ pub use account::{
 };
 pub use blocked::{Blocked, Listed};
 pub use files::{
-    HISTORY_SAVES, SESSION_SAVES, data_dir, move_data_dir, partial, prune, remove_old_cookie,
-    touch, write_atomic, write_atomic_parts,
+    HISTORY_SAVES, LYRICS_PICKS_SAVES, SESSION_SAVES, data_dir, move_data_dir, partial, prune,
+    remove_old_cookie, touch, write_atomic, write_atomic_parts,
 };
-pub(crate) use files::{read_json, save_json};
+pub(crate) use files::{read_json, read_json_within, save_json};
 pub use history::History;
+pub use lyrics_picks::{LyricsPicks, MAX_TENTHS, Pick};
 pub use pins::Pins;
 pub use searches::Searches;
 pub use session::Session;

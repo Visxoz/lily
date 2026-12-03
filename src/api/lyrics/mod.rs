@@ -7,7 +7,9 @@ mod matching;
 mod sites;
 mod youtube;
 
-use std::{ops::Range, time::Duration};
+use std::{borrow::Borrow, ops::Range, time::Duration};
+
+use serde::{Deserialize, Serialize};
 
 pub(super) use youtube::timed;
 
@@ -97,21 +99,78 @@ impl Lyrics {
     }
 }
 
+/// Where lyrics come from, in the order the panel offers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    YouTube,
+    BetterLyrics,
+    SpicyLyrics,
+    LrcRed,
+    QqMusic,
+    KuGou,
+    Lrclib,
+}
+
+impl Source {
+    const SITES: [Self; 6] = [
+        Self::BetterLyrics,
+        Self::SpicyLyrics,
+        Self::LrcRed,
+        Self::QqMusic,
+        Self::KuGou,
+        Self::Lrclib,
+    ];
+
+    /// By the label the sites' lyrics are given; YouTube's name the lyrics'
+    /// own provider, such as Musixmatch.
+    pub fn of(lyrics: &Lyrics) -> Self {
+        Self::SITES
+            .into_iter()
+            .find(|site| lyrics.source == site.label())
+            .unwrap_or(Self::YouTube)
+    }
+
+    /// The label its lyrics are given.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::YouTube => "Source: YouTube",
+            Self::BetterLyrics => "Source: Better Lyrics",
+            Self::SpicyLyrics => "Source: Spicy Lyrics",
+            Self::LrcRed => "Source: lrc.red",
+            Self::QqMusic => "Source: QQ Music",
+            Self::KuGou => "Source: KuGou",
+            Self::Lrclib => "Source: LRCLIB",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        &self.label()["Source: ".len()..]
+    }
+}
+
+/// `source`'s lyrics among those `find` gave, else its own choice, the first.
+pub fn picked<L: Borrow<Lyrics>>(found: &[L], source: Option<Source>) -> Option<&L> {
+    source
+        .and_then(|source| found.iter().find(|l| Source::of(L::borrow(l)) == source))
+        .or(found.first())
+}
+
 /// How long a line counts as sung at most, in seconds.
 const LINE_SECS: f64 = 5.0;
 /// Sung spans closer than this are one, as a breath isn't a gap.
 const SUNG_GAP_SECS: f64 = 0.6;
 
-/// `own`'s lyrics (YouTube's), or another site's that agree with them. Only
-/// YouTube's failure fails, so the song is asked again rather than shown
-/// unchecked.
+/// `own`'s lyrics (YouTube's), or another site's that agree with them, first,
+/// then the rest that agree, one per source. Only YouTube's failure fails, so
+/// the song is asked again rather than shown unchecked.
 pub(super) async fn find(
     track: &Track,
     own: impl Future<Output = super::Result<Option<Lyrics>>>,
-) -> super::Result<Option<Lyrics>> {
+) -> super::Result<Vec<Lyrics>> {
     // A music video's timing is its own, which other sites' songs needn't share.
     if track.video {
-        return own.await;
+        return own.await.map(Vec::from_iter);
     }
     let sites = async { Ok::<_, String>(other_sites(track).await) };
     let (own, found) = tokio::try_join!(own, sites)?;
@@ -183,7 +242,8 @@ fn checked(other: &Lyrics, own: Option<&matching::Reference>) -> bool {
 
 /// Word timing, Apple Music's kind first; then timed lines, Apple Music's kind,
 /// YouTube's, the others'; then YouTube's text, or any. Sites' come checked.
-fn chosen(own: Option<Lyrics>, apple: Vec<Lyrics>, others: Vec<Lyrics>) -> Option<Lyrics> {
+/// The choice leads the rest, each source's best once.
+fn chosen(own: Option<Lyrics>, apple: Vec<Lyrics>, others: Vec<Lyrics>) -> Vec<Lyrics> {
     let split = apple.len();
     let mut sites = apple;
     sites.extend(others);
@@ -197,13 +257,26 @@ fn chosen(own: Option<Lyrics>, apple: Vec<Lyrics>, others: Vec<Lyrics>) -> Optio
             }
         })
     });
-    match pick {
-        Some(i) => Some(sites.swap_remove(i)),
-        None if own.is_some() => own,
+    let first = match pick {
+        Some(i) => Some(i),
+        None if own.is_some() => None,
         // Any other site's before Apple Music's kind, which are untimed here.
-        None if sites.len() > split => Some(sites.swap_remove(split)),
-        None => sites.into_iter().next(),
+        None if sites.len() > split => Some(split),
+        None => (!sites.is_empty()).then_some(0),
     }
+    .map(|i| sites.remove(i));
+    // The choice is already its source's best, so is never replaced.
+    let timing = |l: &Lyrics| (l.is_word_synced(), l.is_synced());
+    let mut found: Vec<Lyrics> = Vec::new();
+    for lyrics in first.into_iter().chain(own).chain(sites) {
+        let source = Source::of(&lyrics);
+        match found.iter_mut().find(|kept| Source::of(kept) == source) {
+            Some(kept) if timing(&lyrics) > timing(kept) => *kept = lyrics,
+            Some(_) => {}
+            None => found.push(lyrics),
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -334,6 +407,8 @@ mod tests {
                     .collect()
             };
             chosen(Some(own.clone()), keep(apple), keep(others))
+                .into_iter()
+                .next()
         };
         assert_eq!(pick(&youtube, &[&apple], &[&kugou]), Some(apple.clone()));
         assert_eq!(
@@ -369,15 +444,62 @@ mod tests {
             "untimed adds nothing"
         );
         assert_eq!(
-            chosen(None, vec![apple.clone()], vec![community]),
-            Some(apple)
+            chosen(None, vec![apple.clone()], vec![community.clone()]),
+            [apple.clone(), community.clone()]
         );
         assert_eq!(
             chosen(None, Vec::new(), vec![plain.clone()]),
-            Some(plain),
+            std::slice::from_ref(&plain),
             "better than none"
         );
-        assert_eq!(chosen(None, Vec::new(), Vec::new()), None);
+        assert_eq!(chosen(None, Vec::new(), Vec::new()), []);
+        assert_eq!(
+            chosen(
+                Some(youtube.clone()),
+                vec![lines.clone(), apple.clone()],
+                vec![
+                    lyrics(&[1.3, 3.3], false, "Source: KuGou"),
+                    community.clone(),
+                    kugou.clone()
+                ]
+            ),
+            [apple, youtube, kugou, community],
+            "the choice, then the rest, each source's best once"
+        );
+    }
+
+    #[test]
+    fn picks_a_source_by_its_label_else_the_choice() {
+        let found = [
+            lyrics(&[], false, sites::KUGOU),
+            lyrics(&[], false, "Source: Musixmatch"),
+            lyrics(&[], false, sites::LRC_RED),
+        ];
+        let source = |found: Option<&Lyrics>| found.map(Source::of);
+        assert_eq!(
+            source(picked(&found, Some(Source::LrcRed))),
+            Some(Source::LrcRed)
+        );
+        assert_eq!(
+            source(picked(&found, Some(Source::YouTube))),
+            Some(Source::YouTube)
+        );
+        assert_eq!(
+            source(picked(&found, Some(Source::SpicyLyrics))),
+            Some(Source::KuGou),
+            "one not found"
+        );
+        assert_eq!(source(picked(&found, None)), Some(Source::KuGou));
+        assert_eq!(picked::<Lyrics>(&[], None), None);
+        for (label, source) in [
+            ("Source: Better Lyrics", Source::BetterLyrics),
+            ("Source: Spicy Lyrics", Source::SpicyLyrics),
+            ("Source: QQ Music", Source::QqMusic),
+            ("Source: LRCLIB", Source::Lrclib),
+            ("", Source::YouTube),
+        ] {
+            assert_eq!(Source::of(&lyrics(&[], false, label)), source, "{label}");
+        }
     }
 
     #[test]

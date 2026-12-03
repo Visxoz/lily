@@ -4,7 +4,7 @@
 
 use std::{
     fs::File,
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, PoisonError,
@@ -83,6 +83,20 @@ pub fn partial(path: &Path, extension: &str) -> PathBuf {
 
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// `read_json`, but `None` for a file over `max` bytes, as one that large
+/// isn't ours.
+pub(crate) fn read_json_within<T: DeserializeOwned>(path: &Path, max: u64) -> Option<T> {
+    let mut json = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_end(&mut json)
+        .ok()?;
+    (json.len() as u64 <= max)
+        .then(|| serde_json::from_slice(&json).ok())
+        .flatten()
 }
 
 /// Returns whether it was saved; `what` names it in the warning.
@@ -191,6 +205,7 @@ impl Saves {
 
 pub static SESSION_SAVES: Saves = Saves::new();
 pub static HISTORY_SAVES: Saves = Saves::new();
+pub static LYRICS_PICKS_SAVES: Saves = Saves::new();
 
 /// Older versions kept a second copy of the session cookie for Premium,
 /// which would go stale now that the cookie is renewed.
@@ -223,6 +238,8 @@ mod tests {
         write_atomic(&path, b"[1]").unwrap();
         write_atomic(&path, b"[1,2]").unwrap();
         assert_eq!(read_json::<Vec<u8>>(&path), Some(vec![1, 2]));
+        assert_eq!(read_json_within::<Vec<u8>>(&path, 5), Some(vec![1, 2]));
+        assert_eq!(read_json_within::<Vec<u8>>(&path, 4), None, "too large");
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),
             1,

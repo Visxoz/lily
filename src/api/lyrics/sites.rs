@@ -6,12 +6,12 @@ use std::borrow::Cow;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Lyrics, formats, matching};
+use super::{Lyrics, Source, formats, matching};
 use crate::api::Track;
 
-pub(super) const LRC_RED: &str = "Source: lrc.red";
-pub(super) const KUGOU: &str = "Source: KuGou";
-const LRCLIB: &str = "Source: LRCLIB";
+pub(super) const LRC_RED: &str = Source::LrcRed.label();
+pub(super) const KUGOU: &str = Source::KuGou.label();
+const LRCLIB: &str = Source::Lrclib.label();
 /// Larger answers are no lyrics.
 pub(super) const MAX_BODY: usize = 4 << 20;
 

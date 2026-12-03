@@ -289,9 +289,13 @@ impl App {
     /// The UI thread only takes copies, so a scroll never waits on the disk.
     fn persist_in_background(self: &Rc<Self>) {
         let session = self.session();
-        let history = self.state.borrow().history.unsaved();
+        let (history, picks) = {
+            let state = self.state.borrow();
+            (state.history.unsaved(), state.lyrics.picks.unsaved())
+        };
         let session_ticket = settings::SESSION_SAVES.ticket();
         let history_ticket = settings::HISTORY_SAVES.ticket();
+        let picks_ticket = settings::LYRICS_PICKS_SAVES.ticket();
         let api = self.api.clone();
         self.spawn(
             async move {
@@ -300,13 +304,20 @@ impl App {
                 if let Some(session) = session {
                     session.save(session_ticket);
                 }
-                history.and_then(|(history, revision)| {
+                let history = history.and_then(|(history, revision)| {
                     history.save(history_ticket).then_some(revision)
-                })
+                });
+                let picks = picks
+                    .and_then(|(picks, revision)| picks.save(picks_ticket).then_some(revision));
+                (history, picks)
             },
-            |app, saved| {
-                if let Some(revision) = saved {
-                    app.state.borrow_mut().history.saved_up_to(revision);
+            |app, (history, picks)| {
+                let mut state = app.state.borrow_mut();
+                if let Some(revision) = history {
+                    state.history.saved_up_to(revision);
+                }
+                if let Some(revision) = picks {
+                    state.lyrics.picks.saved_up_to(revision);
                 }
             },
         );
@@ -324,6 +335,11 @@ impl App {
             && history.save(settings::HISTORY_SAVES.ticket())
         {
             state.history.saved_up_to(revision);
+        }
+        if let Some((picks, revision)) = state.lyrics.picks.unsaved()
+            && picks.save(settings::LYRICS_PICKS_SAVES.ticket())
+        {
+            state.lyrics.picks.saved_up_to(revision);
         }
         state.searches.save();
         state.scrobbler.save();

@@ -1,6 +1,6 @@
-import { Theme } from "../theme.slint";
+import { Icons, Theme } from "../theme.slint";
 import { Api } from "../types.slint";
-import { Pill } from "../widgets/buttons.slint";
+import { IconButton, Pill } from "../widgets/buttons.slint";
 
 /// A word or syllable as sung, its text keeping any space after it.
 export struct LyricWord {
@@ -17,22 +17,72 @@ export struct LyricLine {
     romanised: string,
 }
 
-/// Which extras the lyrics have, and which are shown.
+/// Which extras the lyrics have, and which are shown; the sources they can be
+/// taken from, and their timing, for the song shown.
 export global LyricsExtras {
     in property <bool> has-translation;
     in property <bool> has-romanisation;
     in property <bool> translate;
     in property <bool> romanise;
+    in property <[string]> sources;
+    /// The source picked among `sources`, -1 for as found.
+    in property <int> source: -1;
+    /// Tenths of a second the lines move later, earlier below zero.
+    in property <int> offset;
+    /// The source and timing are open, here so they stay open through
+    /// loading and between the panel and the full player.
+    in-out property <bool> options;
     callback set-translate(on: bool);
     callback set-romanise(on: bool);
+    callback pick-source(index: int);
+    callback set-offset(tenths: int);
 }
 
-/// Outside the Flickable, so they don't scroll away.
-export component LyricsToggles inherits HorizontalLayout {
-    if LyricsExtras.has-translation || LyricsExtras.has-romanisation: HorizontalLayout {
-        padding-left: 24px;
-        padding-top: 12px;
-        alignment: start;
+/// Moves the lyrics `by` tenths of a second; held, it repeats after a moment,
+/// as five seconds is fifty steps.
+component NudgePill inherits Pill {
+    in property <int> by;
+    accessible-checkable: false;
+    // Set once a hold repeats, so letting go adds no step.
+    property <bool> repeated;
+    changed pressed => {
+        if !self.pressed {
+            self.repeated = false;
+        }
+    }
+    clicked => {
+        if !self.repeated {
+            LyricsExtras.set-offset(LyricsExtras.offset + self.by);
+        }
+    }
+    Timer {
+        interval: root.repeated ? 80ms : 400ms;
+        running: root.pressed;
+        triggered => {
+            root.repeated = true;
+            LyricsExtras.set-offset(LyricsExtras.offset + root.by);
+        }
+    }
+}
+
+/// Outside the Flickable, so they don't scroll away; wrapping in a narrow panel.
+export component LyricsToggles inherits VerticalLayout {
+    in property <bool> synced;
+    property <bool> choosing;
+    property <bool> has-sources: LyricsExtras.sources.length > 1;
+    property <bool> has-options: self.has-sources || root.synced;
+    property <bool> shown: LyricsExtras.has-translation || LyricsExtras.has-romanisation || self.has-options;
+    property <int> tenths: abs(LyricsExtras.offset);
+    // Set anew for each song shown, which closes the picker.
+    property <[string]> sources: LyricsExtras.sources;
+    changed sources => {
+        root.choosing = false;
+    }
+    padding-left: 24px;
+    padding-right: 24px;
+    padding-top: self.shown ? 12px : 0;
+    if root.shown && !root.choosing: FlexboxLayout {
+        flex-wrap: wrap;
         spacing: 6px;
         if LyricsExtras.has-romanisation: Pill {
             label: "Romanisation";
@@ -43,6 +93,57 @@ export component LyricsToggles inherits HorizontalLayout {
             label: "Translation";
             active: LyricsExtras.translate;
             clicked => { LyricsExtras.set-translate(!LyricsExtras.translate); }
+        }
+        if root.has-options: IconButton {
+            icon: Icons.tune;
+            active: LyricsExtras.options;
+            accessible-role: button;
+            accessible-label: "Lyrics options";
+            clicked => { LyricsExtras.options = !LyricsExtras.options; }
+        }
+        if LyricsExtras.options && root.has-sources: Pill {
+            label: LyricsExtras.source >= 0 ? LyricsExtras.sources[LyricsExtras.source] : "Source";
+            active: LyricsExtras.source >= 0;
+            clicked => { root.choosing = true; }
+        }
+        if LyricsExtras.options && root.synced: NudgePill {
+            label: "Earlier";
+            by: -1;
+        }
+        // Resets the timing.
+        if LyricsExtras.options && root.synced: Pill {
+            label: (LyricsExtras.offset < 0 ? "-" : LyricsExtras.offset > 0 ? "+" : "") + floor(root.tenths / 10) + "." + mod(root.tenths, 10) + " s";
+            active: LyricsExtras.offset != 0;
+            accessible-label: "Reset timing";
+            clicked => { LyricsExtras.set-offset(0); }
+        }
+        if LyricsExtras.options && root.synced: NudgePill {
+            label: "Later";
+            by: 1;
+        }
+    }
+    if root.has-sources && root.choosing: FlexboxLayout {
+        flex-wrap: wrap;
+        spacing: 6px;
+        Pill {
+            label: "Back";
+            clicked => { root.choosing = false; }
+        }
+        Pill {
+            label: "Automatic";
+            active: LyricsExtras.source < 0;
+            clicked => {
+                root.choosing = false;
+                LyricsExtras.pick-source(-1);
+            }
+        }
+        for name[i] in LyricsExtras.sources: Pill {
+            label: name;
+            active: LyricsExtras.source == i;
+            clicked => {
+                root.choosing = false;
+                LyricsExtras.pick-source(i);
+            }
         }
     }
 }

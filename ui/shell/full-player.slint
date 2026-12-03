@@ -119,7 +119,9 @@ export component FullPlayer inherits Rectangle {
             if !root.lyrics-loading: VerticalLayout {
                 x: (parent.width - self.width) / 2;
                 width: min(parent.width, 800px);
-                LyricsToggles { }
+                LyricsToggles {
+                    synced: root.lyrics-synced;
+                }
                 Lyrics {
                     line-size: 34px;
                     rest-opacity: root.moving ? 0.65 : 0.5;

@@ -2,41 +2,92 @@
 //! ahead for the next, the line and words being sung, and the lyrics hub's
 //! pass.
 
-use std::{collections::HashMap, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Borrow, collections::HashMap, ops::Range, rc::Rc, time::Duration};
 
-use slint::{ComponentHandle, ModelRc, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
 use tokio::task::AbortHandle;
 
 use super::super::{App, TICK, window};
 use crate::{
     AppWindow, LyricLine, LyricWord, LyricsClock, LyricsExtras,
-    api::{self, Track, lyrics::hub},
+    api::{
+        self, Track,
+        lyrics::{Source, hub, picked},
+    },
     lyrics_pass,
+    settings::{self, Pick},
 };
 
 /// Songs whose lyrics are kept, starting over once full.
 const CACHE_LIMIT: usize = 32;
+
+/// Every source's lyrics `Api::lyrics` found for a song, its choice first;
+/// empty for none.
+type Found = Vec<Rc<api::Lyrics>>;
 
 #[derive(Default)]
 pub(in crate::app) struct Lyrics {
     /// The song whose lyrics are shown or loading.
     shown_for: Option<String>,
     pub(in crate::app) shown: Rc<api::Lyrics>,
-    /// `None` for a song without lyrics.
-    cache: HashMap<String, Option<Rc<api::Lyrics>>>,
+    /// The shown song's, which the source picker offers.
+    found: Found,
+    /// Seconds the shown lyrics are moved later, earlier below zero.
+    pub(in crate::app) offset: f64,
+    cache: HashMap<String, Found>,
     fetching: HashMap<String, AbortHandle>,
+    pub(in crate::app) picks: settings::LyricsPicks,
 }
 
 impl Lyrics {
+    pub(in crate::app) fn load() -> Self {
+        Self {
+            picks: settings::LyricsPicks::load(),
+            ..Self::default()
+        }
+    }
+
     /// `id`'s sung spans by its kept lyrics, `None` if none are kept. Untimed
     /// ones are final, as YouTube's timing is in them where it came.
     pub(in crate::app) fn sung(&self, id: &str) -> Option<Option<Vec<Range<f64>>>> {
-        Some(self.cache.get(id)?.as_deref().and_then(api::Lyrics::sung))
+        Some(sung_as_picked(self.cache.get(id)?, self.picks.get(id)))
+    }
+
+    /// The song's `position` in the shown lyrics' time; a millisecond over,
+    /// as a line's start moved by the offset and back can round under it.
+    pub(in crate::app) fn time(&self, position: f64) -> f64 {
+        position - self.offset + 0.001
     }
 
     pub(in crate::app) fn is_fetching(&self, id: &str) -> bool {
         self.fetching.contains_key(id)
     }
+}
+
+/// The sources `found` holds, in the order the picker lists them.
+fn sources(found: &[Rc<api::Lyrics>]) -> Vec<Source> {
+    let mut sources: Vec<Source> = found.iter().map(|l| Source::of(l)).collect();
+    sources.sort_unstable();
+    sources
+}
+
+/// `picked`'s place among `sources`, -1 for none.
+fn source_index(sources: &[Source], picked: Option<Source>) -> i32 {
+    (picked.and_then(|picked| sources.iter().position(|&s| s == picked))).map_or(-1, |i| i as i32)
+}
+
+/// Where `found`'s lyrics as picked are sung, moved as they are by hand.
+pub(in crate::app) fn sung_as_picked<L: Borrow<api::Lyrics>>(
+    found: &[L],
+    pick: Pick,
+) -> Option<Vec<Range<f64>>> {
+    let lyrics = L::borrow(picked(found, pick.source)?);
+    let by = pick.applied_to(Source::of(lyrics)).seconds();
+    let mut spans = lyrics.sung()?;
+    for span in &mut spans {
+        *span = span.start + by..span.end + by;
+    }
+    Some(spans)
 }
 
 /// The lyrics hub's pass being checked for, one check at a time.
@@ -150,8 +201,8 @@ impl App {
         self.state.borrow_mut().lyrics.fetching.insert(id, handle);
     }
 
-    fn lyrics_fetched(self: &Rc<Self>, id: String, result: api::Result<Option<api::Lyrics>>) {
-        let result = result.map(|found| found.map(Rc::new));
+    fn lyrics_fetched(self: &Rc<Self>, id: String, result: api::Result<Vec<api::Lyrics>>) {
+        let result = result.map(|found| found.into_iter().map(Rc::new).collect::<Found>());
         // Not while it is already showing, as after the hub's pass.
         let loading = self.ui().get_lyrics_loading();
         let shown = {
@@ -161,7 +212,7 @@ impl App {
             let mut shown = lyrics.shown_for.as_ref() == Some(&id);
             match &result {
                 Ok(found) => {
-                    shown &= loading || found.as_deref() != Some(&*lyrics.shown);
+                    shown &= loading || *found != lyrics.found;
                     if lyrics.cache.len() >= CACHE_LIMIT {
                         lyrics.cache.clear();
                     }
@@ -192,15 +243,108 @@ impl App {
         self.check_lyrics_pass();
     }
 
-    fn show_found(self: &Rc<Self>, found: Option<Rc<api::Lyrics>>) {
-        match found {
+    fn show_found(self: &Rc<Self>, found: Found) {
+        match self.keep_found(found) {
             Some(lyrics) => self.show_lyrics(lyrics),
             None => self.show_message("Lyrics aren't available for this song."),
         }
     }
 
     fn show_message(self: &Rc<Self>, message: &str) {
+        self.keep_found(Found::new());
         self.show_lyrics(Rc::new(api::Lyrics::plain(message, String::new())));
+    }
+
+    /// Keeps the shown song's lyrics for the picker, with its timing, and
+    /// returns those picked.
+    fn keep_found(&self, found: Found) -> Option<Rc<api::Lyrics>> {
+        let (names, index, pick, shown) = {
+            let mut state = self.state.borrow_mut();
+            let lyrics = &mut state.lyrics;
+            let pick = (lyrics.shown_for.as_deref())
+                .map(|id| lyrics.picks.get(id))
+                .unwrap_or_default();
+            let sources = sources(&found);
+            let index = source_index(&sources, pick.source);
+            let names: Vec<SharedString> = sources.iter().map(|s| s.name().into()).collect();
+            let shown = picked(&found, pick.source).cloned();
+            let pick = shown
+                .as_ref()
+                .map_or(pick, |l| pick.applied_to(Source::of(l)));
+            lyrics.found = found;
+            lyrics.offset = pick.seconds();
+            (names, index, pick, shown)
+        };
+        let ui = self.ui();
+        let extras = ui.global::<LyricsExtras>();
+        extras.set_sources(ModelRc::new(VecModel::from(names)));
+        extras.set_source(index);
+        extras.set_offset(pick.tenths.into());
+        shown
+    }
+
+    /// Shows the shown song's lyrics from `index` among the picker's sources,
+    /// or as found for -1, its timing reset, as one site's fits no other.
+    pub(in crate::app) fn pick_lyrics_source(self: &Rc<Self>, index: i32) {
+        let found = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            let lyrics = &mut state.lyrics;
+            let Some(id) = lyrics.shown_for.as_deref() else {
+                return;
+            };
+            let source = usize::try_from(index)
+                .ok()
+                .and_then(|i| sources(&lyrics.found).get(i).copied());
+            if !lyrics.picks.set(id, Pick { source, tenths: 0 }) {
+                return;
+            }
+            // Copied from the lyrics as picked before, so copied again.
+            state.sung_spans.remove(id);
+            lyrics.found.clone()
+        };
+        self.persist_soon();
+        self.show_found(found);
+        self.prefetch_sung();
+    }
+
+    /// Moves the shown song's lyrics `tenths` of a second later, earlier
+    /// below zero.
+    pub(in crate::app) fn set_lyrics_offset(self: &Rc<Self>, tenths: i32) {
+        let max = i32::from(settings::MAX_TENTHS);
+        let tenths = tenths.clamp(-max, max) as i8;
+        let source = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            let lyrics = &mut state.lyrics;
+            let Some(id) = lyrics.shown_for.as_deref() else {
+                return;
+            };
+            let mut pick = lyrics.picks.get(id);
+            // A pick not found shows other lyrics, which the timing then stays with.
+            if pick
+                .source
+                .is_some_and(|s| !lyrics.found.iter().any(|l| Source::of(l) == s))
+            {
+                pick.source = Some(Source::of(&lyrics.shown));
+            }
+            pick.tenths = tenths;
+            if !lyrics.picks.set(id, pick) {
+                return;
+            }
+            lyrics.offset = pick.seconds();
+            // A copy moved with the old timing.
+            if let Some(kept) = state.sung_spans.get_mut(id) {
+                *kept = sung_as_picked(&lyrics.found, pick);
+            }
+            source_index(&sources(&lyrics.found), pick.source)
+        };
+        let ui = self.ui();
+        let extras = ui.global::<LyricsExtras>();
+        extras.set_source(source);
+        extras.set_offset(tenths.into());
+        self.persist_soon();
+        self.show_lyric_line(f64::from(ui.get_np_position()));
     }
 
     fn show_lyrics(self: &Rc<Self>, lyrics: Rc<api::Lyrics>) {
@@ -255,12 +399,13 @@ impl App {
         if !self.lyrics_visible(&ui) {
             return;
         }
-        let (line, wait, sung_until, speed, started) = {
+        let (line, wait, sung_until, speed, started, position) = {
             let state = self.state.borrow();
             let lyrics = &state.lyrics.shown;
             if !lyrics.is_synced() {
                 return;
             }
+            let position = state.lyrics.time(position);
             let speed = f64::from(state.settings.speed);
             let line = lyrics.starts.partition_point(|&start| start <= position);
             let words = line.checked_sub(1).and_then(|i| lyrics.words.get(i));
@@ -275,6 +420,7 @@ impl App {
                 speed,
                 // Until a track has started, the engine's position is not the bar's.
                 state.playback.started,
+                position,
             )
         };
         ui.set_lyrics_current(line);
@@ -405,5 +551,37 @@ impl App {
         self.lyrics_pass
             .borrow_mut()
             .take_if(|pass| matches!(pass, PassCheck::Running { .. }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sung_spans_move_with_the_timing_set_for_the_lyrics_shown() {
+        let timed = |start: f64, source: &str| api::Lyrics {
+            lines: vec!["Alpha".into()],
+            starts: vec![start],
+            ends: vec![start + 2.0],
+            source: source.into(),
+            ..api::Lyrics::default()
+        };
+        let found = [timed(10.0, ""), timed(20.0, "Source: KuGou")];
+        let pick = |source, tenths| Pick { source, tenths };
+        assert_eq!(
+            sung_as_picked(&found, pick(None, 15)),
+            Some(vec![11.5..13.5])
+        );
+        assert_eq!(
+            sung_as_picked(&found, pick(Some(Source::KuGou), -5)),
+            Some(vec![19.5..21.5])
+        );
+        assert_eq!(
+            sung_as_picked(&found, pick(Some(Source::SpicyLyrics), 15)),
+            Some(vec![10.0..12.0]),
+            "set for a source not found"
+        );
+        assert_eq!(sung_as_picked::<api::Lyrics>(&[], pick(None, 15)), None);
     }
 }

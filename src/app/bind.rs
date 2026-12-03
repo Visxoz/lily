@@ -88,14 +88,10 @@ impl App {
             }
         });
         on!(on_lyric_clicked, |app, index| {
-            let start = app
-                .state
-                .borrow()
-                .lyrics
-                .shown
-                .starts
-                .get(index as usize)
-                .copied();
+            let start = {
+                let lyrics = &app.state.borrow().lyrics;
+                (lyrics.shown.starts.get(index as usize)).map(|start| start + lyrics.offset)
+            };
             if let Some(start) = start {
                 app.seek_to(start);
             }
@@ -235,6 +231,10 @@ impl App {
             .update_settings(|s| s.lyrics_translation = on));
         on!(extras.on_set_romanise, |app, on| app
             .update_settings(|s| s.lyrics_romanisation = on));
+        on!(extras.on_pick_source, |app, index| app
+            .pick_lyrics_source(index));
+        on!(extras.on_set_offset, |app, tenths| app
+            .set_lyrics_offset(tenths));
         on!(on_set_speed, |app, index| app.set_speed(index as usize));
         on!(on_set_close_to_tray, |app, value| app
             .set_close_to_tray(value));

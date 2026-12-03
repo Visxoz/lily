@@ -306,11 +306,12 @@ impl Api {
         search::song_version(&self.query(), video).await
     }
 
-    /// YouTube's lyrics, or another site's better ones that agree with them.
-    pub async fn lyrics(&self, track: &Track) -> Result<Option<Lyrics>> {
+    /// YouTube's lyrics, or another site's better ones that agree with them,
+    /// first, then the rest that agree, one per source.
+    pub async fn lyrics(&self, track: &Track) -> Result<Vec<Lyrics>> {
         // A local file's name never leaves the PC.
         if !is_video_id(&track.id) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let q = &self.query();
         let details = next::details(q, &track.id);

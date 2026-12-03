@@ -192,6 +192,7 @@ export component PillButton {
 export component Pill inherits Rectangle {
     in property <string> label;
     in property <bool> active;
+    out property <bool> pressed: touch.pressed;
     callback clicked();
     height: 32px;
     width: text.preferred-width + 28px;
