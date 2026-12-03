@@ -172,7 +172,7 @@ impl App {
     }
 
     /// Takes `blocked`'s songs out of the queue, never the current one.
-    fn leave_out_of_queue(self: &Rc<Self>, blocked: &Blocked) {
+    pub(in crate::app) fn leave_out_of_queue(self: &Rc<Self>, blocked: &Blocked) {
         let rows = {
             let queue = &self.state.borrow().queue;
             let current = queue.current_index();

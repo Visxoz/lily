@@ -282,6 +282,9 @@ export component AppWindow inherits Window {
     callback set-proxy(address: string) -> string;
     /// Opens the data folder, which holds the log, in Explorer.
     callback open-data-folder();
+    /// Save the settings to a file the user picks, or restore them from one.
+    callback back-up-settings();
+    callback restore-settings();
     callback pick-playlist(index: int);
     callback rename-playlist(id: string, name: string);
     callback delete-playlist(id: string);
@@ -744,6 +747,8 @@ export component AppWindow inherits Window {
             set-block-ai(v) => { root.set-block-ai(v); }
             set-proxy(address) => { return root.set-proxy(address); }
             open-data-folder => { root.open-data-folder(); }
+            back-up-settings => { root.back-up-settings(); }
+            restore-settings => { root.restore-settings(); }
             release-focus => { keys.focus(); }
             sign-out => { root.sign-out(); }
         }

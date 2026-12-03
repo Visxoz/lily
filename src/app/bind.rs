@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use super::{App, updates::up_to_date_status};
+use super::App;
 use crate::{
     Api as ApiGlobal, AppWindow, LyricsExtras,
     api::{Rating, Route, SearchKind},
@@ -148,16 +148,7 @@ impl App {
         on!(on_set_quality, |app, index| {
             let quality = Quality::from_index(index);
             app.update_settings(|s| s.set_quality(quality));
-            // Streams resolved at the old quality are dropped, though the
-            // playing song carries on as it is.
-            {
-                let playback = &mut app.state.borrow_mut().playback;
-                playback.prefetched.clear();
-                playback.playing = None;
-                playback.forget_queued();
-            }
-            app.player.clear_next();
-            app.warm_premium();
+            app.quality_changed();
         });
         on!(on_set_crossfade, |app, value| app
             .change_transition(|s| s.crossfade = value));
@@ -258,13 +249,8 @@ impl App {
         });
         on!(on_set_radio_songs_only, |app, value| app
             .update_settings(|s| s.radio_songs_only = value));
-        on!(on_set_check_updates, |app, value| {
-            app.update_settings(|s| s.check_updates = value);
-            app.ui().set_update_status(up_to_date_status(value).into());
-            if value {
-                app.check_for_update();
-            }
-        });
+        on!(on_set_check_updates, |app, value| app
+            .set_check_updates(value));
         on!(on_install_update, |app| app.install_update());
         on!(on_list_output_devices, |app| app.list_output_devices());
         on!(on_show_audio_cache, |app| {
@@ -283,6 +269,8 @@ impl App {
         on!(on_unblock_artist, |app, index| app
             .unblock_at(index as usize));
         on!(on_set_proxy, |app, address| app.set_proxy(&address));
+        on!(on_back_up_settings, |app| app.back_up_settings());
+        on!(on_restore_settings, |app| app.restore_settings());
         ui.on_open_data_folder(|| {
             crate::platform::shell_open(crate::settings::data_dir().as_os_str());
         });

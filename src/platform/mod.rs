@@ -1,7 +1,7 @@
 //! Windows integration: the tray icon, media overlay, single instance,
-//! folder picker, network changes and DPAPI-encrypted storage.
+//! file dialogs, network changes and DPAPI-encrypted storage.
 
-pub mod folder_picker;
+pub mod file_dialog;
 pub mod media_controls;
 pub mod network;
 pub mod secret;

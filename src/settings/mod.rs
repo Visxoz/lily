@@ -1,4 +1,8 @@
-use std::{io, path::PathBuf};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +32,22 @@ pub use session::Session;
 fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
 }
+
+/// A backup names Lily, so no other JSON is taken for one, as any object
+/// reads as settings.
+#[derive(Serialize, Deserialize)]
+struct Backup<S> {
+    app: String,
+    version: u32,
+    settings: S,
+}
+
+/// A settings file's fields, each read on its own.
+pub type Fields = serde_json::Map<String, serde_json::Value>;
+
+const BACKUP_APP: &str = "Lily";
+const BACKUP_VERSION: u32 = 1;
+const BACKUP_MAX: u64 = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowGeometry {
@@ -422,48 +442,126 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        let mut settings = std::fs::read(settings_path())
+        std::fs::read(settings_path())
             .map(|json| Self::parse(&json))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    fn parse(json: &[u8]) -> Self {
+        match serde_json::from_slice(json) {
+            Ok(serde_json::Value::Object(file)) => Self::read(file, &Fields::new()),
+            _ => {
+                log::warn!("settings.json could not be read; using the defaults");
+                Self::default()
+            }
+        }
+    }
+
+    /// Reads each setting on its own, so one this version can't read (a hand
+    /// edit, or a choice added by a newer version) goes back to its default
+    /// alone, or to its value in `base`, rather than taking an opt-out such as
+    /// `youtube_history` with it.
+    fn read(mut file: Fields, base: &Fields) -> Self {
+        // Before 0.1.5 there was only a Premium audio switch, whose off is Normal.
+        if !file.contains_key("quality") && file.get("premium_audio") == Some(&false.into()) {
+            file.insert("quality".into(), "normal".into());
+        }
+        // Each field reads on its own, so a whole file that reads is what the loop would keep.
+        let mut settings = Self::deserialize(&file).unwrap_or_else(|_| {
+            let mut kept = serde_json::Map::new();
+            for (key, value) in file {
+                kept.insert(key.clone(), value);
+                if Self::deserialize(&kept).is_err() {
+                    log::warn!("setting {key} could not be read");
+                    match base.get(&key) {
+                        Some(value) => kept.insert(key, value.clone()),
+                        None => kept.remove(&key),
+                    };
+                }
+            }
+            Self::deserialize(&kept).unwrap_or_default()
+        });
         // The app divides by it, so it must agree with the player's.
         settings.speed = settings
             .speed
             .clamp(crate::audio::MIN_SPEED, crate::audio::MAX_SPEED);
         settings.balance = settings.balance.clamp(-1.0, 1.0);
+        let max_db = crate::audio::eq::MAX_DB;
+        settings.equaliser_gains = settings.equaliser_gains.map(|db| db.clamp(-max_db, max_db));
         settings.crossfade_secs = settings
             .crossfade_secs
             .clamp(CROSSFADE_SECS[0], CROSSFADE_SECS[CROSSFADE_SECS.len() - 1]);
         settings
     }
 
-    /// Reads each setting on its own, so one this version can't read (a hand
-    /// edit, or a choice added by a newer version) goes back to its default
-    /// alone rather than taking an opt-out such as `youtube_history` with it.
-    fn parse(json: &[u8]) -> Self {
-        let mut file = match serde_json::from_slice(json) {
+    /// `backup`'s settings, keeping this PC's own (its folders, output device,
+    /// window places and account) and the player's state, so the song playing
+    /// carries on as it is.
+    pub fn restoring(&self, mut backup: Settings) -> Settings {
+        backup.volume = self.volume;
+        backup.muted = self.muted;
+        backup.shuffle = self.shuffle;
+        backup.smart_shuffle = self.smart_shuffle;
+        backup.repeat = self.repeat;
+        backup.sidebar_collapsed = self.sidebar_collapsed;
+        backup.premium_account = self.premium_account;
+        backup.no_premium = self.no_premium;
+        backup.window = self.window;
+        backup.mini_position = self.mini_position;
+        backup.local_folders.clone_from(&self.local_folders);
+        backup.output_device.clone_from(&self.output_device);
+        backup.account_photo.clone_from(&self.account_photo);
+        // The AI music list held for this run.
+        backup
+            .blocked_artists
+            .set_listed(self.blocked_artists.listed());
+        backup
+    }
+
+    /// These settings with a backup's in their place, read as `load` reads
+    /// them; any the backup lacks or this version can't read stay as they are.
+    pub fn with_backup(&self, fields: Fields) -> Settings {
+        let base = match serde_json::to_value(self) {
             Ok(serde_json::Value::Object(file)) => file,
-            _ => {
-                log::warn!("settings.json could not be read; using the defaults");
-                return Self::default();
-            }
+            _ => Fields::new(),
         };
-        // Before 0.1.5 there was only a Premium audio switch, whose off is Normal.
-        if !file.contains_key("quality") && file.get("premium_audio") == Some(&false.into()) {
-            file.insert("quality".into(), "normal".into());
+        let mut file = base.clone();
+        file.extend(fields);
+        self.restoring(Self::read(file, &base))
+    }
+
+    /// The settings as a backup file holds them, with what `restoring` keeps
+    /// at its defaults.
+    pub fn backup(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec_pretty(&Backup {
+            app: BACKUP_APP.into(),
+            version: BACKUP_VERSION,
+            settings: Self::default().restoring(self.clone()),
+        })
+    }
+
+    /// A backup file's settings, or why it isn't one.
+    pub fn read_backup(path: &Path) -> Result<Fields, String> {
+        let mut json = Vec::new();
+        // A backup is a few KB, so a file past 1 MB is never read whole.
+        File::open(path)
+            .and_then(|file| file.take(BACKUP_MAX + 1).read_to_end(&mut json))
+            .map_err(|e| format!("Couldn't read the file: {e}"))?;
+        if json.len() as u64 > BACKUP_MAX {
+            return Err("This file is too large to be a settings backup.".into());
         }
-        // Each field reads on its own, so a whole file that reads is what the loop would keep.
-        if let Ok(settings) = Self::deserialize(&file) {
-            return settings;
+        Self::from_backup(&json).map_err(Into::into)
+    }
+
+    fn from_backup(json: &[u8]) -> Result<Fields, &'static str> {
+        let backup = serde_json::from_slice::<Backup<Fields>>(json)
+            .ok()
+            .filter(|b| b.app == BACKUP_APP && b.version > 0)
+            .ok_or("This file isn't a Lily settings backup.")?;
+        if backup.version > BACKUP_VERSION {
+            return Err("This backup is from a newer version of Lily.");
         }
-        let mut kept = serde_json::Map::new();
-        for (key, value) in file {
-            kept.insert(key.clone(), value);
-            if Self::deserialize(&kept).is_err() {
-                log::warn!("setting {key} could not be read; using its default");
-                kept.remove(&key);
-            }
-        }
-        Self::deserialize(&kept).unwrap_or_default()
+        Ok(backup.settings)
     }
 
     pub fn set_quality(&mut self, quality: Quality) {
@@ -637,6 +735,113 @@ mod tests {
         let json = serde_json::to_string(&system).unwrap();
         assert!(json.contains(r#""look":"system""#));
         assert_eq!(look(&json), Look::System);
+    }
+
+    fn round_trip(settings: &Settings) -> Settings {
+        Settings::default().with_backup(Settings::from_backup(&settings.backup().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn a_backup_carries_the_preferences() {
+        let mut settings = Settings {
+            look: Look::Light,
+            speed: 1.25,
+            balance: 0.5,
+            radio_max_minutes: 8,
+            radio_songs_only: true,
+            youtube_history: false,
+            blocked_artists: [crate::api::ArtistRef {
+                id: Some("UC1".into()),
+                name: "Currents".into(),
+            }]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        settings.equaliser_gains[0] = 6.0;
+        let preferences = settings.clone();
+        settings.volume = 0.3;
+        settings.muted = true;
+        settings.repeat = 2;
+        assert_eq!(
+            round_trip(&settings),
+            preferences,
+            "the player's state stays"
+        );
+    }
+
+    #[test]
+    fn a_backup_leaves_this_pcs_own_out() {
+        let here = Settings {
+            account_photo: Some("https://photo.example/me".into()),
+            local_folders: vec![PathBuf::from(r"C:\Music\Mine")],
+            output_device: Some(OutputDevice {
+                id: "device-id".into(),
+                name: "Speakers".into(),
+            }),
+            premium_account: true,
+            volume: 0.3,
+            ..Default::default()
+        };
+        let json = String::from_utf8(here.backup().unwrap()).unwrap();
+        for own in ["photo.example", "Mine", "device-id"] {
+            assert!(!json.contains(own), "{own} is left out");
+        }
+        assert_eq!(round_trip(&here), Settings::default());
+
+        let mut held = here.clone();
+        held.blocked_artists
+            .set_listed(Some(["Listed"].into_iter().collect()));
+        let restored = held.restoring(Settings {
+            look: Look::Dark,
+            volume: 1.0,
+            ..Default::default()
+        });
+        assert_eq!(restored.look, Look::Dark);
+        assert_eq!(restored.volume, 0.3);
+        assert_eq!(restored.local_folders, here.local_folders);
+        assert_eq!(restored.account_photo, here.account_photo);
+        assert!(restored.premium_account);
+        assert!(
+            restored.blocked_artists.is_listed(),
+            "the run's AI list stays"
+        );
+    }
+
+    #[test]
+    fn restores_only_a_lily_backup() {
+        let whole = Settings::default().backup().unwrap();
+        assert!(Settings::from_backup(&whole[..whole.len() / 2]).is_err());
+        for json in [
+            r#"{"look": "dark"}"#,
+            r#"{"app": "Other", "version": 1, "settings": {}}"#,
+            r#"{"app": "Lily", "version": 1}"#,
+            r#"{"app": "Lily", "version": 1, "settings": [1]}"#,
+            r#"{"app": "Lily", "version": 2, "settings": {}}"#,
+            r#"{"app": "Lily", "version": 0, "settings": {}}"#,
+            "[]",
+        ] {
+            assert!(Settings::from_backup(json.as_bytes()).is_err(), "{json}");
+        }
+        let lone = br#"{"app": "Lily", "version": 1, "settings": {"speed": 99, "accent": 3, "equaliser_gains": [99, 0, 0, 0, 0, 0, 0, 0, 0, 0]}}"#;
+        let here = Settings {
+            radio_songs_only: true,
+            accent: Accent::Blue,
+            ..Default::default()
+        };
+        let settings = here.with_backup(Settings::from_backup(lone).unwrap());
+        assert!(settings.radio_songs_only, "one the backup lacks stays");
+        assert_eq!(
+            settings.speed,
+            crate::audio::MAX_SPEED,
+            "clamped as on load"
+        );
+        assert_eq!(settings.equaliser_gains[0], crate::audio::eq::MAX_DB);
+        assert_eq!(
+            settings.accent,
+            Accent::Blue,
+            "a value that won't read stays as it was"
+        );
     }
 
     #[test]

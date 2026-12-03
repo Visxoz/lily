@@ -202,7 +202,11 @@ impl App {
             return;
         };
         self.update_settings(|s| s.speed = speed);
-        self.player.set_speed(speed);
+        self.speed_changed();
+    }
+
+    pub(in crate::app) fn speed_changed(&self) {
+        self.player.set_speed(self.state.borrow().settings.speed);
         // The overlay and Discord show clock time, which the speed scales.
         let track = self.state.borrow().queue.current().cloned();
         if let Some(track) = track {

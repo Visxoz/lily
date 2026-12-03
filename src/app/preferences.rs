@@ -1,20 +1,23 @@
 //! Settings as the window shows and changes them: the theme and accent, the
-//! music folders, the output device and the proxy.
+//! music folders, the output device, the proxy and backups.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use slint::{
     ComponentHandle, Model, ModelRc, SharedString, VecModel,
     winit_030::{WinitWindowAccessor, winit},
 };
 
-use super::{App, SPEEDS, opaque, s};
+use super::{App, SPEEDS, opaque, s, updates::up_to_date_status};
 use crate::{
     AppWindow, LyricsExtras, Theme,
     audio::eq,
     audio_cache::AudioCache,
     images, local,
-    settings::{self, AUDIO_CACHE_MB, Accent, CROSSFADE_SECS, Look, RADIO_MINUTES, Settings},
+    platform::file_dialog::{self, Pick},
+    settings::{
+        self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, Look, RADIO_MINUTES, Settings,
+    },
 };
 
 impl App {
@@ -251,8 +254,149 @@ impl App {
             return;
         };
         self.update_settings(|s| s.audio_cache_mb = mb);
+        self.audio_cache_changed(mb);
+    }
+
+    fn audio_cache_changed(self: &Rc<Self>, mb: u32) {
         crate::audio_cache::set_budget(settings::mb_bytes(mb));
         self.show_audio_cache(AudioCache::prune);
+    }
+
+    pub(super) fn set_check_updates(self: &Rc<Self>, on: bool) {
+        self.update_settings(|s| s.check_updates = on);
+        self.ui().set_update_status(up_to_date_status(on).into());
+        if on {
+            self.check_for_update();
+        }
+    }
+
+    /// Streams resolved at the old quality are dropped, though the playing
+    /// song carries on as it is.
+    pub(super) fn quality_changed(self: &Rc<Self>) {
+        {
+            let playback = &mut self.state.borrow_mut().playback;
+            playback.prefetched.clear();
+            playback.playing = None;
+            playback.forget_queued();
+        }
+        self.player.clear_next();
+        self.warm_premium();
+    }
+
+    /// Asks for a file or folder, running `work` on the dialog's thread with
+    /// what was picked, and `done` here with its answer.
+    pub(super) fn pick<T: Send + 'static>(
+        self: &Rc<Self>,
+        kind: Pick,
+        work: impl FnOnce(PathBuf) -> T + Send + 'static,
+        done: impl FnOnce(&Rc<Self>, T) + 'static,
+    ) {
+        let Some(owner) = crate::hwnd(&self.ui().window().window_handle()) else {
+            return;
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        file_dialog::pick(owner as isize, kind, move |path| {
+            let _ = tx.send(path.map(work));
+        });
+        let app = Rc::clone(self);
+        let _ = slint::spawn_local(async move {
+            if let Ok(Some(answer)) = rx.await {
+                done(&app, answer);
+            }
+        });
+    }
+
+    pub(super) fn back_up_settings(self: &Rc<Self>) {
+        let backup = self.state.borrow().settings.backup();
+        self.pick(
+            Pick::Save("Lily settings.json"),
+            move |path| settings::write_atomic(&path, &backup?),
+            |app, written| match written {
+                Ok(()) => app.toast("Settings backed up"),
+                Err(e) => app.toast(format!("Couldn't back up the settings: {e}")),
+            },
+        );
+    }
+
+    pub(super) fn restore_settings(self: &Rc<Self>) {
+        self.pick(
+            Pick::Open,
+            |path| Settings::read_backup(&path),
+            |app, backup| match backup {
+                Ok(backup) => app.apply_backup(backup),
+                Err(e) => app.toast(e),
+            },
+        );
+    }
+
+    /// Puts a backup's settings in place, merged as it lands so nothing
+    /// changed meanwhile is lost, and follows each change as its control would.
+    fn apply_backup(self: &Rc<Self>, backup: settings::Fields) {
+        let old = self.state.borrow().settings.clone();
+        let new = old.with_backup(backup);
+        self.update_settings(|s| *s = new.clone());
+        let ui = self.ui();
+        // Set once, as their switches hold them.
+        ui.set_block_ai(new.block_ai);
+        ui.set_animated_art(new.animated_art);
+        if new.look != old.look {
+            self.apply_theme(&ui);
+        } else if new.accent != old.accent {
+            self.apply_accent(&ui);
+        }
+        if new.blocked_artists != old.blocked_artists {
+            self.show_blocked();
+            // Only those newly blocked, as blocking from a menu takes them.
+            let added: Blocked = (new.blocked_artists.artists().iter())
+                .filter(|a| !old.blocked_artists.matches(a))
+                .cloned()
+                .collect();
+            self.leave_out_of_queue(&added);
+        }
+        if new.pinned != old.pinned {
+            self.list_library();
+            self.show_pins();
+            self.mark_pins();
+        }
+        let player = &self.player;
+        player.set_normalise(new.normalise);
+        player.set_equaliser(new.equaliser());
+        player.set_crossfeed(new.crossfeed);
+        player.set_mono(new.mono);
+        player.set_balance(new.balance);
+        player.set_pause_on_unplug(new.pause_on_unplug);
+        if new.speed != old.speed {
+            self.speed_changed();
+        }
+        if new.quality != old.quality {
+            self.quality_changed();
+        }
+        if new.audio_cache_mb != old.audio_cache_mb {
+            self.audio_cache_changed(new.audio_cache_mb);
+        }
+        if new.discord != old.discord {
+            self.update_presence();
+        }
+        if new.animated_art != old.animated_art {
+            self.refresh_motion();
+        }
+        // These save again, which only a change costs.
+        if new.check_updates != old.check_updates {
+            self.set_check_updates(new.check_updates);
+        }
+        if new.close_to_tray != old.close_to_tray {
+            self.set_close_to_tray(new.close_to_tray);
+        }
+        if new.transition() != old.transition() {
+            self.change_transition(|_| ());
+        }
+        if new.albums_by_artist != old.albums_by_artist {
+            self.set_albums_by_artist(new.albums_by_artist);
+        }
+        if new.block_ai != old.block_ai {
+            self.set_block_ai(new.block_ai);
+        }
+        self.toast("Settings restored");
     }
 
     /// Saves `address` as the proxy for the next start, returning why it

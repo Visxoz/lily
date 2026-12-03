@@ -312,6 +312,8 @@ export component SettingsDialog inherits Dialog {
     callback set-block-ai(value: bool);
     callback set-proxy(address: string) -> string;
     callback open-data-folder();
+    callback back-up-settings();
+    callback restore-settings();
     /// The address field going with its tab or the dialog, which would
     /// otherwise leave the window's keys with nothing focused.
     callback release-focus();
@@ -759,6 +761,24 @@ export component SettingsDialog inherits Dialog {
                 y: (parent.height - self.height) / 2;
                 checked: root.check-updates;
                 toggled(v) => { root.set-check-updates(v); }
+            }
+        }
+
+        SettingRow {
+            label: "Settings backup";
+            detail: "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it.";
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: "Back up";
+                small: true;
+                clicked => { root.back-up-settings(); }
+            }
+
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: "Restore";
+                small: true;
+                clicked => { root.restore-settings(); }
             }
         }
 

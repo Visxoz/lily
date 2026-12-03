@@ -93,6 +93,10 @@ impl Blocked {
         self.listed = listed;
     }
 
+    pub fn listed(&self) -> Option<Listed> {
+        self.listed.clone()
+    }
+
     pub fn is_listed(&self) -> bool {
         self.listed.is_some()
     }

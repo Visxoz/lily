@@ -16,6 +16,7 @@ use crate::{
     api::{self, Route, Track},
     downloads::Saved,
     local,
+    platform::file_dialog::Pick,
     streams::ResolvedStream,
 };
 
@@ -344,19 +345,7 @@ impl App {
 
     /// Asks for a folder of music to add, and shows Local files with it.
     pub(in crate::app) fn add_folder(self: &Rc<Self>) {
-        let Some(owner) = crate::hwnd(&self.ui().window().window_handle()) else {
-            return;
-        };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::platform::folder_picker::pick(owner as isize, move |folder| {
-            let _ = tx.send(folder);
-        });
-        let app = Rc::clone(self);
-        let _ = slint::spawn_local(async move {
-            if let Ok(Some(folder)) = rx.await {
-                app.folder_added(folder);
-            }
-        });
+        self.pick(Pick::Folder, |folder| folder, Self::folder_added);
     }
 
     fn folder_added(self: &Rc<Self>, folder: PathBuf) {
