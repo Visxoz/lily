@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use url::Url;
@@ -35,6 +35,34 @@ pub struct Motion {
     /// By song (a Canvas) or album (Apple), the clip's address or none; one
     /// that couldn't be asked isn't kept, so the next play asks again.
     lookups: Mutex<HashMap<String, Option<Url>>>,
+    finding: Finding,
+}
+
+/// Clips being found, by file, each answer shared by everyone waiting on it.
+type Finding = Mutex<HashMap<PathBuf, Arc<tokio::sync::OnceCell<Result<bool, String>>>>>;
+
+/// Whether the clip at `path` is on disk, found by `find` unless it is
+/// already; a caller while another finds it, as the full player opening
+/// while the song starts, takes that answer rather than asking again.
+async fn once(
+    finding: &Finding,
+    path: &Path,
+    find: impl Future<Output = Result<bool, String>>,
+) -> Result<bool, String> {
+    let cell = lock(finding).entry(path.to_owned()).or_default().clone();
+    let found = cell
+        .get_or_init(|| async move { if touch(path) { Ok(true) } else { find.await } })
+        .await
+        .clone();
+    // Gone once answered, so it is never a cache.
+    let mut finding = lock(finding);
+    if finding
+        .get(path)
+        .is_some_and(|kept| Arc::ptr_eq(kept, &cell))
+    {
+        finding.remove(path);
+    }
+    found
 }
 
 fn cookie_path() -> PathBuf {
@@ -55,6 +83,7 @@ impl Motion {
             spotify: spotify::Spotify::new(dir.join("spotify.json")),
             cookie: Mutex::new(crate::platform::secret::read(&cookie_path())),
             lookups: Mutex::default(),
+            finding: Mutex::default(),
             dir,
         }
     }
@@ -110,17 +139,17 @@ impl Motion {
             && let Some(name) = file_name(&track.id, "canvas")
         {
             let path = self.dir.join(name);
-            if touch(&path) {
-                return Ok(Some(path));
-            }
-            let key = format!("{CANVAS}{}", track.id);
+            let find = async {
+                let key = format!("{CANVAS}{}", track.id);
+                let Some(url) = self.lookup(key, self.canvas(&cookie, track)).await? else {
+                    return Ok(false);
+                };
+                self.download(&url, &path).await.map(|()| true)
+            };
             // Spotify failing still leaves Apple's cover.
-            match self.lookup(key, self.canvas(&cookie, track)).await {
-                Ok(Some(url)) => match self.download(&url, &path).await {
-                    Ok(()) => return Ok(Some(path)),
-                    Err(e) => log::warn!("{e}"),
-                },
-                Ok(None) => {}
+            match once(&self.finding, &path, find).await {
+                Ok(true) => return Ok(Some(path)),
+                Ok(false) => {}
                 Err(e) => log::warn!("Spotify's Canvas couldn't be had: {e}"),
             }
         }
@@ -131,19 +160,18 @@ impl Motion {
             return Ok(None);
         };
         let path = self.dir.join(name);
-        if touch(&path) {
-            return Ok(Some(path));
-        }
-        let client = crate::http::motion_client();
-        let search = self
-            .apple
-            .square_cover(client, track.album_name(), &artist.name);
-        let Some(master) = self.lookup(format!("{APPLE}{album}"), search).await? else {
-            return Ok(None);
+        let find = async {
+            let client = crate::http::motion_client();
+            let search = self
+                .apple
+                .square_cover(client, track.album_name(), &artist.name);
+            let Some(master) = self.lookup(format!("{APPLE}{album}"), search).await? else {
+                return Ok(false);
+            };
+            let url = apple::clip_url(client, &master).await?;
+            self.download(&url, &path).await.map(|()| true)
         };
-        let url = apple::clip_url(client, &master).await?;
-        self.download(&url, &path).await?;
-        Ok(Some(path))
+        Ok(once(&self.finding, &path, find).await?.then_some(path))
     }
 
     async fn canvas(&self, cookie: &str, track: &Track) -> Result<Option<Url>, String> {
@@ -197,15 +225,9 @@ impl Motion {
     /// Streamed to a file of its own and renamed in, so the clip is never
     /// held in memory and one cut short is never kept.
     async fn download(&self, url: &Url, path: &Path) -> Result<(), String> {
-        if !crate::http::motion_allowed(url) {
-            return Err("refused a clip from an unexpected host".to_owned());
-        }
-        let response = crate::http::motion_client()
-            .get(url.clone())
-            .send()
+        let response = get(crate::http::motion_client(), url.as_str())
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| format!("could not download a clip: {}", e.without_url()))?;
+            .map_err(|e| format!("could not download a clip: {e}"))?;
         let keep_failed = |e: std::io::Error| format!("could not keep a clip: {e}");
         std::fs::create_dir_all(&self.dir).map_err(keep_failed)?;
         let partial = crate::settings::partial(path, "part");
@@ -253,6 +275,22 @@ fn prune(dir: &Path, kept: &Path, budget: u64) {
     );
 }
 
+/// The URL's answer, from an allowed host only.
+async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    let url = Url::parse(url)
+        .ok()
+        .filter(crate::http::motion_allowed)
+        .ok_or("the address isn't allowed")?;
+    let host = url.host_str().unwrap_or_default().to_owned();
+    crate::http::send_unless_busy(client.get(url))
+        .await
+        .and_then(|r| {
+            r.error_for_status()
+                .map_err(|e| e.without_url().to_string())
+        })
+        .map_err(|e| format!("{host} failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +306,25 @@ mod tests {
             Some("xy-canvas.mp4")
         );
         assert_eq!(file_name("../", "canvas"), None);
+    }
+
+    #[tokio::test]
+    async fn callers_at_once_share_one_find() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let finding = Finding::default();
+        let path = std::env::temp_dir().join("lily-motion-once-none.mp4");
+        let runs = AtomicUsize::new(0);
+        let find = || async {
+            runs.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            Err::<bool, _>("busy".to_owned())
+        };
+        let (a, b) = tokio::join!(once(&finding, &path, find()), once(&finding, &path, find()));
+        assert_eq!((a, b), (Err("busy".into()), Err("busy".into())));
+        assert_eq!(runs.load(Ordering::Relaxed), 1, "the second waited");
+        assert!(lock(&finding).is_empty(), "never a cache");
+        assert!(once(&finding, &path, find()).await.is_err());
+        assert_eq!(runs.load(Ordering::Relaxed), 2, "asked again once done");
     }
 
     #[test]

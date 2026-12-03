@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use url::Url;
 
-use super::{hls, names};
+use super::{get, hls, names};
 use crate::http::motion_allowed;
 
 /// How long Apple is left alone after its script held no token, as each try
@@ -75,19 +75,18 @@ impl Apple {
         album: &str,
         artist: &str,
     ) -> Result<Option<Url>, String> {
-        let failed =
-            |e: reqwest::Error| format!("Apple Music's search failed: {}", e.without_url());
+        let failed = |e: String| format!("Apple Music's search failed: {e}");
         // The storefront's fallback, apart from the token's retry.
         let mut refreshed = false;
         for _ in 0..3 {
             let url = self.search_url(&format!("{artist} {album}"))?;
             let token = self.bearer(client).await?;
-            let response = client
+            let request = client
                 .get(url.clone())
                 .bearer_auth(&token.jwt)
                 // Apple refuses the token from anywhere but its own player.
-                .header(reqwest::header::ORIGIN, "https://music.apple.com")
-                .send()
+                .header(reqwest::header::ORIGIN, "https://music.apple.com");
+            let response = crate::http::send_unless_busy(request)
                 .await
                 .map_err(failed)?;
             // Apple serves no storefront in some regions, so the US one stands in.
@@ -99,10 +98,12 @@ impl Apple {
                 continue;
             }
             if response.status() != reqwest::StatusCode::UNAUTHORIZED {
-                let body =
-                    crate::http::body(response.error_for_status().map_err(failed)?, ANSWER_LIMIT)
-                        .await
-                        .map_err(|e| format!("Apple Music's search failed: {e}"))?;
+                let response = response
+                    .error_for_status()
+                    .map_err(|e| failed(e.without_url().to_string()))?;
+                let body = crate::http::body(response, ANSWER_LIMIT)
+                    .await
+                    .map_err(failed)?;
                 let answer: Value = serde_json::from_slice(&body)
                     .map_err(|_| "Apple Music's search answer isn't JSON.".to_owned())?;
                 let albums = answer
@@ -234,21 +235,6 @@ pub fn storefront() -> String {
         }
         _ => "us".to_owned(),
     }
-}
-
-/// The URL's answer, from an allowed host only.
-async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
-    let url = Url::parse(url)
-        .ok()
-        .filter(motion_allowed)
-        .ok_or("A motion cover's address isn't allowed.")?;
-    let host = url.host_str().unwrap_or_default().to_owned();
-    client
-        .get(url)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| format!("{host} failed: {}", e.without_url()))
 }
 
 /// The URL's body as text.

@@ -1,7 +1,11 @@
 //! The HTTP clients the app's own requests use, limited to the hosts YouTube
 //! Music needs, and sharing connections per host.
 
-use std::{ptr::null, sync::OnceLock, time::Duration};
+use std::{
+    ptr::null,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    time::{Duration, Instant},
+};
 
 use reqwest::{Url, redirect};
 use windows_sys::{
@@ -346,6 +350,80 @@ pub fn lyrics_client() -> &'static reqwest::Client {
     })
 }
 
+/// A busy answer naming no time in seconds leaves its host alone this long.
+const BUSY_HOLD: Duration = Duration::from_secs(60);
+/// So a wrong `Retry-After` can't silence a site for long.
+const LONGEST_HOLD: Duration = Duration::from_secs(5 * 60);
+
+/// Until when each lyrics or motion host that answered busy is left alone,
+/// so no more than their lists hold.
+static HOLDS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+fn holds() -> MutexGuard<'static, Vec<(String, Instant)>> {
+    HOLDS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `host` is left alone at `at`.
+fn held_at(holds: &[(String, Instant)], host: &str, at: Instant) -> bool {
+    holds.iter().any(|(h, until)| h == host && *until > at)
+}
+
+pub fn held(host: &str) -> bool {
+    held_at(&holds(), host, Instant::now())
+}
+
+/// Holds `host` until `until`, never shortening a longer hold.
+fn hold(holds: &mut Vec<(String, Instant)>, host: &str, until: Instant) {
+    match holds.iter_mut().find(|(h, _)| h == host) {
+        Some((_, kept)) => *kept = (*kept).max(until),
+        None => holds.push((host.to_owned(), until)),
+    }
+}
+
+/// How long a host answering `status` is left alone: a 429's or 503's
+/// `Retry-After` in seconds, else `BUSY_HOLD`, within `LONGEST_HOLD`.
+// shortcut: an HTTP date in `Retry-After` counts as none, as no date parser is
+// a dependency; worth reading should a site send one.
+fn hold_after(
+    status: reqwest::StatusCode,
+    retry_after: Option<&reqwest::header::HeaderValue>,
+) -> Option<Duration> {
+    use reqwest::StatusCode;
+    if status != StatusCode::TOO_MANY_REQUESTS && status != StatusCode::SERVICE_UNAVAILABLE {
+        return None;
+    }
+    let asked = retry_after.and_then(|value| value.to_str().ok()?.trim().parse().ok());
+    Some(
+        asked
+            .map_or(BUSY_HOLD, Duration::from_secs)
+            .min(LONGEST_HOLD),
+    )
+}
+
+/// Sends to a lyrics or motion site unless its host answered busy lately,
+/// failing at once as if it had; a busy answer holds the host. Errors leave
+/// out the URL, as some carry tokens.
+pub async fn send_unless_busy(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, String> {
+    let (client, request) = request.build_split();
+    let request = request.map_err(|e| e.without_url().to_string())?;
+    let host = request.url().host_str().unwrap_or_default().to_owned();
+    if held(&host) {
+        return Err("the site is busy, so left alone a while".to_owned());
+    }
+    let response = client
+        .execute(request)
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let retry_after = response.headers().get(reqwest::header::RETRY_AFTER);
+    if let Some(wait) = hold_after(response.status(), retry_after) {
+        hold(&mut holds(), &host, Instant::now() + wait);
+        log::info!("{host} is busy, so left alone for {} s", wait.as_secs());
+    }
+    Ok(response)
+}
+
 /// Where the list of artists making AI-generated music is kept.
 const AI_ARTISTS_HOSTS: &[&str] = &["raw.githubusercontent.com"];
 
@@ -520,6 +598,47 @@ mod tests {
         assert!(!allowed("http://lrclib.net/"), "plain HTTP");
         assert!(!allowed("https://kugou.com/"));
         assert!(!allowed("https://lrc.red.evil.com/"));
+    }
+
+    #[test]
+    fn holds_a_busy_host_as_long_as_it_asks_within_five_minutes() {
+        use reqwest::{StatusCode, header::HeaderValue};
+        let after = |status: u16, header: Option<&str>| {
+            let header = header.map(|h| HeaderValue::from_str(h).unwrap());
+            hold_after(StatusCode::from_u16(status).unwrap(), header.as_ref())
+        };
+        let secs = |s| Some(Duration::from_secs(s));
+        assert_eq!(after(429, None), secs(60));
+        assert_eq!(after(429, Some(" 30 ")), secs(30));
+        assert_eq!(after(503, None), secs(60));
+        assert_eq!(after(503, Some("120")), secs(120));
+        assert_eq!(after(429, Some("86400")), secs(300), "capped");
+        assert_eq!(after(429, Some("0")), secs(0));
+        assert_eq!(
+            after(503, Some("Wed, 21 Oct 2015 07:28:00 GMT")),
+            secs(60),
+            "a date counts as none"
+        );
+        assert_eq!(after(429, Some("-5")), secs(60));
+        for status in [200, 404, 500] {
+            assert_eq!(after(status, Some("30")), None, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_hold_lapses_and_is_never_shortened() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut holds = Vec::new();
+        hold(&mut holds, "busy.example", at(60));
+        assert!(held_at(&holds, "busy.example", start));
+        assert!(!held_at(&holds, "other.example", start));
+        assert!(!held_at(&holds, "busy.example", at(60)), "lapsed");
+        hold(&mut holds, "busy.example", at(10));
+        assert!(held_at(&holds, "busy.example", at(59)), "kept the longer");
+        hold(&mut holds, "busy.example", at(90));
+        assert!(held_at(&holds, "busy.example", at(89)));
+        assert_eq!(holds.len(), 1);
     }
 
     #[test]

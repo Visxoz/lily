@@ -57,10 +57,8 @@ pub(super) async fn lyrics(track: &Track) -> Option<Found> {
     ];
     form.extend(duration.as_deref().map(|d| ("duration", d)));
     let deadline = tokio::time::Instant::now() + DEADLINE;
-    let send = crate::http::lyrics_client()
-        .post(LYRICS_URL)
-        .form(&form)
-        .send();
+    let request = crate::http::lyrics_client().post(LYRICS_URL).form(&form);
+    let send = crate::http::send_unless_busy(request);
     let mut response = tokio::time::timeout_at(deadline, send)
         .await
         .ok()?
@@ -282,7 +280,8 @@ fn current() -> Option<String> {
 }
 
 /// Whether Cloudflare's check should run now: the pass is missing or lapsing
-/// soon, and no check failed lately.
+/// soon, no check failed lately, and the hub isn't busy, as no pass could be
+/// had.
 pub fn wants_check() -> bool {
     let state = state();
     state
@@ -292,6 +291,7 @@ pub fn wants_check() -> bool {
         && state
             .retry_after
             .is_none_or(|after| Instant::now() >= after)
+        && !crate::http::held(HOST)
 }
 
 /// A check that didn't pass, or a pass the hub wouldn't give for its token.
@@ -302,11 +302,11 @@ pub fn check_failed() {
 /// Trades the check's token for a pass, kept for the next start: whether songs
 /// went without the hub until now, or `None` once `check_failed` is due.
 pub async fn verify(token: String) -> Option<bool> {
-    let response = crate::http::lyrics_client()
+    let request = crate::http::lyrics_client()
         .post(VERIFY_URL)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(serde_json::json!({ "token": token }).to_string())
-        .send()
+        .body(serde_json::json!({ "token": token }).to_string());
+    let response = crate::http::send_unless_busy(request)
         .await
         .map_err(|e| log::debug!("lyrics hub pass: {e}"))
         .ok()?;

@@ -364,10 +364,9 @@ async fn fetch(
     limit: usize,
 ) -> Result<Vec<u8>, Fail> {
     let unreachable = |e: String| Fail::Network(format!("{what} couldn't be reached: {e}"));
-    let response = request
-        .send()
+    let response = crate::http::send_unless_busy(request)
         .await
-        .map_err(|e| unreachable(e.without_url().to_string()))?;
+        .map_err(unreachable)?;
     let status = response.status();
     if !status.is_success() {
         return Err(Fail::Status(status.as_u16(), what));
