@@ -1,17 +1,17 @@
-//! Songs kept for playing offline: each stream's file as YouTube served it
-//! and its cover, in `downloads\`, indexed by `downloads.json`.
+//! Songs kept for playing offline: each stream's file as YouTube served it,
+//! its cover and its lyrics, in `downloads\`, indexed by `downloads.json`.
 
 use std::{
     cell::RefCell,
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::Track,
+    api::{Lyrics, Track},
     audio::{self, Refresh, Source},
     audio_cache::AudioCache,
     settings,
@@ -53,6 +53,31 @@ pub fn holds(id: &str) -> bool {
 
 fn cover_path(id: &str) -> PathBuf {
     dir().join(format!("{id}.jpg"))
+}
+
+fn lyrics_path(id: &str) -> PathBuf {
+    dir().join(format!("{id}.lyrics.json"))
+}
+
+/// Saved lyrics run to a few KB; more is a file not ours.
+const LYRICS_MAX: u64 = 4 << 20;
+
+/// A downloaded song's lyrics as `Api::lyrics` found them, `None` without any.
+pub async fn read_lyrics(id: String) -> Option<Vec<Lyrics>> {
+    let path = lyrics_path(&id);
+    let read = tokio::task::spawn_blocking(move || settings::read_json_within(&path, LYRICS_MAX));
+    let mut found: Vec<Lyrics> = read.await.ok().flatten()?;
+    // Held to what the sites' are, as the file may have been edited.
+    found.retain(Lyrics::within_limits);
+    (!found.is_empty()).then_some(found)
+}
+
+/// Saves a downloaded song's lyrics as JSON, read before the network from
+/// then on. Blocking.
+pub fn keep_lyrics(id: &str, json: &[u8]) {
+    if let Err(e) = settings::write_atomic(&lyrics_path(id), json) {
+        log::warn!("could not save a song's lyrics: {e}");
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,14 +153,19 @@ impl Saved {
     }
 
     fn remove_files(&self) {
-        let audio = audio_path(&self.track.id, &self.stream.mime);
-        for path in [audio, cover_path(&self.track.id)] {
-            if let Err(e) = std::fs::remove_file(&path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                log::warn!("could not delete a download: {e}");
-            }
+        let id = &self.track.id;
+        let audio = audio_path(id, &self.stream.mime);
+        for path in [audio, cover_path(id), lyrics_path(id)] {
+            remove_file(&path);
         }
+    }
+}
+
+fn remove_file(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not delete a download: {e}");
     }
 }
 
@@ -195,6 +225,13 @@ impl Downloads {
     pub fn insert(&mut self, saved: Saved) {
         saved.show_cover(true);
         self.songs.insert(saved.track.id.clone(), saved);
+    }
+
+    /// Deletes lyrics saved for `id` should it have been removed meanwhile.
+    pub fn drop_stray_lyrics(&self, id: &str) {
+        if !self.contains(id) {
+            remove_file(&lyrics_path(id));
+        }
     }
 
     /// Deletes `id`'s files; returns whether it was downloaded.

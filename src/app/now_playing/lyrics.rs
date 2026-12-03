@@ -2,7 +2,13 @@
 //! ahead for the next, the line and words being sung, and the lyrics hub's
 //! pass.
 
-use std::{borrow::Borrow, collections::HashMap, ops::Range, rc::Rc, time::Duration};
+use std::{
+    borrow::Borrow,
+    collections::{HashMap, VecDeque},
+    ops::Range,
+    rc::Rc,
+    time::Duration,
+};
 
 use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
 use tokio::task::AbortHandle;
@@ -14,7 +20,7 @@ use crate::{
         self, Track,
         lyrics::{Source, hub, picked},
     },
-    lyrics_pass,
+    downloads, lyrics_pass,
     settings::{self, Pick},
 };
 
@@ -34,9 +40,14 @@ pub(in crate::app) struct Lyrics {
     found: Found,
     /// Seconds the shown lyrics are moved later, earlier below zero.
     pub(in crate::app) offset: f64,
-    cache: HashMap<String, Found>,
+    /// With whether every source was asked, so a download can keep them.
+    cache: HashMap<String, (Found, bool)>,
     fetching: HashMap<String, AbortHandle>,
     pub(in crate::app) picks: settings::LyricsPicks,
+    /// Downloads whose lyrics are to be kept, looked up one at a time so a
+    /// playlist's don't crowd the hub.
+    keep_queue: VecDeque<Track>,
+    keeping: Option<(String, AbortHandle)>,
 }
 
 impl Lyrics {
@@ -50,7 +61,7 @@ impl Lyrics {
     /// `id`'s sung spans by its kept lyrics, `None` if none are kept. Untimed
     /// ones are final, as YouTube's timing is in them where it came.
     pub(in crate::app) fn sung(&self, id: &str) -> Option<Option<Vec<Range<f64>>>> {
-        Some(sung_as_picked(self.cache.get(id)?, self.picks.get(id)))
+        Some(sung_as_picked(&self.cache.get(id)?.0, self.picks.get(id)))
     }
 
     /// The song's `position` in the shown lyrics' time; a millisecond over,
@@ -83,11 +94,14 @@ pub(in crate::app) fn sung_as_picked<L: Borrow<api::Lyrics>>(
 ) -> Option<Vec<Range<f64>>> {
     let lyrics = L::borrow(picked(found, pick.source)?);
     let by = pick.applied_to(Source::of(lyrics)).seconds();
-    let mut spans = lyrics.sung()?;
+    Some(shifted(lyrics.sung()?, by))
+}
+
+pub(in crate::app) fn shifted(mut spans: Vec<Range<f64>>, by: f64) -> Vec<Range<f64>> {
     for span in &mut spans {
         *span = span.start + by..span.end + by;
     }
-    Some(spans)
+    spans
 }
 
 /// The lyrics hub's pass being checked for, one check at a time.
@@ -135,7 +149,7 @@ impl App {
             return;
         }
         lyrics.shown_for = Some(track.id.clone());
-        if let Some(found) = lyrics.cache.get(&track.id).cloned() {
+        if let Some((found, _)) = lyrics.cache.get(&track.id).cloned() {
             drop(guard);
             self.show_found(found);
             return;
@@ -191,18 +205,131 @@ impl App {
         }
     }
 
+    /// A download's saved lyrics come before the network.
     fn fetch_lyrics(self: &Rc<Self>, track: Track) {
         let api = self.api.clone();
         let id = track.id.clone();
-        let handle = self.spawn(async move { api.lyrics(&track).await }, {
+        let downloaded = self.state.borrow().downloads.contains(&id);
+        // With whether they were read from the file, so aren't saved again.
+        let work = async move {
+            if downloaded && let Some(lyrics) = downloads::read_lyrics(track.id.clone()).await {
+                let whole = true;
+                return Ok((api::lyrics::Found { lyrics, whole }, true));
+            }
+            Ok((api.lyrics(&track).await?, false))
+        };
+        let handle = self.spawn(work, {
             let id = id.clone();
             move |app, result| app.lyrics_fetched(id, result)
         });
         self.state.borrow_mut().lyrics.fetching.insert(id, handle);
     }
 
-    fn lyrics_fetched(self: &Rc<Self>, id: String, result: api::Result<Vec<api::Lyrics>>) {
-        let result = result.map(|found| found.into_iter().map(Rc::new).collect::<Found>());
+    /// Keeps a song just downloaded's lyrics beside it, from the panel's when
+    /// it has them, else looked up in turn.
+    pub(in crate::app) fn keep_download_lyrics(self: &Rc<Self>, track: Track) {
+        let cached = self.state.borrow().lyrics.cache.get(&track.id).cloned();
+        match cached {
+            Some((found, true)) => self.keep_lyrics(&track.id, &found, true),
+            _ => {
+                self.state.borrow_mut().lyrics.keep_queue.push_back(track);
+                self.keep_next_lyrics();
+            }
+        }
+    }
+
+    /// Looks up the next waiting download's lyrics, unless one is under way
+    /// or the hub can't be asked, as none would be whole without it.
+    fn keep_next_lyrics(self: &Rc<Self>) {
+        let hub = hub::has_pass() && !crate::http::held(hub::HOST);
+        let track = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            let lyrics = &mut state.lyrics;
+            if lyrics.keeping.is_some() {
+                return;
+            }
+            // Those the panel has whole were kept from there.
+            let skipped = |t: &Track| {
+                !state.downloads.contains(&t.id)
+                    || lyrics.cache.get(&t.id).is_some_and(|(_, whole)| *whole)
+            };
+            while lyrics.keep_queue.front().is_some_and(skipped) {
+                lyrics.keep_queue.pop_front();
+            }
+            // Left waiting for the hub, which a pass or the next lookup resumes.
+            match lyrics.keep_queue.front() {
+                Some(t) if t.video || hub => lyrics.keep_queue.pop_front(),
+                _ => None,
+            }
+        };
+        let Some(track) = track else {
+            return;
+        };
+        let api = self.api.clone();
+        let id = track.id.clone();
+        let handle = self.spawn(async move { api.lyrics(&track).await }, {
+            let id = id.clone();
+            move |app, result| {
+                // One finished as it was aborted still lands, after the next began.
+                let ours = (app.state.borrow_mut().lyrics.keeping)
+                    .take_if(|(kept, _)| *kept == id)
+                    .is_some();
+                if !ours {
+                    return;
+                }
+                if let Ok(found) = result {
+                    app.keep_lyrics(&id, &found.lyrics, found.whole);
+                }
+                app.keep_next_lyrics();
+            }
+        });
+        self.state.borrow_mut().lyrics.keeping = Some((id, handle));
+    }
+
+    /// Stops looking up a removed download's lyrics.
+    pub(in crate::app) fn drop_download_lyrics(self: &Rc<Self>, id: &str) {
+        let keeping = {
+            let mut state = self.state.borrow_mut();
+            state.lyrics.keeping.take_if(|(kept, _)| kept == id)
+        };
+        if let Some((_, handle)) = keeping {
+            handle.abort();
+            self.keep_next_lyrics();
+        }
+    }
+
+    /// Saves a downloaded song's lyrics beside it, once every source was asked.
+    fn keep_lyrics<L: Borrow<api::Lyrics>>(self: &Rc<Self>, id: &str, found: &[L], whole: bool) {
+        if !whole || found.is_empty() || !self.state.borrow().downloads.contains(id) {
+            return;
+        }
+        let lyrics: Vec<&api::Lyrics> = found.iter().map(L::borrow).collect();
+        let Ok(json) = serde_json::to_vec(&lyrics) else {
+            return;
+        };
+        let id = id.to_owned();
+        let save = self.rt.spawn_blocking({
+            let id = id.clone();
+            move || downloads::keep_lyrics(&id, &json)
+        });
+        self.spawn(save, move |app, _| {
+            app.state.borrow().downloads.drop_stray_lyrics(&id);
+        });
+    }
+
+    fn lyrics_fetched(
+        self: &Rc<Self>,
+        id: String,
+        result: api::Result<(api::lyrics::Found, bool)>,
+    ) {
+        if let Ok((found, false)) = &result {
+            self.keep_lyrics(&id, &found.lyrics, found.whole);
+        }
+        let result = result.map(|(found, _)| {
+            let lyrics: Found = found.lyrics.into_iter().map(Rc::new).collect();
+            (lyrics, found.whole)
+        });
         // Not while it is already showing, as after the hub's pass.
         let loading = self.ui().get_lyrics_loading();
         let shown = {
@@ -211,12 +338,12 @@ impl App {
             lyrics.fetching.remove(&id);
             let mut shown = lyrics.shown_for.as_ref() == Some(&id);
             match &result {
-                Ok(found) => {
+                Ok((found, whole)) => {
                     shown &= loading || *found != lyrics.found;
                     if lyrics.cache.len() >= CACHE_LIMIT {
                         lyrics.cache.clear();
                     }
-                    lyrics.cache.insert(id, found.clone());
+                    lyrics.cache.insert(id, (found.clone(), *whole));
                 }
                 // A failure keeps the lyrics showing; one loading is asked
                 // again when next shown.
@@ -234,13 +361,15 @@ impl App {
         };
         if shown {
             match result {
-                Ok(found) => self.show_found(found),
+                Ok((found, _)) => self.show_found(found),
                 Err(e) => self.show_message(&format!("Couldn't load lyrics: {e}")),
             }
         }
         // `prefetch_sung` waited for these, or asks itself after a failure.
         self.prefetch_sung();
         self.check_lyrics_pass();
+        // A download waiting on a hold of the hub, which this may outlast.
+        self.keep_next_lyrics();
     }
 
     fn show_found(self: &Rc<Self>, found: Found) {
@@ -505,7 +634,10 @@ impl App {
         self.spawn(hub::verify(token), |app, verified| {
             *app.lyrics_pass.borrow_mut() = None;
             match verified {
-                Some(true) => app.refetch_lyrics(),
+                Some(true) => {
+                    app.refetch_lyrics();
+                    app.keep_next_lyrics();
+                }
                 Some(false) => {}
                 None => {
                     log::info!("the lyrics hub gave no pass");

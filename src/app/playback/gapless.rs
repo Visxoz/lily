@@ -1,9 +1,14 @@
 use std::{rc::Rc, time::Instant};
 
-use crate::app::{App, State, playback::sleep::Sleep};
+use crate::app::{
+    App, State,
+    now_playing::lyrics::{shifted, sung_as_picked},
+    playback::sleep::Sleep,
+};
 use crate::{
-    api::{self, Track},
+    api::{self, Track, lyrics::Source},
     audio::{Sung, Transition},
+    downloads,
     settings::Settings,
 };
 
@@ -91,17 +96,30 @@ impl App {
                 // The panel's lyrics are copied, outliving its cache.
                 let kept = state.lyrics.sung(&track.id);
                 if kept.is_none() {
-                    ids.push(track.id.clone());
+                    let downloaded = state.downloads.contains(&track.id);
+                    ids.push((
+                        track.id.clone(),
+                        state.lyrics.picks.get(&track.id),
+                        downloaded,
+                    ));
                 }
                 state.sung_spans.insert(track.id.clone(), kept.flatten());
             }
             ids
         };
-        for id in ids {
+        for (id, pick, downloaded) in ids {
             let api = self.api.clone();
             let work = {
                 let id = id.clone();
-                async move { api.sung(&id).await }
+                async move {
+                    // A download's saved lyrics, as picked, before the network.
+                    if downloaded && let Some(found) = downloads::read_lyrics(id.clone()).await {
+                        return Ok(sung_as_picked(&found, pick));
+                    }
+                    // A guess with no source picked: the nudge may have been for another's.
+                    let by = pick.applied_to(Source::YouTube).seconds();
+                    (api.sung(&id).await).map(|spans| spans.map(|spans| shifted(spans, by)))
+                }
             };
             // Keyed by song, so a late answer only changes the map. A failure
             // stays unknown, so queue edits offline don't ask again.

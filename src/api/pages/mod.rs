@@ -308,10 +308,10 @@ impl Api {
 
     /// YouTube's lyrics, or another site's better ones that agree with them,
     /// first, then the rest that agree, one per source.
-    pub async fn lyrics(&self, track: &Track) -> Result<Vec<Lyrics>> {
+    pub async fn lyrics(&self, track: &Track) -> Result<lyrics::Found> {
         // A local file's name never leaves the PC.
         if !is_video_id(&track.id) {
-            return Ok(Vec::new());
+            return Ok(lyrics::Found::default());
         }
         let q = &self.query();
         let details = next::details(q, &track.id);

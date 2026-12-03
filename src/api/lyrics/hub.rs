@@ -41,6 +41,11 @@ pub(in crate::api) struct Found {
     // `other_sites` keeps lrc.red's only where searched as lrc.red would.
     pub asked_lrc_red: bool,
     pub asked_lrclib: bool,
+    /// Every site answered, or enough to settle the choice, rather than the
+    /// answer failing or stalling short of it.
+    pub answered: bool,
+    /// Stopped on word timing, unchecked, before the sites below it answered.
+    pub settled: bool,
 }
 
 /// `None` without a pass, then checked for later songs, or when the hub fails.
@@ -69,17 +74,23 @@ pub(super) async fn lyrics(track: &Track) -> Option<Found> {
         return None;
     }
     let mut answer = Answer::default();
-    let (mut buffer, mut total) = (Vec::new(), 0);
-    while !answer.settled()
-        && total <= sites::MAX_BODY
-        && let Ok(Ok(Some(chunk))) = tokio::time::timeout_at(deadline, response.chunk()).await
-    {
-        total += chunk.len();
-        answer.feed(&mut buffer, &chunk);
+    let (mut buffer, mut total, mut ended) = (Vec::new(), 0, false);
+    while !answer.settled() && total <= sites::MAX_BODY {
+        match tokio::time::timeout_at(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                total += chunk.len();
+                answer.feed(&mut buffer, &chunk);
+            }
+            Ok(Ok(None)) => {
+                ended = true;
+                break;
+            }
+            _ => break,
+        }
     }
     // The last event may end without its blank line.
     answer.read(&String::from_utf8_lossy(&buffer));
-    Some(answer.found())
+    Some(answer.found(ended))
 }
 
 #[derive(Deserialize)]
@@ -169,7 +180,11 @@ impl Answer {
         };
     }
 
-    fn found(self) -> Found {
+    /// What came, answered once settled or `ended` with any site's answer,
+    /// where a failure, a stall or a page not the hub's (busy) left sites unheard.
+    fn found(self, ended: bool) -> Found {
+        let settled = self.settled();
+        let answered = settled || ended && self.heard.contains(&true);
         let [golyrics, spicy, binimum, qq, kugou, lrclib] = self.slots;
         let [_, _, asked_lrc_red, _, _, asked_lrclib] = self.heard;
         Found {
@@ -177,6 +192,8 @@ impl Answer {
             others: [qq, kugou, lrclib].into_iter().flatten().collect(),
             asked_lrc_red,
             asked_lrclib,
+            answered,
+            settled: settled && !ended && self.heard.contains(&false),
         }
     }
 }
@@ -277,6 +294,11 @@ fn current() -> Option<String> {
         .as_ref()
         .filter(|pass| pass.usable())
         .map(|pass| pass.jwt.clone())
+}
+
+/// Whether songs are asked of the hub, so their lyrics are the best found.
+pub fn has_pass() -> bool {
+    state().pass.as_ref().is_some_and(Pass::usable)
 }
 
 /// Whether Cloudflare's check should run now: the pass is missing or lapsing
@@ -389,7 +411,7 @@ mod tests {
                 answer.feed(&mut buffer, chunk);
             }
             answer.read(&String::from_utf8_lossy(&buffer));
-            answer.found()
+            answer.found(false)
         };
         let found = read_all(&stream);
         assert_eq!(
@@ -410,6 +432,30 @@ mod tests {
         );
         assert!(found.asked_lrc_red && found.asked_lrclib);
         assert_eq!(read_all("<html>busy</html>"), Found::default());
+    }
+
+    #[test]
+    fn answered_once_settled_or_ended_with_an_answer() {
+        let lrclib = event("lrclib", serde_json::json!({ "plain": "Alpha" }));
+        let golyrics = event(
+            "golyrics",
+            serde_json::json!({ "lyrics": serde_json::json!({ "ttml": WORD_TIMED }).to_string() }),
+        );
+        let found = |events: &[&str], ended| {
+            let mut answer = Answer::default();
+            events.iter().for_each(|e| answer.read(e));
+            let found = answer.found(ended);
+            (found.answered, found.settled)
+        };
+        assert_eq!(found(&[], true), (false, false), "a page not the hub's");
+        assert_eq!(found(&[&lrclib], true), (true, false), "a site left out");
+        assert_eq!(found(&[&lrclib], false), (false, false), "cut short");
+        assert_eq!(found(&[&lrclib, &golyrics], false), (true, true));
+        assert_eq!(
+            found(&[&lrclib, &golyrics], true),
+            (true, false),
+            "every site had its say"
+        );
     }
 
     const LINE_TIMED: &str = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.0" end="2.0">Alpha</p></div></body></tt>"#;
@@ -438,7 +484,7 @@ mod tests {
         // A half-sent event, as a stall leaves, adds nothing to what came.
         answer.feed(&mut buffer, b"data: {\"provi");
         answer.read(&String::from_utf8_lossy(&buffer));
-        let found = answer.found();
+        let found = answer.found(false);
         assert_eq!(
             sources(&found.apple),
             ["Source: Spicy Lyrics", "Source: lrc.red"]
@@ -461,7 +507,7 @@ mod tests {
         );
         assert!(answer.settled());
         assert_eq!(
-            sources(&answer.found().apple),
+            sources(&answer.found(false).apple),
             ["Source: Better Lyrics", "Source: Spicy Lyrics"]
         );
     }

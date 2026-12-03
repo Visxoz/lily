@@ -1,7 +1,7 @@
 //! Lyrics sites other than YouTube, each a miss on any failure, as YouTube's
 //! own lyrics stand without them.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::Cell};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -15,17 +15,31 @@ const LRCLIB: &str = Source::Lrclib.label();
 /// Larger answers are no lyrics.
 pub(super) const MAX_BODY: usize = 4 << 20;
 
+tokio::task_local! {
+    /// Set by a request failing other than with a 404, so a site that went
+    /// unanswered is told from one without the lyrics.
+    pub(super) static FAILED: Cell<bool>;
+}
+
 /// `None` on any failure, a 404 (these sites' miss) included, or while held.
 async fn get(host: &str, path: &str, query: &[(&str, &str)]) -> Option<Vec<u8>> {
     let request = crate::http::lyrics_client()
         .get(format!("https://{host}{path}"))
         .query(query);
     let sent = crate::http::send_unless_busy(request).await;
-    read(
-        sent.map_err(|e| log::debug!("lyrics from {host}: {e}"))
-            .ok()?,
-    )
-    .await
+    let sent = sent.map_err(|e| log::debug!("lyrics from {host}: {e}"));
+    let miss = sent
+        .as_ref()
+        .is_ok_and(|r| r.status() == reqwest::StatusCode::NOT_FOUND);
+    let body = match sent {
+        Ok(response) => read(response).await,
+        Err(()) => None,
+    };
+    if body.is_none() && !miss {
+        // Unset outside `within`, where nothing asks.
+        let _ = FAILED.try_with(|failed| failed.set(true));
+    }
+    body
 }
 
 /// The body of a successful answer, read up to `MAX_BODY`.

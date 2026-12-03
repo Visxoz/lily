@@ -7,7 +7,7 @@ mod matching;
 mod sites;
 mod youtube;
 
-use std::{borrow::Borrow, ops::Range, time::Duration};
+use std::{borrow::Borrow, cell::Cell, ops::Range, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,9 @@ pub(super) use youtube::timed;
 
 use super::Track;
 
-#[derive(Debug, Default, Clone, PartialEq)]
+/// Kept beside a download as JSON.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Lyrics {
     pub lines: Vec<String>,
     /// Each line's start in seconds when synced, else empty.
@@ -34,7 +36,7 @@ pub struct Lyrics {
 }
 
 /// A word or syllable as sung, its text keeping any space after it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Word {
     pub text: String,
     pub start: f64,
@@ -57,6 +59,13 @@ impl Lyrics {
 
     pub fn is_word_synced(&self) -> bool {
         self.is_synced() && self.words.len() == self.lines.len()
+    }
+
+    /// Within the lines and words any site's may have, as the panel builds
+    /// them all.
+    pub fn within_limits(&self) -> bool {
+        self.lines.len() <= formats::MAX_LINES
+            && self.words.iter().map(Vec::len).sum::<usize>() <= formats::MAX_WORDS
     }
 
     /// Sung spans, sorted and merged: word timing where present, else each
@@ -161,22 +170,43 @@ const LINE_SECS: f64 = 5.0;
 /// Sung spans closer than this are one, as a breath isn't a gap.
 const SUNG_GAP_SECS: f64 = 0.6;
 
-/// `own`'s lyrics (YouTube's), or another site's that agree with them, first,
-/// then the rest that agree, one per source. Only YouTube's failure fails, so
-/// the song is asked again rather than shown unchecked.
+/// A song's lyrics as `find` found them.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// YouTube's, or another site's that agree with them, first, then the
+    /// rest that agree, one per source.
+    pub lyrics: Vec<Lyrics>,
+    /// No source that could change the choice went unasked, as the hub
+    /// answered.
+    pub whole: bool,
+}
+
+/// Only YouTube's failure fails, so the song is asked again rather than shown
+/// unchecked.
 pub(super) async fn find(
     track: &Track,
     own: impl Future<Output = super::Result<Option<Lyrics>>>,
-) -> super::Result<Vec<Lyrics>> {
+) -> super::Result<Found> {
     // A music video's timing is its own, which other sites' songs needn't share.
     if track.video {
-        return own.await.map(Vec::from_iter);
+        return own.await.map(|own| Found {
+            lyrics: Vec::from_iter(own),
+            whole: true,
+        });
     }
     let sites = async { Ok::<_, String>(other_sites(track).await) };
-    let (own, found) = tokio::try_join!(own, sites)?;
+    let (own, (found, early_lrc_red)) = tokio::try_join!(own, sites)?;
     let reference = own.as_ref().map(matching::Reference::new);
     let agree = |lyrics: &Lyrics| checked(lyrics, reference.as_ref());
-    let mut apple: Vec<_> = found.apple.into_iter().filter(agree).collect();
+    // The hub stopped on the first word timing, so the sites below it stand
+    // unheard unless it agrees.
+    let settled = !found.settled
+        || (found.apple.iter().chain(&found.others))
+            .find(|l| l.is_word_synced())
+            .is_some_and(agree);
+    let whole = found.answered && settled && early_lrc_red.is_some();
+    let apple = found.apple.into_iter().chain(early_lrc_red.flatten());
+    let mut apple: Vec<_> = apple.filter(agree).collect();
     let mut others: Vec<_> = found.others.into_iter().filter(agree).collect();
     let mut agreed = apple.iter().chain(&others);
     // KuGou is slow and often has another version, so it's asked only for word
@@ -193,25 +223,27 @@ pub(super) async fn find(
         within(wants_lines, Duration::from_secs(7), sites::lrclib(track)),
         within(wants_lrc_red, LRC_RED_WITHIN, sites::lrc_red(track)),
     );
+    let whole = whole && kugou.is_some() && lrclib.is_some() && lrc_red.is_some();
+    let (kugou, lrclib) = (kugou.flatten(), lrclib.flatten());
     others.extend([kugou, lrclib].into_iter().flatten().filter(agree));
-    apple.extend(lrc_red.filter(agree));
-    Ok(chosen(own, apple, others))
+    apple.extend(lrc_red.flatten().filter(agree));
+    Ok(Found {
+        lyrics: chosen(own, apple, others),
+        whole,
+    })
 }
 
 /// lrc.red can take three requests in turn.
 const LRC_RED_WITHIN: Duration = Duration::from_secs(6);
 
-/// The hub's lyrics, and lrc.red's where the hub lacks Apple Music word timing;
-/// both run alongside YouTube's.
-async fn other_sites(track: &Track) -> hub::Found {
+/// The hub's lyrics, and lrc.red's where the hub lacks Apple Music word timing
+/// (as `within` gives it); both run alongside YouTube's.
+async fn other_sites(track: &Track) -> (hub::Found, Option<Option<Lyrics>>) {
     let mut found = hub::lyrics(track).await.unwrap_or_default();
-    if asks_lrc_red_now(&mut found, track) {
-        found
-            .apple
-            .extend(within(true, LRC_RED_WITHIN, sites::lrc_red(track)).await);
-        found.asked_lrc_red = true;
-    }
-    found
+    let asks = asks_lrc_red_now(&mut found, track);
+    found.asked_lrc_red |= asks;
+    let lrc_red = within(asks, LRC_RED_WITHIN, sites::lrc_red(track)).await;
+    (found, lrc_red)
 }
 
 /// Keeps `asked_lrc_red` only where binimum, lrc.red, searched as lrc.red
@@ -221,23 +253,28 @@ fn asks_lrc_red_now(found: &mut hub::Found, track: &Track) -> bool {
     !found.asked_lrc_red && !found.apple.iter().any(Lyrics::is_word_synced)
 }
 
+/// `fetch`'s answer, nothing unless `wanted`; `None` for a timeout, or for
+/// nothing found past a failed request (held included).
 async fn within<T>(
     wanted: bool,
     deadline: Duration,
     fetch: impl Future<Output = Option<T>>,
-) -> Option<T> {
+) -> Option<Option<T>> {
     if !wanted {
-        return None;
+        return Some(None);
     }
-    tokio::time::timeout(deadline, fetch).await.ok().flatten()
+    let fetch = sites::FAILED.scope(Cell::new(false), async {
+        let found = fetch.await;
+        (found, sites::FAILED.with(Cell::get))
+    });
+    let (found, failed) = tokio::time::timeout(deadline, fetch).await.ok()?;
+    (found.is_some() || !failed).then_some(found)
 }
 
 /// Another site's lyrics agree with YouTube's, always the recording playing,
 /// in mostly the same words in time, or stand where YouTube has none.
 fn checked(other: &Lyrics, own: Option<&matching::Reference>) -> bool {
-    other.lines.len() <= formats::MAX_LINES
-        && other.words.iter().map(Vec::len).sum::<usize>() <= formats::MAX_WORDS
-        && own.is_none_or(|own| own.agrees(other))
+    other.within_limits() && own.is_none_or(|own| own.agrees(other))
 }
 
 /// Word timing, Apple Music's kind first; then timed lines, Apple Music's kind,
@@ -465,6 +502,47 @@ mod tests {
             ),
             [apple, youtube, kugou, community],
             "the choice, then the rest, each source's best once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_site_timed_out_or_failing_goes_unanswered() {
+        let soon = Duration::from_millis(1);
+        let unwanted = within(false, soon, async { Some(1) }).await;
+        assert_eq!(unwanted, Some(None));
+        let found = within(true, soon, async { Some(1) }).await;
+        assert_eq!(found, Some(Some(1)));
+        let miss = within(true, soon, async { None::<u8> }).await;
+        assert_eq!(miss, Some(None), "a miss is an answer");
+        let slow = within(true, soon, std::future::pending::<Option<u8>>()).await;
+        assert_eq!(slow, None);
+        let fail = |found| async move {
+            sites::FAILED.with(|failed| failed.set(true));
+            found
+        };
+        assert_eq!(within(true, soon, fail(None::<u8>)).await, None);
+        assert_eq!(within(true, soon, fail(Some(1))).await, Some(Some(1)));
+        let both = tokio::join!(
+            within(true, soon, fail(None::<u8>)),
+            within(true, soon, async { None::<u8> })
+        );
+        assert_eq!(both, (None, Some(None)), "each site's failures its own");
+    }
+
+    #[test]
+    fn lyrics_kept_as_json_read_back_whole() {
+        let found = vec![
+            lyrics(&[1.0, 3.0], true, sites::KUGOU),
+            Lyrics {
+                translations: vec!["Alfa".into(), String::new()],
+                ..lyrics(&[], false, "")
+            },
+        ];
+        let json = serde_json::to_string(&found).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Lyrics>>(&json).unwrap(), found);
+        assert_eq!(
+            serde_json::from_str::<Lyrics>("{}").unwrap(),
+            Lyrics::default()
         );
     }
 

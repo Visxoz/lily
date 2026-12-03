@@ -136,8 +136,10 @@ impl App {
         };
         match result {
             Ok(saved) => {
+                let track = saved.track.clone();
                 self.state.borrow_mut().downloads.insert(saved);
                 self.downloads_changed();
+                self.keep_download_lyrics(track);
                 if finished {
                     self.toast("Downloads are ready to play offline");
                 }
@@ -157,6 +159,7 @@ impl App {
             state.downloads.remove(id)
         };
         if removed {
+            self.drop_download_lyrics(id);
             self.downloads_changed();
         }
     }
