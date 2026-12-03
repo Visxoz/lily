@@ -393,7 +393,7 @@ impl App {
         }
     }
 
-    /// A message in place of the page, which keeps no scroll or tint for it.
+    /// A message in place of the page, dropping the last page's scroll and tint.
     fn show_error(&self, error: SharedString) {
         let tint = {
             let mut state = self.state.borrow_mut();
@@ -402,7 +402,6 @@ impl App {
             super::page::route_tint(&state.route)
         };
         let ui = self.ui();
-        // Or the last page's tint would stay at its top.
         ui.set_accent(tint);
         ui.set_page_error(error);
     }

@@ -91,7 +91,7 @@ impl Handler {
     }
 
     /// Once the window procedure has returned, so never inside a modal loop
-    /// that holds the app's state, such as a file dialog's.
+    /// that holds the app's state, as a file dialog's.
     fn defer(self: &Rc<Self>, action: Action) {
         let handler = Rc::clone(self);
         slint::Timer::single_shot(Duration::ZERO, move || (handler.on_action)(action));

@@ -1,5 +1,4 @@
-//! Windows' file dialogs, for adding a folder of music and for backing the
-//! settings up to a file and restoring them from one.
+//! Windows' file dialogs: music folders and settings backups.
 
 use std::path::PathBuf;
 
@@ -22,13 +21,12 @@ pub enum Pick {
     Folder,
     /// A JSON file to read.
     Open,
-    /// A JSON file to write, suggesting this name.
+    /// A JSON file to write, named this at first.
     Save(&'static str),
 }
 
-/// Asks on a thread of its own, as the dialog runs its own message loop,
-/// owned by the window `owner` so it stays in front of it. `done` gets the
-/// path, or `None` should the dialog be cancelled.
+/// On a thread of its own, as the dialog runs its own message loop; owned by
+/// `owner` to stay in front of it. `done` gets `None` on a cancel.
 pub fn pick(owner: isize, kind: Pick, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     std::thread::Builder::new()
         .name("file-dialog".into())
@@ -37,10 +35,9 @@ pub fn pick(owner: isize, kind: Pick, done: impl FnOnce(Option<PathBuf>) + Send 
 }
 
 fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
-    // SAFETY: COM is set up on this thread for the dialog's life, and the
-    // dialog and its result are released before COM is shut down again. The
-    // filter's strings are static, and the path is copied out of the string
-    // the dialog allocated before that is freed, once.
+    // SAFETY: COM is up on this thread for the dialog's life, and the dialog
+    // and its result are released before it shuts down. The filter's strings
+    // are static, and the path is copied out before its string is freed, once.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
             .ok()

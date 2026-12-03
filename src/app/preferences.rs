@@ -270,8 +270,7 @@ impl App {
         }
     }
 
-    /// Streams resolved at the old quality are dropped, though the playing
-    /// song carries on as it is.
+    /// Drops streams resolved at the old quality; the playing song carries on.
     pub(super) fn quality_changed(self: &Rc<Self>) {
         {
             let playback = &mut self.state.borrow_mut().playback;
@@ -283,8 +282,8 @@ impl App {
         self.warm_premium();
     }
 
-    /// Asks for a file or folder, running `work` on the dialog's thread with
-    /// what was picked, and `done` here with its answer.
+    /// Runs `work` on the dialog's thread with the path picked, then `done`
+    /// here with its answer.
     pub(super) fn pick<T: Send + 'static>(
         self: &Rc<Self>,
         kind: Pick,
@@ -329,12 +328,12 @@ impl App {
         );
     }
 
-    /// Puts a backup's settings in place, merged as it lands so nothing
-    /// changed meanwhile is lost, and follows each change as its control would.
+    /// Merged as it lands, so nothing changed meanwhile is lost; each change
+    /// is followed as its control would.
     fn apply_backup(self: &Rc<Self>, backup: settings::Fields) {
-        let old = self.state.borrow().settings.clone();
-        let new = old.with_backup(backup);
-        self.update_settings(|s| *s = new.clone());
+        let new = self.state.borrow().settings.with_backup(backup);
+        let mut old = new.clone();
+        self.update_settings(|s| std::mem::swap(s, &mut old));
         let ui = self.ui();
         // Set once, as their switches hold them.
         ui.set_block_ai(new.block_ai);
@@ -346,7 +345,7 @@ impl App {
         }
         if new.blocked_artists != old.blocked_artists {
             self.show_blocked();
-            // Only those newly blocked, as blocking from a menu takes them.
+            // Only the newly blocked, as a menu's block does.
             let added: Blocked = (new.blocked_artists.artists().iter())
                 .filter(|a| !old.blocked_artists.matches(a))
                 .cloned()
@@ -380,7 +379,7 @@ impl App {
         if new.animated_art != old.animated_art {
             self.refresh_motion();
         }
-        // These save again, which only a change costs.
+        // These save again, so only on a change.
         if new.check_updates != old.check_updates {
             self.set_check_updates(new.check_updates);
         }

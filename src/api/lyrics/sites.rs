@@ -15,8 +15,7 @@ const LRCLIB: &str = "Source: LRCLIB";
 /// Larger answers are no lyrics.
 pub(super) const MAX_BODY: usize = 4 << 20;
 
-/// `None` on any failure, a 404 included, which these sites answer a miss
-/// with, or while the site is busy.
+/// `None` on any failure, a 404 (these sites' miss) included, or while held.
 async fn get(host: &str, path: &str, query: &[(&str, &str)]) -> Option<Vec<u8>> {
     let request = crate::http::lyrics_client()
         .get(format!("https://{host}{path}"))

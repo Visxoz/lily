@@ -1,5 +1,4 @@
-# Scans the app's Rust and the workflows for unsafe patterns, such as untrusted
-# input in a script.
+# Scans the Rust and the workflows for unsafe patterns.
 name: CodeQL
 
 on:
@@ -28,8 +27,7 @@ jobs:
         include:
           - language: actions
             os: ubuntu-latest
-          # Nothing is built, but rust-analyzer runs the build scripts, so
-          # build.rs needs the patched crates, on Windows as the app is.
+          # rust-analyzer runs build.rs, which needs the patched crates, on Windows.
           - language: rust
             os: windows-latest
     steps:

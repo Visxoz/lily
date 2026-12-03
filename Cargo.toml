@@ -62,8 +62,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globa
 wry = { version = "0.57", default-features = false }
 # Already built for reqwest's system proxy; reads Windows' light or dark mode.
 windows-registry = "0.6"
-# Already built for Slint; its COM wrappers give the file dialogs and
-# Media Foundation, which decodes animated artwork.
+# Already built for Slint; COM for the file dialogs and Media Foundation.
 windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 
 [profile.release]

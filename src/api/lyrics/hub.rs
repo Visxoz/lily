@@ -280,8 +280,7 @@ fn current() -> Option<String> {
 }
 
 /// Whether Cloudflare's check should run now: the pass is missing or lapsing
-/// soon, no check failed lately, and the hub isn't busy, as no pass could be
-/// had.
+/// soon, no check failed lately, and the hub isn't held as busy.
 pub fn wants_check() -> bool {
     let state = state();
     state

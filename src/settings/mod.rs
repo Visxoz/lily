@@ -33,8 +33,7 @@ fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
 }
 
-/// A backup names Lily, so no other JSON is taken for one, as any object
-/// reads as settings.
+/// Names Lily, as any JSON object would read as settings.
 #[derive(Serialize, Deserialize)]
 struct Backup<S> {
     app: String,
@@ -216,7 +215,7 @@ pub const AUDIO_CACHE_MB: [u32; 7] = [20, 40, 100, 250, 500, 1000, 2000];
 /// About a hundred songs.
 pub const DEFAULT_AUDIO_CACHE_MB: u32 = 500;
 
-/// The longest songs radios may add that Settings offers, in minutes, 0 for any.
+/// Radios' longest songs Settings offers, in minutes, 0 for any.
 pub const RADIO_MINUTES: [u32; 5] = [0, 5, 8, 10, 15];
 
 /// One of those sizes in bytes.
@@ -242,7 +241,7 @@ pub struct Settings {
     pub normalise: crate::audio::Normalise,
     pub discord: bool,
     pub autoplay: bool,
-    /// Radios and autoplay leave out songs longer than this, 0 for none.
+    /// Radios and autoplay leave out longer songs; 0 for no limit.
     #[serde(deserialize_with = "radio_minutes")]
     pub radio_max_minutes: u32,
     /// Radios and autoplay leave out videos.
@@ -457,10 +456,9 @@ impl Settings {
         }
     }
 
-    /// Reads each setting on its own, so one this version can't read (a hand
-    /// edit, or a choice added by a newer version) goes back to its default
-    /// alone, or to its value in `base`, rather than taking an opt-out such as
-    /// `youtube_history` with it.
+    /// Each setting on its own, so one that won't read (a hand edit, a newer
+    /// version's choice) falls back alone, to `base`'s value or the default,
+    /// never taking an opt-out such as `youtube_history` with it.
     fn read(mut file: Fields, base: &Fields) -> Self {
         // Before 0.1.5 there was only a Premium audio switch, whose off is Normal.
         if !file.contains_key("quality") && file.get("premium_audio") == Some(&false.into()) {
@@ -494,9 +492,8 @@ impl Settings {
         settings
     }
 
-    /// `backup`'s settings, keeping this PC's own (its folders, output device,
-    /// window places and account) and the player's state, so the song playing
-    /// carries on as it is.
+    /// `backup` keeping this PC's own (folders, device, window, account) and
+    /// the player's state, so the song playing carries on.
     pub fn restoring(&self, mut backup: Settings) -> Settings {
         backup.volume = self.volume;
         backup.muted = self.muted;
@@ -511,15 +508,15 @@ impl Settings {
         backup.local_folders.clone_from(&self.local_folders);
         backup.output_device.clone_from(&self.output_device);
         backup.account_photo.clone_from(&self.account_photo);
-        // The AI music list held for this run.
+        // The run's AI music list.
         backup
             .blocked_artists
             .set_listed(self.blocked_artists.listed());
         backup
     }
 
-    /// These settings with a backup's in their place, read as `load` reads
-    /// them; any the backup lacks or this version can't read stay as they are.
+    /// A backup's settings over these, read as `load` does; any it lacks or
+    /// that won't read stay.
     pub fn with_backup(&self, fields: Fields) -> Settings {
         let base = match serde_json::to_value(self) {
             Ok(serde_json::Value::Object(file)) => file,
@@ -530,8 +527,7 @@ impl Settings {
         self.restoring(Self::read(file, &base))
     }
 
-    /// The settings as a backup file holds them, with what `restoring` keeps
-    /// at its defaults.
+    /// A backup file, with what `restoring` keeps at its defaults.
     pub fn backup(&self) -> serde_json::Result<Vec<u8>> {
         serde_json::to_vec_pretty(&Backup {
             app: BACKUP_APP.into(),
@@ -543,7 +539,7 @@ impl Settings {
     /// A backup file's settings, or why it isn't one.
     pub fn read_backup(path: &Path) -> Result<Fields, String> {
         let mut json = Vec::new();
-        // A backup is a few KB, so a file past 1 MB is never read whole.
+        // A backup is a few KB, so never more than 1 MB is read.
         File::open(path)
             .and_then(|file| file.take(BACKUP_MAX + 1).read_to_end(&mut json))
             .map_err(|e| format!("Couldn't read the file: {e}"))?;

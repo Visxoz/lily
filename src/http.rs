@@ -304,20 +304,19 @@ pub fn lyrics_client() -> &'static reqwest::Client {
     })
 }
 
-/// A busy answer naming no time in seconds leaves its host alone this long.
+/// A busy answer without `Retry-After` seconds holds its host this long.
 const BUSY_HOLD: Duration = Duration::from_secs(60);
 /// So a wrong `Retry-After` can't silence a site for long.
 const LONGEST_HOLD: Duration = Duration::from_secs(5 * 60);
 
-/// Until when each lyrics or motion host that answered busy is left alone,
-/// so no more than their lists hold.
+/// Lyrics and motion hosts that answered busy, and until when; at most one
+/// entry per allowed host.
 static HOLDS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
 fn holds() -> MutexGuard<'static, Vec<(String, Instant)>> {
     HOLDS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether `host` is left alone at `at`.
 fn held_at(holds: &[(String, Instant)], host: &str, at: Instant) -> bool {
     holds.iter().any(|(h, until)| h == host && *until > at)
 }
@@ -326,7 +325,7 @@ pub fn held(host: &str) -> bool {
     held_at(&holds(), host, Instant::now())
 }
 
-/// Holds `host` until `until`, never shortening a longer hold.
+/// Never shortens a longer hold.
 fn hold(holds: &mut Vec<(String, Instant)>, host: &str, until: Instant) {
     match holds.iter_mut().find(|(h, _)| h == host) {
         Some((_, kept)) => *kept = (*kept).max(until),
@@ -334,16 +333,18 @@ fn hold(holds: &mut Vec<(String, Instant)>, host: &str, until: Instant) {
     }
 }
 
-/// How long a host answering `status` is left alone: a 429's or 503's
-/// `Retry-After` in seconds, else `BUSY_HOLD`, within `LONGEST_HOLD`.
-// shortcut: an HTTP date in `Retry-After` counts as none, as no date parser is
-// a dependency; worth reading should a site send one.
+/// A 429's or 503's hold: `Retry-After` seconds, else `BUSY_HOLD`, capped.
+// shortcut: an HTTP-date `Retry-After` counts as none, as no date parser is a
+// dependency; read it should a site send one.
 fn hold_after(
     status: reqwest::StatusCode,
     retry_after: Option<&reqwest::header::HeaderValue>,
 ) -> Option<Duration> {
     use reqwest::StatusCode;
-    if status != StatusCode::TOO_MANY_REQUESTS && status != StatusCode::SERVICE_UNAVAILABLE {
+    if !matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) {
         return None;
     }
     let asked = retry_after.and_then(|value| value.to_str().ok()?.trim().parse().ok());
@@ -354,9 +355,8 @@ fn hold_after(
     )
 }
 
-/// Sends to a lyrics or motion site unless its host answered busy lately,
-/// failing at once as if it had; a busy answer holds the host. Errors leave
-/// out the URL, as some carry tokens.
+/// Sends unless the host is held, failing at once if so; a busy answer holds
+/// it. Errors leave out the URL, as some carry tokens.
 pub async fn send_unless_busy(
     request: reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, String> {
@@ -394,8 +394,8 @@ pub fn ai_artists_client() -> &'static reqwest::Client {
     })
 }
 
-/// Why an HTTP fetch failed; `offline` is set only when no HTTP answer arrived,
-/// `lasting` when YouTube refused a song for a reason no retry soon changes.
+/// Why an HTTP fetch failed; `offline` when no HTTP answer arrived, `lasting`
+/// when YouTube refused a song for good.
 #[derive(Debug, Clone)]
 pub struct FetchError {
     pub message: String,
@@ -452,11 +452,10 @@ fn is_offline(error: &reqwest::Error) -> bool {
 /// Errors start with `what` and leave out the URL, as premium.log keeps none.
 pub async fn text(request: reqwest::RequestBuilder, what: &str) -> Result<String, FetchError> {
     let fail = |e: reqwest::Error| {
-        let offline = is_offline(&e);
+        let error = FetchError::from(e);
         FetchError {
-            message: format!("{what}: {}", e.without_url()),
-            offline,
-            lasting: false,
+            message: format!("{what}: {error}"),
+            ..error
         }
     };
     request

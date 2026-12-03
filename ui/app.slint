@@ -144,7 +144,7 @@ export component AppWindow inherits Window {
     in property <int> normalise: 2;
     in property <bool> discord;
     in property <bool> autoplay;
-    /// The longest radio songs offered, and the index of the one chosen.
+    /// Radios' longest songs offered, and the one chosen.
     in property <[string]> radio-lengths;
     in property <int> radio-length;
     in property <bool> radio-songs-only;
@@ -280,9 +280,9 @@ export component AppWindow inherits Window {
     /// Saves a proxy for the next start, or Windows' for an empty address,
     /// answering why the address won't do, or nothing.
     callback set-proxy(address: string) -> string;
-    /// Opens the data folder, which holds the log, in Explorer.
+    /// In Explorer, for the log.
     callback open-data-folder();
-    /// Save the settings to a file the user picks, or restore them from one.
+    /// Through a file the user picks.
     callback back-up-settings();
     callback restore-settings();
     callback pick-playlist(index: int);

@@ -82,7 +82,7 @@ impl Apple {
             let url = self.search_url(&format!("{artist} {album}"))?;
             let token = self.bearer(client).await?;
             let request = client
-                .get(url.clone())
+                .get(url)
                 .bearer_auth(&token.jwt)
                 // Apple refuses the token from anywhere but its own player.
                 .header(reqwest::header::ORIGIN, "https://music.apple.com");

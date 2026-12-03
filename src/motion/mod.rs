@@ -38,12 +38,11 @@ pub struct Motion {
     finding: Finding,
 }
 
-/// Clips being found, by file, each answer shared by everyone waiting on it.
+/// Clips being found, by file, each answer shared by all waiting on it.
 type Finding = Mutex<HashMap<PathBuf, Arc<tokio::sync::OnceCell<Result<bool, String>>>>>;
 
-/// Whether the clip at `path` is on disk, found by `find` unless it is
-/// already; a caller while another finds it, as the full player opening
-/// while the song starts, takes that answer rather than asking again.
+/// Whether the clip at `path` is on disk, else found by `find`; a caller
+/// while another finds it shares that answer.
 async fn once(
     finding: &Finding,
     path: &Path,
@@ -54,7 +53,7 @@ async fn once(
         .get_or_init(|| async move { if touch(path) { Ok(true) } else { find.await } })
         .await
         .clone();
-    // Gone once answered, so it is never a cache.
+    // Never a cache.
     let mut finding = lock(finding);
     if finding
         .get(path)
@@ -275,7 +274,7 @@ fn prune(dir: &Path, kept: &Path, budget: u64) {
     );
 }
 
-/// The URL's answer, from an allowed host only.
+/// From an allowed host only.
 async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
     let url = Url::parse(url)
         .ok()

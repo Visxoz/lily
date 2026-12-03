@@ -406,7 +406,7 @@ export component SettingsDialog inherits Dialog {
             }
 
             ChoiceButton {
-                text: root.radio-songs-only ? "Songs only" : "Songs and videos";
+                text: self.choices[self.current];
                 choices: ["Songs and videos", "Songs only"];
                 current: root.radio-songs-only ? 1 : 0;
                 menu-width: 180px;
