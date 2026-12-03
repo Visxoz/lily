@@ -77,6 +77,10 @@ const RELEASE_SECS: f32 = 1.0;
 /// keeps its loudest channel at 1, then rises back linearly, so it lands
 /// exactly on idle and leaves samples already within full scale untouched.
 fn limit(samples: &mut [f32], limiting: &mut f32, rate: u32, channels: usize) {
+    // Idle and within full scale, the loop below changes nothing.
+    if *limiting == 0.0 && !samples.iter().any(|s| s.abs() > 1.0) {
+        return;
+    }
     let step = 1.0 / (RELEASE_SECS * rate.max(1) as f32);
     for frame in samples.chunks_exact_mut(channels) {
         let peak = frame.iter().fold(0f32, |m, s| m.max(s.abs()));
@@ -293,6 +297,28 @@ mod tests {
         limit(&mut rest, &mut limiting, 48_000, 2);
         assert_eq!(limiting, 0.0);
         assert_eq!(rest[95_998..], [0.5, 0.5]);
+    }
+
+    #[test]
+    fn the_limiter_rests_only_while_idle_and_within_full_scale() {
+        let mut limiting = 0.0;
+        let full = [1.0, -1.0, 0.25, -0.5];
+        let mut samples = full;
+        limit(&mut samples, &mut limiting, 48_000, 2);
+        assert_eq!(samples.map(f32::to_bits), full.map(f32::to_bits));
+        assert_eq!(limiting, 0.0);
+
+        // One peak in the last frame is still caught.
+        let mut samples = [0.5, 0.5, 2.0, -0.5];
+        limit(&mut samples, &mut limiting, 48_000, 2);
+        assert_eq!(samples, [0.5, 0.5, 1.0, -0.25]);
+        assert_eq!(limiting, 0.5);
+
+        // A release in progress still lowers what is within full scale, and goes on letting go.
+        let mut samples = [0.5; 4];
+        limit(&mut samples, &mut limiting, 48_000, 2);
+        assert!(samples.iter().all(|&s| s < 0.5 && s > 0.25));
+        assert!(limiting < 0.5 && limiting > 0.0);
     }
 
     #[test]
