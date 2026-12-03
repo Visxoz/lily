@@ -1,11 +1,12 @@
 //! Search: every kind's first results together, or one kind a page at a time.
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, value::RawValue};
 
 use crate::api::{
-    Card, CardLayout, PLAYLIST_LIMIT, Page, QueueMode, Result, SearchKind, Section, Track,
-    convert::{card_section, track_section},
+    Card, CardKind, CardLayout, Header, PLAYLIST_LIMIT, Page, QueueMode, Result, SearchKind,
+    Section, Track,
+    convert::{banner_thumb, card_section, track_section},
     err,
     innertube::Query,
     is_song_version,
@@ -64,7 +65,10 @@ pub(super) async fn search(q: &Query, query: &str) -> Result<Page> {
         card_section(title, cards, CardLayout::Carousel)
     };
     let mut sections = Vec::new();
-    if let Ok(Some(card)) = top {
+    let mut header = None;
+    if let Ok(Some((card, artist))) = top {
+        // Kept first beneath an artist's banner, so the header's tracks stay none.
+        header = artist;
         sections.extend(card_section("Top result", vec![card], CardLayout::Top));
     }
     sections.extend(track_section("Songs", songs, QueueMode::Radio));
@@ -77,6 +81,7 @@ pub(super) async fn search(q: &Query, query: &str) -> Result<Page> {
         return Err(no_results(query));
     }
     Ok(Page {
+        header,
         sections,
         ..Default::default()
     })
@@ -165,6 +170,27 @@ struct CardShelf {
     subtitle: Runs,
     thumbnail: ThumbnailRenderer,
     on_tap: Navigation,
+    /// Read one by one, so an odd button costs only itself.
+    buttons: Vec<Box<RawValue>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ShelfButton {
+    button_renderer: Command,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Command {
+    icon: Icon,
+    command: Navigation,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Icon {
+    icon_type: String,
 }
 
 impl Response {
@@ -184,18 +210,38 @@ fn shelf(json: &str) -> Result<List> {
         .unwrap_or_default())
 }
 
-/// The top result, should it be an artist, album or playlist.
-fn top(json: &str) -> Result<Option<Card>> {
+/// The top result, should it be an artist, album or playlist, with an
+/// artist's banner header, which the search opens with as their page does.
+fn top(json: &str) -> Result<Option<(Card, Option<Header>)>> {
     let response: Response = serde_json::from_str(json).map_err(err)?;
     let Some(c) = response.section(|s| s.music_card_shelf_renderer) else {
         return Ok(None);
     };
-    Ok(browse_card(
-        &c.on_tap,
-        Some(&c.title),
-        Some(&c.subtitle),
-        &c.thumbnail,
-    ))
+    let Some(card) = browse_card(&c.on_tap, Some(&c.title), Some(&c.subtitle), &c.thumbnail) else {
+        return Ok(None);
+    };
+    let header = (card.kind == CardKind::Artist && card.thumb.is_some()).then(|| Header {
+        label: "Artist".to_owned(),
+        title: card.title.clone(),
+        // Bare, it says only what the label does.
+        subtitle: if card.subtitle == "Artist" {
+            String::new()
+        } else {
+            card.subtitle.clone()
+        },
+        thumb: card.thumb.as_deref().map(banner_thumb),
+        round: true,
+        banner: true,
+        radio_id: each::<ShelfButton>(&c.buttons)
+            .map(|b| b.button_renderer)
+            .find(|b| b.icon.icon_type == "MIX")
+            .and_then(|b| b.command.watch_playlist_endpoint)
+            .map(|w| w.playlist_id)
+            .filter(|id| !id.is_empty()),
+        artist_id: Some(card.id.clone()),
+        ..Default::default()
+    });
+    Ok(Some((card, header)))
 }
 
 fn rows(list: &List) -> impl Iterator<Item = ListItem> + '_ {
@@ -383,21 +429,66 @@ mod tests {
         };
         let playlist = r#"{"browseEndpoint":{"browseId":"VLRDCLAK5uy_n4","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}"#;
         let own = top_shelf("YouTube Music", "104 songs", playlist);
-        let card = top(&search(&[corrected.to_owned(), own])).unwrap().unwrap();
+        let (card, header) = top(&search(&[corrected.to_owned(), own])).unwrap().unwrap();
         assert_eq!(card.kind, CardKind::Playlist);
         assert_eq!(card.id, "RDCLAK5uy_n4");
         assert_eq!(card.title, "Presenting aespa");
         assert_eq!(card.subtitle, "Playlist • 104 songs");
         assert!(card.thumb.unwrap().ends_with("=w240-h240-l90-rj"));
+        assert!(header.is_none(), "only an artist leads with a banner");
 
         let theirs = top_shelf("Someone", "33K views", playlist);
-        let card = top(&search(&[theirs])).unwrap().unwrap();
+        let (card, _) = top(&search(&[theirs])).unwrap().unwrap();
         assert_eq!(card.subtitle, "Playlist", "views aren't songs");
 
         let song = top_shelf("", "", r#"{"watchEndpoint":{"videoId":"w0t18LgzTSA"}}"#);
         let none = top(&search(&[song])).unwrap();
         assert!(none.is_none(), "a song leads no card");
         assert!(top(&search(&[])).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_artist_leads_with_their_banner() {
+        let shelf = |subtitle: &str| {
+            let button = |icon: &str, id: &str| {
+                format!(
+                    r#"{{"buttonRenderer":{{"icon":{{"iconType":"{icon}"}},"command":{{"watchPlaylistEndpoint":{{"playlistId":"{id}"}}}}}}}}"#
+                )
+            };
+            format!(
+                r#"{{"musicCardShelfRenderer":{{"title":{{"runs":[{{"text":"aespa"}}]}},
+                  "subtitle":{{"runs":{subtitle}}},
+                  "thumbnail":{{"musicThumbnailRenderer":{{"thumbnail":{{"thumbnails":[{{"url":"https://yt3.googleusercontent.com/x=w120-h120-p-l90-rj","width":120}}]}}}}}},
+                  "buttons":[{{"buttonRenderer":{{"icon":{{"iconType":7}}}}}},{},{}],
+                  "onTap":{{"browseEndpoint":{{"browseId":"UCaespa","browseEndpointContextSupportedConfigs":{{"browseEndpointContextMusicConfig":{{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}}}}}}}}"#,
+                button("MUSIC_SHUFFLE", "RDAOaespa"),
+                button("MIX", "RDEMaespa"),
+            )
+        };
+        let audience =
+            format!(r#"[{{"text":"Artist"}},{DOT_RUN},{{"text":"56.3M monthly audience"}}]"#);
+        let (card, header) = top(&search(&[shelf(&audience)])).unwrap().unwrap();
+        assert_eq!(card.kind, CardKind::Artist, "the card stays for its menus");
+        let header = header.unwrap();
+        assert_eq!(header.title, "aespa");
+        assert_eq!(header.subtitle, "56.3M monthly audience");
+        assert_eq!(
+            header.thumb.as_deref(),
+            Some("https://yt3.googleusercontent.com/x=w1440-h600-p-l90-rj"),
+            "cut to a banner"
+        );
+        assert!(header.banner);
+        assert_eq!(
+            header.radio_id.as_deref(),
+            Some("RDEMaespa"),
+            "the mix, past a button that won't read"
+        );
+        assert_eq!(header.artist_id.as_deref(), Some("UCaespa"));
+
+        let (_, header) = top(&search(&[shelf(r#"[{"text":"Artist"}]"#)]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(header.unwrap().subtitle, "", "not the label again");
     }
 
     #[test]

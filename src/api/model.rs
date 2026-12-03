@@ -155,6 +155,8 @@ impl Card {
             // The artist's own ID, as Library's card names it, should the
             // route be an alias.
             Route::Artist(id) => (CardKind::Artist, header.artist_id.as_ref().unwrap_or(id)),
+            // A search led by an artist, whose banner it shows.
+            Route::Search(..) => (CardKind::Artist, header.artist_id.as_ref()?),
             _ => return None,
         };
         (!header.title.is_empty()).then(|| Self {
@@ -265,6 +267,15 @@ pub struct Header {
     pub channel_id: Option<String>,
     /// The artist's own ID, which its songs name; the route's may be an alias.
     pub artist_id: Option<String>,
+}
+
+impl Header {
+    /// The page's address, or that of the artist a search is led by.
+    pub fn link(&self, route: &Route) -> Option<String> {
+        route
+            .link()
+            .or_else(|| link("artist", self.artist_id.as_deref()?))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -478,6 +489,15 @@ mod tests {
             "UC2",
             "by its own ID, not an alias"
         );
+        let search = Route::Search("x".into(), None);
+        let led = Card::pinning(&search, &header).unwrap();
+        assert_eq!((led.kind, led.id.as_str()), (CardKind::Artist, "UC2"));
+        assert_eq!(
+            header.link(&search).as_deref(),
+            Some("https://music.youtube.com/channel/UC2"),
+            "a search's top artist"
+        );
+        assert_eq!(header.link(&artist).as_deref(), artist.link().as_deref());
         assert_eq!(Card::pinning(&Route::Library, &header), None);
         header.title.clear();
         assert_eq!(

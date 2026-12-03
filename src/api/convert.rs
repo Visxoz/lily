@@ -41,11 +41,20 @@ pub fn fit_thumb<'a>(
 
 /// googleusercontent thumbnails render at any size given in the URL suffix.
 pub fn resize_thumb(url: &str, edge: u32) -> String {
+    sized(url, &format!("w{edge}-h{edge}"))
+}
+
+/// An artist's picture cut to the shape of their page's banner.
+pub fn banner_thumb(url: &str) -> String {
+    sized(url, "w1440-h600-p")
+}
+
+fn sized(url: &str, size: &str) -> String {
     if url.contains("googleusercontent.com")
         && let Some(eq) = url.rfind('=')
         && url[eq + 1..].starts_with('w')
     {
-        return format!("{}=w{edge}-h{edge}-l90-rj", &url[..eq]);
+        return format!("{}={size}-l90-rj", &url[..eq]);
     }
     url.to_owned()
 }

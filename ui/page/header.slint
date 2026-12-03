@@ -215,6 +215,11 @@ export component PageHeader {
         Rectangle {
             background: @linear-gradient(180deg, #00000000 35%, #000000b0 100%);
         }
+
+        if root.data.opens-artist: TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Api.header-action("open"); }
+        }
     }
 
     // The artwork blurred across the header, under its own copy.

@@ -196,7 +196,9 @@ impl App {
 
     pub(in crate::app) fn header_action(self: &Rc<Self>, action: &str) {
         if action == "copy-link" {
-            let link = self.state.borrow().route.link();
+            let state = self.state.borrow();
+            let link = (state.page.header.as_ref()).and_then(|h| h.link(&state.route));
+            drop(state);
             return self.copy_link(link);
         }
         if action == "save" || action == "subscribe" {
@@ -211,7 +213,7 @@ impl App {
         if action == "pin" {
             return self.toggle_pin("header", "");
         }
-        let (tracks, shuffle_playlist, unloaded, radio_id) = {
+        let (tracks, shuffle_playlist, unloaded, radio_id, led_by) = {
             let state = self.state.borrow();
             let Some(header) = &state.page.header else {
                 return;
@@ -221,18 +223,25 @@ impl App {
                 (Route::Playlist(id), Some(_)) => Some(id.clone()),
                 _ => None,
             };
+            // A search led by an artist, whose Play and Shuffle take their top songs.
+            let led_by =
+                (header.artist_id.clone()).filter(|_| matches!(state.route, Route::Search(..)));
             (
                 state.page.header_tracks().to_vec(),
                 header.shuffle_playlist.clone(),
                 unloaded,
                 header.radio_id.clone(),
+                led_by,
             )
         };
         match action {
             // Played from what has loaded, with the rest queued as it arrives.
-            "play" | "shuffle" if unloaded.is_some() => {
+            "play" | "shuffle" if unloaded.is_some() || led_by.is_some() => {
                 if action == "shuffle" && !self.state.borrow().settings.shuffle {
                     self.update_settings(|s| s.set_shuffle(true));
+                }
+                if let Some(id) = led_by {
+                    return self.play_card("artist", id, false);
                 }
                 let (route, page) = {
                     let state = self.state.borrow();
@@ -241,6 +250,11 @@ impl App {
                 self.play_page(route, page, false);
             }
             "play" => self.play_tracks(tracks, false),
+            "open" => {
+                if let Some(id) = led_by {
+                    self.navigate(Route::Artist(id), true);
+                }
+            }
             "shuffle" => self.with_all_tracks(tracks, shuffle_playlist, |app, tracks| {
                 app.play_tracks(tracks, true);
             }),

@@ -161,12 +161,12 @@ export component PageView inherits Rectangle {
         picked(i) => { Api.filter-search(i); }
     }
 
-    // Sticky title once the header scrolls away.
+    // Sticky title once the header scrolls away; not over a search's filters.
     Rectangle {
         y: 0;
         height: 64px;
         background: Theme.tint(root.tint.darker(0.35));
-        opacity: root.page-title != "" && -root.page-scroll > 280px && !root.page-loading ? 1 : 0;
+        opacity: root.page-title != "" && -root.page-scroll > 280px && !root.page-loading && !filters.visible ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity { duration: Theme.normal; }
         TouchArea { }

@@ -309,6 +309,8 @@ impl App {
             built.pins(&state, &page.sections);
         }
         let downloads = &state.downloads;
+        // A search's header is its top artist's banner, standing for its card.
+        let led = matches!(route, Route::Search(..)) && page.header.is_some();
         if let Some(header) = &page.header {
             let tracks = page.header_tracks();
             let has_tracks = !tracks.is_empty();
@@ -326,11 +328,13 @@ impl App {
                     Route::Downloads => "downloads",
                     _ => "",
                 }),
-                can_play: has_tracks,
-                can_shuffle: has_tracks || header.shuffle_playlist.is_some(),
+                // The artist's songs load on Play or Shuffle.
+                can_play: has_tracks || led,
+                can_shuffle: has_tracks || led || header.shuffle_playlist.is_some(),
                 can_radio: header.radio_id.is_some(),
                 can_download: has_tracks && matches!(route, Route::Album(_) | Route::Playlist(_)),
-                can_share: route.link().is_some(),
+                can_share: header.link(&route).is_some(),
+                opens_artist: led,
                 downloaded: has_tracks && tracks.iter().all(|t| downloads.contains(&t.id)),
                 can_save: header.saved.is_some() && header.save_id.is_some() && !header.editable,
                 saved: header.saved == Some(true),
@@ -340,7 +344,7 @@ impl App {
             });
         }
 
-        for (section_index, section) in page.sections.iter().enumerate() {
+        for (section_index, section) in page.sections.iter().enumerate().skip(usize::from(led)) {
             built.section(section_index, section, downloads);
         }
         drop(state);
