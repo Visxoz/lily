@@ -1,0 +1,17 @@
+# Keeps the workflows' pinned actions current in one weekly pull request. Crates are left out:
+# Cargo.toml's [patch] needs vendor/, which isn't checked in, so Dependabot can't resolve them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # The root reads only the workflows; the composite actions pin their own.
+    directories: ['/', '/.github/actions/*']
+    schedule:
+      interval: weekly
+    # A new release waits a week first, time for a compromised one to be caught.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci
