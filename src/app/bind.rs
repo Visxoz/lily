@@ -225,6 +225,11 @@ impl App {
             app.update_settings(|s| s.mono = on);
             app.player.set_mono(on);
         });
+        on!(on_set_reverb, |app, index| {
+            let reverb = crate::audio::Reverb::from_index(index);
+            app.update_settings(|s| s.reverb = reverb);
+            app.player.set_reverb(reverb);
+        });
         on!(on_set_balance, |app, value, done| {
             // Whole percents, snapping to centre near the middle; saved once
             // the slider is let go.

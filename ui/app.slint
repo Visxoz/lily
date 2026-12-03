@@ -219,6 +219,8 @@ export component AppWindow inherits Window {
     in property <bool> crossfeed;
     in property <bool> mono;
     in property <float> balance;
+    /// Off, Room, Hall or Cathedral, by index.
+    in property <int> reverb;
     in-out property <bool> picker-open;
     in property <bool> picker-loading;
     in property <[PlaylistChoice]> playlist-choices;
@@ -352,6 +354,7 @@ export component AppWindow inherits Window {
     callback set-mono(on: bool);
     /// The balance slider, from 0 to 1, moved; `done` once it is let go.
     callback set-balance(value: float, done: bool);
+    callback set-reverb(index: int);
     // Delivered from background threads through the event loop.
     callback player-event(kind: string, message: string);
     callback media-action(action: string, value: float);
@@ -728,9 +731,11 @@ export component AppWindow inherits Window {
             crossfeed: root.crossfeed;
             mono: root.mono;
             balance: root.balance;
+            reverb: root.reverb;
             set-crossfeed(v) => { root.set-crossfeed(v); }
             set-mono(v) => { root.set-mono(v); }
             set-balance(v, done) => { root.set-balance(v, done); }
+            set-reverb(i) => { root.set-reverb(i); }
             autoplay: root.autoplay;
             discord: root.discord;
             update-status: root.update-status;

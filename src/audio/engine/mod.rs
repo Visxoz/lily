@@ -85,6 +85,8 @@ pub(super) struct Engine {
     paused: bool,
     /// When the open stream, on whichever device, started.
     started_at: Option<Instant>,
+    /// Set while the reverb's lines, turned off, wait to ring out and be freed.
+    retiring: bool,
 }
 
 impl Engine {
@@ -114,6 +116,7 @@ impl Engine {
             no_device_reported: false,
             paused: false,
             started_at: None,
+            retiring: false,
         }
     }
 
@@ -167,6 +170,7 @@ impl Engine {
                         self.shared.device_lost.store(false, Ordering::Relaxed);
                     }
                 }
+                Some(Command::Retire) => self.retiring = true,
                 None => {
                     self.recheck_device();
                     self.pause_when_due();
@@ -174,6 +178,14 @@ impl Engine {
                     self.check_advanced();
                     self.try_switch();
                     self.spill();
+                    if self.retiring {
+                        let mut output = self.shared.output.lock().unwrap();
+                        let retired = output.reverb.retire();
+                        self.retiring = output.reverb.retiring();
+                        drop(output);
+                        // Freed here, unlocked, rather than in the device callback.
+                        drop(retired);
+                    }
                     if self.wants_samples() {
                         self.decode_some();
                     } else {
@@ -194,7 +206,10 @@ impl Engine {
 
     fn idle(&self) -> bool {
         let stopped = self.track.is_none() && self.previous.is_none();
+        // Only a running device rings the reverb out for its lines to go.
+        let retiring = self.retiring && self.stream.is_some();
         self.pause_at.is_none()
+            && !retiring
             && !self.next_opening()
             && (stopped || self.shared.paused.load(Ordering::Relaxed))
     }

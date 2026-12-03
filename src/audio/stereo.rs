@@ -1,5 +1,5 @@
 //! Crossfeed, mono and balance for headphones, run in the device callback
-//! after the equaliser so a change is heard at once.
+//! after the equaliser and the reverb so a change is heard at once.
 
 use std::f32::consts::PI;
 

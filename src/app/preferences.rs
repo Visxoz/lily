@@ -87,6 +87,7 @@ impl App {
         ui.set_crossfeed(settings.crossfeed);
         ui.set_mono(settings.mono);
         ui.set_balance(settings.balance);
+        ui.set_reverb(settings.reverb.index());
         ui.set_accent_choice(settings.accent.index());
         ui.set_look_choice(settings.look.index());
     }
@@ -405,6 +406,7 @@ impl App {
         player.set_crossfeed(new.crossfeed);
         player.set_mono(new.mono);
         player.set_balance(new.balance);
+        player.set_reverb(new.reverb);
         player.set_pause_on_unplug(new.pause_on_unplug);
         if new.speed != old.speed {
             self.speed_changed();

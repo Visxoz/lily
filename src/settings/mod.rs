@@ -298,6 +298,7 @@ pub struct Settings {
     pub mono: bool,
     /// From -1, the left side alone, to 1, the right.
     pub balance: f32,
+    pub reverb: crate::audio::Reverb,
     pub look: Look,
     pub accent: Accent,
     /// Library's albums by artist rather than as YouTube Music sorts them.
@@ -507,6 +508,7 @@ impl Default for Settings {
             crossfeed: false,
             mono: false,
             balance: 0.0,
+            reverb: crate::audio::Reverb::Off,
             look: Look::Black,
             accent: Accent::Lily,
             albums_by_artist: false,

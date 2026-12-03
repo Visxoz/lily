@@ -267,7 +267,7 @@ impl Engine {
             return;
         }
         let (same_format, held_from) = {
-            let output = self.shared.output.lock().unwrap();
+            let mut output = self.shared.output.lock().unwrap();
             // An undone switch's varispeed is still to be heard and counted.
             if output.warp.is_some() {
                 return;
@@ -275,6 +275,10 @@ impl Engine {
             let opened = self.next.as_ref().and_then(|n| n.ready.as_ref());
             let same_format = opened.is_some_and(|o| same_format(&o.decoder, &output));
             if !same_format && !(output.samples.is_empty() && self.held.is_empty()) {
+                return;
+            }
+            // Closing the device for the new format would cut a reverb's tail.
+            if !same_format && !output.reverb.close() {
                 return;
             }
             // Where the held samples start, in song time.
@@ -315,6 +319,8 @@ impl Engine {
             let queued = ((output.samples.len() + self.held.len()) / channels) as u64;
             let switch_at = output.frames_played + queued;
             output.switch_at = Some(switch_at);
+            // A next of another format it ramped out for may have been dropped.
+            output.reverb.closing = false;
             output.next_loudness = loudness;
             output.next_base_secs = skipped_secs;
             // The ramp, the last of what is held, ends at the switch.

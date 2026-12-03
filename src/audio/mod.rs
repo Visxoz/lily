@@ -8,6 +8,7 @@ mod engine;
 pub mod eq;
 mod opus;
 mod output;
+mod reverb;
 mod source;
 mod stereo;
 
@@ -26,6 +27,7 @@ use std::{
 
 use engine::Engine;
 use output::Output;
+pub use reverb::Reverb;
 use source::Download;
 #[cfg(test)]
 pub(crate) use source::InUse;
@@ -166,6 +168,8 @@ enum Command {
     Pause,
     /// Opens the device again, as another or a new speed was chosen.
     Reopen,
+    /// Frees the reverb's lines once rung out, as it was turned off ringing.
+    Retire,
 }
 
 /// Empties a download slot and cancels what it held, once the slot's lock
@@ -439,6 +443,37 @@ impl Player {
     /// From -1, the left side alone, to 1, the right.
     pub fn set_balance(&self, balance: f32) {
         self.shared.output.lock().unwrap().stereo.balance = balance.clamp(-1.0, 1.0);
+    }
+
+    /// Plays the music as in a room, a hall or a cathedral, or as it is. Its
+    /// lines are built and freed here, outside the lock the device waits on.
+    pub fn set_reverb(&self, reverb: Reverb) {
+        let mut wanted = self
+            .shared
+            .output
+            .lock()
+            .unwrap()
+            .reverb
+            .wants_lines(reverb);
+        loop {
+            let built =
+                wanted.map_or_else(Vec::new, |(rate, channels)| reverb::lines(rate, channels));
+            let mut output = self.shared.output.lock().unwrap();
+            // A device opening or the old lines freed meanwhile wants others.
+            let now = output.reverb.wants_lines(reverb);
+            if now == wanted {
+                let freed = output.reverb.set(reverb, built);
+                let retiring = output.reverb.retiring();
+                drop(output);
+                drop(freed);
+                if retiring {
+                    let _ = self.tx.send(Command::Retire);
+                }
+                return;
+            }
+            drop(output);
+            wanted = now;
+        }
     }
 
     /// Plays through the device with this cpal ID, or the default.

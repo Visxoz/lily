@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, sync::atomic::Ordering};
 
-use super::{Shared, eq::Equaliser, stereo::Stereo};
+use super::{Shared, eq::Equaliser, reverb, stereo::Stereo};
 
 /// State shared with the device callback.
 #[derive(Default)]
@@ -27,6 +27,7 @@ pub(super) struct Output {
     pub(super) advanced: bool,
     pub(super) eq: Equaliser,
     pub(super) stereo: Stereo,
+    pub(super) reverb: reverb::Stage,
     /// The gain the last callback ended on, which the next ramps from, so a
     /// pause, resume, volume change or fresh start never steps and clicks.
     pub(super) gain: f32,
@@ -117,6 +118,8 @@ impl Output {
         self.gain = 0.0;
         self.limiting = 0.0;
         self.stereo.reset();
+        // Whether or not the format change it ramped out for came.
+        self.reverb.closing = false;
     }
 
     /// Counts `frames` as played. Returns the next track's loudness
@@ -145,14 +148,21 @@ impl Output {
 pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
     let paused = shared.paused.load(Ordering::Relaxed);
     let mut output = shared.output.lock().unwrap();
-    if paused && output.gain == 0.0 {
+    // Faded out while paused, nothing is drained, though a reverb rings out.
+    let silenced = paused && output.gain == 0.0;
+    let channels = output.channels.max(1);
+    let n = if silenced {
+        0
+    } else {
+        data.len().min(output.samples.len())
+    };
+    let n = n - n % channels;
+    let rests = output.reverb.rests(paused, n > 0);
+    if silenced && rests {
         data.fill(0.0);
         return;
     }
     let target = if paused { 0.0 } else { shared.gain() };
-    let channels = output.channels.max(1);
-    let n = data.len().min(output.samples.len());
-    let n = n - n % channels;
     let frames = n / channels;
     // Frames from the queued track's first take its loudness at once, as a
     // crossfade's tail was scaled for it.
@@ -167,11 +177,27 @@ pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
         let gain = from + step * (frame + 1) as f32;
         *out = sample * if frame < split { gain } else { gain * next };
     }
-    output.eq.process(&mut data[..n], device_rate, channels);
-    output.stereo.process(&mut data[..n], device_rate, channels);
-    // Last, after the boost, the equaliser and a crossfade's sum.
-    limit(&mut data[..n], &mut output.limiting, device_rate, channels);
     data[n..].fill(0.0);
+    output.eq.process(&mut data[..n], device_rate, channels);
+    // Past the music too, so its tail rings on into the silence after.
+    let wet = if rests {
+        n
+    } else {
+        let wet = data.len() - data.len() % channels;
+        (output.reverb).process(&mut data[..wet], device_rate, channels, paused);
+        wet
+    };
+    // After the reverb, so balance, mono and crossfeed shape its tail too.
+    output
+        .stereo
+        .process(&mut data[..wet], device_rate, channels);
+    // Last, after the boost, the equaliser, a crossfade's sum and the reverb.
+    limit(
+        &mut data[..wet],
+        &mut output.limiting,
+        device_rate,
+        channels,
+    );
     let crossed = output.played(frames as u64);
     if let Some(loudness) = crossed {
         shared.set_loudness(loudness);
@@ -184,7 +210,7 @@ pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
     } else {
         target
     };
-    output.underrun = n < data.len() && output.rate > 0;
+    output.underrun = n < data.len() && output.rate > 0 && !silenced;
 }
 
 #[cfg(test)]
@@ -345,6 +371,63 @@ mod tests {
             [0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0],
             "fades in"
         );
+    }
+
+    #[test]
+    fn a_reverb_rings_on_past_the_music_and_out_over_a_pause() {
+        let shared = shared(1.0);
+        {
+            let mut out = shared.output.lock().unwrap();
+            out.reverb.prepare(48_000, 2);
+            let built = reverb::lines(48_000, 2);
+            assert!(out.reverb.set(crate::audio::Reverb::Room, built).is_empty());
+            out.samples = vec![0.5; 4_800].into();
+        }
+        let mut data = vec![0.0; 9_600];
+        fill(&shared, &mut data, 48_000);
+        assert!(
+            data[4_800..].iter().any(|&s| s != 0.0),
+            "rings past the music"
+        );
+
+        shared.output.lock().unwrap().samples = vec![0.5; 96].into();
+        shared.paused.store(true, Ordering::Relaxed);
+        fill(&shared, &mut data, 48_000);
+        assert!(data[0] != 0.0 && data[9_598..] == [0.0; 2], "ramped out");
+        fill(&shared, &mut data, 48_000);
+        assert_eq!(data, [0.0; 9_600], "then silent");
+        let out = shared.output.lock().unwrap();
+        assert_eq!(out.samples.len(), 96, "none of the music drained");
+        assert!(out.reverb.rests(true, false));
+    }
+
+    #[test]
+    fn balance_and_mono_shape_the_reverb_too() {
+        let shared = shared(1.0);
+        {
+            let mut out = shared.output.lock().unwrap();
+            out.reverb.prepare(48_000, 2);
+            let built = reverb::lines(48_000, 2);
+            assert!(out.reverb.set(crate::audio::Reverb::Hall, built).is_empty());
+            out.stereo.balance = -1.0;
+            out.samples = (0..9_600).map(|i| (i as f32 * 0.3).sin() * 0.5).collect();
+        }
+        let mut data = vec![0.0; 19_200];
+        fill(&shared, &mut data, 48_000);
+        // Past the balance's 50 ms ramp.
+        let mut right = data[4_801..].iter().step_by(2);
+        assert!(right.all(|&s| s == 0.0), "the right silent, tail and all");
+        assert!(data[9_600..].iter().any(|&s| s != 0.0), "the left rings on");
+
+        {
+            let mut out = shared.output.lock().unwrap();
+            (out.stereo.balance, out.stereo.mono) = (0.0, true);
+        }
+        fill(&shared, &mut data, 48_000);
+        // Past the ramp from balance to mono.
+        let sides = data[4_800..].as_chunks::<2>().0;
+        assert!(sides.iter().any(|[l, _]| *l != 0.0), "still ringing");
+        assert!(sides.iter().all(|[l, r]| (l - r).abs() < 1e-6), "one sound");
     }
 
     #[test]

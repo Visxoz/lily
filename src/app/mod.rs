@@ -202,6 +202,7 @@ impl App {
         player.set_crossfeed(settings.crossfeed);
         player.set_mono(settings.mono);
         player.set_balance(settings.balance);
+        player.set_reverb(settings.reverb);
         player.set_speed(settings.speed);
         player.set_pause_on_unplug(settings.pause_on_unplug);
         player.set_output_device(settings.output_device.as_ref().map(|d| d.id.clone()));

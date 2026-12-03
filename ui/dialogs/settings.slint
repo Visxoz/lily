@@ -242,9 +242,11 @@ export component SettingsDialog inherits Dialog {
     in property <bool> crossfeed;
     in property <bool> mono;
     in property <float> balance;
+    in property <int> reverb;
     callback set-crossfeed(value: bool);
     callback set-mono(value: bool);
     callback set-balance(value: float, done: bool);
+    callback set-reverb(index: int);
     in property <bool> autoplay;
     in property <[string]> radio-lengths;
     in property <int> radio-length;
@@ -513,6 +515,18 @@ export component SettingsDialog inherits Dialog {
                 accessible-value: parent.detail;
                 changed(v) => { root.set-balance(v, false); }
                 seek(v) => { root.set-balance(v, true); }
+            }
+        }
+
+        SettingRow {
+            label: "Reverb";
+            detail: "Plays the music as if in a room, a hall or a cathedral.";
+            ChoiceButton {
+                text: self.choices[self.current];
+                choices: ["Off", "Room", "Hall", "Cathedral"];
+                current: root.reverb;
+                menu-width: 140px;
+                picked(i) => { root.set-reverb(i); }
             }
         }
     }
