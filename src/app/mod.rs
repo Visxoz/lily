@@ -325,6 +325,7 @@ impl App {
         ui.set_eq_bands(ModelRc::new(VecModel::from(labels)));
         let presets: Vec<SharedString> = eq::PRESETS.iter().map(|(name, _)| s(name)).collect();
         ui.set_eq_presets(ModelRc::new(VecModel::from(presets)));
+        app.show_eq_presets();
         let accents: Vec<AccentChoice> = Accent::ALL
             .iter()
             .map(|accent| AccentChoice {

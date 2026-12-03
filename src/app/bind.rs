@@ -173,13 +173,19 @@ impl App {
         on!(on_set_equaliser, |app, on| app
             .change_equaliser(true, |s| s.equaliser = on));
         on!(on_set_eq_preset, |app, index| {
-            if let Some(&(_, gains)) = eq::PRESETS.get(index as usize) {
+            let gains = (app.state.borrow().settings.eq_presets())
+                .nth(index as usize)
+                .map(|(_, gains)| *gains);
+            if let Some(gains) = gains {
                 app.change_equaliser(true, |s| {
                     s.equaliser = true;
                     s.equaliser_gains = gains;
                 });
             }
         });
+        on!(on_save_eq_preset, |app, name| app.save_eq_preset(&name));
+        on!(on_delete_eq_preset, |app, index| app
+            .delete_eq_preset(index as usize));
         on!(on_set_eq_band, |app, band, value, done| {
             // Whole dB steps; saved once the slider is let go.
             // Adding 0 turns the -0 just left of centre into 0.

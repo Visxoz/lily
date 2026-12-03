@@ -11,7 +11,6 @@ use slint::{
 use super::{App, SPEEDS, opaque, s, updates::up_to_date_status};
 use crate::{
     AppWindow, LyricsExtras, Theme,
-    audio::eq,
     audio_cache::AudioCache,
     images, local,
     platform::{
@@ -75,12 +74,12 @@ impl App {
         ui.set_sidebar_collapsed(settings.sidebar_collapsed);
         ui.set_check_updates(settings.check_updates);
         ui.set_equaliser(settings.equaliser);
-        ui.set_eq_preset(
-            eq::PRESETS
-                .iter()
-                .position(|(_, gains)| *gains == settings.equaliser_gains)
-                .map_or(-1, |i| i as i32),
-        );
+        // The user's own first, so one saved from a built-in one can be deleted.
+        let preset = (settings.eq_presets().enumerate())
+            .filter(|(_, (_, gains))| **gains == settings.equaliser_gains)
+            .min_by_key(|(i, _)| *i < crate::audio::eq::PRESETS.len());
+        ui.set_eq_preset(preset.map_or(-1, |(i, _)| i as i32));
+        ui.set_eq_preset_name(s(preset.map_or("Custom", |(_, (name, _))| name)));
         for (band, &db) in settings.equaliser_gains.iter().enumerate() {
             self.eq_gains.set_row_data(band, db);
         }
@@ -185,6 +184,39 @@ impl App {
         self.change_settings(save, change);
         self.player
             .set_equaliser(self.state.borrow().settings.equaliser());
+    }
+
+    /// Lists the user's own presets, after the built-in ones; run as they change.
+    pub(super) fn show_eq_presets(&self) {
+        let names: Vec<SharedString> = (self.state.borrow().settings.equaliser_presets.iter())
+            .map(|p| s(&p.name))
+            .collect();
+        self.ui().set_eq_own(ModelRc::new(VecModel::from(names)));
+    }
+
+    /// Saves the bands under `name`, refusing a new one once the list is full.
+    pub(super) fn save_eq_preset(self: &Rc<Self>, name: &str) {
+        if name.trim().is_empty() {
+            self.toast("A preset needs a name");
+        } else if self.state.borrow_mut().settings.save_eq_preset(name) {
+            self.update_settings(|_| {});
+            self.show_eq_presets();
+        } else {
+            self.toast(format!(
+                "You can keep {} presets. Delete one to save another.",
+                settings::MAX_EQ_PRESETS
+            ));
+        }
+    }
+
+    /// Deletes the user's own preset at `index`.
+    pub(super) fn delete_eq_preset(&self, index: usize) {
+        if index < self.state.borrow().settings.equaliser_presets.len() {
+            self.update_settings(|s| {
+                s.equaliser_presets.remove(index);
+            });
+            self.show_eq_presets();
+        }
     }
 
     /// Probed on a thread of their own, as cpal sets up COM on it.
@@ -361,6 +393,9 @@ impl App {
             self.list_library();
             self.show_pins();
             self.mark_pins();
+        }
+        if new.equaliser_presets != old.equaliser_presets {
+            self.show_eq_presets();
         }
         let player = &self.player;
         player.set_normalise(new.normalise);

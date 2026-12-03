@@ -197,10 +197,15 @@ export component AppWindow inherits Window {
     in-out property <bool> equaliser;
     in property <[float]> eq-gains;
     in property <[string]> eq-bands;
+    /// The built-in presets, and the user's own offered after them.
     in property <[string]> eq-presets;
-    /// The preset the gains match, or -1.
+    in property <[string]> eq-own;
+    /// The preset the gains match, counting through both lists, or -1, and
+    /// its name or "Custom".
     in property <int> eq-preset;
+    in property <string> eq-preset-name;
     in property <float> eq-max-db;
+    property <bool> eq-naming;
     in property <bool> crossfeed;
     in property <bool> mono;
     in property <float> balance;
@@ -322,6 +327,9 @@ export component AppWindow inherits Window {
     callback listenbrainz-disconnect();
     callback set-equaliser(on: bool);
     callback set-eq-preset(index: int);
+    callback save-eq-preset(name: string);
+    /// The user's own preset at `index`.
+    callback delete-eq-preset(index: int);
     /// A band's slider, from 0 to 1, moved; `done` once it is let go.
     callback set-eq-band(band: int, value: float, done: bool);
     callback set-crossfeed(on: bool);
@@ -345,6 +353,11 @@ export component AppWindow inherits Window {
     // The rename dialog's text box had it.
     changed rename-open => {
         if !root.rename-open {
+            keys.focus();
+        }
+    }
+    changed eq-naming => {
+        if !root.eq-naming {
             keys.focus();
         }
     }
@@ -376,7 +389,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.rename-open || root.delete-open || root.block-ai-open || root.animated-art-open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.rename-open || root.delete-open || root.block-ai-open || root.animated-art-open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -391,6 +404,9 @@ export component AppWindow inherits Window {
     }
     rename-linger := Linger {
         open: root.rename-open;
+    }
+    eq-naming-linger := Linger {
+        open: root.eq-naming;
     }
 
     public function focus-search() {
@@ -425,6 +441,11 @@ export component AppWindow inherits Window {
             }
             if ev.text == Key.Escape && root.animated-art-open {
                 animated-art-dialog.cancel();
+                return accept;
+            }
+            // Over the equaliser, which stays open beneath it.
+            if ev.text == Key.Escape && root.eq-naming {
+                root.eq-naming = false;
                 return accept;
             }
             if ev.text == Key.Escape && root.dialog-open {
@@ -680,8 +701,7 @@ export component AppWindow inherits Window {
             set-audio-cache(i) => { root.set-audio-cache(i); }
             clear-audio-cache => { root.clear-audio-cache(); }
             equaliser: root.equaliser;
-            eq-presets: root.eq-presets;
-            eq-preset: root.eq-preset;
+            eq-preset-name: root.eq-preset-name;
             crossfeed: root.crossfeed;
             mono: root.mono;
             balance: root.balance;
@@ -775,11 +795,21 @@ export component AppWindow inherits Window {
             eq-gains: root.eq-gains;
             eq-bands: root.eq-bands;
             eq-presets: root.eq-presets;
+            eq-own: root.eq-own;
             eq-preset: root.eq-preset;
+            eq-preset-name: root.eq-preset-name;
             eq-max-db: root.eq-max-db;
+            eq-naming <=> root.eq-naming;
             set-equaliser(on) => { root.set-equaliser(on); }
             set-eq-preset(index) => { root.set-eq-preset(index); }
+            delete-eq-preset(index) => { root.delete-eq-preset(index); }
             set-eq-band(band, value, done) => { root.set-eq-band(band, value, done); }
+        }
+
+        if eq-naming-linger.shown: RenameDialog {
+            title: "Save preset";
+            rename-open <=> root.eq-naming;
+            rename(name) => { root.save-eq-preset(name); }
         }
 
         PlaylistPicker {

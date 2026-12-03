@@ -237,8 +237,7 @@ export component SettingsDialog inherits Dialog {
     in property <int> audio-cache-size;
     in property <string> audio-cache-detail;
     in property <bool> equaliser;
-    in property <[string]> eq-presets;
-    in property <int> eq-preset;
+    in property <string> eq-preset-name;
     in property <bool> crossfeed;
     in property <bool> mono;
     in property <float> balance;
@@ -467,7 +466,7 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: "Equaliser";
-            detail: !root.equaliser ? "Off" : root.eq-preset >= 0 ? root.eq-presets[root.eq-preset] : "Custom";
+            detail: root.equaliser ? root.eq-preset-name : "Off";
             PillButton {
                 y: (parent.height - self.height) / 2;
                 text: "Adjust";

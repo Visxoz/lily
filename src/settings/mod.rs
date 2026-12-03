@@ -286,6 +286,9 @@ pub struct Settings {
     /// Each band's gain in dB, kept while the equaliser is off.
     #[serde(deserialize_with = "equaliser_gains")]
     pub equaliser_gains: crate::audio::eq::Gains,
+    /// The user's own presets, oldest first, offered after the built-in ones.
+    #[serde(deserialize_with = "eq_presets")]
+    pub equaliser_presets: Vec<EqPreset>,
     pub crossfeed: bool,
     pub mono: bool,
     /// From -1, the left side alone, to 1, the right.
@@ -386,6 +389,38 @@ fn equaliser_gains<'de, D: serde::Deserializer<'de>>(
     }))
 }
 
+/// So the preset menu stays short.
+pub const MAX_EQ_PRESETS: usize = 20;
+/// In characters, so a name fits the preset button.
+const MAX_EQ_PRESET_NAME: usize = 40;
+
+/// Equaliser gains saved under a name of the user's own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EqPreset {
+    pub name: String,
+    pub gains: crate::audio::eq::Gains,
+}
+
+/// A preset's name as kept: trimmed, bounded, `None` if empty.
+fn preset_name(name: &str) -> Option<String> {
+    let name: String = name.trim().chars().take(MAX_EQ_PRESET_NAME).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Each preset read on its own, so one that won't loses only itself.
+fn eq_presets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<EqPreset>, D::Error> {
+    Ok(each_read(Vec::deserialize(d)?)
+        .filter_map(|preset: EqPreset| {
+            Some(EqPreset {
+                name: preset_name(&preset.name)?,
+                ..preset
+            })
+        })
+        .take(MAX_EQ_PRESETS)
+        .collect())
+}
+
 /// An output device by cpal's ID, with its name for while it is unplugged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputDevice {
@@ -424,6 +459,7 @@ impl Default for Settings {
             check_updates: true,
             equaliser: false,
             equaliser_gains: Default::default(),
+            equaliser_presets: Vec::new(),
             crossfeed: false,
             mono: false,
             balance: 0.0,
@@ -491,7 +527,14 @@ impl Settings {
             .clamp(crate::audio::MIN_SPEED, crate::audio::MAX_SPEED);
         settings.balance = settings.balance.clamp(-1.0, 1.0);
         let max_db = crate::audio::eq::MAX_DB;
-        settings.equaliser_gains = settings.equaliser_gains.map(|db| db.clamp(-max_db, max_db));
+        let clamp = |gains: &mut crate::audio::eq::Gains| {
+            *gains = gains.map(|db| db.clamp(-max_db, max_db));
+        };
+        clamp(&mut settings.equaliser_gains);
+        settings
+            .equaliser_presets
+            .iter_mut()
+            .for_each(|p| clamp(&mut p.gains));
         settings.crossfade_secs = settings
             .crossfade_secs
             .clamp(CROSSFADE_SECS[0], CROSSFADE_SECS[CROSSFADE_SECS.len() - 1]);
@@ -582,6 +625,34 @@ impl Settings {
         self.equaliser.then_some(self.equaliser_gains)
     }
 
+    /// The built-in presets, then the user's own, as the menu lists them.
+    pub fn eq_presets(&self) -> impl Iterator<Item = (&str, &crate::audio::eq::Gains)> {
+        (crate::audio::eq::PRESETS
+            .iter()
+            .map(|(name, gains)| (*name, gains)))
+        .chain((self.equaliser_presets.iter()).map(|p| (p.name.as_str(), &p.gains)))
+    }
+
+    /// Saves the bands as `name`, over any preset of that name in any case;
+    /// false for an empty name or, for a new one, a full list.
+    pub fn save_eq_preset(&mut self, name: &str) -> bool {
+        let Some(name) = preset_name(name) else {
+            return false;
+        };
+        let preset = EqPreset {
+            gains: self.equaliser_gains,
+            name,
+        };
+        let key = preset.name.to_lowercase();
+        let presets = &mut self.equaliser_presets;
+        match presets.iter().position(|p| p.name.to_lowercase() == key) {
+            Some(i) => presets[i] = preset,
+            None if presets.len() < MAX_EQ_PRESETS => presets.push(preset),
+            None => return false,
+        }
+        true
+    }
+
     /// How a track moves into the next, as set; the caller keeps an album in
     /// order gapless.
     pub fn transition(&self) -> crate::audio::Transition {
@@ -641,6 +712,59 @@ mod tests {
         assert_eq!(bass.equaliser_gains, crate::audio::eq::PRESETS[1].1);
         let ten = Settings::parse(br#"{"equaliser_gains": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}"#);
         assert_eq!(ten.equaliser_gains[9], 10.0);
+    }
+
+    #[test]
+    fn saves_and_replaces_presets_by_name() {
+        let mut settings = Settings::default();
+        settings.equaliser_gains[0] = 6.0;
+        assert!(settings.save_eq_preset(" Car "));
+        assert!(
+            !settings.save_eq_preset("  "),
+            "an empty name saves nothing"
+        );
+        settings.equaliser_gains[0] = 3.0;
+        assert!(settings.save_eq_preset("car"));
+        assert_eq!(
+            settings.equaliser_presets,
+            [EqPreset {
+                name: "car".into(),
+                gains: settings.equaliser_gains
+            }]
+        );
+        let (name, _) = settings.eq_presets().last().unwrap();
+        assert_eq!(name, "car", "after the built-in ones");
+        assert!(settings.save_eq_preset(&"x".repeat(99)));
+        assert_eq!(settings.equaliser_presets[1].name.len(), MAX_EQ_PRESET_NAME);
+    }
+
+    #[test]
+    fn refuses_a_new_preset_once_full() {
+        let mut settings = Settings::default();
+        assert!((0..MAX_EQ_PRESETS).all(|n| settings.save_eq_preset(&n.to_string())));
+        assert!(!settings.save_eq_preset("One more"));
+        assert!(
+            settings.save_eq_preset("0"),
+            "a full list still takes a replacement"
+        );
+        assert_eq!(settings.equaliser_presets.len(), MAX_EQ_PRESETS);
+    }
+
+    #[test]
+    fn reads_only_whole_presets() {
+        let settings = Settings::parse(
+            br#"{"equaliser_presets": [{"name": " Car ", "gains": [99, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+                {"name": " ", "gains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+                {"name": "Short", "gains": [1, 2]}, {"name": 4}], "volume": 0.5}"#,
+        );
+        assert_eq!(settings.equaliser_presets.len(), 1);
+        assert_eq!(settings.equaliser_presets[0].name, "Car");
+        assert_eq!(
+            settings.equaliser_presets[0].gains[0],
+            crate::audio::eq::MAX_DB
+        );
+        assert_eq!(settings.volume, 0.5);
+        assert!(Settings::parse(b"{}").equaliser_presets.is_empty());
     }
 
     #[test]

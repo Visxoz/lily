@@ -1,6 +1,7 @@
 import { Icons, Theme } from "../theme.slint";
 import { PillButton } from "../widgets/buttons.slint";
-import { MenuEntry, PopupMenu } from "../widgets/menu.slint";
+import { ListView } from "../widgets/list.slint";
+import { MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
 import { Slider } from "../widgets/slider.slint";
 import { Toggle } from "../widgets/toggle.slint";
 import { Dialog, SettingRow } from "dialog.slint";
@@ -10,12 +11,20 @@ export component EqualiserDialog inherits Dialog {
     in-out property <bool> equaliser;
     in property <[float]> eq-gains;
     in property <[string]> eq-bands;
+    /// The built-in presets, and the user's own offered after them.
     in property <[string]> eq-presets;
-    /// The preset the gains match, or -1.
+    in property <[string]> eq-own;
+    /// The preset the gains match, counting through both lists, or -1, and
+    /// its name or "Custom".
     in property <int> eq-preset;
+    in property <string> eq-preset-name;
     in property <float> eq-max-db;
+    /// Opens the box naming a new preset.
+    in-out property <bool> eq-naming;
     callback set-equaliser(on: bool);
     callback set-eq-preset(index: int);
+    /// The user's own preset at `index`.
+    callback delete-eq-preset(index: int);
     /// A band's slider, from 0 to 1, moved; `done` once it is let go.
     callback set-eq-band(band: int, value: float, done: bool);
 
@@ -37,11 +46,35 @@ export component EqualiserDialog inherits Dialog {
                     active: true;
                     activated => { root.set-eq-preset(i); }
                 }
+                if root.eq-own.length > 0: MenuDivider { }
+                // Scrolling past six, so twenty fit the smallest window.
+                if root.eq-own.length > 0: own-list := ListView {
+                    height: min(root.eq-own.length, 6) * 36px;
+                    for name[i] in root.eq-own: MenuEntry {
+                        width: own-list.visible-width;
+                        text: name;
+                        icon: i + root.eq-presets.length == root.eq-preset ? Icons.check : "";
+                        active: true;
+                        activated => { root.set-eq-preset(i + root.eq-presets.length); }
+                    }
+                }
+                MenuDivider { }
+                MenuEntry {
+                    text: "Save as preset";
+                    activated => { root.eq-naming = true; }
+                }
+
+                // The user's own preset the bands match.
+                if root.eq-preset >= root.eq-presets.length: MenuEntry {
+                    text: "Delete " + root.eq-preset-name;
+                    icon: Icons.delete;
+                    activated => { root.delete-eq-preset(root.eq-preset - root.eq-presets.length); }
+                }
             }
 
             preset-button := PillButton {
                 y: (parent.height - self.height) / 2;
-                text: root.eq-preset >= 0 ? root.eq-presets[root.eq-preset] : "Custom";
+                text: root.eq-preset-name;
                 small: true;
                 clicked => { preset-menu.show(); }
             }
