@@ -122,9 +122,9 @@ impl Episodes {
         (self.speeds.iter()).find(|k| k.id == show).map(|k| k.value)
     }
 
-    /// Returns whether it changed.
-    pub fn set_speed(&mut self, show: &str, speed: f32) -> bool {
-        let changed = set(&mut self.speeds, show, Some(speed), SPEEDS_LIMIT);
+    /// `None` leaves the show to Settings' speed. Returns whether it changed.
+    pub fn set_speed(&mut self, show: &str, speed: Option<f32>) -> bool {
+        let changed = set(&mut self.speeds, show, speed, SPEEDS_LIMIT);
         self.revision += u64::from(changed);
         changed
     }
@@ -177,12 +177,14 @@ mod tests {
         assert_eq!(episodes.place("e0"), None, "the oldest went");
         assert_eq!(episodes.place("e1"), Some(60.0));
         for n in 0..=SPEEDS_LIMIT {
-            episodes.set_speed(&format!("PL{n}"), 1.2);
+            episodes.set_speed(&format!("PL{n}"), Some(1.2));
         }
         assert_eq!(episodes.speed("PL0"), None);
         assert_eq!(episodes.speed("PL1"), Some(1.2));
-        assert!(!episodes.set_speed(&format!("PL{SPEEDS_LIMIT}"), 1.2));
-        assert!(episodes.set_speed("PL1", 1.2), "moved first");
+        assert!(!episodes.set_speed(&format!("PL{SPEEDS_LIMIT}"), Some(1.2)));
+        assert!(episodes.set_speed("PL1", Some(1.2)), "moved first");
+        assert!(episodes.set_speed("PL1", None));
+        assert_eq!(episodes.speed("PL1"), None, "Settings' again");
     }
 
     #[test]
@@ -190,7 +192,7 @@ mod tests {
         let mut episodes = Episodes::default();
         episodes.leave("old", 30.0, 0.0);
         episodes.leave("new", 40.0, 0.0);
-        episodes.set_speed("PLshow", 1.3);
+        episodes.set_speed("PLshow", Some(1.3));
         let json = serde_json::to_value(&episodes).unwrap();
         let read = Episodes::from_stored(serde_json::from_value(json).unwrap());
         assert_eq!(read.places, episodes.places, "newest first still");

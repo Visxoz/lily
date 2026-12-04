@@ -333,7 +333,7 @@ impl Api {
             CardKind::Album => Ok(playlist::album(&self.query(), id)
                 .await?
                 .into_header_tracks()),
-            CardKind::Playlist | CardKind::Podcast => self.playlist_tracks(id).await,
+            CardKind::Playlist => self.playlist_tracks(id).await,
             // shortcut: an uploaded artist's first page of songs alone; load
             // the rest as its page does should people miss them.
             CardKind::Artist if is_upload_page(id) => Ok(uploads::artist(&self.query(), id)
@@ -341,7 +341,9 @@ impl Api {
                 .into_header_tracks()),
             // Top songs only, skipping the page's discography request.
             CardKind::Artist => artist::top_songs(&self.query(), id).await,
-            CardKind::Genre | CardKind::Song => Ok(Vec::new()),
+            // A show plays from its page, and its hundreds of hour-long
+            // episodes are never downloaded at a click.
+            CardKind::Genre | CardKind::Song | CardKind::Podcast => Ok(Vec::new()),
         }
     }
 

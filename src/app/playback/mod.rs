@@ -56,7 +56,6 @@ impl App {
             let fade_on_skip = state.settings.fade_on_skip;
             // Never between speeds, which the fading sound would take.
             let same_speed = state.speed() == self.player.speed();
-            let place = state.episodes.place(&track.id);
             let playback = &mut state.playback;
             // Another song chosen as one plays, not a failure or retry moving on.
             let fades = fade_on_skip
@@ -88,13 +87,8 @@ impl App {
             } else if recorded {
                 playback.play_recorded = Some(playback.generation);
             }
-            // An episode carries on where it was left, unless told where to start.
-            if let Some(place) = place
-                && !matches!(&playback.resume, Some((id, _)) if *id == track.id)
-            {
-                playback.resume = Some((track.id.clone(), place));
-            }
-            (playback.generation, fades)
+            state.resume_episode();
+            (state.playback.generation, fades)
         };
         // A whole download played again is kept; any other is cancelled now,
         // so a decoder blocked on it wakes.

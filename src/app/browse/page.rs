@@ -336,11 +336,8 @@ impl App {
                 can_radio: header.radio_id.is_some(),
                 can_story: has_tracks && matches!(route, Route::Replay(ReplayPeriod::Year(_))),
                 can_clear: matches!(route, Route::Replay(_)),
-                can_download: has_tracks
-                    && matches!(
-                        route,
-                        Route::Album(_) | Route::Playlist(_) | Route::Podcast(_)
-                    ),
+                // Never a whole show at a click; its episodes download one by one.
+                can_download: has_tracks && matches!(route, Route::Album(_) | Route::Playlist(_)),
                 can_share: header.link(&route).is_some(),
                 opens_artist: led,
                 downloaded: has_tracks && tracks.iter().all(|t| downloads.contains(&t.id)),

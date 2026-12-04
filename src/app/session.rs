@@ -632,7 +632,8 @@ impl App {
 
     /// Keeps where the episode shown got to, once it has sounded or knows
     /// where to start, as one stopped was kept as it stopped. Returns
-    /// whether that moved.
+    /// whether that moved. Each tick moves it in memory, so a skip keeps it
+    /// and an ending clears it, and any save then writes it.
     pub(super) fn keep_episode_place(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
         let Some(track) = state.queue.current().filter(|t| t.is_episode()) else {

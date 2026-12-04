@@ -84,12 +84,21 @@ impl Track {
         self.episode.as_ref()?.show.as_deref()
     }
 
-    /// Where Go to artist leads: an episode's show, else the first artist.
-    pub fn artist_route(&self) -> Option<Route> {
-        match self.show() {
-            Some(show) => Some(Route::Podcast(show.to_owned())),
-            None => (self.first_artist_id()).map(|id| Route::Artist(id.to_owned())),
+    /// Where Go to artist leads, by ID and whether it is a show: an
+    /// episode's show alone, else the first artist.
+    pub fn artist_page(&self) -> Option<(&str, bool)> {
+        if self.is_episode() {
+            self.show().map(|show| (show, true))
+        } else {
+            self.first_artist_id().map(|id| (id, false))
         }
+    }
+
+    pub fn artist_route(&self) -> Option<Route> {
+        self.artist_page().map(|(id, show)| match show {
+            true => Route::Podcast(id.to_owned()),
+            false => Route::Artist(id.to_owned()),
+        })
     }
 
     /// Music YouTube makes a radio of: not a local file, upload or episode.

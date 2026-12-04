@@ -173,7 +173,7 @@ impl App {
         ui.set_has_track(true);
         ui.set_np_title(s(&track.title));
         ui.set_np_artists(s(track.artist_names()));
-        ui.set_np_has_artist(track.show().or(track.first_artist_id()).is_some());
+        ui.set_np_has_artist(track.artist_page().is_some());
         ui.set_np_has_album(track.album_id().is_some());
         ui.set_np_podcast(track.is_episode());
         ui.set_np_duration(self.state.borrow().playback.duration as f32);

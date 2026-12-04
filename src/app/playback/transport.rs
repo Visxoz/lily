@@ -211,7 +211,7 @@ impl App {
     }
 
     /// Plays every episode of the playing one's show at the speed Settings
-    /// lists at `index`.
+    /// lists at `index`; Settings' own speed leaves the show to follow it.
     pub(in crate::app) fn set_show_speed(self: &Rc<Self>, index: usize) {
         let Some(&speed) = SPEEDS.get(index) else {
             return;
@@ -221,7 +221,8 @@ impl App {
             let Some(show) = state.queue.current().and_then(Track::show) else {
                 return;
             };
-            state.episodes.set_speed(show, speed)
+            let own = (speed != state.settings.speed).then_some(speed);
+            state.episodes.set_speed(show, own)
         };
         if changed {
             self.speed_changed();

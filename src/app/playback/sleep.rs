@@ -101,14 +101,20 @@ impl App {
         self.set_sleep(0);
         let next = self.state.borrow_mut().queue.advance(false).cloned();
         if let Some(track) = next {
-            self.state.borrow_mut().playback.duration = track.seconds();
-            self.present(&track, 0.0);
+            {
+                let mut state = self.state.borrow_mut();
+                state.playback.duration = track.seconds();
+                state.resume_episode();
+            }
+            let position = self.resume_position();
+            self.apply_speed();
+            self.present(&track, position);
             self.show_playing(false);
             // Unknown until it plays.
             let ui = self.ui();
             ui.set_np_quality(SharedString::new());
             ui.set_np_premium(false);
-            self.report_playback_at(0.0);
+            self.report_playback_at(position);
         }
         self.toast(PAUSED);
         true

@@ -16,7 +16,7 @@ pub(in crate::app) fn track_item(track: &Track, number: usize, downloaded: bool)
         duration: s(track.duration.map(api::format_duration).unwrap_or_default()),
         art: images::cached_or_empty(track.thumb.as_deref(), images::ROW),
         number: s(number.to_string()),
-        has_artist: track.show().or(track.first_artist_id()).is_some(),
+        has_artist: track.artist_page().is_some(),
         has_album: track.album_id().is_some(),
         downloaded,
         local: track.is_local(),

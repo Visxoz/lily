@@ -317,6 +317,19 @@ impl State {
         self.account_history() && !self.settings.history_paused
     }
 
+    /// Starts the current episode where it was left, unless told where to start.
+    pub(super) fn resume_episode(&mut self) {
+        let Some(track) = self.queue.current() else {
+            return;
+        };
+        let resume = &mut self.playback.resume;
+        if let Some(place) = self.episodes.place(&track.id)
+            && !matches!(resume, Some((id, _)) if *id == track.id)
+        {
+            *resume = Some((track.id.clone(), place));
+        }
+    }
+
     /// The current track's: its show's own, else Settings', so a show's
     /// never reaches music.
     pub(super) fn speed(&self) -> f32 {

@@ -110,7 +110,15 @@ pub fn named(part: &[Run]) -> Vec<ArtistRef> {
 /// links its page, else comes last, and is no artist page; the date is what
 /// no link leads from, less the type label, a length or views.
 pub fn episode<'a>(columns: impl IntoIterator<Item = &'a Runs>) -> (Vec<ArtistRef>, Box<Episode>) {
-    let parts: Vec<&[Run]> = columns.into_iter().flat_map(|c| parts(&c.runs)).collect();
+    // Neither show nor date: the type, the length or views.
+    let told = |p: &&[Run]| {
+        let t = text(p);
+        !matches!(t.as_str(), "Episode" | "Podcast")
+            && seconds(&t).is_none()
+            && !t.ends_with(" views")
+    };
+    let columns = columns.into_iter().flat_map(|c| parts(&c.runs));
+    let parts: Vec<&[Run]> = columns.filter(told).collect();
     let mut runs = parts.iter().copied().flatten();
     let linked = runs.find_map(|r| Some((r, r.show()?)));
     let (artists, show, rest) = match (linked, parts.split_last()) {
@@ -125,13 +133,7 @@ pub fn episode<'a>(columns: impl IntoIterator<Item = &'a Runs>) -> (Vec<ArtistRe
         (None, None) => (Vec::new(), None, &parts[..]),
     };
     let linked = |r: &Run| r.navigation_endpoint.browse_endpoint.is_some();
-    let dated = |p: &&&[Run]| {
-        let t = text(p);
-        !p.iter().any(linked)
-            && !matches!(t.as_str(), "Episode" | "Podcast")
-            && seconds(&t).is_none()
-            && !t.ends_with(" views")
-    };
+    let dated = |p: &&&[Run]| !p.iter().any(linked);
     let date: Vec<String> = rest.iter().filter(dated).map(|p| text(p)).collect();
     let date = date.join(DOT);
     (artists, Box::new(Episode { date, show }))
@@ -1221,6 +1223,13 @@ mod tests {
             "no type or length"
         );
         assert_eq!(episode.duration, Some(3500));
+
+        let unlinked = [json!([{"text": "Episode"}, dot, {"text": "Nov 22"}, dot,
+            {"text": "Quiet Hours"}, dot, {"text": "58:20"}])];
+        let episode = episode_row(&unlinked, json!([])).track().unwrap();
+        assert_eq!(episode.artist_names(), "Quiet Hours", "never the length");
+        assert_eq!(date(&episode).as_deref(), Some("Nov 22"));
+        assert_eq!(episode.show(), None);
     }
 
     #[test]

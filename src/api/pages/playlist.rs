@@ -514,7 +514,10 @@ fn head_podcast(page: &mut Page, show: Option<&str>, id: &str) {
         return;
     };
     header.title = show.title.text();
-    header.subtitle = show.strapline_text_one.text();
+    let author = show.strapline_text_one.text();
+    if !author.is_empty() {
+        header.subtitle = author;
+    }
     header.thumb = show.thumbnail.pick(HEADER_THUMB).or(header.thumb.take());
     if saved.is_some() {
         header.saved = saved;
