@@ -14,6 +14,7 @@ mod lyrics_picks;
 mod pages;
 mod pins;
 mod radar;
+mod replay;
 mod searches;
 mod session;
 
@@ -32,6 +33,7 @@ pub use lyrics_picks::{LyricsPicks, MAX_TENTHS, Pick};
 pub use pages::{keeps_page, load_page, page_ticket, save_page, sweep_pages, worth_saving};
 pub use pins::Pins;
 pub use radar::Radar;
+pub use replay::{Plays, Replay, Summary};
 pub use searches::Searches;
 pub use session::Session;
 

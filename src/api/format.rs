@@ -26,6 +26,14 @@ pub fn songs(n: u64) -> String {
     }
 }
 
+pub fn plays(n: u64) -> String {
+    if n == 1 {
+        "1 play".to_owned()
+    } else {
+        format!("{n} plays")
+    }
+}
+
 /// 3725 → "1:02:05".
 pub fn format_duration(secs: u32) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);

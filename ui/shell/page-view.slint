@@ -150,18 +150,19 @@ export component PageView inherits Rectangle {
         }
     }
 
-    // A search's filters, over its results rather than among them, so they stay
-    // while one loads or has none, or the page left fades; wrapping, for a narrow page.
+    // A search's filters or Replay's periods, over the rows rather than among
+    // them, so they stay while one loads or has none, or the page left fades;
+    // wrapping, for a narrow page.
     filters := PillGroup {
         x: Theme.page-padding;
         y: 16px;
         width: root.width - 2 * Theme.page-padding;
         height: self.preferred-height;
-        visible: Api.search-filter >= 0;
+        visible: Api.page-filter >= 0;
         flex-wrap: wrap;
-        labels: Api.search-filters;
-        current: Api.search-filter;
-        picked(i) => { Api.filter-search(i); }
+        labels: Api.page-filters;
+        current: Api.page-filter;
+        picked(i) => { Api.pick-filter(i); }
     }
 
     // Library's More menu, at the top right of its rows and scrolling with them.
@@ -180,6 +181,12 @@ export component PageView inherits Rectangle {
             text: "Release Radar";
             icon: Icons.sparkle;
             activated => { root.go("release-radar"); }
+        }
+
+        MenuEntry {
+            text: "Replay";
+            icon: Icons.trending-up;
+            activated => { root.go("replay"); }
         }
 
         MenuDivider { }
@@ -217,7 +224,7 @@ export component PageView inherits Rectangle {
         }
     }
 
-    // Sticky title once the header scrolls away; not over a search's filters.
+    // Sticky title once the header scrolls away; not over a page's filters.
     Rectangle {
         y: 0;
         height: 64px;

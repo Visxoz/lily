@@ -27,7 +27,7 @@ fn shows_expired(route: &Route, page: &Page) -> bool {
 impl App {
     pub(in crate::app) fn navigate(self: &Rc<Self>, route: Route, push: bool) {
         let ui = self.ui();
-        let generation = {
+        let (generation, from_search) = {
             let mut state = self.state.borrow_mut();
             if push {
                 if state.route == route && state.page_generation > 0 {
@@ -42,12 +42,13 @@ impl App {
                 // A new page opens at the top, whatever Back left unshown.
                 state.restore_scroll = None;
             }
+            let from_search = matches!(state.route, Route::Search(..));
             state.route = route.clone();
             state.page_generation += 1;
             let online = state.account_history();
             state.history_shown =
                 (route == Route::History).then_some((state.page_generation, online));
-            state.page_generation
+            (state.page_generation, from_search)
         };
         // Its rows go without a leave.
         self.forget_guess();
@@ -62,7 +63,8 @@ impl App {
                 | Route::History
                 | Route::LocalFiles
                 | Route::Downloads
-                | Route::Uploads(UploadList::Songs) => "playlist",
+                | Route::Uploads(UploadList::Songs)
+                | Route::Replay(_) => "playlist",
                 Route::Artist(ref id) if api::is_upload_page(id) => "playlist",
                 Route::Artist(_) => "artist",
                 Route::Genre(_) => "genre",
@@ -88,11 +90,22 @@ impl App {
         match &route {
             Route::Search(query, kind) => {
                 ui.set_search_text(query.into());
-                global.set_search_filter(api::SearchKind::filter(*kind));
+                // Kept from the search before, so its pills aren't made again.
+                if !from_search {
+                    let filters: Vec<SharedString> =
+                        api::SearchKind::filter_labels().map(Into::into).collect();
+                    global.set_page_filters(ModelRc::new(VecModel::from(filters)));
+                }
+                global.set_page_filter(api::SearchKind::filter(*kind));
+            }
+            Route::Replay(period) => {
+                ui.set_search_text(SharedString::new());
+                // Kept while the period picked loads.
+                self.show_replay_periods(*period);
             }
             _ => {
                 ui.set_search_text(SharedString::new());
-                global.set_search_filter(-1);
+                global.set_page_filter(-1);
             }
         }
 
@@ -120,6 +133,10 @@ impl App {
             }
             Route::ReleaseRadar => {
                 self.show_release_radar(generation);
+                return;
+            }
+            Route::Replay(period) => {
+                self.show_replay(period, generation);
                 return;
             }
             _ => {}
@@ -623,11 +640,27 @@ impl App {
 
     /// Shows the search on screen through the filter at `index`, in its place,
     /// so Back leaves the search rather than stepping through its filters.
-    pub(in crate::app) fn filter_search(self: &Rc<Self>, index: i32) {
-        let kind = api::SearchKind::from_filter(index);
-        let route = match &self.state.borrow().route {
-            Route::Search(query, shown) if *shown != kind => Route::Search(query.clone(), kind),
-            _ => return,
+    /// A search's filter, or Replay's period, in place of the one shown.
+    pub(in crate::app) fn pick_filter(self: &Rc<Self>, index: i32) {
+        let route = {
+            let state = self.state.borrow();
+            match &state.route {
+                Route::Search(query, shown) => {
+                    let kind = api::SearchKind::from_filter(index);
+                    if *shown == kind {
+                        return;
+                    }
+                    Route::Search(query.clone(), kind)
+                }
+                Route::Replay(shown) => {
+                    let picked = usize::try_from(index).ok();
+                    match picked.and_then(|i| state.replay_periods.get(i)) {
+                        Some(&period) if period != *shown => Route::Replay(period),
+                        _ => return,
+                    }
+                }
+                _ => return,
+            }
         };
         // Back's scroll for a page still loading isn't this one's.
         self.state.borrow_mut().restore_scroll = None;

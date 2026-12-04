@@ -5,9 +5,12 @@ use std::{
 
 use slint::TimerMode;
 
-use super::{App, State, TICK, library::playlist_edit::songs};
+use super::{
+    App, State, TICK,
+    library::{playlist_edit::songs, replay::this_month},
+};
 use crate::{
-    api::{Page, Track, Watched, Watchtime},
+    api::{Page, ReplayMonth, Track, Watched, Watchtime},
     settings,
 };
 
@@ -21,8 +24,12 @@ const NO_HISTORY: &str = "Songs you play will show up here.";
 /// The song playing, and how much of it has been heard.
 #[derive(Default)]
 pub(super) struct Listening {
-    /// The song's ID, until its play counts; none while history is paused.
-    unheard: Option<String>,
+    /// The song's ID and the month its play began in, until it counts; none
+    /// while history is paused.
+    unheard: Option<(String, ReplayMonth)>,
+    /// The song and month Replay counted the play in, which the time heard
+    /// since joins.
+    replay: Option<(String, ReplayMonth)>,
     /// The setting as the play started: heard this long, or half a shorter
     /// song, the play reaches Listen again.
     counts_after: Duration,
@@ -145,6 +152,7 @@ impl App {
     pub(super) fn record_play(self: &Rc<Self>) {
         // Gapless, repeat and restarting start a play without stopping.
         self.report_watchtime(Flush::Last);
+        let month = this_month();
         let reported = {
             let mut state = self.state.borrow_mut();
             let reports = state.reports_plays();
@@ -179,7 +187,7 @@ impl App {
             });
             let reported = watch.as_ref().map(|w| (track.id.clone(), w.started));
             playback.listening = Listening {
-                unheard: kept.then(|| track.id.clone()),
+                unheard: kept.then(|| (track.id.clone(), month)),
                 counts_after: Duration::from_secs(settings.play_counts_after.into()),
                 watch,
                 ..Listening::default()
@@ -194,14 +202,17 @@ impl App {
     }
 
     /// Counts what was heard since the last tick, letting the play into
-    /// Listen again once it counts; saved with the next play or on exit.
+    /// Listen again and Replay once it counts; saved with the next play or
+    /// on exit, Replay's later. Time heard with history paused leaves Replay out.
     pub(super) fn listened(self: &Rc<Self>, position: f64) {
-        let (heard, length) = {
+        let (heard, length, unsaved) = {
             let mut state = self.state.borrow_mut();
             let State {
                 playback,
                 settings,
                 history,
+                queue,
+                replay,
                 ..
             } = &mut *state;
             let length = Duration::from_secs_f64(playback.duration.max(0.0));
@@ -215,14 +226,29 @@ impl App {
                     add_stretch(&mut watch.segments, last, position);
                     watch.position = position;
                 }
+                if let Some((id, month)) = &listening.replay
+                    && !moved.is_zero()
+                    && !settings.history_paused
+                {
+                    replay.heard(id, *month, moved);
+                }
             }
             let heard = listening.heard;
             let counts = play_counts(heard, length, listening.counts_after);
-            if let Some(id) = listening.unheard.take_if(|_| counts) {
+            if let Some((id, month)) = listening.unheard.take_if(|_| counts) {
                 history.mark_heard(&id);
+                if !settings.history_paused
+                    && let Some(track) = queue.current().filter(|t| t.id == id)
+                {
+                    replay.count(track, month, heard);
+                    listening.replay = Some((id, month));
+                }
             }
-            (heard, length)
+            (heard, length, !replay.is_empty())
         };
+        if unsaved {
+            self.save_replay_soon();
+        }
         self.scrobble_heard(heard, length);
         self.report_watchtime(Flush::Due);
     }
@@ -570,6 +596,7 @@ impl App {
         state.searches.save();
         state.scrobbler.save();
         drop(state);
+        self.save_replay_now();
         self.api.save_session();
     }
 

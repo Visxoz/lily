@@ -327,6 +327,7 @@ impl App {
                 icon: s(match route {
                     Route::History => "history",
                     Route::Downloads => "downloads",
+                    Route::Replay(_) => "replay",
                     _ => "",
                 }),
                 // The artist's songs load on Play or Shuffle.
@@ -995,7 +996,9 @@ fn greeting_for(hour: u8) -> &'static str {
 pub(super) fn route_tint(route: &Route) -> slint::Color {
     let rgb = match route {
         // Transparent, for the page to follow the theme's accent.
-        Route::Home | Route::History | Route::Downloads => return slint::Color::default(),
+        Route::Home | Route::History | Route::Downloads | Route::Replay(_) => {
+            return slint::Color::default();
+        }
         Route::Explore => 0x1e3264,
         Route::Library => 0x3d1f5c,
         Route::Search(..) => 0x2a2a2a,

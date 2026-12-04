@@ -360,6 +360,8 @@ pub enum Route {
     ReleaseRadar,
     /// One of the account's lists of uploads.
     Uploads(UploadList),
+    /// What played most on this PC in a month, a year or ever.
+    Replay(ReplayPeriod),
     /// Every kind's top results, or one kind's full list.
     Search(String, Option<SearchKind>),
     Album(String),
@@ -390,6 +392,32 @@ impl UploadList {
             Self::Songs => "Uploads",
             Self::Albums => "Uploaded albums",
             Self::Artists => "Uploaded artists",
+        }
+    }
+}
+
+/// A month by this PC's calendar, January being 1.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct ReplayMonth {
+    pub year: i32,
+    pub month: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReplayPeriod {
+    Month(ReplayMonth),
+    Year(i32),
+    AllTime,
+}
+
+impl ReplayPeriod {
+    pub fn contains(self, month: ReplayMonth) -> bool {
+        match self {
+            Self::Month(only) => month == only,
+            Self::Year(year) => month.year == year,
+            Self::AllTime => true,
         }
     }
 }

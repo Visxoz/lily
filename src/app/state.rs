@@ -295,6 +295,10 @@ pub(super) struct State {
     pub(super) read_ahead: playback::ahead::ReadAhead,
     /// Release Radar is reading artists' pages.
     pub(super) radar_reading: bool,
+    /// Replay's plays since its last save.
+    pub(super) replay: settings::Plays,
+    /// Replay's periods as last read, which its pills offer.
+    pub(super) replay_periods: Vec<api::ReplayPeriod>,
 }
 
 impl State {

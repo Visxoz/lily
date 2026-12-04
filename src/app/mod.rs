@@ -126,6 +126,8 @@ pub struct App {
     network_wait: Cell<Option<AbortHandle>>,
     guess: playback::ahead::Guess,
     persist_timer: Timer,
+    /// Saves Replay's plays a while after the first since the last save.
+    replay_timer: Timer,
     /// Retries scrobbles a service could not take.
     scrobble_timer: Timer,
     /// The signed-in Home, asked for as the app starts, for the first visit.
@@ -277,6 +279,8 @@ impl App {
                 replay_curves: Default::default(),
                 read_ahead: Default::default(),
                 radar_reading: false,
+                replay: Default::default(),
+                replay_periods: Vec::new(),
             }),
             rows: RefCell::default(),
             rows_route: RefCell::default(),
@@ -317,6 +321,7 @@ impl App {
             network_wait: Cell::new(None),
             guess: Default::default(),
             persist_timer: Timer::default(),
+            replay_timer: Timer::default(),
             scrobble_timer: Timer::default(),
             home_ahead: RefCell::new(home_ahead),
             local: Arc::default(),

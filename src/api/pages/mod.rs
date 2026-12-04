@@ -71,7 +71,7 @@ impl Api {
             Route::Explore => self.explore().await,
             Route::Library => self.library().await,
             Route::History => history(q).await,
-            Route::Downloads | Route::LocalFiles | Route::ReleaseRadar => {
+            Route::Downloads | Route::LocalFiles | Route::ReleaseRadar | Route::Replay(_) => {
                 Err("only on this PC".into())
             }
             Route::Search(query, None) => search::search(q, query).await,

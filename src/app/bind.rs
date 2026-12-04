@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::ComponentHandle;
 
-use super::App;
+use super::{App, library::replay::this_month};
 use crate::{
     Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras, PlaylistImport,
-    api::{Rating, Route, SearchKind, UploadList},
+    api::{Rating, ReplayPeriod, Route, UploadList},
     audio::eq,
     audio_cache::AudioCache,
     platform::network,
@@ -37,6 +37,7 @@ impl App {
             "downloads" => app.navigate(Route::Downloads, true),
             "local" => app.navigate(Route::LocalFiles, true),
             "release-radar" => app.navigate(Route::ReleaseRadar, true),
+            "replay" => app.navigate(Route::Replay(ReplayPeriod::Month(this_month())), true),
             "uploads" => app.navigate(Route::Uploads(UploadList::Songs), true),
             "uploaded-albums" => app.navigate(Route::Uploads(UploadList::Albums), true),
             "uploaded-artists" => app.navigate(Route::Uploads(UploadList::Artists), true),
@@ -399,9 +400,7 @@ impl App {
             .download_queued(&id, remove));
         on!(api.on_header_action, |app, action| app
             .header_action(&action));
-        on!(api.on_filter_search, |app, index| app.filter_search(index));
-        let filters: Vec<SharedString> = SearchKind::filter_labels().map(Into::into).collect();
-        api.set_search_filters(ModelRc::new(VecModel::from(filters)));
+        on!(api.on_pick_filter, |app, index| app.pick_filter(index));
         on!(api.on_card_action, |app, action, kind, id| app
             .card_action(&action, &kind, &id));
         on!(api.on_block_label, |app, kind, id| app
