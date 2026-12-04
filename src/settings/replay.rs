@@ -1,5 +1,5 @@
-//! Replay: what played most each month, from this PC's own plays, so it
-//! works offline and signed out. Only the plays since the last save are held
+//! Replay: what played most each month, from this PC's own plays, counted
+//! offline and signed out too. Only the plays since the last save are held
 //! in memory; the file is read as Replay opens and as those are saved.
 
 use std::{
@@ -8,8 +8,8 @@ use std::{
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
-    time::Duration,
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -24,8 +24,16 @@ const MONTHS_OFFERED: usize = 11;
 /// Far past what the limits above let it grow to.
 const MOST_BYTES: u64 = 32 << 20;
 
-/// Saves, and reads that merge plays in, go one at a time.
+/// Saves and reads go one at a time.
 static FILE: Mutex<()> = Mutex::new(());
+/// Plays handed over to be saved and not yet in the file, which reads take
+/// in too; taken and put back only under `FILE`, never held across a write,
+/// so the UI thread hands over without waiting on the disk.
+static UNSAVED: LazyLock<Mutex<Plays>> = LazyLock::new(Default::default);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct Tally {
@@ -57,7 +65,7 @@ pub struct Replay {
 }
 
 /// Plays since the last save, held on the UI thread.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Plays {
     heard: HashMap<ReplayMonth, HashMap<String, Tally>>,
     tracks: HashMap<String, Track>,
@@ -127,8 +135,8 @@ impl Plays {
         }
     }
 
-    /// Plays a save failed to keep, which came before these.
-    pub fn absorb(&mut self, earlier: Self) {
+    /// Plays from before these, whose songs' details give way to these'.
+    fn absorb(&mut self, earlier: Self) {
         for (month, songs) in earlier.heard {
             for (id, tally) in songs {
                 self.add(&id, month, tally);
@@ -141,14 +149,28 @@ impl Plays {
 }
 
 impl Replay {
-    /// As saved, with `plays` merged in.
-    pub fn load(plays: &Plays) -> io::Result<Self> {
-        merged(&path(), plays, false)
+    /// As saved, with the plays handed over merged in.
+    pub fn load() -> io::Result<Self> {
+        load(&path())
     }
 
-    /// Merges `plays` into the file; an error leaves the file as it was.
-    pub fn save(plays: &Plays) -> io::Result<()> {
-        merged(&path(), plays, true).map(drop)
+    /// Hands `plays` over for `save`; reads count them from now on.
+    pub fn hand_over(plays: Plays) {
+        let mut unsaved = lock(&UNSAVED);
+        let mut plays = plays;
+        plays.absorb(std::mem::take(&mut *unsaved));
+        *unsaved = plays;
+    }
+
+    /// Writes the plays handed over into the file; an error leaves the file
+    /// as it was and keeps them for the next save.
+    pub fn save() -> io::Result<()> {
+        save(&path())
+    }
+
+    /// Forgets every play, those handed over too, once any save has written.
+    pub fn clear() -> io::Result<()> {
+        clear(&path())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -211,7 +233,12 @@ impl Replay {
             }
         }
         if let Some(track) = track {
-            self.tracks.insert(id.to_owned(), track.clone());
+            match self.tracks.get_mut(id) {
+                Some(kept) => update(kept, track),
+                None => {
+                    self.tracks.insert(id.to_owned(), track.clone());
+                }
+            }
         }
         if let Some(least) = dropped {
             self.forget_unheld(&least);
@@ -337,6 +364,22 @@ impl Replay {
     }
 }
 
+/// The song as last played, keeping what an earlier play knew and this one
+/// lacks, as rows from some places carry no album, artist IDs or artwork.
+fn update(kept: &mut Track, played: &Track) {
+    let earlier = std::mem::replace(kept, played.clone());
+    let ided = |track: &Track| track.artists.iter().any(|a| a.id.is_some());
+    if !ided(kept) && ided(&earlier) {
+        kept.artists = earlier.artists;
+    }
+    if kept.album.is_none() {
+        kept.album = earlier.album;
+    }
+    if kept.thumb.is_none() {
+        kept.thumb = earlier.thumb;
+    }
+}
+
 /// The `top` most played, ties by the longer heard, then by name and ID, so
 /// the order holds between opens.
 fn ranked<'a, T: ?Sized>(
@@ -349,16 +392,37 @@ fn ranked<'a, T: ?Sized>(
     items
 }
 
-/// The file at `path` with `plays` merged in, written back if `save`.
-fn merged(path: &Path, plays: &Plays, save: bool) -> io::Result<Replay> {
-    let _held = FILE.lock().unwrap_or_else(PoisonError::into_inner);
+fn load(path: &Path) -> io::Result<Replay> {
+    let _file = lock(&FILE);
     let mut replay = read(path)?;
-    replay.merge(plays);
-    if save && !plays.is_empty() {
-        let json = serde_json::to_vec(&replay).map_err(io::Error::other)?;
-        write_atomic(path, &json)?;
-    }
+    replay.merge(&lock(&UNSAVED));
     Ok(replay)
+}
+
+fn save(path: &Path) -> io::Result<()> {
+    let _file = lock(&FILE);
+    let plays = std::mem::take(&mut *lock(&UNSAVED));
+    if plays.is_empty() {
+        return Ok(());
+    }
+    let written = read(path).and_then(|mut replay| {
+        replay.merge(&plays);
+        let json = serde_json::to_vec(&replay).map_err(io::Error::other)?;
+        write_atomic(path, &json)
+    });
+    if written.is_err() {
+        lock(&UNSAVED).absorb(plays);
+    }
+    written
+}
+
+fn clear(path: &Path) -> io::Result<()> {
+    let _file = lock(&FILE);
+    *lock(&UNSAVED) = Plays::default();
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Empty without a file; one that won't read is set aside rather than saved
@@ -376,8 +440,11 @@ fn read(path: &Path) -> io::Result<Replay> {
     if let Some(replay) = replay {
         return Ok(replay);
     }
+    // Named by the time, so a later one never replaces it.
+    let secs =
+        (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)).map_or(0, |t| t.as_secs());
+    std::fs::rename(path, path.with_extension(format!("unreadable-{secs}.json")))?;
     log::warn!("Replay's file wouldn't read, so it was set aside");
-    std::fs::rename(path, path.with_extension("unreadable.json"))?;
     Ok(Replay::default())
 }
 
@@ -573,38 +640,75 @@ mod tests {
     }
 
     #[test]
+    fn a_later_play_keeps_what_an_earlier_one_knew() {
+        let mut replay = Replay::default();
+        let full = song("a", &[(Some("UCa"), "A")], Some("MPa"));
+        play(&mut replay, &full, 1, 60, NOVEMBER);
+        let bare = Track {
+            title: "Renamed".into(),
+            thumb: None,
+            ..song("a", &[(None, "A")], None)
+        };
+        play(&mut replay, &bare, 1, 60, NOVEMBER);
+        let kept = &replay.tracks["a"];
+        assert_eq!(kept.title, "Renamed");
+        assert_eq!(kept.album_id(), Some("MPa"));
+        assert_eq!(kept.artists[0].id.as_deref(), Some("UCa"));
+        assert_eq!(kept.thumb, full.thumb);
+    }
+
+    #[test]
     fn plays_since_the_last_save_join_the_file() {
         let dir = std::env::temp_dir().join(format!("lily-replay-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("replay.json");
-        let a = song("a", &[], None);
-        let mut plays = Plays::default();
-        plays.count(&a, NOVEMBER, Duration::from_secs(30));
-        merged(&file, &plays, true).unwrap();
+        let saved = || {
+            let replay = load(&file).unwrap();
+            replay.summary(ReplayPeriod::AllTime, 5).plays
+        };
+        let a = || {
+            let mut plays = Plays::default();
+            plays.count(&song("a", &[], None), NOVEMBER, Duration::from_secs(30));
+            plays
+        };
+        Replay::hand_over(a());
+        assert_eq!(saved(), 1, "handed over and on its way");
+        save(&file).unwrap();
+        assert_eq!(saved(), 1, "in the file once");
 
         let mut later = Plays::default();
         later.heard("a", NOVEMBER, Duration::from_secs(90));
         later.count(&song("b", &[], None), NOVEMBER, Duration::ZERO);
-        let mut failed = Plays::default();
-        failed.count(&a, NOVEMBER, Duration::ZERO);
-        later.absorb(failed);
-        let shown = merged(&file, &later, false).unwrap();
-        let summary = shown.summary(ReplayPeriod::AllTime, 5);
-        assert_eq!((ids(&summary.songs), summary.plays), (vec!["a", "b"], 3));
+        Replay::hand_over(later);
+        let summary = load(&file).unwrap().summary(ReplayPeriod::AllTime, 5);
+        assert_eq!((ids(&summary.songs), summary.plays), (vec!["a", "b"], 2));
         assert_eq!(summary.minutes, 2);
-        let saved = merged(&file, &Plays::default(), false).unwrap();
-        let plays_saved = saved.summary(ReplayPeriod::AllTime, 5).plays;
-        assert_eq!(plays_saved, 1, "shown, not saved");
+
+        assert!(save(&dir.join("missing").join("replay.json")).is_err());
+        assert_eq!(saved(), 2, "a failed save keeps them");
+        save(&file).unwrap();
+        assert_eq!(saved(), 2);
 
         std::fs::write(&file, "{").unwrap();
-        merged(&file, &plays, true).unwrap();
-        assert_eq!(
-            std::fs::read(dir.join("replay.unreadable.json")).unwrap(),
-            b"{",
-            "set aside rather than saved over"
-        );
-        let saved = merged(&file, &Plays::default(), false).unwrap();
-        assert_eq!(saved.summary(ReplayPeriod::AllTime, 5).plays, 1);
+        Replay::hand_over(a());
+        save(&file).unwrap();
+        let set_aside: Vec<_> = (std::fs::read_dir(&dir).unwrap().flatten())
+            .filter(|entry| {
+                let name = entry.file_name();
+                name.to_string_lossy().starts_with("replay.unreadable-")
+            })
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect();
+        assert_eq!(set_aside, [b"{"], "set aside rather than saved over");
+        assert_eq!(saved(), 1);
+
+        Replay::hand_over(a());
+        clear(&file).unwrap();
+        assert!(!file.exists());
+        assert_eq!(saved(), 0, "those waiting go too");
+        save(&file).unwrap();
+        assert!(!file.exists(), "and aren't written back");
+        clear(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

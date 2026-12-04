@@ -426,6 +426,7 @@ impl App {
             .delete_playlist(id.to_string()));
         on!(on_delete_upload, |app, entity| app
             .delete_upload(entity.to_string()));
+        on!(on_clear_replay, |app| app.clear_replay());
         on!(api.on_move_track, |app, from, to, id| app.move_in_playlist(
             from as usize,
             to as usize,

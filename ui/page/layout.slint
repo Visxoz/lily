@@ -61,7 +61,7 @@ export global Layout {
     }
 
     public pure function header-buttons(row: RowItem) -> bool {
-        return row.can-play || row.can-radio || row.can-story || row.can-share || row.can-save || row.can-subscribe;
+        return row.can-play || row.can-radio || row.can-story || row.can-clear || row.can-share || row.can-save || row.can-subscribe;
     }
 
     // Whether a page header's buttons fit under the title, beside the artwork.

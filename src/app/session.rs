@@ -45,6 +45,11 @@ impl Listening {
     pub(super) fn heard(&self) -> Duration {
         self.heard
     }
+
+    /// Replay was cleared, so the time heard since joins no play.
+    pub(super) fn forget_replay(&mut self) {
+        self.replay = None;
+    }
 }
 
 /// A play's watch-time pings.

@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, Vec
 use crate::app::{App, local_now, now_playing::lyric_card::Picture};
 use crate::{
     Api as ApiGlobal, ReplayCardWindow, ReplayStory, StoryRow,
-    api::{self, CardLayout, Header, Page, QueueMode, ReplayMonth, ReplayPeriod, Section},
+    api::{self, CardLayout, Header, Page, QueueMode, ReplayMonth, ReplayPeriod, Route, Section},
     images,
     settings::{Replay, Summary},
 };
@@ -146,10 +146,11 @@ fn page(period: ReplayPeriod, now: ReplayMonth, summary: Summary) -> Page {
 
 impl App {
     pub(in crate::app) fn show_replay(self: &Rc<Self>, period: ReplayPeriod, generation: u64) {
-        let plays = self.state.borrow().replay.clone();
+        // Handed over rather than copied, so a save due meanwhile can't count them twice.
+        Replay::hand_over(std::mem::take(&mut self.state.borrow_mut().replay));
         let now = this_month();
         let read = self.rt.spawn_blocking(move || {
-            let replay = Replay::load(&plays).map_err(|e| e.to_string())?;
+            let replay = Replay::load().map_err(|e| e.to_string())?;
             let summary = (!replay.is_empty()).then(|| replay.summary(period, TOP));
             let year = match period {
                 ReplayPeriod::Year(year) => Some((year, replay.minutes_by_month(year))),
@@ -362,29 +363,57 @@ impl App {
             });
     }
 
+    /// Handed over here, so Replay opened while it writes still counts them.
     fn save_replay(self: &Rc<Self>) {
-        let plays = std::mem::take(&mut self.state.borrow_mut().replay);
-        if plays.is_empty() {
-            return;
-        }
-        let save = self
-            .rt
-            .spawn_blocking(move || Replay::save(&plays).map_err(|e| (e, plays)));
+        Replay::hand_over(std::mem::take(&mut self.state.borrow_mut().replay));
+        let save = self.rt.spawn_blocking(Replay::save);
         self.spawn(save, |app, saved| {
-            if let Ok(Err((e, plays))) = saved {
+            if let Ok(Err(e)) = saved {
                 log::warn!("could not save Replay: {e}");
-                app.state.borrow_mut().replay.absorb(plays);
+                // Kept for the next try.
                 app.save_replay_soon();
             }
         });
     }
 
+    /// Forgets every play, those still to be saved too, then shows Replay
+    /// afresh should it still be open.
+    pub(in crate::app) fn clear_replay(self: &Rc<Self>) {
+        self.replay_timer.stop();
+        let mut state = self.state.borrow_mut();
+        state.replay = Default::default();
+        state.replay_periods.clear();
+        state.replay_story = None;
+        state.playback.listening.forget_replay();
+        drop(state);
+        let clear = self.rt.spawn_blocking(Replay::clear);
+        self.spawn(clear, |app, cleared| {
+            if let Ok(Err(e)) = &cleared {
+                log::warn!("could not clear Replay: {e}");
+            }
+            if !matches!(cleared, Ok(Ok(()))) {
+                app.toast("Couldn't clear Replay");
+            }
+            let route = app.state.borrow().route.clone();
+            if matches!(route, Route::Replay(_)) {
+                app.navigate(route, false);
+            }
+        });
+    }
+
+    /// Saves what waits as the window goes away, so a crash or kill while
+    /// away loses none.
+    pub(in crate::app) fn save_replay_on_hide(self: &Rc<Self>) {
+        if self.replay_timer.running() {
+            self.replay_timer.stop();
+            self.save_replay();
+        }
+    }
+
     /// On exit, on the UI thread, after any save still running.
     pub(in crate::app) fn save_replay_now(&self) {
-        let plays = std::mem::take(&mut self.state.borrow_mut().replay);
-        if !plays.is_empty()
-            && let Err(e) = Replay::save(&plays)
-        {
+        Replay::hand_over(std::mem::take(&mut self.state.borrow_mut().replay));
+        if let Err(e) = Replay::save() {
             log::warn!("could not save Replay: {e}");
         }
     }

@@ -169,6 +169,8 @@ impl App {
         self.sync_eq();
         if minimised {
             self.lyric_timer.stop();
+            // Going to the tray minimises first, so this covers it too.
+            self.save_replay_on_hide();
             // The patched renderer drops its GPU surface on this frame. Asked
             // of winit, as Slint drops its own requests while one is pending.
             ui.window()

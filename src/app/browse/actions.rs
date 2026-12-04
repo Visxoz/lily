@@ -247,6 +247,9 @@ impl App {
         if action == "story" {
             return self.open_replay_story();
         }
+        if action == "clear-replay" {
+            return self.ui().set_clear_replay_open(true);
+        }
         let (tracks, shuffle_playlist, unloaded, radio_id, led_by) = {
             let state = self.state.borrow();
             let Some(header) = &state.page.header else {

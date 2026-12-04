@@ -335,6 +335,7 @@ impl App {
                 can_shuffle: has_tracks || led || header.shuffle_playlist.is_some(),
                 can_radio: header.radio_id.is_some(),
                 can_story: has_tracks && matches!(route, Route::Replay(ReplayPeriod::Year(_))),
+                can_clear: matches!(route, Route::Replay(_)),
                 can_download: has_tracks && matches!(route, Route::Album(_) | Route::Playlist(_)),
                 can_share: header.link(&route).is_some(),
                 opens_artist: led,

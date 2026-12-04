@@ -279,6 +279,13 @@ export component ReplayStoryDialog inherits Dialog {
     dialog-width: 480px;
     open: ReplayStory.open;
     close => { ReplayStory.open = false; }
+    // Opened again while fading out, it is the same dialog.
+    changed open => {
+        if self.open {
+            root.page = 0;
+            root.elapsed = 0;
+        }
+    }
     Timer {
         interval: 50ms;
         running: ReplayStory.open && !Api.minimised && (root.held || root.page < root.last);
@@ -303,7 +310,8 @@ export component ReplayStoryDialog inherits Dialog {
             clip: true;
             Rectangle {
                 x: 0;
-                width: parent.width * (i < root.page ? 1 : i > root.page ? 0 : root.elapsed / root.page-time);
+                // The last page stays, so its segment shows full.
+                width: parent.width * (i < root.page || root.page == root.last ? 1 : i > root.page ? 0 : root.elapsed / root.page-time);
                 background: Theme.accent;
             }
         }
@@ -388,7 +396,8 @@ export component ReplayStoryDialog inherits Dialog {
             }
 
             Text {
-                text: ReplayStory.songs[0].subtitle + ", " + ReplayStory.top-plays;
+                // A local file may name no artist.
+                text: ReplayStory.songs[0].subtitle == "" ? ReplayStory.top-plays : ReplayStory.songs[0].subtitle + ", " + ReplayStory.top-plays;
                 wrap: word-wrap;
                 font-size: 15px;
                 color: Theme.on-colour.with-alpha(0.7);

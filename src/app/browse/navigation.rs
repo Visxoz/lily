@@ -638,9 +638,9 @@ impl App {
         }
     }
 
-    /// Shows the search on screen through the filter at `index`, in its place,
-    /// so Back leaves the search rather than stepping through its filters.
-    /// A search's filter, or Replay's period, in place of the one shown.
+    /// Shows the search through its filter at `index`, or Replay for its
+    /// period there, in place of the page shown, so Back leaves the page
+    /// rather than stepping through its filters.
     pub(in crate::app) fn pick_filter(self: &Rc<Self>, index: i32) {
         let route = {
             let state = self.state.borrow();

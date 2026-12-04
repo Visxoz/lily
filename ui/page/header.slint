@@ -97,6 +97,10 @@ component HeaderActions inherits HorizontalLayout {
         text: "Your story";
         clicked => { Api.header-action("story"); }
     }
+    if root.data.can-clear: HeaderIcon {
+        icon: Icons.delete;
+        clicked => { Api.header-action("clear-replay"); }
+    }
     if root.data.can-radio: HeaderIcon {
         icon: Icons.radio;
         clicked => { Api.header-action("radio"); }

@@ -1,3 +1,4 @@
+import { ConfirmDialog } from "dialogs/dialog.slint";
 import { EqualiserDialog, HeadphonesDialog } from "dialogs/equaliser.slint";
 import { LyricCardWindow, LyricShare, ShareLyricsDialog } from "dialogs/lyric-card.slint";
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
@@ -246,6 +247,7 @@ export component AppWindow inherits Window {
     in-out property <bool> rename-open;
     in-out property <bool> delete-open;
     in-out property <bool> delete-upload-open;
+    in-out property <bool> clear-replay-open;
     // A newer version to install, or empty, and the Updates row's text.
     in property <string> update-version;
     in property <string> update-status;
@@ -326,6 +328,7 @@ export component AppWindow inherits Window {
     callback rename-playlist(id: string, name: string);
     callback delete-playlist(id: string);
     callback delete-upload(entity: string);
+    callback clear-replay();
     callback set-autoplay(value: bool);
     callback set-radio-length(index: int);
     callback set-radio-songs-only(value: bool);
@@ -436,7 +439,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open || LyricShare.open || PlaylistImport.open || ReplayStory.open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.block-ai-open || root.animated-art-open || LyricShare.open || PlaylistImport.open || ReplayStory.open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -539,6 +542,7 @@ export component AppWindow inherits Window {
                 root.rename-open = false;
                 root.delete-open = false;
                 root.delete-upload-open = false;
+                root.clear-replay-open = false;
                 LyricShare.open = false;
                 // As its backdrop, so a search or its matches aren't lost by a
                 // stray key.
@@ -958,6 +962,14 @@ export component AppWindow inherits Window {
             heading: "Delete from uploads";
             name: root.edit-title;
             confirm => { root.delete-upload(root.edit-playlist); }
+        }
+
+        ConfirmDialog {
+            asking <=> root.clear-replay-open;
+            title: "Clear Replay";
+            message: "Clear every play Replay has counted on this PC? This can't be undone.";
+            action: "Clear";
+            confirm => { root.clear-replay(); }
         }
 
         if share-linger.shown: ShareLyricsDialog { }
