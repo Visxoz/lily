@@ -1,5 +1,1682 @@
 msgid ""
 msgstr ""
+"Project-Id-Version: Lily\n"
 "Language: ru\n"
+"MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgid "Next: {}  •  {}"
+msgstr ""
+
+msgid "Save preset"
+msgstr "Сохранить пресет"
+
+msgid "Delete from uploads"
+msgstr "Удалить из загруженных вами"
+
+msgid "Clear Replay"
+msgstr "Очистить «Мой год»"
+
+msgid "Clear every play Replay has counted on this PC? This can't be undone."
+msgstr ""
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "Sign in to {}"
+msgstr ""
+
+msgid "Nothing playing"
+msgstr ""
+
+msgid "Cancel"
+msgstr "Отменить"
+
+msgid "Equaliser"
+msgstr "Эквалайзер"
+
+msgid "Preset"
+msgstr "Пресет"
+
+msgid "A starting point; the bands below fine-tune it."
+msgstr "Основа звучания; полосы ниже уточняют ее."
+
+msgid "Save as preset"
+msgstr "Сохранить как пресет"
+
+msgid "Delete {}"
+msgstr ""
+
+msgid "Headphone correction"
+msgstr "Коррекция для наушников"
+
+msgid "AutoEq's correction for the headphones playing, on top of the bands below."
+msgstr ""
+
+msgid "Off"
+msgstr "Выкл."
+
+msgid "Choose"
+msgstr "Выбрать"
+
+msgid "System default"
+msgstr ""
+
+msgid "No output device was found."
+msgstr ""
+
+msgid "Find your headphones below to correct their sound."
+msgstr "Найдите свои наушники ниже, чтобы скорректировать их звучание."
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Find your headphones"
+msgstr "Поиск наушников"
+
+msgid "Corrections come from AutoEq, which works them out from published measurements of each model."
+msgstr "Коррекции берутся из AutoEq, где их рассчитывают по опубликованным измерениям каждой модели."
+
+msgid "Share lyrics"
+msgstr "Поделиться текстом"
+
+msgid "Pick up to five lines"
+msgstr "Выберите до пяти строк"
+
+msgid "Copy"
+msgstr ""
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Rename playlist"
+msgstr "Переименовать плейлист"
+
+msgid "Delete playlist"
+msgstr "Удалить плейлист"
+
+msgid "Delete “{}”? This can't be undone."
+msgstr "Удалить плейлист «{}»? Это действие нельзя отменить."
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Import playlist"
+msgstr "Импортировать плейлист"
+
+msgid "Name"
+msgstr "Название"
+
+msgid "Retry"
+msgstr "Повторить"
+
+msgid "Create"
+msgstr "Создать"
+
+msgid "Save to playlist"
+msgstr "Сохранить в плейлист"
+
+msgid "You have no playlists of your own yet."
+msgstr "Своих плейлистов пока нет."
+
+msgid "REPLAY"
+msgstr ""
+
+msgid "minute listened, {}"
+msgid_plural "minutes listened, {}"
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+
+msgid "TOP SONG"
+msgstr ""
+
+msgid "TOP ARTIST"
+msgstr ""
+
+msgid "Replay {}"
+msgstr "Мой год {}"
+
+msgid "IN {} YOU LISTENED FOR"
+msgstr ""
+
+msgid "{n} minute"
+msgid_plural "{n} minutes"
+msgstr[0] "{n} минута"
+msgstr[1] "{n} минуты"
+msgstr[2] "{n} минут"
+
+msgid "ACROSS {}"
+msgstr ""
+
+msgid "YOUR TOP SONG"
+msgstr ""
+
+msgid "YOUR TOP SONGS"
+msgstr ""
+
+msgid "YOUR TOP ARTIST"
+msgstr ""
+
+msgid "YOUR TOP ARTISTS"
+msgstr ""
+
+msgid "YOUR TOP ALBUMS"
+msgstr ""
+
+msgid "YOUR BIGGEST MONTH"
+msgstr ""
+
+msgctxt "January"
+msgid "J"
+msgstr ""
+
+msgctxt "February"
+msgid "F"
+msgstr ""
+
+msgctxt "March"
+msgid "M"
+msgstr ""
+
+msgctxt "April"
+msgid "A"
+msgstr ""
+
+msgctxt "May"
+msgid "M"
+msgstr ""
+
+msgctxt "June"
+msgid "J"
+msgstr ""
+
+msgctxt "July"
+msgid "J"
+msgstr ""
+
+msgctxt "August"
+msgid "A"
+msgstr ""
+
+msgctxt "September"
+msgid "S"
+msgstr ""
+
+msgctxt "October"
+msgid "O"
+msgstr ""
+
+msgctxt "November"
+msgid "N"
+msgstr ""
+
+msgctxt "December"
+msgid "D"
+msgstr ""
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Playback"
+msgstr "Воспроизведение"
+
+msgid "Sound"
+msgstr "Звук"
+
+msgid "Library"
+msgstr "Медиатека"
+
+msgid "Appearance"
+msgstr "Оформление"
+
+msgid "Account"
+msgstr "Учетная запись"
+
+msgid "About"
+msgstr ""
+
+msgid "Audio quality"
+msgstr ""
+
+msgid "About 50 kbps, a third of the data of Normal."
+msgstr ""
+
+msgid "About 130 kbps, as YouTube Music plays without Premium."
+msgstr "Около 130 кбит/с, как в YouTube Music без Premium."
+
+msgid "Low"
+msgstr "Низкое"
+
+msgid "Normal"
+msgstr "Стандартное"
+
+msgid "High"
+msgstr "Высокое"
+
+msgid "Metered"
+msgstr ""
+
+msgid "Same as usual"
+msgstr ""
+
+msgid "Speed"
+msgstr "Скорость"
+
+msgid "Faster or slower, the pitch moving with it as on a record."
+msgstr ""
+
+msgid "Custom"
+msgstr "Свои настройки"
+
+msgid "Automix"
+msgstr "Automix"
+
+msgid "Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on."
+msgstr "Сводит песни одну в другую, как диджей: на затухании или тихом вступлении, в такт при совпадении темпа, без наложения басов. Песни альбома, воспроизводимые по порядку, по-прежнему идут без перехода."
+
+msgid "Crossfade"
+msgstr "Плавный переход"
+
+msgid "Fades each track into the next. Tracks of an album played in order still run straight on."
+msgstr "Плавно переводит каждую песню в следующую. Песни альбома, воспроизводимые по порядку, по-прежнему идут без перехода."
+
+msgid "Fade on skip"
+msgstr "Затухание при пропуске"
+
+msgid "Blends briefly into the next or previous song, rather than cutting."
+msgstr ""
+
+msgid "Autoplay"
+msgstr "Автовоспроизведение"
+
+msgid "Keeps playing similar music when the queue ends."
+msgstr "Продолжает воспроизводить похожую музыку, когда очередь заканчивается."
+
+msgid "Radios"
+msgstr ""
+
+msgid "What radios and autoplay add to the queue."
+msgstr ""
+
+msgid "Songs and videos"
+msgstr ""
+
+msgid "Songs only"
+msgstr ""
+
+msgid "Output device"
+msgstr ""
+
+msgid "Change"
+msgstr ""
+
+msgid "Pause when unplugged"
+msgstr "Пауза при отключении"
+
+msgid "Pauses when the device playing is unplugged."
+msgstr ""
+
+msgid "Normalise volume"
+msgstr "Нормализация громкости"
+
+msgid "Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet."
+msgstr "Воспроизводит каждую песню как при мастеринге: громкие остаются громкими, тихие — тихими."
+
+msgid "Plays every track at a similar loudness, a little quieter than Normal."
+msgstr "Выравнивает громкость всех песен, делая их чуть тише, чем в режиме «Стандартное»."
+
+msgid "Plays every track at a similar loudness, turning quiet ones up and loud ones down."
+msgstr "Выравнивает громкость всех песен: тихие становятся громче, громкие — тише."
+
+msgid "Quiet"
+msgstr "Тихо"
+
+msgid "{} correction"
+msgstr ""
+
+msgid "Adjust"
+msgstr "Настроить"
+
+msgid "Crossfeed"
+msgstr "Кроссфид"
+
+msgid "For headphones: blends a little of each side into the other, as speakers do."
+msgstr "Для наушников: немного смешивает каналы между собой, как при прослушивании через динамики."
+
+msgid "Mono"
+msgstr "Моно"
+
+msgid "Both sides in each ear, for listening with one earbud."
+msgstr "Оба канала в каждом ухе — для прослушивания с одним наушником."
+
+msgid "Balance"
+msgstr "Баланс"
+
+msgid "Centre"
+msgstr "По центру"
+
+msgid "Left {}%"
+msgstr ""
+
+msgid "Right {}%"
+msgstr ""
+
+msgid "Reverb"
+msgstr "Реверберация"
+
+msgid "Plays the music as if in a room, a hall or a cathedral."
+msgstr "Музыка звучит как в комнате, зале или соборе."
+
+msgid "Room"
+msgstr "Комната"
+
+msgid "Hall"
+msgstr "Зал"
+
+msgid "Cathedral"
+msgstr "Собор"
+
+msgid "Audio cache"
+msgstr "Аудиокэш"
+
+msgid "Local files"
+msgstr ""
+
+msgid "Plays your own music from folders on this PC, under Local files."
+msgstr ""
+
+msgid "Plays your own music from these folders, under Local files."
+msgstr ""
+
+msgid "Add folder"
+msgstr ""
+
+msgid "Play your FLAC files"
+msgstr ""
+
+msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
+msgstr ""
+
+msgid "Block AI music"
+msgstr "Блокировать ИИ-музыку"
+
+msgid "Experimental. Leaves out songs by artists on a community list."
+msgstr "Экспериментальная функция. Исключает песни артистов из списка, составленного сообществом."
+
+msgid "Blocked artists"
+msgstr "Заблокированные артисты"
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
+msgstr "Их песни не воспроизводятся, если не выбрать их вручную. Заблокировать артиста можно в меню песни или артиста."
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
+msgstr ""
+
+msgid "Theme"
+msgstr "Тема"
+
+msgid "Dark"
+msgstr "Темная"
+
+msgid "Light"
+msgstr "Светлая"
+
+msgid "Black"
+msgstr "Черная"
+
+msgid "System"
+msgstr "Системная"
+
+msgid "Accent colour"
+msgstr "Цвет акцента"
+
+msgid "Follows the artwork of the song playing."
+msgstr "Подстраивается под обложку текущей песни."
+
+msgid "Language"
+msgstr ""
+
+msgid "Lily's own words. Songs, artists and albums keep the names YouTube gives them."
+msgstr ""
+
+msgid "Applies from Lily's next start."
+msgstr ""
+
+msgid "Close to the system tray"
+msgstr ""
+
+msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
+msgstr ""
+
+msgid "Albums by artist"
+msgstr "Альбомы по артистам"
+
+msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
+msgstr ""
+
+msgid "Animated artwork"
+msgstr ""
+
+msgid "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover."
+msgstr ""
+
+msgid "Signed in: songs with a Canvas show it."
+msgstr "Вход выполнен: у песен с Canvas он отображается."
+
+msgid "Sign in on Spotify's page."
+msgstr ""
+
+msgid "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers."
+msgstr ""
+
+msgid "Sign out"
+msgstr "Выйти"
+
+msgid "Sign in"
+msgstr "Войти"
+
+msgid "Signed in"
+msgstr "Вход выполнен"
+
+msgid "Not signed in"
+msgstr "Вход не выполнен"
+
+msgid "Your library and history come from your YouTube account."
+msgstr "Медиатека и история берутся из аккаунта YouTube."
+
+msgid "Sign in to see your library and history."
+msgstr "Войдите, чтобы увидеть медиатеку и историю."
+
+msgid "History"
+msgstr "История"
+
+msgid "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
+msgstr ""
+
+msgid "A play reaches Listen again once heard this long, or half a shorter song."
+msgstr ""
+
+msgid "Keeps the songs you play on this PC, under History."
+msgstr ""
+
+msgid "{} s"
+msgstr "{} с"
+
+msgid "YouTube history"
+msgstr "История YouTube"
+
+msgid "Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them."
+msgstr "Добавляет песни, прослушанные здесь, в историю YouTube Music, чтобы они учитывались в рекомендациях и в разделе «Слушать снова»."
+
+msgid "Like and dislike buttons"
+msgstr "Кнопки «Нравится» и «Не нравится»"
+
+msgid "Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it."
+msgstr "Показывает их рядом с текущей песней. «Нравится» добавляет песню в плейлист «Понравившаяся музыка», а «Не нравится» убирает похожее из рекомендаций."
+
+msgid "Not available in this build."
+msgstr "Недоступно в этой сборке."
+
+msgid "Allow access on the Last.fm page in your browser."
+msgstr "Разрешите доступ на странице Last.fm в браузере."
+
+msgid "Scrobbling what you play as {}."
+msgstr "Скробблинг под именем {}."
+
+msgid "Logs what you play to your Last.fm profile."
+msgstr "Записывает прослушанное в профиль Last.fm."
+
+msgid "Disconnect"
+msgstr "Отключить"
+
+msgid "Connect"
+msgstr "Подключить"
+
+msgid "Checking the token."
+msgstr "Проверка токена."
+
+msgid "Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings."
+msgstr "Записывает прослушанное в сервис ListenBrainz. Вставьте токен пользователя из настроек ListenBrainz."
+
+msgid "User token"
+msgstr "Токен пользователя"
+
+msgid "ListenBrainz user token"
+msgstr "Токен пользователя ListenBrainz"
+
+msgid "Discord Rich Presence"
+msgstr ""
+
+msgid "Shows what you are listening to on Discord."
+msgstr ""
+
+msgid "Proxy"
+msgstr "Прокси"
+
+msgid "Proxy address"
+msgstr "Адрес прокси"
+
+msgid "Updates"
+msgstr ""
+
+msgid "Update to {}"
+msgstr ""
+
+msgid "Settings backup"
+msgstr ""
+
+msgid "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it."
+msgstr ""
+
+msgid "Back up"
+msgstr "Создать копию"
+
+msgid "Restore"
+msgstr "Восстановить"
+
+msgid "Log"
+msgstr ""
+
+msgid "Lily's log is in its data folder, to send with a problem report."
+msgstr ""
+
+msgid "Open folder"
+msgstr ""
+
+msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr ""
+
+msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
+msgstr "Это экспериментальная функция. Песни артистов из составленного сообществом списка ИИ-музыки исключаются из очередей, радио и перемешивания; совпадение определяется по имени. Список ведет третья сторона, а не Lily, и Lily не может его проверить: в нем могут оказаться реальные артисты, а любой артист с тем же именем, что и в списке, тоже будет исключен. Песня, выбранная вручную, все равно воспроизводится."
+
+msgid "Turn on"
+msgstr "Включить"
+
+msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
+msgstr ""
+
+msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
+msgstr ""
+
+msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
+msgstr ""
+
+msgid "Or paste the cookies of a signed-in music.youtube.com session: either a cookies.txt export or the Cookie request header from the browser's developer tools (Network tab). Use a private window and close it afterwards, as YouTube rotates cookies of open sessions."
+msgstr ""
+
+msgid "Paste cookies instead"
+msgstr ""
+
+msgid "Sign in with cookies"
+msgstr ""
+
+msgid "Sign in with Google"
+msgstr ""
+
+msgid "Play"
+msgstr "Воспроизвести"
+
+msgid "Start radio"
+msgstr "Включить радио"
+
+msgid "Download"
+msgstr "Загрузить"
+
+msgid "Copy link"
+msgstr "Скопировать ссылку"
+
+msgid "Shuffle"
+msgstr "Перемешать"
+
+msgid "Your story"
+msgstr ""
+
+msgid "Remove from library"
+msgstr "Удалить из медиатеки"
+
+msgid "Save to library"
+msgstr "Добавить в медиатеку"
+
+msgid "Subscribed"
+msgstr "Вы подписаны"
+
+msgid "Subscribe"
+msgstr "Подписаться"
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Public"
+msgstr "Открытый доступ"
+
+msgid "Unlisted"
+msgstr "Доступ по ссылке"
+
+msgid "Private"
+msgstr "Ограниченный доступ"
+
+msgid "Play next"
+msgstr "Воспроизвести далее"
+
+msgid "Add to queue"
+msgstr "Добавить в очередь"
+
+msgid "Remove download"
+msgstr "Удалить загрузку"
+
+msgid "Remove from playlist"
+msgstr "Удалить из плейлиста"
+
+msgid "Remove from history"
+msgstr "Удалить из истории"
+
+msgid "Go to podcast"
+msgstr "Перейти к подкасту"
+
+msgid "Go to artist"
+msgstr "Перейти к артисту"
+
+msgid "Go to album"
+msgstr "Перейти к альбому"
+
+msgid "Title"
+msgstr "Название"
+
+msgid "Album"
+msgstr "Альбом"
+
+msgid "Romanisation"
+msgstr "Произношение"
+
+msgid "Translation"
+msgstr "Перевод"
+
+msgid "Lyrics options"
+msgstr "Параметры текста"
+
+msgid "Source"
+msgstr "Источник"
+
+msgid "Earlier"
+msgstr "Раньше"
+
+msgid "Reset timing"
+msgstr "Сбросить сдвиг"
+
+msgid "Later"
+msgstr "Позже"
+
+msgid "Back"
+msgstr "Назад"
+
+msgid "Automatic"
+msgstr "Автоматически"
+
+msgid "Machine translation"
+msgstr ""
+
+msgid "Play {} next"
+msgstr ""
+
+msgid "Remove {} from queue"
+msgstr ""
+
+msgid "Remove from queue"
+msgstr "Удалить из очереди"
+
+msgid "Up next"
+msgstr "На очереди"
+
+msgid "Lyrics"
+msgstr "Текст"
+
+msgid "{} selected"
+msgstr "Выбрано: {}"
+
+msgid "Queue  •  {n} song"
+msgid_plural "Queue  •  {n} songs"
+msgstr[0] "Очередь  •  {n} песня"
+msgstr[1] "Очередь  •  {n} песни"
+msgstr[2] "Очередь  •  {n} песен"
+
+msgid "Your queue is empty"
+msgstr ""
+
+msgid "Play something and it shows up here."
+msgstr ""
+
+msgid "Release Radar"
+msgstr "Радар новинок"
+
+msgid "Replay"
+msgstr "Мой год"
+
+msgid "Uploads"
+msgstr "Загруженные вами"
+
+msgid "Uploaded albums"
+msgstr "Загруженные вами альбомы"
+
+msgid "Uploaded artists"
+msgstr "Загруженные вами артисты"
+
+msgid "Import playlist from a file"
+msgstr ""
+
+msgid "Import playlist from Spotify"
+msgstr ""
+
+msgid "Try again"
+msgstr "Повторить"
+
+msgid "Best part"
+msgstr "Лучший фрагмент"
+
+msgid "Speed for this podcast"
+msgstr "Скорость для этого подкаста"
+
+msgid "Turn off (end of song)"
+msgstr ""
+
+msgid "Turn off ({n} song left)"
+msgid_plural "Turn off ({n} songs left)"
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+
+msgid "Turn off ({} min left)"
+msgstr ""
+
+msgid "End of song"
+msgstr "В конце песни"
+
+msgid "After {n} song"
+msgid_plural "After {n} songs"
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+
+msgid "PREMIUM"
+msgstr ""
+
+msgid "Your Library"
+msgstr ""
+
+msgid "Home"
+msgstr "Главная"
+
+msgid "Explore"
+msgstr "Навигатор"
+
+msgid "Downloads"
+msgstr "Загрузки"
+
+msgid "Bring your library"
+msgstr "Подключите свою медиатеку"
+
+msgid "Sign in to see your playlists, albums and listening history here."
+msgstr "Войдите, чтобы видеть здесь свои плейлисты, альбомы и историю прослушивания."
+
+msgid "What do you want to play?"
+msgstr "Что хотите послушать?"
+
+msgid "Update available"
+msgstr "Доступно обновление"
+
+msgid "Update now"
+msgstr ""
+
+msgid "Remove from liked songs"
+msgstr "Удалить из понравившихся"
+
+msgid "Like"
+msgstr "Нравится"
+
+msgid "Remove dislike"
+msgstr "Убрать «Не нравится»"
+
+msgid "Dislike"
+msgstr "Не нравится"
+
+msgid "Remove rating"
+msgstr "Удалить оценку"
+
+msgid "Couldn't clear the saved proxy."
+msgstr "Не удалось удалить сохраненный прокси."
+
+msgid "Couldn't save the proxy."
+msgstr "Не удалось сохранить прокси."
+
+msgid "That isn't a proxy address. Write @, # or / in a user name or password as %40, %23 or %2F."
+msgstr "Это не адрес прокси. Символы @, # и / в имени пользователя или пароле пишите как %40, %23 и %2F."
+
+msgid "That isn't a proxy address, like http://127.0.0.1:8080."
+msgstr "Это не адрес прокси. Нужен адрес вида http://127.0.0.1:8080."
+
+msgid "Use an http:// or socks5:// address."
+msgstr "Используйте адрес http:// или socks5://."
+
+msgid "The address needs a host."
+msgstr "В адресе должен быть указан хост."
+
+msgid "The address needs a port, like :1080."
+msgstr "В адресе должен быть указан порт, например :1080."
+
+msgid "Albums"
+msgstr "Альбомы"
+
+msgid "{n} song"
+msgid_plural "{n} songs"
+msgstr[0] "{n} песня"
+msgstr[1] "{n} песни"
+msgstr[2] "{n} песен"
+
+msgid "{n} play"
+msgid_plural "{n} plays"
+msgstr[0] "{n} прослушивание"
+msgstr[1] "{n} прослушивания"
+msgstr[2] "{n} прослушиваний"
+
+msgid "{} hr {} min"
+msgstr ""
+
+msgid "{} min"
+msgstr "{} мин"
+
+msgid "{n} episode"
+msgid_plural "{n} episodes"
+msgstr[0] "{n} выпуск"
+msgstr[1] "{n} выпуска"
+msgstr[2] "{n} выпусков"
+
+msgid "Couldn't read the file: {}"
+msgstr ""
+
+msgid "The file is too big to be a playlist."
+msgstr "Файл слишком большой для плейлиста."
+
+msgid "Songs"
+msgstr "Песни"
+
+msgid "Videos"
+msgstr "Видео"
+
+msgid "Artists"
+msgstr "Артисты"
+
+msgid "Playlists"
+msgstr "Плейлисты"
+
+msgid "Podcasts"
+msgstr "Подкасты"
+
+msgid "Episodes"
+msgstr "Выпуски"
+
+msgid "All"
+msgstr "Все"
+
+msgid "Singles & EPs"
+msgstr "Синглы и EP"
+
+msgid "Featured on"
+msgstr "В плейлистах"
+
+msgid "Fans might also like"
+msgstr "Поклонникам также нравится"
+
+msgid "{} subscribers"
+msgstr "Подписчиков: {}"
+
+msgid "Artist"
+msgstr "Артист"
+
+msgid "Genre"
+msgstr "Жанр"
+
+msgid "Trending"
+msgstr "В тренде"
+
+msgid "New releases"
+msgstr "Новинки"
+
+msgid "Top artists"
+msgstr "Топ-артисты"
+
+msgid "Browse moods & genres"
+msgstr "Настроения и жанры"
+
+msgid "Moods & moments"
+msgstr "Под настроение"
+
+msgid "Genres"
+msgstr "Жанры"
+
+msgid "New albums & singles"
+msgstr "Новые альбомы и синглы"
+
+msgid "New music videos"
+msgstr "Новые клипы"
+
+msgid "Songs you play will show up here."
+msgstr "Здесь появятся прослушанные песни."
+
+msgid "Recently played"
+msgstr "Недавно прослушанное"
+
+msgid "Playlist"
+msgstr "Плейлист"
+
+msgid "Podcast"
+msgstr "Подкаст"
+
+msgid "Auto playlist"
+msgstr "Автоплейлист"
+
+msgid "Liked music"
+msgstr "Понравившаяся музыка"
+
+msgid "No results for “{}”"
+msgstr "Нет результатов по запросу «{}»"
+
+msgid "Top result"
+msgstr "Лучший результат"
+
+msgid "EP"
+msgstr "EP"
+
+msgid "Single"
+msgstr "Сингл"
+
+msgid "Audiobook"
+msgstr "Аудиокнига"
+
+msgid "This device"
+msgstr ""
+
+msgid "No headphones match “{}”."
+msgstr "Нет наушников по запросу «{}»."
+
+msgid "Couldn't load AutoEq's list: {}"
+msgstr ""
+
+msgid "Loading the correction…"
+msgstr ""
+
+msgid "Couldn't load the correction: {}"
+msgstr ""
+
+msgid "Any length"
+msgstr ""
+
+msgid "Up to {} min"
+msgstr ""
+
+msgid "Songs played lately, kept so they play again without the network."
+msgstr "Недавно прослушанные песни, сохраненные для воспроизведения без сети."
+
+msgid "A preset needs a name"
+msgstr ""
+
+msgid "You can keep {n} preset. Delete one to save another."
+msgid_plural "You can keep {n} presets. Delete one to save another."
+msgstr[0] "Можно хранить не более {n} пресета. Удалите один, чтобы сохранить новый."
+msgstr[1] "Можно хранить не более {n} пресетов. Удалите один, чтобы сохранить новый."
+msgstr[2] "Можно хранить не более {n} пресетов. Удалите один, чтобы сохранить новый."
+
+msgid "Follows the default in Windows."
+msgstr ""
+
+msgid "{} isn't plugged in, so the default plays until it is."
+msgstr ""
+
+msgid "{} of songs played lately, kept so they play again without the network."
+msgstr "{} — недавно прослушанные песни, сохраненные для воспроизведения без сети."
+
+msgid "Lily settings"
+msgstr ""
+
+msgid "Settings backed up"
+msgstr "Резервная копия настроек создана"
+
+msgid "Couldn't back up the settings: {}"
+msgstr ""
+
+msgid "Settings restored"
+msgstr "Настройки восстановлены"
+
+msgid "{} GB"
+msgstr ""
+
+msgid "{} MB"
+msgstr ""
+
+msgid "Connects through this proxy."
+msgstr "Подключение идет через этот прокси."
+
+msgid "Connects through this proxy from Lily's next start."
+msgstr "Подключение через этот прокси начнется со следующего запуска Lily."
+
+msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
+msgstr ""
+
+msgid "Follows the proxy set in Windows from Lily's next start."
+msgstr ""
+
+msgid "YouTube offers no way to remove this play"
+msgstr ""
+
+msgid "Removed from history"
+msgstr "Удалено из истории"
+
+msgid "Undo"
+msgstr "Отменить"
+
+msgid "Couldn't remove “{}” from your history: {}"
+msgstr ""
+
+msgid "something went wrong"
+msgstr ""
+
+msgid "Lily {}. Checks GitHub for new versions."
+msgstr ""
+
+msgid "Lily {}. Automatic checks are off."
+msgstr ""
+
+msgid "Lily {} is available. Installing restarts the app."
+msgstr ""
+
+msgid "Downloading version {}…"
+msgstr ""
+
+msgid "Downloading… {}%"
+msgstr ""
+
+msgid "Restarting to finish the update…"
+msgstr ""
+
+msgid "The update failed: {}"
+msgstr ""
+
+msgid "Nothing is queued"
+msgstr ""
+
+msgid "Paste your cookies first."
+msgstr ""
+
+msgid "Sign-in failed: {}"
+msgstr ""
+
+msgid "Couldn't sign in with Google: {}. You can paste cookies instead."
+msgstr ""
+
+msgid "Couldn't sign in to Spotify: {}"
+msgstr "Не удалось войти в Spotify: {}"
+
+msgid "YouTube signed you out"
+msgstr "YouTube завершил сеанс"
+
+msgid "Signed out"
+msgstr "Выход выполнен"
+
+msgid "{} no longer allows access. Connect it again in Settings."
+msgstr "Сервис {} больше не предоставляет доступ. Подключите его снова в Настройках."
+
+msgid "Scrobbling to {} as {}"
+msgstr ""
+
+msgid "{} didn't accept that token."
+msgstr "Сервис {} не принял этот токен."
+
+msgid "Couldn't connect to {}. Try again in Settings."
+msgstr ""
+
+msgid "Signed in to Spotify"
+msgstr ""
+
+msgid "Signed out of Spotify"
+msgstr ""
+
+msgid "Couldn't play that song: {}"
+msgstr ""
+
+msgid "Couldn't find that song"
+msgstr ""
+
+msgid "Nothing to play here"
+msgstr "Здесь нечего воспроизвести"
+
+msgid "Every song here is by a blocked artist"
+msgstr "Все песни здесь — от заблокированных артистов"
+
+msgid "Couldn't start the radio: {}"
+msgstr "Не удалось включить радио: {}"
+
+msgid "Link copied"
+msgstr "Ссылка скопирована"
+
+msgid "Couldn't copy the link: {}"
+msgstr ""
+
+msgid "Couldn't load: {}"
+msgstr "Не удалось открыть: {}"
+
+msgid "Couldn't load the rest of this playlist"
+msgstr "Не удалось загрузить остаток плейлиста"
+
+msgid "“{}” plays next"
+msgstr "Далее: «{}»"
+
+msgid "Added “{}” to the queue"
+msgstr "Добавлено в очередь: «{}»"
+
+msgid "Sign in to see your playlists, albums and artists."
+msgstr "Войдите, чтобы увидеть свои плейлисты, альбомы и артистов."
+
+msgid "Music you upload to YouTube Music shows up here."
+msgstr ""
+
+msgid "Pinned"
+msgstr "Закрепленные"
+
+msgid "Good morning"
+msgstr "Доброе утро"
+
+msgid "Good afternoon"
+msgstr "Добрый день"
+
+msgid "Good evening"
+msgstr "Добрый вечер"
+
+msgid "Good night"
+msgstr "Доброй ночи"
+
+msgid "Unblock {}"
+msgstr "Разблокировать артиста «{}»"
+
+msgid "Block {}"
+msgstr "Заблокировать артиста «{}»"
+
+msgid "Blocked {}"
+msgstr "Артист «{}» заблокирован"
+
+msgid "Unblocked {}"
+msgstr "Артист «{}» разблокирован"
+
+msgid "Couldn't get the AI music list. It will be tried again."
+msgstr "Не удалось получить список ИИ-музыки. Попытка будет повторена."
+
+msgid "Only the first {n} song, as many as a playlist holds, is here."
+msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+
+msgid "Matched {} of {}"
+msgstr ""
+
+msgid "No songs to add"
+msgstr "Нет песен для добавления"
+
+msgid "{n} song will be added"
+msgid_plural "{n} songs will be added"
+msgstr[0] "Будет добавлена {n} песня"
+msgstr[1] "Будут добавлены {n} песни"
+msgstr[2] "Будет добавлено {n} песен"
+
+msgid "{n} song couldn't be matched."
+msgid_plural "{n} songs couldn't be matched."
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+
+msgid "Couldn't search for {n} song. YouTube may be busy or you may be offline."
+msgid_plural "Couldn't search for {n} songs. YouTube may be busy or you may be offline."
+msgstr[0] "Не удалось выполнить поиск {n} песни. Возможно, YouTube перегружен или нет подключения к интернету."
+msgstr[1] "Не удалось выполнить поиск {n} песен. Возможно, YouTube перегружен или нет подключения к интернету."
+msgstr[2] "Не удалось выполнить поиск {n} песен. Возможно, YouTube перегружен или нет подключения к интернету."
+
+msgid "No match"
+msgstr "Не найдено"
+
+msgid "Couldn't search"
+msgstr "Не удалось выполнить поиск"
+
+msgid "Reading your Spotify playlists…"
+msgstr ""
+
+msgid "there are no playlists in your library"
+msgstr ""
+
+msgid "Pick a playlist to import"
+msgstr ""
+
+msgid "Reading “{}”…"
+msgstr ""
+
+msgid "Couldn't import from Spotify: {}"
+msgstr ""
+
+msgid "Found no songs in “{}”"
+msgstr "В файле «{}» не найдено песен"
+
+msgid "Give the playlist a name"
+msgstr ""
+
+msgid "Added to your liked songs"
+msgstr "Добавлено в понравившиеся"
+
+msgid "Disliked"
+msgstr "Отмечено: «Не нравится»"
+
+msgid "Dislike removed"
+msgstr "Отметка «Не нравится» снята"
+
+msgid "Rating removed"
+msgstr "Оценка удалена"
+
+msgid "Removed from your liked songs"
+msgstr "Удалено из понравившихся"
+
+msgid "Couldn't rate the song: {}"
+msgstr "Не удалось оценить песню: {}"
+
+msgid "Saved to your library"
+msgstr "Добавлено в медиатеку"
+
+msgid "Couldn't save it to your library: {}"
+msgstr "Не удалось добавить в медиатеку: {}"
+
+msgid "Removed from your library"
+msgstr "Удалено из медиатеки"
+
+msgid "Couldn't remove it from your library: {}"
+msgstr "Не удалось удалить из медиатеки: {}"
+
+msgid "Subscribed to {}"
+msgstr "Вы подписались на «{}»"
+
+msgid "Couldn't subscribe: {}"
+msgstr "Не удалось подписаться: {}"
+
+msgid "Unsubscribed from {}"
+msgstr "Вы отписались от «{}»"
+
+msgid "Couldn't unsubscribe: {}"
+msgstr "Не удалось отменить подписку: {}"
+
+msgid "Couldn't load your playlists: {}"
+msgstr "Не удалось загрузить плейлисты: {}"
+
+msgid "Already in “{}”"
+msgstr "Уже есть в плейлисте «{}»"
+
+msgid "Saved to “{}”"
+msgstr "Сохранено в плейлист «{}»"
+
+msgid "Couldn't save to “{}”: {}"
+msgstr ""
+
+msgid "Already downloading"
+msgstr "Уже загружается"
+
+msgid "Already downloaded"
+msgstr "Уже загружено"
+
+msgid "Downloading the song"
+msgstr ""
+
+msgid "Downloading {n} song"
+msgid_plural "Downloading {n} songs"
+msgstr[0] "Загрузка: {n} песня"
+msgstr[1] "Загрузка: {n} песни"
+msgstr[2] "Загрузка: {n} песен"
+
+msgid "the download stopped"
+msgstr ""
+
+msgid "Downloads are ready to play offline"
+msgstr ""
+
+msgid "Couldn't download “{}”: {}"
+msgstr ""
+
+msgid "Offline"
+msgstr ""
+
+msgid "Songs you download will show up here."
+msgstr ""
+
+msgid "Add a folder of your music to play it here."
+msgstr ""
+
+msgid "On this PC"
+msgstr ""
+
+msgid "No music was found in your folders."
+msgstr ""
+
+msgid "Unpin from library"
+msgstr "Открепить в медиатеке"
+
+msgid "Pin to library"
+msgstr "Закрепить в медиатеке"
+
+msgid "Pinned to your library"
+msgstr "Закреплено в медиатеке"
+
+msgid "Unpinned from your library"
+msgstr "Откреплено в медиатеке"
+
+msgid "Saving {n} song as a playlist…"
+msgid_plural "Saving {n} songs as a playlist…"
+msgstr[0] "Сохранение в плейлист: {n} песня…"
+msgstr[1] "Сохранение в плейлист: {n} песни…"
+msgstr[2] "Сохранение в плейлист: {n} песен…"
+
+msgid "Couldn't save the playlist: {}"
+msgstr "Не удалось сохранить плейлист: {}"
+
+msgid "Saved as “{}”"
+msgstr "Плейлист «{}» сохранен"
+
+msgid "Saved only the first {n} song to “{}”: {}"
+msgid_plural "Saved only the first {n} songs to “{}”: {}"
+msgstr[0] ""
+msgstr[1] ""
+msgstr[2] ""
+
+msgid "Playlist • {}"
+msgstr ""
+
+msgid "Anyone can find the playlist now"
+msgstr "Теперь плейлист может найти кто угодно"
+
+msgid "Anyone with the link can see the playlist now"
+msgstr "Теперь плейлист доступен всем, у кого есть ссылка"
+
+msgid "Only you can see the playlist now"
+msgstr "Теперь плейлист доступен только Вам"
+
+msgid "Couldn't change who can see the playlist: {}"
+msgstr "Не удалось изменить доступ к плейлисту: {}"
+
+msgid "Couldn't rename the playlist: {}"
+msgstr "Не удалось переименовать плейлист: {}"
+
+msgid "Couldn't delete “{}”: {}"
+msgstr ""
+
+msgid "Deleted “{}”"
+msgstr "Плейлист «{}» удален"
+
+msgid "Can't remove the song"
+msgstr "Нельзя удалить песню"
+
+msgid "Couldn't remove “{}”: {}"
+msgstr ""
+
+msgid "Can't move the song there"
+msgstr "Нельзя переместить песню сюда"
+
+msgid "Couldn't move the song: {}"
+msgstr "Не удалось переместить песню: {}"
+
+msgid "No new releases from the artists you follow yet."
+msgstr "У артистов из подписок пока нет новинок."
+
+msgid "Release Radar couldn't reach YouTube."
+msgstr "Радар новинок не смог связаться с YouTube."
+
+msgid "This month"
+msgstr "Этот месяц"
+
+msgid "This year"
+msgstr "Этот год"
+
+msgid "All time"
+msgstr "За все время"
+
+msgid "Nothing played yet"
+msgstr "Пока ничего не прослушано"
+
+msgid "{n} minute listened"
+msgid_plural "{n} minutes listened"
+msgstr[0] "{n} минута прослушивания"
+msgstr[1] "{n} минуты прослушивания"
+msgstr[2] "{n} минут прослушивания"
+
+msgid "Top songs"
+msgstr "Топ-песни"
+
+msgid "Top albums"
+msgstr "Топ-альбомы"
+
+msgid "Couldn't read Replay: {}"
+msgstr ""
+
+msgid "Play some music and your Replay builds here."
+msgstr "Слушайте музыку, и здесь появится «Мой год»."
+
+msgid "Couldn't clear Replay"
+msgstr ""
+
+msgid "Can't delete this upload"
+msgstr ""
+
+msgid "Picture saved"
+msgstr ""
+
+msgid "Couldn't save the picture: {}"
+msgstr ""
+
+msgid "Picture copied"
+msgstr ""
+
+msgid "Couldn't copy the picture: {}"
+msgstr ""
+
+msgid "Couldn't draw the picture"
+msgstr ""
+
+msgid "{} lyrics"
+msgstr ""
+
+msgid "Play something to see its lyrics."
+msgstr "Включите песню, чтобы увидеть ее текст."
+
+msgid "Couldn't load lyrics: {}"
+msgstr "Не удалось загрузить текст: {}"
+
+msgid "Lyrics aren't available for this song."
+msgstr "Текст этой песни недоступен."
+
+msgid "Source: {}"
+msgstr "Источник: {}"
+
+msgid "Local files can't be saved to a YouTube playlist"
+msgstr ""
+
+msgid "Queue {} {} {}"
+msgstr ""
+
+msgid "Lost the connection. Press play to carry on."
+msgstr "Соединение потеряно. Нажмите «Воспроизвести», чтобы продолжить."
+
+msgid "Lost the connection; trying again"
+msgstr "Соединение потеряно, повторная попытка"
+
+msgid "Back online; carrying on"
+msgstr "Подключение восстановлено, продолжаем"
+
+msgid "Couldn't play “{}”: {}"
+msgstr ""
+
+msgid "Paused, as the device playing was unplugged"
+msgstr "Пауза: устройство воспроизведения отключено"
+
+msgid "No audio output device"
+msgstr ""
+
+msgid "Active: playing 256 kbps Premium streams."
+msgstr "Активно: воспроизводятся потоки Premium 256 кбит/с."
+
+msgid "This account has no Premium; playing standard streams."
+msgstr "У этой учетной записи нет Premium, воспроизводятся стандартные потоки."
+
+msgid "When signed in with YouTube Premium, plays 256 kbps Opus."
+msgstr "После входа с YouTube Premium воспроизводится Opus 256 кбит/с."
+
+msgid "YouTube refused the stream"
+msgstr ""
+
+msgid "Sign in to play your uploads"
+msgstr ""
+
+msgid "Paused by the sleep timer"
+msgstr ""
+
+msgid "Flat"
+msgstr "Ровный"
+
+msgid "Bass boost"
+msgstr "Больше низких"
+
+msgid "Treble boost"
+msgstr "Больше высоких"
+
+msgid "Vocal"
+msgstr "Вокал"
+
+msgid "Rock"
+msgstr "Рок"
+
+msgid "Electronic"
+msgstr "Электроника"
+
+msgid "Acoustic"
+msgstr "Акустика"
+
+msgid "January"
+msgstr ""
+
+msgid "February"
+msgstr ""
+
+msgid "March"
+msgstr ""
+
+msgid "April"
+msgstr ""
+
+msgid "May"
+msgstr ""
+
+msgid "June"
+msgstr ""
+
+msgid "July"
+msgstr ""
+
+msgid "August"
+msgstr ""
+
+msgid "September"
+msgstr ""
+
+msgid "October"
+msgstr ""
+
+msgid "November"
+msgstr ""
+
+msgid "December"
+msgstr ""
+
+msgid "Monday"
+msgstr ""
+
+msgid "Tuesday"
+msgstr ""
+
+msgid "Wednesday"
+msgstr ""
+
+msgid "Thursday"
+msgstr ""
+
+msgid "Friday"
+msgstr ""
+
+msgid "Saturday"
+msgstr ""
+
+msgid "Sunday"
+msgstr ""
+
+msgid "PNG picture"
+msgstr ""
+
+msgid "Search"
+msgstr "Поиск"
+
+msgid "Hide Lily"
+msgstr ""
+
+msgid "Show Lily"
+msgstr ""
+
+msgid "Close mini player"
+msgstr ""
+
+msgid "Mini player"
+msgstr ""
+
+msgid "Pause"
+msgstr "Пауза"
+
+msgid "Next"
+msgstr "Следующая"
+
+msgid "Previous"
+msgstr "Предыдущая"
+
+msgid "Quit"
+msgstr ""
+
+msgid "Red"
+msgstr "Красный"
+
+msgid "Orange"
+msgstr "Оранжевый"
+
+msgid "Green"
+msgstr "Зеленый"
+
+msgid "Teal"
+msgstr "Бирюзовый"
+
+msgid "Blue"
+msgstr "Синий"
+
+msgid "Purple"
+msgstr "Фиолетовый"
+
+msgid "Pink"
+msgstr "Розовый"
+
+msgid "From the artwork"
+msgstr "По обложке"
+
+msgid "This file is too large to be a settings backup."
+msgstr ""
+
+msgid "This file isn't a Lily settings backup."
+msgstr "Этот файл не является резервной копией настроек Lily."
+
+msgid "This backup is from a newer version of Lily."
+msgstr "Эта резервная копия создана в более новой версии Lily."
