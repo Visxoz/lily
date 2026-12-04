@@ -1,4 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
+import { LyricShare } from "../dialogs/lyric-card.slint";
 import { Api } from "../types.slint";
 import { IconButton, Pill } from "../widgets/buttons.slint";
 
@@ -78,7 +79,7 @@ export component LyricsToggles inherits VerticalLayout {
     property <bool> choosing;
     property <bool> has-sources: LyricsExtras.sources.length > 1;
     property <bool> has-options: self.has-sources || root.synced;
-    property <bool> shown: LyricsExtras.has-translation || LyricsExtras.has-romanisation || self.has-options;
+    property <bool> shown: LyricsExtras.has-translation || LyricsExtras.has-romanisation || self.has-options || LyricShare.available;
     property <int> tenths: abs(LyricsExtras.offset);
     // Set anew for each song shown, which closes the picker.
     property <[string]> sources: LyricsExtras.sources;
@@ -107,6 +108,12 @@ export component LyricsToggles inherits VerticalLayout {
             accessible-role: button;
             accessible-label: "Lyrics options";
             clicked => { LyricsExtras.options = !LyricsExtras.options; }
+        }
+        if LyricShare.available: IconButton {
+            icon: Icons.share;
+            accessible-role: button;
+            accessible-label: "Share lyrics";
+            clicked => { LyricShare.share(); }
         }
         if LyricsExtras.options && root.has-sources: Pill {
             label: LyricsExtras.source >= 0 ? LyricsExtras.sources[LyricsExtras.source] : "Source";

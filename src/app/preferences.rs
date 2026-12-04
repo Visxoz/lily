@@ -355,7 +355,7 @@ impl App {
     pub(super) fn back_up_settings(self: &Rc<Self>) {
         let backup = self.state.borrow().settings.backup();
         self.pick(
-            Pick::Save("Lily settings.json"),
+            Pick::Save("Lily settings.json".to_owned()),
             move |path| settings::write_atomic(&path, &backup?),
             |app, written| match written {
                 Ok(()) => app.toast("Settings backed up"),

@@ -1,6 +1,7 @@
 //! What shows the playing track: the player bar, the queue and lyrics
 //! panel, the media overlay and Discord.
 
+mod lyric_card;
 mod lyric_extras;
 pub(super) mod lyrics;
 pub(super) mod mini;

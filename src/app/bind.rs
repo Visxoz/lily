@@ -4,7 +4,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::App;
 use crate::{
-    Api as ApiGlobal, AppWindow, LyricsExtras,
+    Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras,
     api::{Rating, Route, SearchKind, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -284,6 +284,12 @@ impl App {
             .pick_lyrics_source(index));
         on!(extras.on_set_offset, |app, tenths| app
             .set_lyrics_offset(tenths));
+        let share = ui.global::<LyricShare>();
+        on!(share.on_share, |app| app.share_lyrics());
+        on!(share.on_pick, |app, index| app.pick_lyric_line(index));
+        on!(share.on_save, |app| app.save_lyric_card());
+        on!(share.on_copy, |app| app.copy_lyric_card());
+        on!(share.on_closed, |app| app.lyric_share_closed());
         on!(on_set_speed, |app, index| app.set_speed(index as usize));
         on!(on_set_close_to_tray, |app, value| app
             .set_close_to_tray(value));

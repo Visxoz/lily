@@ -38,7 +38,7 @@ Turn on **Animated artwork** in **Settings ▸ Appearance** and the full-screen 
 <td width="33%" valign="top">
 
 ### Lyrics, word by word
-Synced lyrics beside the page or full screen, lit up word by word where Apple Music, QQ Music or KuGou time them so. Click a line to jump to it. Any lyrics can be translated, and those in other scripts romanised.
+Synced lyrics beside the page or full screen, lit up word by word where Apple Music, QQ Music or KuGou time them so. Click a line to jump to it. Any lyrics can be translated, those in other scripts romanised, and a few lines saved or copied as a picture over the artwork's colours.
 
 </td>
 <td width="33%" valign="top">

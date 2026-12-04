@@ -1,4 +1,5 @@
 import { EqualiserDialog, HeadphonesDialog } from "dialogs/equaliser.slint";
+import { LyricCardWindow, LyricShare, ShareLyricsDialog } from "dialogs/lyric-card.slint";
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
 import { AnimatedArtDialog, BlockAiDialog, SettingsDialog } from "dialogs/settings.slint";
@@ -27,6 +28,8 @@ export {
     LyricsClock,
     LyricsExtras,
     LyricWord,
+    LyricCardWindow,
+    LyricShare,
     Theme,
     TrackItem,
     CardItem,
@@ -424,7 +427,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open || LyricShare.open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -442,6 +445,16 @@ export component AppWindow inherits Window {
     }
     eq-naming-linger := Linger {
         open: root.eq-naming;
+    }
+    share-linger := Linger {
+        open: LyricShare.open;
+    }
+    // Once faded out, the card's lines and artwork go.
+    property <bool> share-shown: share-linger.shown;
+    changed share-shown => {
+        if !root.share-shown {
+            LyricShare.closed();
+        }
     }
 
     public function focus-search() {
@@ -492,6 +505,7 @@ export component AppWindow inherits Window {
                 root.rename-open = false;
                 root.delete-open = false;
                 root.delete-upload-open = false;
+                LyricShare.open = false;
                 return accept;
             }
             if ev.text == Key.Escape && root.queue-selected > 0 && root.queue-shown {
@@ -902,6 +916,8 @@ export component AppWindow inherits Window {
             name: root.edit-title;
             confirm => { root.delete-upload(root.edit-playlist); }
         }
+
+        if share-linger.shown: ShareLyricsDialog { }
 
         if sign-in-linger.shown: SignInDialog {
             signing-in: root.signing-in;

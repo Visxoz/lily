@@ -15,7 +15,7 @@ use tokio::task::AbortHandle;
 
 use super::super::{App, TICK, window};
 use crate::{
-    AppWindow, LyricLine, LyricWord, LyricsClock, LyricsExtras,
+    AppWindow, LyricLine, LyricShare, LyricWord, LyricsClock, LyricsExtras,
     api::{
         self, Track,
         lyrics::{Source, hub, picked},
@@ -528,6 +528,8 @@ impl App {
             !lyrics.romanised.is_empty() || found && romanise::wanted(&lyrics.lines),
         );
         extras.set_machine_translated(false);
+        ui.global::<LyricShare>()
+            .set_available(found && lyrics.lines.iter().any(|line| !api::lyrics::is_break(line)));
         ui.set_lyrics_synced(lyrics.is_synced());
         ui.set_lyrics_source(lyrics.source.as_str().into());
         ui.set_lyrics_current(-1);

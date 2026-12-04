@@ -1,4 +1,4 @@
-//! Windows' file dialogs: music folders and settings backups.
+//! Windows' file dialogs: music folders, settings backups and lyric cards.
 
 use std::path::PathBuf;
 
@@ -21,8 +21,9 @@ pub enum Pick {
     Folder,
     /// A JSON file to read.
     Open,
-    /// A JSON file to write, named this at first.
-    Save(&'static str),
+    /// A file to write, named this at first: a PNG picture by its
+    /// extension, else JSON.
+    Save(String),
 }
 
 /// On a thread of its own, as the dialog runs its own message loop; owned by
@@ -52,15 +53,21 @@ fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
             if let Pick::Folder = kind {
                 options |= FOS_PICKFOLDERS;
             } else {
-                let json = COMDLG_FILTERSPEC {
-                    pszName: w!("JSON"),
-                    pszSpec: w!("*.json"),
+                let (name, spec, extension) = match &kind {
+                    Pick::Save(file) if file.ends_with(".png") => {
+                        (w!("PNG picture"), w!("*.png"), w!("png"))
+                    }
+                    _ => (w!("JSON"), w!("*.json"), w!("json")),
                 };
-                dialog.SetFileTypes(&[json]).ok()?;
-                dialog.SetDefaultExtension(w!("json")).ok()?;
+                let filter = COMDLG_FILTERSPEC {
+                    pszName: name,
+                    pszSpec: spec,
+                };
+                dialog.SetFileTypes(&[filter]).ok()?;
+                dialog.SetDefaultExtension(extension).ok()?;
             }
-            if let Pick::Save(name) = kind {
-                dialog.SetFileName(&HSTRING::from(name)).ok()?;
+            if let Pick::Save(name) = &kind {
+                dialog.SetFileName(&HSTRING::from(name.as_str())).ok()?;
             }
             dialog.SetOptions(options).ok()?;
             // Cancelling answers with an error.

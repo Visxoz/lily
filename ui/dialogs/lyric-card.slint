@@ -1,0 +1,315 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { Dialog } from "dialog.slint";
+
+/// Lines of the song shown, picked to share as a picture; taken as the card
+/// opens, so a song changing underneath leaves it be.
+export global LyricShare {
+    /// The lyrics shown can be shared.
+    in property <bool> available;
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> artists;
+    /// The sung lines, breaks left out.
+    in property <[string]> lines;
+    /// The line sung as it opened, else the first, which the list shows.
+    in property <int> start;
+    /// The run picked, `first` to `last`, and its lines.
+    in property <int> first;
+    in property <int> last;
+    in property <[string]> picked;
+    in property <image> cover;
+    in property <image> backdrop;
+    callback share();
+    callback pick(index: int);
+    callback save();
+    callback copy();
+    /// Gone from the screen, so what it held can go.
+    callback closed();
+}
+
+/// The lines at one size.
+component Lines inherits VerticalLayout {
+    in property <[string]> lines;
+    in property <length> size;
+    spacing: root.size / 2;
+    for line in root.lines: Text {
+        text: line;
+        wrap: word-wrap;
+        font-size: root.size;
+        font-weight: 700;
+        font-family: Theme.display-font;
+        color: Theme.on-colour;
+    }
+}
+
+/// Unseen, the lines measured at `size`: `fit` is it should they fit
+/// `room`, else `otherwise`, which is measured only then.
+component Fit inherits Lines {
+    in property <length> room;
+    in property <length> otherwise;
+    out property <length> fit: self.preferred-height <= root.room ? root.size : root.otherwise;
+    visible: false;
+}
+
+/// Four by five, as phones show whole, white over the artwork's colours in
+/// every look; `unit` to a point, so preview and picture are one design.
+export component LyricCard inherits Rectangle {
+    in property <length> unit: 1px;
+    in property <string> title;
+    in property <string> artists;
+    in property <[string]> lines;
+    in property <image> cover;
+    in property <image> backdrop;
+    property <length> pad: 28 * root.unit;
+    property <length> gap: 20 * root.unit;
+    property <length> cover-size: 48 * root.unit;
+    property <color> secondary: Theme.on-colour.with-alpha(0.7);
+    // What the lines have, once the header and the name are in.
+    property <length> room: root.height - 2 * root.pad - root.cover-size - 2 * root.gap - name.preferred-height;
+    property <length> inner: root.width - 2 * root.pad;
+    // Smaller type only where five long lines won't fit, clipped past 8.
+    property <length> size: at-26.fit;
+    width: 360 * root.unit;
+    height: 450 * root.unit;
+    clip: true;
+    background: Theme.accent-gradient;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.backdrop;
+        image-fit: fill;
+    }
+
+    at-26 := Fit {
+        width: root.inner;
+        lines: root.lines;
+        room: root.room;
+        size: 26 * root.unit;
+        otherwise: at-22.fit;
+    }
+
+    at-22 := Fit {
+        width: root.inner;
+        lines: root.lines;
+        room: root.room;
+        size: 22 * root.unit;
+        otherwise: at-19.fit;
+    }
+
+    at-19 := Fit {
+        width: root.inner;
+        lines: root.lines;
+        room: root.room;
+        size: 19 * root.unit;
+        otherwise: at-16.fit;
+    }
+
+    at-16 := Fit {
+        width: root.inner;
+        lines: root.lines;
+        room: root.room;
+        size: 16 * root.unit;
+        otherwise: at-13.fit;
+    }
+
+    at-13 := Fit {
+        width: root.inner;
+        lines: root.lines;
+        room: root.room;
+        size: 13 * root.unit;
+        otherwise: at-10.fit;
+    }
+
+    at-10 := Fit {
+        width: root.inner;
+        lines: root.lines;
+        room: root.room;
+        size: 10 * root.unit;
+        otherwise: 8 * root.unit;
+    }
+
+    VerticalLayout {
+        padding: root.pad;
+        spacing: root.gap;
+        HorizontalLayout {
+            height: root.cover-size;
+            spacing: 12 * root.unit;
+            if root.cover.width > 0: Rectangle {
+                width: root.cover-size;
+                border-radius: 4 * root.unit;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.cover;
+                    // Not `cover`, which names the property here.
+                    image-fit: ImageFit.cover;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2 * root.unit;
+                Text {
+                    text: root.title;
+                    overflow: elide;
+                    font-size: 15 * root.unit;
+                    font-weight: 700;
+                    color: Theme.on-colour;
+                }
+
+                Text {
+                    text: root.artists;
+                    overflow: elide;
+                    font-size: 13 * root.unit;
+                    font-weight: 600;
+                    color: root.secondary;
+                }
+            }
+        }
+
+        Rectangle {
+            height: root.room;
+            clip: true;
+            Lines {
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                lines: root.lines;
+                size: root.size;
+            }
+        }
+
+        name := Text {
+            text: "Lily";
+            font-size: 13 * root.unit;
+            font-weight: 700;
+            color: root.secondary;
+        }
+    }
+}
+
+/// The card drawn off screen to save or copy, never shown; Rust sets its
+/// size and scale.
+export component LyricCardWindow inherits Window {
+    // The window's own `title` is taken.
+    in property <string> song;
+    in property <string> artists;
+    in property <[string]> lines;
+    in property <image> cover;
+    in property <image> backdrop;
+    default-font-family: "Segoe UI Variable Text";
+    LyricCard {
+        title: root.song;
+        artists: root.artists;
+        lines: root.lines;
+        cover: root.cover;
+        backdrop: root.backdrop;
+    }
+}
+
+/// Lines are picked as one run, so the card reads as sung.
+export component ShareLyricsDialog inherits Dialog {
+    // The card's size at the preview's scale.
+    property <length> preview-unit: 0.8px;
+
+    /// Puts the line the card opened on in the middle of the list.
+    function centre(y: length, height: length) {
+        scroll.content-y = clamp(scroll.visible-height / 2 - y - height / 2, min(0px, scroll.visible-height - scroll.content-height), 0px);
+    }
+
+    title: "Share lyrics";
+    dialog-width: 720px;
+    open: LyricShare.open;
+    close => { LyricShare.open = false; }
+    HorizontalLayout {
+        height: 450 * root.preview-unit;
+        spacing: 24px;
+        Rectangle {
+            width: card.width;
+            border-radius: Theme.panel-radius;
+            clip: true;
+            card := LyricCard {
+                unit: root.preview-unit;
+                title: LyricShare.title;
+                artists: LyricShare.artists;
+                lines: LyricShare.picked;
+                cover: LyricShare.cover;
+                backdrop: LyricShare.backdrop;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 12px;
+            Text {
+                text: "Pick up to five lines";
+                font-size: 13px;
+                color: Theme.text-secondary;
+            }
+
+            scroll := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    width: scroll.visible-width;
+                    spacing: 2px;
+                    for line[i] in LyricShare.lines: row := TouchArea {
+                        property <bool> picked: i >= LyricShare.first && i <= LyricShare.last;
+                        mouse-cursor: pointer;
+                        accessible-role: checkbox;
+                        accessible-label: line;
+                        accessible-checkable: true;
+                        accessible-checked: self.picked;
+                        accessible-action-default => { LyricShare.pick(i); }
+                        clicked => { LyricShare.pick(i); }
+                        function centre-if-start() {
+                            if i == LyricShare.start {
+                                root.centre(self.y, self.height);
+                            }
+                        }
+                        // Rows above it settle their wrapped heights after.
+                        init => { self.centre-if-start(); }
+                        changed y => { self.centre-if-start(); }
+                        changed height => { self.centre-if-start(); }
+                        Rectangle {
+                            border-radius: Theme.panel-radius;
+                            background: row.picked ? Theme.accent.with-alpha(0.18) : row.has-hover ? Theme.hover : transparent;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            Text {
+                                text: line;
+                                wrap: word-wrap;
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: row.picked ? Theme.text : Theme.text-secondary;
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 12px;
+                PillButton {
+                    text: "Copy";
+                    clicked => { LyricShare.copy(); }
+                }
+
+                PillButton {
+                    text: "Save";
+                    primary: true;
+                    clicked => { LyricShare.save(); }
+                }
+            }
+        }
+    }
+}
