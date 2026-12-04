@@ -8,7 +8,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 msgid "Next: {}  •  {}"
-msgstr ""
+msgstr "Als Nächstes: {}  •  {}"
 
 msgid "Save preset"
 msgstr "Voreinstellung sichern"
@@ -20,16 +20,16 @@ msgid "Clear Replay"
 msgstr "Replay leeren"
 
 msgid "Clear every play Replay has counted on this PC? This can't be undone."
-msgstr ""
+msgstr "Alle Wiedergaben löschen, die Replay auf diesem PC gezählt hat? Das kann nicht widerrufen werden."
 
 msgid "Clear"
 msgstr "Leeren"
 
 msgid "Sign in to {}"
-msgstr ""
+msgstr "Bei {} anmelden"
 
 msgid "Nothing playing"
-msgstr ""
+msgstr "Keine Wiedergabe"
 
 msgid "Cancel"
 msgstr "Abbrechen"
@@ -47,13 +47,13 @@ msgid "Save as preset"
 msgstr "Als Voreinstellung sichern"
 
 msgid "Delete {}"
-msgstr ""
+msgstr "{} löschen"
 
 msgid "Headphone correction"
 msgstr "Kopfhörerkorrektur"
 
 msgid "AutoEq's correction for the headphones playing, on top of the bands below."
-msgstr ""
+msgstr "Die Korrektur von AutoEq für die verwendeten Kopfhörer, zusätzlich zu den Bändern darunter."
 
 msgid "Off"
 msgstr "Aus"
@@ -62,10 +62,10 @@ msgid "Choose"
 msgstr "Auswählen"
 
 msgid "System default"
-msgstr ""
+msgstr "Systemstandard"
 
 msgid "No output device was found."
-msgstr ""
+msgstr "Es wurde kein Ausgabegerät gefunden."
 
 msgid "Find your headphones below to correct their sound."
 msgstr "Suche unten deine Kopfhörer, um ihren Klang zu korrigieren."
@@ -86,7 +86,7 @@ msgid "Pick up to five lines"
 msgstr "Wähle bis zu fünf Zeilen"
 
 msgid "Copy"
-msgstr ""
+msgstr "Kopieren"
 
 msgid "Save"
 msgstr "Sichern"
@@ -122,24 +122,24 @@ msgid "You have no playlists of your own yet."
 msgstr "Du hast noch keine eigenen Playlists."
 
 msgid "REPLAY"
-msgstr ""
+msgstr "REPLAY"
 
 msgid "minute listened, {}"
 msgid_plural "minutes listened, {}"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Minute gehört, {}"
+msgstr[1] "Minuten gehört, {}"
 
 msgid "TOP SONG"
-msgstr ""
+msgstr "TOP-SONG"
 
 msgid "TOP ARTIST"
-msgstr ""
+msgstr "TOP-KÜNSTLER"
 
 msgid "Replay {}"
 msgstr "Replay {}"
 
 msgid "IN {} YOU LISTENED FOR"
-msgstr ""
+msgstr "DEINE HÖRZEIT {}"
 
 msgid "{n} minute"
 msgid_plural "{n} minutes"
@@ -147,73 +147,73 @@ msgstr[0] "{n} Minute"
 msgstr[1] "{n} Minuten"
 
 msgid "ACROSS {}"
-msgstr ""
+msgstr "IN {}"
 
 msgid "YOUR TOP SONG"
-msgstr ""
+msgstr "DEIN TOP-SONG"
 
 msgid "YOUR TOP SONGS"
-msgstr ""
+msgstr "DEINE TOP-SONGS"
 
 msgid "YOUR TOP ARTIST"
-msgstr ""
+msgstr "DEIN TOP-KÜNSTLER"
 
 msgid "YOUR TOP ARTISTS"
-msgstr ""
+msgstr "DEINE TOP-KÜNSTLER"
 
 msgid "YOUR TOP ALBUMS"
-msgstr ""
+msgstr "DEINE TOP-ALBEN"
 
 msgid "YOUR BIGGEST MONTH"
-msgstr ""
+msgstr "DEIN STÄRKSTER MONAT"
 
 msgctxt "January"
 msgid "J"
-msgstr ""
+msgstr "J"
 
 msgctxt "February"
 msgid "F"
-msgstr ""
+msgstr "F"
 
 msgctxt "March"
 msgid "M"
-msgstr ""
+msgstr "M"
 
 msgctxt "April"
 msgid "A"
-msgstr ""
+msgstr "A"
 
 msgctxt "May"
 msgid "M"
-msgstr ""
+msgstr "M"
 
 msgctxt "June"
 msgid "J"
-msgstr ""
+msgstr "J"
 
 msgctxt "July"
 msgid "J"
-msgstr ""
+msgstr "J"
 
 msgctxt "August"
 msgid "A"
-msgstr ""
+msgstr "A"
 
 msgctxt "September"
 msgid "S"
-msgstr ""
+msgstr "S"
 
 msgctxt "October"
 msgid "O"
-msgstr ""
+msgstr "O"
 
 msgctxt "November"
 msgid "N"
-msgstr ""
+msgstr "N"
 
 msgctxt "December"
 msgid "D"
-msgstr ""
+msgstr "D"
 
 msgid "Settings"
 msgstr "Einstellungen"
@@ -234,13 +234,13 @@ msgid "Account"
 msgstr "Account"
 
 msgid "About"
-msgstr ""
+msgstr "Info"
 
 msgid "Audio quality"
-msgstr ""
+msgstr "Audioqualität"
 
 msgid "About 50 kbps, a third of the data of Normal."
-msgstr ""
+msgstr "Etwa 50 kbps, ein Drittel der Daten von „Normal“."
 
 msgid "About 130 kbps, as YouTube Music plays without Premium."
 msgstr "Etwa 130 kbps, wie bei YouTube Music ohne Premium."
@@ -255,16 +255,16 @@ msgid "High"
 msgstr "Hoch"
 
 msgid "Metered"
-msgstr ""
+msgstr "Getaktet"
 
 msgid "Same as usual"
-msgstr ""
+msgstr "Wie sonst"
 
 msgid "Speed"
 msgstr "Geschwindigkeit"
 
 msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr ""
+msgstr "Schneller oder langsamer, die Tonhöhe ändert sich mit, wie bei einer Schallplatte."
 
 msgid "Custom"
 msgstr "Angepasst"
@@ -285,7 +285,7 @@ msgid "Fade on skip"
 msgstr "Überblenden beim Springen"
 
 msgid "Blends briefly into the next or previous song, rather than cutting."
-msgstr ""
+msgstr "Blendet kurz in den nächsten oder vorherigen Titel über, statt hart zu schneiden."
 
 msgid "Autoplay"
 msgstr "Autoplay"
@@ -294,28 +294,28 @@ msgid "Keeps playing similar music when the queue ends."
 msgstr "Spielt ähnliche Musik weiter, wenn die Warteliste endet."
 
 msgid "Radios"
-msgstr ""
+msgstr "Radios"
 
 msgid "What radios and autoplay add to the queue."
-msgstr ""
+msgstr "Was Radios und Autoplay zur Warteliste hinzufügen."
 
 msgid "Songs and videos"
-msgstr ""
+msgstr "Titel und Videos"
 
 msgid "Songs only"
-msgstr ""
+msgstr "Nur Titel"
 
 msgid "Output device"
-msgstr ""
+msgstr "Ausgabegerät"
 
 msgid "Change"
-msgstr ""
+msgstr "Ändern"
 
 msgid "Pause when unplugged"
 msgstr "Pausieren beim Trennen"
 
 msgid "Pauses when the device playing is unplugged."
-msgstr ""
+msgstr "Pausiert, wenn das Wiedergabegerät getrennt wird."
 
 msgid "Normalise volume"
 msgstr "Lautstärke anpassen"
@@ -333,7 +333,7 @@ msgid "Quiet"
 msgstr "Leise"
 
 msgid "{} correction"
-msgstr ""
+msgstr "Korrektur für {}"
 
 msgid "Adjust"
 msgstr "Anpassen"
@@ -357,10 +357,10 @@ msgid "Centre"
 msgstr "Mitte"
 
 msgid "Left {}%"
-msgstr ""
+msgstr "Links {} %"
 
 msgid "Right {}%"
-msgstr ""
+msgstr "Rechts {} %"
 
 msgid "Reverb"
 msgstr "Hall"
@@ -381,22 +381,22 @@ msgid "Audio cache"
 msgstr "Audio-Cache"
 
 msgid "Local files"
-msgstr ""
+msgstr "Lokale Dateien"
 
 msgid "Plays your own music from folders on this PC, under Local files."
-msgstr ""
+msgstr "Spielt deine eigene Musik aus Ordnern auf diesem PC, unter „Lokale Dateien“."
 
 msgid "Plays your own music from these folders, under Local files."
-msgstr ""
+msgstr "Spielt deine eigene Musik aus diesen Ordnern, unter „Lokale Dateien“."
 
 msgid "Add folder"
-msgstr ""
+msgstr "Ordner hinzufügen"
 
 msgid "Play your FLAC files"
-msgstr ""
+msgstr "Deine FLAC-Dateien abspielen"
 
 msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr ""
+msgstr "Titel, die in diesen Ordnern als FLAC-Datei liegen, werden von dort statt von YouTube gespielt."
 
 msgid "Block AI music"
 msgstr "KI-Musik blockieren"
@@ -411,7 +411,7 @@ msgid "Their songs are left out of what plays unless you pick one yourself. Bloc
 msgstr "Ihre Titel werden nicht gespielt, außer du wählst selbst einen aus. Blockiere Künstler über das Menü eines Titels oder Künstlers."
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr ""
+msgstr "Ihre Titel werden nicht gespielt, außer du wählst selbst einen aus. Entferne einen Künstler hier, um ihn nicht mehr zu blockieren."
 
 msgid "Theme"
 msgstr "Design"
@@ -435,40 +435,40 @@ msgid "Follows the artwork of the song playing."
 msgstr "Richtet sich nach dem Cover des laufenden Titels."
 
 msgid "Language"
-msgstr ""
+msgstr "Sprache"
 
 msgid "Lily's own words. Songs, artists and albums keep the names YouTube gives them."
-msgstr ""
+msgstr "Die Texte von Lily selbst. Titel, Künstler und Alben behalten die Namen, die YouTube ihnen gibt."
 
 msgid "Applies from Lily's next start."
-msgstr ""
+msgstr "Gilt ab dem nächsten Start von Lily."
 
 msgid "Close to the system tray"
-msgstr ""
+msgstr "In den Infobereich minimieren"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
-msgstr ""
+msgstr "Nach dem Schließen des Fensters läuft die Musik weiter. Über das Symbol von Lily im Infobereich holst du das Fenster zurück oder beendest die App."
 
 msgid "Albums by artist"
 msgstr "Alben nach Künstler"
 
 msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr ""
+msgstr "Lädt alle gesicherten Alben in die Mediathek und sortiert sie nach Künstler, dann Titel, statt in der Reihenfolge von YouTube Music."
 
 msgid "Animated artwork"
-msgstr ""
+msgstr "Animierte Cover"
 
 msgid "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover."
-msgstr ""
+msgstr "Der Vollbildplayer zeigt das Spotify-Canvas des Titels, sobald du dich unten anmeldest, sonst das bewegte Cover des Albums von Apple Music oder Tidal."
 
 msgid "Signed in: songs with a Canvas show it."
 msgstr "Angemeldet: Hat ein Titel ein Canvas, wird es angezeigt."
 
 msgid "Sign in on Spotify's page."
-msgstr ""
+msgstr "Melde dich auf der Seite von Spotify an."
 
 msgid "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers."
-msgstr ""
+msgstr "Der Endlosclip jedes Titels, falls vorhanden, vor den Albumcovern von Apple Music und Tidal."
 
 msgid "Sign out"
 msgstr "Abmelden"
@@ -492,13 +492,13 @@ msgid "History"
 msgstr "Verlauf"
 
 msgid "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
-msgstr ""
+msgstr "Pausiert: Gespielte Titel werden weder hier noch bei YouTube festgehalten. Last.fm und ListenBrainz erhalten sie weiterhin."
 
 msgid "A play reaches Listen again once heard this long, or half a shorter song."
-msgstr ""
+msgstr "Ein Titel kommt zu „Nochmal hören“, sobald er so lange gehört wurde, ein kürzerer zur Hälfte."
 
 msgid "Keeps the songs you play on this PC, under History."
-msgstr ""
+msgstr "Hält gespielte Titel auf diesem PC unter „Verlauf“ fest."
 
 msgid "{} s"
 msgstr "{} s"
@@ -546,10 +546,10 @@ msgid "ListenBrainz user token"
 msgstr "ListenBrainz-Benutzertoken"
 
 msgid "Discord Rich Presence"
-msgstr ""
+msgstr "Discord Rich Presence"
 
 msgid "Shows what you are listening to on Discord."
-msgstr ""
+msgstr "Zeigt auf Discord, was du gerade hörst."
 
 msgid "Proxy"
 msgstr "Proxy"
@@ -558,16 +558,16 @@ msgid "Proxy address"
 msgstr "Proxy-Adresse"
 
 msgid "Updates"
-msgstr ""
+msgstr "Updates"
 
 msgid "Update to {}"
-msgstr ""
+msgstr "Auf {} aktualisieren"
 
 msgid "Settings backup"
-msgstr ""
+msgstr "Einstellungssicherung"
 
 msgid "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it."
-msgstr ""
+msgstr "Sichert deine Einstellungen in einer Datei oder stellt sie daraus wieder her. Anmeldungen und der Proxy bleiben außen vor."
 
 msgid "Back up"
 msgstr "Sichern"
@@ -576,16 +576,16 @@ msgid "Restore"
 msgstr "Wiederherstellen"
 
 msgid "Log"
-msgstr ""
+msgstr "Protokoll"
 
 msgid "Lily's log is in its data folder, to send with a problem report."
-msgstr ""
+msgstr "Das Protokoll liegt im Datenordner von Lily, zum Mitsenden bei einer Problemmeldung."
 
 msgid "Open folder"
-msgstr ""
+msgstr "Ordner öffnen"
 
 msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr ""
+msgstr "Tastenkombinationen: Leertaste Wiedergabe/Pause • Strg+K Suchen • Strg+B Seitenleiste • Strg+←/→ vorheriger/nächster Titel"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "Diese Funktion ist experimentell. Titel von Künstlern auf einer Community-Liste KI-generierter Musik werden anhand des Namens aus Wartelisten, Radios und Zufallswiedergaben herausgelassen. Die Liste stammt von Dritten, nicht von Lily, und Lily kann sie nicht prüfen: Sie kann echte Künstler nennen, und wer denselben Namen wie ein gelisteter Künstler trägt, wird ebenfalls herausgelassen. Ein Titel, den du selbst auswählst, wird trotzdem gespielt."
@@ -594,25 +594,25 @@ msgid "Turn on"
 msgstr "Einschalten"
 
 msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
-msgstr ""
+msgstr "Ein Clip im Vollbildplayer braucht deutlich mehr Arbeitsspeicher: etwa 50 bis 80 MB, solange einer zu sehen ist, da jedes Bild dekodiertes Video ist. Das meiste wird wieder freigegeben, sobald der Clip endet oder der Vollbildplayer geschlossen wird."
 
 msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
-msgstr ""
+msgstr "Schließe die Anmeldung im Google-Fenster ab. Es schließt sich von selbst, sobald du angemeldet bist."
 
 msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
-msgstr ""
+msgstr "Melde dich auf der Seite von Google selbst mit deinem Google-Account an. Dein Passwort geht nur an Google."
 
 msgid "Or paste the cookies of a signed-in music.youtube.com session: either a cookies.txt export or the Cookie request header from the browser's developer tools (Network tab). Use a private window and close it afterwards, as YouTube rotates cookies of open sessions."
-msgstr ""
+msgstr "Oder füge die Cookies einer angemeldeten Sitzung auf music.youtube.com ein: entweder einen cookies.txt-Export oder den Cookie-Anfrageheader aus den Entwicklertools des Browsers (Tab „Netzwerk“). Nutze ein privates Fenster und schließe es danach, da YouTube die Cookies offener Sitzungen erneuert."
 
 msgid "Paste cookies instead"
-msgstr ""
+msgstr "Stattdessen Cookies einfügen"
 
 msgid "Sign in with cookies"
-msgstr ""
+msgstr "Mit Cookies anmelden"
 
 msgid "Sign in with Google"
-msgstr ""
+msgstr "Mit Google anmelden"
 
 msgid "Play"
 msgstr "Wiedergabe"
@@ -630,7 +630,7 @@ msgid "Shuffle"
 msgstr "Zufällig"
 
 msgid "Your story"
-msgstr ""
+msgstr "Deine Story"
 
 msgid "Remove from library"
 msgstr "Aus Mediathek entfernen"
@@ -657,7 +657,7 @@ msgid "Private"
 msgstr "Privat"
 
 msgid "Play next"
-msgstr "Nächster Titel"
+msgstr "Als Nächstes spielen"
 
 msgid "Add to queue"
 msgstr "Zu Warteliste hinzufügen"
@@ -698,12 +698,14 @@ msgstr "Liedtextoptionen"
 msgid "Source"
 msgstr "Quelle"
 
+msgctxt "Lyrics timing"
 msgid "Earlier"
 msgstr "Früher"
 
 msgid "Reset timing"
 msgstr "Versatz zurücksetzen"
 
+msgctxt "Lyrics timing"
 msgid "Later"
 msgstr "Später"
 
@@ -714,19 +716,19 @@ msgid "Automatic"
 msgstr "Automatisch"
 
 msgid "Machine translation"
-msgstr ""
+msgstr "Maschinelle Übersetzung"
 
 msgid "Play {} next"
-msgstr ""
+msgstr "{} als Nächstes spielen"
 
 msgid "Remove {} from queue"
-msgstr ""
+msgstr "{} aus Warteliste entfernen"
 
 msgid "Remove from queue"
 msgstr "Aus Warteliste entfernen"
 
 msgid "Up next"
-msgstr "Nächster Titel"
+msgstr "Als Nächstes"
 
 msgid "Lyrics"
 msgstr "Liedtext"
@@ -740,10 +742,10 @@ msgstr[0] "Warteliste  •  {n} Titel"
 msgstr[1] "Warteliste  •  {n} Titel"
 
 msgid "Your queue is empty"
-msgstr ""
+msgstr "Deine Warteliste ist leer"
 
 msgid "Play something and it shows up here."
-msgstr ""
+msgstr "Spiel etwas ab, dann erscheint es hier."
 
 msgid "Release Radar"
 msgstr "Release Radar"
@@ -761,10 +763,10 @@ msgid "Uploaded artists"
 msgstr "Hochgeladene Künstler"
 
 msgid "Import playlist from a file"
-msgstr ""
+msgstr "Playlist aus Datei importieren"
 
 msgid "Import playlist from Spotify"
-msgstr ""
+msgstr "Playlist von Spotify importieren"
 
 msgid "Try again"
 msgstr "Erneut versuchen"
@@ -776,29 +778,29 @@ msgid "Speed for this podcast"
 msgstr "Geschwindigkeit für diesen Podcast"
 
 msgid "Turn off (end of song)"
-msgstr ""
+msgstr "Ausschalten (Ende des Titels)"
 
 msgid "Turn off ({n} song left)"
 msgid_plural "Turn off ({n} songs left)"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Ausschalten (noch {n} Titel)"
+msgstr[1] "Ausschalten (noch {n} Titel)"
 
 msgid "Turn off ({} min left)"
-msgstr ""
+msgstr "Ausschalten (noch {} Min.)"
 
 msgid "End of song"
 msgstr "Ende des Titels"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Nach {n} Titel"
+msgstr[1] "Nach {n} Titeln"
 
 msgid "PREMIUM"
-msgstr ""
+msgstr "PREMIUM"
 
 msgid "Your Library"
-msgstr ""
+msgstr "Deine Mediathek"
 
 msgid "Home"
 msgstr "Startseite"
@@ -822,7 +824,10 @@ msgid "Update available"
 msgstr "Update verfügbar"
 
 msgid "Update now"
-msgstr ""
+msgstr "Jetzt aktualisieren"
+
+msgid "Later"
+msgstr "Später"
 
 msgid "Remove from liked songs"
 msgstr "Aus „Musik, die ich mag“ entfernen"
@@ -860,6 +865,9 @@ msgstr "Die Adresse braucht einen Host."
 msgid "The address needs a port, like :1080."
 msgstr "Die Adresse braucht einen Port, etwa :1080."
 
+msgid "No internet connection"
+msgstr "Keine Internetverbindung"
+
 msgid "Albums"
 msgstr "Alben"
 
@@ -874,7 +882,7 @@ msgstr[0] "{n} Wiedergabe"
 msgstr[1] "{n} Wiedergaben"
 
 msgid "{} hr {} min"
-msgstr ""
+msgstr "{} Std. {} Min."
 
 msgid "{} min"
 msgstr "{} Min."
@@ -885,7 +893,7 @@ msgstr[0] "{n} Folge"
 msgstr[1] "{n} Folgen"
 
 msgid "Couldn't read the file: {}"
-msgstr ""
+msgstr "Datei konnte nicht gelesen werden: {}"
 
 msgid "The file is too big to be a playlist."
 msgstr "Die Datei ist zu groß für eine Playlist."
@@ -971,6 +979,9 @@ msgstr "Automatische Playlist"
 msgid "Liked music"
 msgstr "Musik, die ich mag"
 
+msgid "Other versions"
+msgstr "Andere Versionen"
+
 msgid "No results for “{}”"
 msgstr "Keine Ergebnisse für „{}“"
 
@@ -987,31 +998,31 @@ msgid "Audiobook"
 msgstr "Hörbuch"
 
 msgid "This device"
-msgstr ""
+msgstr "Dieses Gerät"
 
 msgid "No headphones match “{}”."
 msgstr "Keine Kopfhörer passen zu „{}“."
 
 msgid "Couldn't load AutoEq's list: {}"
-msgstr ""
+msgstr "Die Liste von AutoEq konnte nicht geladen werden: {}"
 
 msgid "Loading the correction…"
-msgstr ""
+msgstr "Korrektur wird geladen …"
 
 msgid "Couldn't load the correction: {}"
-msgstr ""
+msgstr "Korrektur konnte nicht geladen werden: {}"
 
 msgid "Any length"
-msgstr ""
+msgstr "Beliebige Länge"
 
 msgid "Up to {} min"
-msgstr ""
+msgstr "Bis {} Min."
 
 msgid "Songs played lately, kept so they play again without the network."
 msgstr "Zuletzt gespielte Titel, aufbewahrt, damit sie auch ohne Netz wieder laufen."
 
 msgid "A preset needs a name"
-msgstr ""
+msgstr "Eine Voreinstellung braucht einen Namen"
 
 msgid "You can keep {n} preset. Delete one to save another."
 msgid_plural "You can keep {n} presets. Delete one to save another."
@@ -1019,31 +1030,31 @@ msgstr[0] "Du kannst {n} Voreinstellung behalten. Lösche eine, um eine andere z
 msgstr[1] "Du kannst {n} Voreinstellungen behalten. Lösche eine, um eine andere zu sichern."
 
 msgid "Follows the default in Windows."
-msgstr ""
+msgstr "Folgt dem Standardgerät in Windows."
 
 msgid "{} isn't plugged in, so the default plays until it is."
-msgstr ""
+msgstr "{} ist nicht angeschlossen, daher spielt bis dahin das Standardgerät."
 
 msgid "{} of songs played lately, kept so they play again without the network."
 msgstr "{} an zuletzt gespielten Titeln, aufbewahrt, damit sie auch ohne Netz wieder laufen."
 
 msgid "Lily settings"
-msgstr ""
+msgstr "Lily-Einstellungen"
 
 msgid "Settings backed up"
 msgstr "Einstellungen gesichert"
 
 msgid "Couldn't back up the settings: {}"
-msgstr ""
+msgstr "Einstellungen konnten nicht gesichert werden: {}"
 
 msgid "Settings restored"
 msgstr "Einstellungen wiederhergestellt"
 
 msgid "{} GB"
-msgstr ""
+msgstr "{} GB"
 
 msgid "{} MB"
-msgstr ""
+msgstr "{} MB"
 
 msgid "Connects through this proxy."
 msgstr "Verbindet über diesen Proxy."
@@ -1052,13 +1063,13 @@ msgid "Connects through this proxy from Lily's next start."
 msgstr "Verbindet ab dem nächsten Start von Lily über diesen Proxy."
 
 msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr ""
+msgstr "Folgt dem in Windows festgelegten Proxy. Gib eine http://- oder socks5://-Adresse ein, um einen anderen zu nutzen."
 
 msgid "Follows the proxy set in Windows from Lily's next start."
-msgstr ""
+msgstr "Folgt ab dem nächsten Start von Lily dem in Windows festgelegten Proxy."
 
 msgid "YouTube offers no way to remove this play"
-msgstr ""
+msgstr "YouTube bietet keine Möglichkeit, diese Wiedergabe zu entfernen"
 
 msgid "Removed from history"
 msgstr "Aus Verlauf entfernt"
@@ -1067,43 +1078,43 @@ msgid "Undo"
 msgstr "Widerrufen"
 
 msgid "Couldn't remove “{}” from your history: {}"
-msgstr ""
+msgstr "„{}“ konnte nicht aus deinem Verlauf entfernt werden: {}"
 
 msgid "something went wrong"
-msgstr ""
+msgstr "etwas ist schiefgelaufen"
 
 msgid "Lily {}. Checks GitHub for new versions."
-msgstr ""
+msgstr "Lily {}. Sucht auf GitHub nach neuen Versionen."
 
 msgid "Lily {}. Automatic checks are off."
-msgstr ""
+msgstr "Lily {}. Automatische Prüfungen sind aus."
 
 msgid "Lily {} is available. Installing restarts the app."
-msgstr ""
+msgstr "Lily {} ist verfügbar. Die Installation startet die App neu."
 
 msgid "Downloading version {}…"
-msgstr ""
+msgstr "Version {} wird geladen …"
 
 msgid "Downloading… {}%"
-msgstr ""
+msgstr "Wird geladen … {} %"
 
 msgid "Restarting to finish the update…"
-msgstr ""
+msgstr "Neustart zum Abschließen des Updates …"
 
 msgid "The update failed: {}"
-msgstr ""
+msgstr "Das Update ist fehlgeschlagen: {}"
 
 msgid "Nothing is queued"
-msgstr ""
+msgstr "Die Warteliste ist leer"
 
 msgid "Paste your cookies first."
-msgstr ""
+msgstr "Füge zuerst deine Cookies ein."
 
 msgid "Sign-in failed: {}"
-msgstr ""
+msgstr "Anmeldung fehlgeschlagen: {}"
 
 msgid "Couldn't sign in with Google: {}. You can paste cookies instead."
-msgstr ""
+msgstr "Anmeldung mit Google nicht möglich: {}. Du kannst stattdessen Cookies einfügen."
 
 msgid "Couldn't sign in to Spotify: {}"
 msgstr "Anmeldung bei Spotify nicht möglich: {}"
@@ -1118,25 +1129,25 @@ msgid "{} no longer allows access. Connect it again in Settings."
 msgstr "{} erlaubt keinen Zugriff mehr. Verbinde den Dienst in den Einstellungen erneut."
 
 msgid "Scrobbling to {} as {}"
-msgstr ""
+msgstr "Scrobbelt an {} als {}"
 
 msgid "{} didn't accept that token."
 msgstr "{} hat dieses Token nicht akzeptiert."
 
 msgid "Couldn't connect to {}. Try again in Settings."
-msgstr ""
+msgstr "Verbindung mit {} nicht möglich. Versuche es in den Einstellungen erneut."
 
 msgid "Signed in to Spotify"
-msgstr ""
+msgstr "Bei Spotify angemeldet"
 
 msgid "Signed out of Spotify"
-msgstr ""
+msgstr "Von Spotify abgemeldet"
 
 msgid "Couldn't play that song: {}"
-msgstr ""
+msgstr "Dieser Titel konnte nicht gespielt werden: {}"
 
 msgid "Couldn't find that song"
-msgstr ""
+msgstr "Dieser Titel wurde nicht gefunden"
 
 msgid "Nothing to play here"
 msgstr "Hier gibt es nichts abzuspielen"
@@ -1151,7 +1162,7 @@ msgid "Link copied"
 msgstr "Link kopiert"
 
 msgid "Couldn't copy the link: {}"
-msgstr ""
+msgstr "Link konnte nicht kopiert werden: {}"
 
 msgid "Couldn't load: {}"
 msgstr "Laden nicht möglich: {}"
@@ -1169,7 +1180,7 @@ msgid "Sign in to see your playlists, albums and artists."
 msgstr "Melde dich an, um deine Playlists, Alben und Künstler zu sehen."
 
 msgid "Music you upload to YouTube Music shows up here."
-msgstr ""
+msgstr "Musik, die du zu YouTube Music hochlädst, erscheint hier."
 
 msgid "Pinned"
 msgstr "Angepinnt"
@@ -1203,11 +1214,11 @@ msgstr "Die Liste mit KI-Musik konnte nicht geladen werden. Es wird erneut versu
 
 msgid "Only the first {n} song, as many as a playlist holds, is here."
 msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Hier ist nur der erste {n} Titel, so viele, wie eine Playlist fasst."
+msgstr[1] "Hier sind nur die ersten {n} Titel, so viele, wie eine Playlist fasst."
 
 msgid "Matched {} of {}"
-msgstr ""
+msgstr "{} von {} zugeordnet"
 
 msgid "No songs to add"
 msgstr "Keine Titel zum Hinzufügen"
@@ -1219,8 +1230,8 @@ msgstr[1] "{n} Titel werden hinzugefügt"
 
 msgid "{n} song couldn't be matched."
 msgid_plural "{n} songs couldn't be matched."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{n} Titel konnte nicht zugeordnet werden."
+msgstr[1] "{n} Titel konnten nicht zugeordnet werden."
 
 msgid "Couldn't search for {n} song. YouTube may be busy or you may be offline."
 msgid_plural "Couldn't search for {n} songs. YouTube may be busy or you may be offline."
@@ -1234,25 +1245,25 @@ msgid "Couldn't search"
 msgstr "Suche nicht möglich"
 
 msgid "Reading your Spotify playlists…"
-msgstr ""
+msgstr "Deine Spotify-Playlists werden gelesen …"
 
 msgid "there are no playlists in your library"
-msgstr ""
+msgstr "in deiner Mediathek gibt es keine Playlists"
 
 msgid "Pick a playlist to import"
-msgstr ""
+msgstr "Wähle eine Playlist zum Importieren"
 
 msgid "Reading “{}”…"
-msgstr ""
+msgstr "„{}“ wird gelesen …"
 
 msgid "Couldn't import from Spotify: {}"
-msgstr ""
+msgstr "Import von Spotify nicht möglich: {}"
 
 msgid "Found no songs in “{}”"
 msgstr "Keine Titel in „{}“ gefunden"
 
 msgid "Give the playlist a name"
-msgstr ""
+msgstr "Gib der Playlist einen Namen"
 
 msgid "Added to your liked songs"
 msgstr "Zu „Musik, die ich mag“ hinzugefügt"
@@ -1306,7 +1317,7 @@ msgid "Saved to “{}”"
 msgstr "In „{}“ gesichert"
 
 msgid "Couldn't save to “{}”: {}"
-msgstr ""
+msgstr "Sichern in „{}“ nicht möglich: {}"
 
 msgid "Already downloading"
 msgstr "Wird bereits geladen"
@@ -1315,36 +1326,33 @@ msgid "Already downloaded"
 msgstr "Bereits geladen"
 
 msgid "Downloading the song"
-msgstr ""
+msgstr "Titel wird geladen"
 
 msgid "Downloading {n} song"
 msgid_plural "Downloading {n} songs"
 msgstr[0] "{n} Titel wird geladen"
 msgstr[1] "{n} Titel werden geladen"
 
-msgid "the download stopped"
-msgstr ""
-
 msgid "Downloads are ready to play offline"
-msgstr ""
+msgstr "Downloads sind offline abspielbereit"
 
 msgid "Couldn't download “{}”: {}"
-msgstr ""
+msgstr "„{}“ konnte nicht geladen werden: {}"
 
 msgid "Offline"
-msgstr ""
+msgstr "Offline"
 
 msgid "Songs you download will show up here."
-msgstr ""
+msgstr "Titel, die du lädst, erscheinen hier."
 
 msgid "Add a folder of your music to play it here."
-msgstr ""
+msgstr "Füge einen Ordner mit deiner Musik hinzu, um sie hier abzuspielen."
 
 msgid "On this PC"
-msgstr ""
+msgstr "Auf diesem PC"
 
 msgid "No music was found in your folders."
-msgstr ""
+msgstr "In deinen Ordnern wurde keine Musik gefunden."
 
 msgid "Unpin from library"
 msgstr "Loslösen"
@@ -1371,11 +1379,11 @@ msgstr "Als „{}“ gesichert"
 
 msgid "Saved only the first {n} song to “{}”: {}"
 msgid_plural "Saved only the first {n} songs to “{}”: {}"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Nur der erste {n} Titel wurde in „{}“ gesichert: {}"
+msgstr[1] "Nur die ersten {n} Titel wurden in „{}“ gesichert: {}"
 
 msgid "Playlist • {}"
-msgstr ""
+msgstr "Playlist • {}"
 
 msgid "Anyone can find the playlist now"
 msgstr "Alle können die Playlist jetzt finden"
@@ -1393,7 +1401,7 @@ msgid "Couldn't rename the playlist: {}"
 msgstr "Playlist konnte nicht umbenannt werden: {}"
 
 msgid "Couldn't delete “{}”: {}"
-msgstr ""
+msgstr "„{}“ konnte nicht gelöscht werden: {}"
 
 msgid "Deleted “{}”"
 msgstr "„{}“ gelöscht"
@@ -1402,7 +1410,7 @@ msgid "Can't remove the song"
 msgstr "Titel kann nicht entfernt werden"
 
 msgid "Couldn't remove “{}”: {}"
-msgstr ""
+msgstr "„{}“ konnte nicht entfernt werden: {}"
 
 msgid "Can't move the song there"
 msgstr "Titel kann nicht dorthin verschoben werden"
@@ -1440,34 +1448,34 @@ msgid "Top albums"
 msgstr "Top-Alben"
 
 msgid "Couldn't read Replay: {}"
-msgstr ""
+msgstr "Replay konnte nicht gelesen werden: {}"
 
 msgid "Play some music and your Replay builds here."
 msgstr "Spiel etwas Musik, dann entsteht hier dein Replay."
 
 msgid "Couldn't clear Replay"
-msgstr ""
+msgstr "Replay konnte nicht geleert werden"
 
 msgid "Can't delete this upload"
-msgstr ""
+msgstr "Dieser Upload kann nicht gelöscht werden"
 
 msgid "Picture saved"
-msgstr ""
+msgstr "Bild gesichert"
 
 msgid "Couldn't save the picture: {}"
-msgstr ""
+msgstr "Bild konnte nicht gesichert werden: {}"
 
 msgid "Picture copied"
-msgstr ""
+msgstr "Bild kopiert"
 
 msgid "Couldn't copy the picture: {}"
-msgstr ""
+msgstr "Bild konnte nicht kopiert werden: {}"
 
 msgid "Couldn't draw the picture"
-msgstr ""
+msgstr "Bild konnte nicht erstellt werden"
 
 msgid "{} lyrics"
-msgstr ""
+msgstr "Liedtext zu {}"
 
 msgid "Play something to see its lyrics."
 msgstr "Spiel etwas ab, um den Liedtext zu sehen."
@@ -1482,13 +1490,13 @@ msgid "Source: {}"
 msgstr "Quelle: {}"
 
 msgid "Local files can't be saved to a YouTube playlist"
-msgstr ""
+msgstr "Lokale Dateien können nicht in einer YouTube-Playlist gesichert werden"
 
-msgid "Queue {} {} {}"
-msgstr ""
+msgid "Queue {} {}"
+msgstr "Warteliste {} {}"
 
 msgid "Lost the connection. Press play to carry on."
-msgstr "Verbindung verloren. Tippe auf „Wiedergabe“, um fortzufahren."
+msgstr "Verbindung verloren. Klicke auf „Wiedergabe“, um fortzufahren."
 
 msgid "Lost the connection; trying again"
 msgstr "Verbindung verloren, neuer Versuch"
@@ -1497,13 +1505,13 @@ msgid "Back online; carrying on"
 msgstr "Wieder online, es geht weiter"
 
 msgid "Couldn't play “{}”: {}"
-msgstr ""
+msgstr "„{}“ konnte nicht gespielt werden: {}"
 
 msgid "Paused, as the device playing was unplugged"
 msgstr "Pausiert, da das Wiedergabegerät getrennt wurde"
 
 msgid "No audio output device"
-msgstr ""
+msgstr "Kein Audioausgabegerät"
 
 msgid "Active: playing 256 kbps Premium streams."
 msgstr "Aktiv: Es werden Premium-Streams mit 256 kbps abgespielt."
@@ -1515,13 +1523,10 @@ msgid "When signed in with YouTube Premium, plays 256 kbps Opus."
 msgstr "Bei Anmeldung mit YouTube Premium wird Opus mit 256 kbps abgespielt."
 
 msgid "YouTube refused the stream"
-msgstr ""
-
-msgid "Sign in to play your uploads"
-msgstr ""
+msgstr "YouTube hat den Stream verweigert"
 
 msgid "Paused by the sleep timer"
-msgstr ""
+msgstr "Vom Schlaftimer pausiert"
 
 msgid "Flat"
 msgstr "Linear"
@@ -1545,79 +1550,115 @@ msgid "Acoustic"
 msgstr "Akustik"
 
 msgid "January"
-msgstr ""
+msgstr "Januar"
 
 msgid "February"
-msgstr ""
+msgstr "Februar"
 
 msgid "March"
-msgstr ""
+msgstr "März"
 
 msgid "April"
-msgstr ""
+msgstr "April"
 
 msgid "May"
-msgstr ""
+msgstr "Mai"
 
 msgid "June"
-msgstr ""
+msgstr "Juni"
 
 msgid "July"
-msgstr ""
+msgstr "Juli"
 
 msgid "August"
-msgstr ""
+msgstr "August"
 
 msgid "September"
-msgstr ""
+msgstr "September"
 
 msgid "October"
-msgstr ""
+msgstr "Oktober"
 
 msgid "November"
-msgstr ""
+msgstr "November"
 
 msgid "December"
-msgstr ""
+msgstr "Dezember"
 
-msgid "Monday"
-msgstr ""
+msgid "{} January"
+msgstr "{}. Januar"
 
-msgid "Tuesday"
-msgstr ""
+msgid "{} February"
+msgstr "{}. Februar"
 
-msgid "Wednesday"
-msgstr ""
+msgid "{} March"
+msgstr "{}. März"
 
-msgid "Thursday"
-msgstr ""
+msgid "{} April"
+msgstr "{}. April"
 
-msgid "Friday"
-msgstr ""
+msgid "{} May"
+msgstr "{}. Mai"
 
-msgid "Saturday"
-msgstr ""
+msgid "{} June"
+msgstr "{}. Juni"
 
-msgid "Sunday"
-msgstr ""
+msgid "{} July"
+msgstr "{}. Juli"
+
+msgid "{} August"
+msgstr "{}. August"
+
+msgid "{} September"
+msgstr "{}. September"
+
+msgid "{} October"
+msgstr "{}. Oktober"
+
+msgid "{} November"
+msgstr "{}. November"
+
+msgid "{} December"
+msgstr "{}. Dezember"
+
+msgid "Monday {}"
+msgstr "Montag, {}"
+
+msgid "Tuesday {}"
+msgstr "Dienstag, {}"
+
+msgid "Wednesday {}"
+msgstr "Mittwoch, {}"
+
+msgid "Thursday {}"
+msgstr "Donnerstag, {}"
+
+msgid "Friday {}"
+msgstr "Freitag, {}"
+
+msgid "Saturday {}"
+msgstr "Samstag, {}"
+
+msgid "Sunday {}"
+msgstr "Sonntag, {}"
 
 msgid "PNG picture"
-msgstr ""
+msgstr "PNG-Bild"
 
 msgid "Search"
 msgstr "Suchen"
 
 msgid "Hide Lily"
-msgstr ""
+msgstr "Lily ausblenden"
 
 msgid "Show Lily"
-msgstr ""
+msgstr "Lily anzeigen"
 
 msgid "Close mini player"
-msgstr ""
+msgstr "Miniplayer schließen"
 
 msgid "Mini player"
-msgstr ""
+msgstr "Miniplayer"
 
 msgid "Pause"
 msgstr "Pause"
@@ -1629,7 +1670,7 @@ msgid "Previous"
 msgstr "Vorheriger Titel"
 
 msgid "Quit"
-msgstr ""
+msgstr "Beenden"
 
 msgid "Red"
 msgstr "Rot"
@@ -1656,10 +1697,50 @@ msgid "From the artwork"
 msgstr "Aus dem Cover"
 
 msgid "This file is too large to be a settings backup."
-msgstr ""
+msgstr "Diese Datei ist zu groß für eine Sicherung der Einstellungen."
 
 msgid "This file isn't a Lily settings backup."
 msgstr "Diese Datei ist keine Sicherung der Lily-Einstellungen."
 
 msgid "This backup is from a newer version of Lily."
 msgstr "Diese Sicherung stammt von einer neueren Version von Lily."
+
+#. A month and its year, as "October 2025".
+msgid "{0} {1}"
+msgstr "{0} {1}"
+
+msgid "Listen again"
+msgstr "Nochmal hören"
+
+msgid "Song mixes"
+msgstr "Song-Mixe"
+
+msgid "Quick picks"
+msgstr "Schnellauswahl"
+
+msgid "Forgotten favorites"
+msgstr "Vergessene Favoriten"
+
+msgid "Trending songs for you"
+msgstr "Angesagte Songs für dich"
+
+msgid "Mixed for you"
+msgstr "Für dich gemixt"
+
+msgid "Fresh finds, old favorites"
+msgstr "Neue Funde, alte Favoriten"
+
+msgid "{} monthly audience"
+msgstr "{} monatliche Hörer"
+
+msgid "YouTube answered in an unexpected shape"
+msgstr "YouTube hat in unerwarteter Form geantwortet"
+
+msgid "YouTube Music has no such page"
+msgstr "YouTube Music hat keine solche Seite"
+
+msgid "YouTube sent no artist"
+msgstr "YouTube hat keinen Künstler gesendet"
+
+msgid "the account needs a YouTube channel to share playlists"
+msgstr "das Konto braucht einen YouTube-Kanal, um Playlists zu teilen"
