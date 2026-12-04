@@ -100,38 +100,59 @@ pub fn romanised(lines: &[String]) -> Vec<String> {
 /// The most the analyser reads at once, in characters.
 const ANALYSED: usize = 100;
 
-/// Word by word, spaced apart, with words in other scripts as written; kana
-/// alone through ICU where the analyser reads nothing, as without Windows'
-/// Japanese.
+/// Word by word, spaced apart. Only the Japanese runs go to the analyser, as it
+/// widens other text ("ｈｅｙ！"); the rest stays as written. Kana alone go
+/// through ICU where the analyser reads nothing, as without Windows' Japanese.
 fn read_japanese(line: &str, latin: &Transliterator) -> Option<String> {
     let mut read = String::with_capacity(line.len() * 2);
-    let mut after_word = false;
-    for piece in pieces(line, ANALYSED) {
-        let words = JapanesePhoneticAnalyzer::GetWords(&piece.into()).ok()?;
-        if words.Size().ok()? == 0 {
-            if !reads_in_japanese(piece) {
-                continue;
-            }
-            return (!line.chars().any(|c| within(&HAN, c)))
-                .then(|| latin.apply(line))
-                .flatten();
-        }
-        for phoneme in &words {
-            let display = phoneme.DisplayText().ok()?.to_string_lossy();
-            let token = if reads_in_japanese(&display) {
-                latin.apply(&phoneme.YomiText().ok()?.to_string_lossy())?
-            } else {
-                display.clone()
-            };
-            let word = !is_break(&display);
-            if word && after_word {
+    let mut after_japanese = false;
+    for (japanese, run) in runs(line) {
+        let after_word = read.chars().next_back().is_some_and(char::is_alphanumeric);
+        if !japanese {
+            if after_japanese && run.starts_with(char::is_alphanumeric) {
                 read.push(' ');
             }
-            read.push_str(&token);
-            after_word = word;
+            read.push_str(run);
+            after_japanese = false;
+            continue;
         }
+        let mut spaced = after_word;
+        for piece in pieces(run, ANALYSED) {
+            let words = JapanesePhoneticAnalyzer::GetWords(&piece.into()).ok()?;
+            if words.Size().ok()? == 0 {
+                return (!line.chars().any(|c| within(&HAN, c)))
+                    .then(|| latin.apply(line))
+                    .flatten();
+            }
+            for phoneme in &words {
+                let yomi = phoneme.YomiText().ok()?.to_string_lossy();
+                if spaced {
+                    read.push(' ');
+                }
+                read.push_str(&latin.apply(&yomi)?);
+                spaced = true;
+            }
+        }
+        after_japanese = true;
     }
     Some(read)
+}
+
+/// Part of a Japanese run: kana, kanji, and the marks that join them in a word.
+fn japanese(c: char) -> bool {
+    within(&KANA, c) || within(&HAN, c) || matches!(c, '\u{3005}' | '\u{30FC}')
+}
+
+/// `line` in runs of Japanese and of anything else, each with which it is.
+fn runs(line: &str) -> impl Iterator<Item = (bool, &str)> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let kind = japanese(rest.chars().next()?);
+        let end = rest.find(|c| japanese(c) != kind).unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        rest = after;
+        Some((kind, run))
+    })
 }
 
 /// `text` in pieces of at most `most` characters, each cut after its last
@@ -286,6 +307,16 @@ mod tests {
         assert_eq!(cut("あい うえお", 4), ["あい ", "うえお"]);
         assert_eq!(cut("あいうえお", 2), ["あい", "うえ", "お"], "no space");
         assert!(cut("", 4).is_empty());
+    }
+
+    #[test]
+    fn splits_japanese_from_other_text() {
+        let split = |line| runs(line).collect::<Vec<_>>();
+        assert_eq!(
+            split("Hey! ラーメンと川, ok"),
+            [(false, "Hey! "), (true, "ラーメンと川"), (false, ", ok")]
+        );
+        assert!(split("").is_empty());
     }
 
     #[test]
