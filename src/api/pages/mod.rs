@@ -15,7 +15,7 @@ pub use replays::Replays;
 use super::{
     Api, Card, CardKind, CardLayout, Header, Lyrics, More, Page, QueueMode, Result, Route,
     SHELF_SONGS, Section, Track,
-    convert::{ALBUMS, card_section, saved_albums, track_section},
+    convert::{albums_title, card_section, saved_albums, track_section},
     format::playlist_meta,
     home_feed,
     import::ImportRow,
@@ -23,6 +23,7 @@ use super::{
     is_upload_page, is_video_id, lyrics,
 };
 use crate::http::FetchError;
+use crate::i18n::{tr, tr_noop};
 
 const HOME_SHELF: usize = 20;
 const HOME_GENRES: usize = 12;
@@ -169,18 +170,18 @@ impl Api {
         artists.truncate(HOME_SHELF);
         let sections = [
             track_section(
-                "Trending",
+                tr!("Trending"),
                 trending.into_iter().take(SHELF_SONGS).collect(),
                 QueueMode::Section,
             ),
             card_section(
-                "New releases",
+                tr!("New releases"),
                 new_albums.unwrap_or_default(),
                 CardLayout::Carousel,
             ),
-            card_section("Top artists", artists, CardLayout::Carousel),
+            card_section(tr!("Top artists"), artists, CardLayout::Carousel),
             genre_section(
-                "Browse moods & genres",
+                tr!("Browse moods & genres"),
                 genres.iter().take(HOME_GENRES),
                 CardLayout::Chips,
             ),
@@ -198,22 +199,22 @@ impl Api {
         let genres = genres?;
         let sections = [
             genre_section(
-                "Moods & moments",
+                tr!("Moods & moments"),
                 genres.iter().filter(|g| g.mood),
                 CardLayout::Tiles,
             ),
             genre_section(
-                "Genres",
+                tr!("Genres"),
                 genres.iter().filter(|g| !g.mood),
                 CardLayout::Tiles,
             ),
             card_section(
-                "New albums & singles",
+                tr!("New albums & singles"),
                 new_albums.unwrap_or_default(),
                 CardLayout::Grid,
             ),
             track_section(
-                "New music videos",
+                tr!("New music videos"),
                 new_videos.unwrap_or_default(),
                 QueueMode::Radio,
             ),
@@ -236,10 +237,18 @@ impl Api {
         // The rest needs a shown section to join.
         let more = rest.filter(|_| !albums.is_empty()).map(More::Albums);
         let sections = [
-            card_section("Playlists", playlist_cards, CardLayout::Grid),
-            card_section(ALBUMS, albums, CardLayout::Grid),
-            card_section("Artists", artists.unwrap_or_default(), CardLayout::Grid),
-            card_section("Podcasts", podcasts.unwrap_or_default(), CardLayout::Grid),
+            card_section(tr!("Playlists"), playlist_cards, CardLayout::Grid),
+            card_section(albums_title(), albums, CardLayout::Grid),
+            card_section(
+                tr!("Artists"),
+                artists.unwrap_or_default(),
+                CardLayout::Grid,
+            ),
+            card_section(
+                tr!("Podcasts"),
+                podcasts.unwrap_or_default(),
+                CardLayout::Grid,
+            ),
         ];
         Ok(Page {
             sections: sections.into_iter().flatten().collect(),
@@ -441,12 +450,12 @@ impl Api {
 async fn history(q: &Query) -> Result<Page> {
     let tracks = library::history(q).await?;
     let Some(section) = track_section("", tracks, QueueMode::Section) else {
-        return Err("Songs you play will show up here.".into());
+        return Err(tr_noop!("Songs you play will show up here.").into());
     };
     Ok(Page {
         header: Some(Header {
-            label: "Recently played".to_owned(),
-            title: "History".to_owned(),
+            label: tr!("Recently played").to_owned(),
+            title: tr!("History").to_owned(),
             // No count: the first page's isn't the whole history's.
             ..Default::default()
         }),

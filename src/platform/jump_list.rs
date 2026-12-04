@@ -18,15 +18,18 @@ use windows::{
     core::{GUID, HSTRING, Interface, Result},
 };
 
+use crate::i18n::tr_noop;
+
 /// A task's name, which it shows only with; not in the feature this crate builds.
 const TITLE: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9),
     pid: 2,
 };
+/// Named in English, shown through `i18n::text`.
 const TASKS: [(&str, &str); 3] = [
-    ("Search", "--search"),
-    ("Downloads", "--downloads"),
-    ("Play", "--play"),
+    (tr_noop!("Search"), "--search"),
+    (tr_noop!("Downloads"), "--downloads"),
+    (tr_noop!("Play"), "--play"),
 ];
 
 /// Kept by Windows, so set once a launch, on a thread of its own as COM
@@ -64,7 +67,7 @@ fn build() -> Result<()> {
                 link.SetArguments(&HSTRING::from(argument))?;
                 link.SetIconLocation(&exe, 0)?;
                 let properties: IPropertyStore = link.cast()?;
-                properties.SetValue(&TITLE, &PROPVARIANT::from(title))?;
+                properties.SetValue(&TITLE, &PROPVARIANT::from(crate::i18n::text(title)))?;
                 properties.Commit()?;
                 tasks.AddObject(&link)?;
             }

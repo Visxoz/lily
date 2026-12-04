@@ -1,4 +1,5 @@
 use super::Track;
+use crate::i18n::{self, tr, trn};
 
 /// 1234567 → "1.2M".
 pub fn compact(n: u64) -> String {
@@ -14,24 +15,16 @@ fn trim_decimal(value: f64, suffix: &str) -> String {
     if value >= 100.0 {
         format!("{value:.0}{suffix}")
     } else {
-        format!("{:.1}", value).trim_end_matches(".0").to_owned() + suffix
+        i18n::decimal(format!("{:.1}", value).trim_end_matches(".0").to_owned()) + suffix
     }
 }
 
 pub fn songs(n: u64) -> String {
-    if n == 1 {
-        "1 song".to_owned()
-    } else {
-        format!("{n} songs")
-    }
+    trn!("{n} song", "{n} songs", n)
 }
 
 pub fn plays(n: u64) -> String {
-    if n == 1 {
-        "1 play".to_owned()
-    } else {
-        format!("{n} plays")
-    }
+    trn!("{n} play", "{n} plays", n)
 }
 
 /// 3725 → "1:02:05".
@@ -57,9 +50,9 @@ pub fn total_time(tracks: &[Track]) -> Option<String> {
     }
     let minutes = total.div_ceil(60);
     Some(if minutes >= 60 {
-        format!("{} hr {} min", minutes / 60, minutes % 60)
+        tr!("{} hr {} min", minutes / 60, minutes % 60)
     } else {
-        format!("{minutes} min")
+        tr!("{} min", minutes)
     })
 }
 
@@ -70,8 +63,7 @@ pub fn playlist_meta(count: Option<u64>, tracks: &[Track], whole: bool) -> Strin
     };
     let songs = match n {
         _ if tracks.is_empty() || !tracks.iter().all(Track::is_episode) => songs(n),
-        1 => "1 episode".to_owned(),
-        n => format!("{n} episodes"),
+        n => trn!("{n} episode", "{n} episodes", n),
     };
     match total_time(tracks) {
         Some(time) => format!("{songs} • {time}"),

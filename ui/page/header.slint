@@ -84,17 +84,17 @@ component HeaderActions inherits HorizontalLayout {
     if root.data.can-play: ActionPill {
         primary: true;
         icon: Icons.play;
-        text: "Play";
+        text: @tr("Play");
         clicked => { Api.header-action("play"); }
     }
     if root.data.can-shuffle: ActionPill {
         icon: Icons.shuffle;
-        text: "Shuffle";
+        text: @tr("Shuffle");
         clicked => { Api.header-action("shuffle"); }
     }
     if root.data.can-story: ActionPill {
         icon: Icons.sparkle;
-        text: "Your story";
+        text: @tr("Your story");
         clicked => { Api.header-action("story"); }
     }
     if root.data.can-clear: HeaderIcon {
@@ -114,12 +114,12 @@ component HeaderActions inherits HorizontalLayout {
         icon: root.data.saved ? Icons.in-library : Icons.save-to-playlist;
         active: root.data.saved;
         accessible-role: button;
-        accessible-label: root.data.saved ? "Remove from library" : "Save to library";
+        accessible-label: root.data.saved ? @tr("Remove from library") : @tr("Save to library");
         accessible-action-default => { Api.header-action("save"); }
         clicked => { Api.header-action("save"); }
     }
     if root.data.can-subscribe: PillButton {
-        text: root.data.subscribed ? "Subscribed" : "Subscribe";
+        text: root.data.subscribed ? @tr("Subscribed") : @tr("Subscribe");
         primary: !root.data.subscribed;
         clicked => { Api.header-action("subscribe"); }
     }
@@ -163,7 +163,7 @@ export component PageHeader {
         }
 
         MenuEntry {
-            text: "Copy link";
+            text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.header-action("copy-link"); }
         }
@@ -175,38 +175,38 @@ export component PageHeader {
         }
 
         if Api.own-playlist: MenuEntry {
-            text: "Rename";
+            text: @tr("Rename");
             icon: Icons.edit;
             activated => { Api.header-action("rename"); }
         }
         if Api.own-playlist: MenuDivider { }
         if Api.own-playlist: MenuEntry {
-            text: "Public";
+            text: @tr("Public");
             icon: Api.own-privacy == 0 ? Icons.check : "";
             active: Api.own-privacy == 0;
             activated => { Api.header-action("public"); }
         }
         if Api.own-playlist: MenuEntry {
-            text: "Unlisted";
+            text: @tr("Unlisted");
             icon: Api.own-privacy == 1 ? Icons.check : "";
             active: Api.own-privacy == 1;
             activated => { Api.header-action("unlisted"); }
         }
         if Api.own-playlist: MenuEntry {
-            text: "Private";
+            text: @tr("Private");
             icon: Api.own-privacy == 2 ? Icons.check : "";
             active: Api.own-privacy == 2;
             activated => { Api.header-action("private"); }
         }
         if Api.own-playlist: MenuDivider { }
         if Api.own-playlist: MenuEntry {
-            text: "Delete playlist";
+            text: @tr("Delete playlist");
             icon: Icons.delete;
             activated => { Api.header-action("delete"); }
         }
         if Api.upload-album: MenuDivider { }
         if Api.upload-album: MenuEntry {
-            text: "Delete from uploads";
+            text: @tr("Delete from uploads");
             icon: Icons.delete;
             activated => { Api.header-action("delete-upload"); }
         }

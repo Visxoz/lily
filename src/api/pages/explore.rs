@@ -71,7 +71,7 @@ fn read_genre(page: &Browsed) -> Result<Page> {
     Ok(Page {
         sections: shelves.collect(),
         header: Some(Header {
-            label: "Genre".to_owned(),
+            label: crate::i18n::tr!("Genre").to_owned(),
             title: page.title().unwrap_or_default(),
             ..Default::default()
         }),

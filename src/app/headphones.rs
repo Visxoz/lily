@@ -6,7 +6,7 @@ use std::rc::Rc;
 use slint::{ModelRc, SharedString, VecModel};
 
 use super::{App, s};
-use crate::{autoeq, settings::Headphones};
+use crate::{autoeq, i18n::tr, settings::Headphones};
 
 impl App {
     /// The device a correction is for: the one opened, else the one chosen;
@@ -47,7 +47,7 @@ impl App {
                 .map(|(_, n)| n);
             let chosen = (settings.output_device.iter()).find(|d| d.id == *id);
             (listed.or(chosen.map(|d| &d.name)))
-                .map_or("This device", |n| n)
+                .map_or(tr!("This device"), |n| n)
                 .to_owned()
         });
         let fix = settings.headphones(device.as_deref());
@@ -62,10 +62,10 @@ impl App {
             let ui = app.ui();
             let (models, note) = match found {
                 Ok(models) if models.is_empty() && !query.trim().is_empty() => {
-                    (models, format!("No headphones match “{}”.", query.trim()))
+                    (models, tr!("No headphones match “{}”.", query.trim()))
                 }
                 Ok(models) => (models, String::new()),
-                Err(e) => (Vec::new(), format!("Couldn't load AutoEq's list: {e}")),
+                Err(e) => (Vec::new(), tr!("Couldn't load AutoEq's list: {}", e)),
             };
             ui.set_hp_note(note.into());
             let names: Vec<SharedString> = models.iter().map(|m| s(&m.name)).collect();
@@ -86,7 +86,7 @@ impl App {
         let Some(device) = self.eq_device() else {
             return;
         };
-        self.ui().set_hp_note(s("Loading the correction…"));
+        self.ui().set_hp_note(s(tr!("Loading the correction…")));
         let pick = self.headphones_pick.get() + 1;
         self.headphones_pick.set(pick);
         let fetch = async move { autoeq::gains(&model).await.map(|gains| (model.name, gains)) };
@@ -110,7 +110,7 @@ impl App {
                 }
                 Err(e) => app
                     .ui()
-                    .set_hp_note(format!("Couldn't load the correction: {e}").into()),
+                    .set_hp_note(tr!("Couldn't load the correction: {}", e).into()),
             }
         });
     }

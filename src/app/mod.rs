@@ -33,6 +33,7 @@ use crate::{
     audio::{Player, PlayerEvent, eq},
     downloads::Downloads,
     google_sign_in::SignIn,
+    i18n::{self, tr},
     images, local,
     platform::media_controls::{Action, Controls},
     presence::PresenceHandle,
@@ -347,6 +348,10 @@ impl App {
         });
         app.bind(ui);
         app.attach_tray();
+        let languages: Vec<SharedString> = i18n::choices().into_iter().map(s).collect();
+        ui.set_languages(ModelRc::new(VecModel::from(languages)));
+        // As read at startup, which a change waits for.
+        ui.set_language_shown(i18n::choice(&app.state.borrow().settings.language) as i32);
         app.apply_settings_to_ui(ui);
         // Once, as the switches then hold them.
         ui.set_block_ai(app.state.borrow().settings.block_ai);
@@ -377,7 +382,9 @@ impl App {
             .map(Into::into)
             .collect();
         ui.set_eq_bands(ModelRc::new(VecModel::from(labels)));
-        let presets: Vec<SharedString> = eq::PRESETS.iter().map(|(name, _)| s(name)).collect();
+        let presets: Vec<SharedString> = (eq::PRESETS.iter())
+            .map(|&(name, _)| s(i18n::text(name)))
+            .collect();
         ui.set_eq_presets(ModelRc::new(VecModel::from(presets)));
         app.show_eq_presets();
         app.show_headphones();
@@ -394,19 +401,19 @@ impl App {
         app.show_output_device();
         let speeds: Vec<SharedString> = SPEEDS
             .iter()
-            .map(|speed| format!("{speed}×").into())
+            .map(|speed| format!("{}×", i18n::decimal(speed.to_string())).into())
             .collect();
         ui.set_speeds(ModelRc::new(VecModel::from(speeds)));
         let lengths: Vec<SharedString> = CROSSFADE_SECS
             .iter()
-            .map(|secs| format!("{secs} s").into())
+            .map(|secs| tr!("{} s", secs).into())
             .collect();
         ui.set_crossfade_lengths(ModelRc::new(VecModel::from(lengths)));
         let lengths: Vec<SharedString> = RADIO_MINUTES
             .iter()
             .map(|&minutes| match minutes {
-                0 => s("Any length"),
-                _ => format!("Up to {minutes} min").into(),
+                0 => s(tr!("Any length")),
+                _ => tr!("Up to {} min", minutes).into(),
             })
             .collect();
         ui.set_radio_lengths(ModelRc::new(VecModel::from(lengths)));
@@ -416,7 +423,9 @@ impl App {
             .collect();
         ui.set_audio_cache_sizes(ModelRc::new(VecModel::from(sizes)));
         // Until measured as Settings opens.
-        ui.set_audio_cache_detail(format!("Songs {}", preferences::AUDIO_CACHE_KEPT).into());
+        ui.set_audio_cache_detail(
+            tr!("Songs played lately, kept so they play again without the network.").into(),
+        );
         app
     }
 

@@ -9,6 +9,7 @@ use slint::{ModelRc, SharedString, TimerMode, VecModel};
 use super::pins::find_card;
 use crate::api::{ArtistRef, CardKind};
 use crate::app::{App, browse::actions::find_song};
+use crate::i18n::tr;
 use crate::settings::Blocked;
 
 /// The AI music list is asked for again this long after a failure, doubling
@@ -57,8 +58,11 @@ impl App {
             .settings
             .blocked_artists
             .matches(&artist);
-        let verb = if blocked { "Unblock" } else { "Block" };
-        format!("{verb} {}", artist.name).into()
+        if blocked {
+            tr!("Unblock {}", artist.name).into()
+        } else {
+            tr!("Block {}", artist.name).into()
+        }
     }
 
     pub(in crate::app) fn toggle_block(self: &Rc<Self>, artist: Option<ArtistRef>) {
@@ -67,10 +71,10 @@ impl App {
         self.update_settings(|s| blocked = s.blocked_artists.toggle(artist.clone()));
         self.show_blocked();
         if blocked {
-            self.toast(format!("Blocked {}", artist.name));
+            self.toast(tr!("Blocked {}", artist.name));
             self.leave_out_blocked(artist);
         } else {
-            self.toast(format!("Unblocked {}", artist.name));
+            self.toast(tr!("Unblocked {}", artist.name));
         }
     }
 
@@ -153,7 +157,9 @@ impl App {
                 Err(e) => {
                     log::warn!("{e}");
                     if asked {
-                        app.toast("Couldn't get the AI music list. It will be tried again.");
+                        app.toast(tr!(
+                            "Couldn't get the AI music list. It will be tried again."
+                        ));
                     }
                     let failures = app.ai_artists_failures.get();
                     app.ai_artists_failures.set(failures + 1);

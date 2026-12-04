@@ -17,6 +17,7 @@ use crate::{
     api::{self, Route, Track},
     audio::Normalise,
     downloads::Saved,
+    i18n::{tr, trn},
     local,
     platform::file_dialog::Pick,
     streams::{self, ResolvedStream},
@@ -175,10 +176,14 @@ impl App {
             (state.download_queue.len() - before, waiting)
         };
         match added {
-            0 if waiting => self.toast("Already downloading"),
-            0 => self.toast("Already downloaded"),
-            1 => self.toast("Downloading the song"),
-            n => self.toast(format!("Downloading {}", api::songs(n as u64))),
+            0 if waiting => self.toast(tr!("Already downloading")),
+            0 => self.toast(tr!("Already downloaded")),
+            1 => self.toast(tr!("Downloading the song")),
+            n => self.toast(trn!(
+                "Downloading {n} song",
+                "Downloading {n} songs",
+                n as u64
+            )),
         }
         self.download_next();
     }
@@ -233,11 +238,11 @@ impl App {
                 self.downloads_changed();
                 self.keep_download_lyrics(track);
                 if finished {
-                    self.toast("Downloads are ready to play offline");
+                    self.toast(tr!("Downloads are ready to play offline"));
                 }
             }
             Err((title, e)) => {
-                self.toast(format!("Couldn't download \u{201c}{title}\u{201d}: {e}"))
+                self.toast(tr!("Couldn't download \u{201c}{}\u{201d}: {}", title, e))
             }
         }
         self.download_next();
@@ -311,8 +316,8 @@ impl App {
     pub(in crate::app) fn show_downloads(self: &Rc<Self>) {
         let tracks = self.state.borrow().downloads.tracks();
         self.show_or_empty(
-            track_list_page("Offline", "Downloads", tracks),
-            "Songs you download will show up here.",
+            track_list_page(tr!("Offline"), tr!("Downloads"), tracks),
+            tr!("Songs you download will show up here."),
         );
     }
 
@@ -328,7 +333,7 @@ impl App {
     /// Lists the folders' music, reading only files new since the last time.
     pub(in crate::app) fn load_local_files(self: &Rc<Self>, generation: u64) {
         if self.state.borrow().settings.local_folders.is_empty() {
-            self.show_or_empty(None, "Add a folder of your music to play it here.");
+            self.show_or_empty(None, tr!("Add a folder of your music to play it here."));
             return;
         }
         let library = Arc::clone(&self.local);
@@ -343,8 +348,8 @@ impl App {
 
     fn show_local_files(self: &Rc<Self>, tracks: Vec<Track>, revision: u64) {
         self.local_shown.set(revision);
-        let page = track_list_page("On this PC", "Local files", tracks);
-        self.show_or_empty(page, "No music was found in your folders.");
+        let page = track_list_page(tr!("On this PC"), tr!("Local files"), tracks);
+        self.show_or_empty(page, tr!("No music was found in your folders."));
     }
 
     /// After files in the folders came, went or changed, as at the start:

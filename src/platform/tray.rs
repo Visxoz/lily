@@ -28,6 +28,7 @@ use windows_sys::Win32::{
 };
 
 use super::single_instance;
+use crate::i18n::tr;
 
 /// By which a second launch finds this copy.
 pub const CLASS: &str = "LilyTray";
@@ -109,30 +110,34 @@ impl Handler {
                 Action::Toggle,
                 true,
                 if state.shown {
-                    "Hide Lily"
+                    tr!("Hide Lily")
                 } else {
-                    "Show Lily"
+                    tr!("Show Lily")
                 },
             )),
             Some((
                 Action::MiniPlayer,
                 true,
                 if state.mini_open {
-                    "Close mini player"
+                    tr!("Close mini player")
                 } else {
-                    "Mini player"
+                    tr!("Mini player")
                 },
             )),
             None,
             Some((
                 Action::PlayPause,
                 state.has_track,
-                if state.playing { "Pause" } else { "Play" },
+                if state.playing {
+                    tr!("Pause")
+                } else {
+                    tr!("Play")
+                },
             )),
-            Some((Action::Next, state.has_track, "Next")),
-            Some((Action::Previous, state.has_track, "Previous")),
+            Some((Action::Next, state.has_track, tr!("Next"))),
+            Some((Action::Previous, state.has_track, tr!("Previous"))),
             None,
-            Some((Action::Quit, true, "Quit")),
+            Some((Action::Quit, true, tr!("Quit"))),
         ];
         // SAFETY: the menu is made, shown and destroyed here; each string
         // lives through the call taking it.

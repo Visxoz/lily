@@ -11,13 +11,13 @@ export component PlaylistPicker inherits Dialog {
     in property <[PlaylistChoice]> playlist-choices;
     callback pick-playlist(index: int);
 
-    title: "Save to playlist";
+    title: @tr("Save to playlist");
     dialog-width: 420px;
     open: root.picker-open;
     close => { root.picker-open = false; }
     if root.picker-loading: ListPlaceholder { }
     if !root.picker-loading && root.playlist-choices.length == 0: Text {
-        text: "You have no playlists of your own yet.";
+        text: @tr("You have no playlists of your own yet.");
         color: Theme.text-secondary;
     }
     if !root.picker-loading && root.playlist-choices.length > 0: picks := ListView {

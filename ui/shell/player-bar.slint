@@ -101,13 +101,13 @@ export component PlayerBar inherits Rectangle {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
         if !Api.playing-local: MenuEntry {
-            text: Api.playing-downloaded ? "Remove download" : "Download";
+            text: Api.playing-downloaded ? @tr("Remove download") : @tr("Download");
             icon: Api.playing-downloaded ? Icons.delete : Icons.download;
             activated => { Api.download(Api.playing-id, Api.playing-downloaded); }
         }
 
         if Api.signed-in && !Api.playing-local: MenuEntry {
-            text: "Save to playlist";
+            text: @tr("Save to playlist");
             icon: Icons.save-to-playlist;
             activated => { Api.save-to-playlist(Api.playing-id); }
         }
@@ -119,20 +119,20 @@ export component PlayerBar inherits Rectangle {
         }
 
         if Api.best-part >= 0: MenuEntry {
-            text: "Best part";
+            text: @tr("Best part");
             icon: Icons.trending-up;
             activated => { root.seek(Api.best-part); }
         }
 
         MenuEntry {
-            text: root.np-podcast ? "Go to podcast" : "Go to artist";
+            text: root.np-podcast ? @tr("Go to podcast") : @tr("Go to artist");
             icon: Icons.account;
             enabled: root.np-has-artist;
             activated => { root.np-go-artist(); }
         }
 
         if !root.np-podcast: MenuEntry {
-            text: "Go to album";
+            text: @tr("Go to album");
             icon: Icons.album;
             enabled: root.np-has-album;
             activated => { root.np-go-album(); }
@@ -141,13 +141,13 @@ export component PlayerBar inherits Rectangle {
         // Its own popup, as the speeds would make this one too long. A
         // podcast's speed is kept by its show, which only a linked one has.
         if root.np-podcast && root.np-has-artist: MenuEntry {
-            text: "Speed for this podcast";
+            text: @tr("Speed for this podcast");
             icon: Icons.clock;
             activated => { speed-menu.show(); }
         }
 
         if !Api.playing-local: MenuEntry {
-            text: "Copy link";
+            text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.card-action("copy-link", "song", Api.playing-id); }
         }
@@ -177,27 +177,27 @@ export component PlayerBar inherits Rectangle {
         y: -self.height - 4px;
         if root.sleep-minutes != 0: MenuEntry {
             text: root.sleep-minutes == -1
-                ? "Turn off (end of song)"
+                ? @tr("Turn off (end of song)")
                 : root.sleep-minutes < -1
-                    ? "Turn off (" + (-root.sleep-minutes) + " songs left)"
-                    : "Turn off (" + root.sleep-minutes + " min left)";
+                    ? @tr("Turn off ({n} song left)" | "Turn off ({n} songs left)" % -root.sleep-minutes)
+                    : @tr("Turn off ({} min left)", root.sleep-minutes);
             icon: Icons.close;
             activated => { root.set-sleep(0); }
         }
         if root.sleep-minutes != 0: MenuDivider { }
         for minutes in [5, 15, 30, 45, 60, 90]: MenuEntry {
-            text: minutes + " minutes";
+            text: @tr("{n} minute" | "{n} minutes" % minutes);
             activated => { root.set-sleep(minutes); }
         }
         MenuDivider { }
         MenuEntry {
-            text: "End of song";
+            text: @tr("End of song");
             icon: root.sleep-minutes == -1 ? Icons.check : "";
             active: root.sleep-minutes == -1;
             activated => { root.set-sleep(-1); }
         }
         for songs in [2, 3, 5, 10]: MenuEntry {
-            text: "After " + songs + " songs";
+            text: @tr("After {n} song" | "After {n} songs" % songs);
             icon: root.sleep-minutes == -songs ? Icons.check : "";
             active: root.sleep-minutes == -songs;
             activated => { root.set-sleep(-songs); }
@@ -397,7 +397,7 @@ export component PlayerBar inherits Rectangle {
                     width: tag.preferred-width + 12px;
                     background: Theme.accent;
                     tag := Text {
-                        text: "PREMIUM";
+                        text: @tr("PREMIUM");
                         font-size: 10px;
                         font-weight: 800;
                         letter-spacing: 0.5px;

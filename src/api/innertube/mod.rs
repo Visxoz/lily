@@ -57,7 +57,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Status(code, msg) if msg.is_empty() => write!(f, "YouTube answered {code}"),
             Error::Status(code, msg) => write!(f, "YouTube answered {code}: {msg}"),
-            Error::Failed(e) => f.write_str(&e.message),
+            Error::Failed(e) => f.write_str(e.text()),
         }
     }
 }

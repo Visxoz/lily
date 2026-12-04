@@ -10,6 +10,7 @@ use crate::app::{App, HistoryEntry, browse::items::track_row, s};
 use crate::{
     Api as ApiGlobal, RowItem, RowKind,
     api::{self, Card, CardKind, Page, PlaylistPrivacy, Route, Section, Track},
+    i18n::{self, tr, trn},
     settings,
 };
 
@@ -269,9 +270,10 @@ impl App {
         // YouTube refuses a song already in the playlist.
         let mut seen = HashSet::with_capacity(ids.len());
         ids.retain(|id| seen.insert(id.clone()));
-        self.toast(format!(
-            "Saving {} as a playlist…",
-            api::songs(ids.len() as u64)
+        self.toast(trn!(
+            "Saving {n} song as a playlist…",
+            "Saving {n} songs as a playlist…",
+            ids.len() as u64
         ));
         let api = self.api.clone();
         let name = title.clone();
@@ -282,16 +284,19 @@ impl App {
                 let created = match result {
                     Ok(created) => created,
                     Err(e) => {
-                        app.toast(format!("Couldn't save the playlist: {e}"));
+                        app.toast(tr!("Couldn't save the playlist: {}", e));
                         return done(app, false);
                     }
                 };
                 done(app, true);
                 app.toast(match &created.failed {
-                    None => format!("Saved as \u{201c}{title}\u{201d}"),
-                    Some(e) => format!(
-                        "Saved only the first {} to \u{201c}{title}\u{201d}: {e}",
-                        api::songs(created.saved as u64)
+                    None => tr!("Saved as \u{201c}{}\u{201d}", title),
+                    Some(e) => trn!(
+                        "Saved only the first {n} song to \u{201c}{}\u{201d}: {}",
+                        "Saved only the first {n} songs to \u{201c}{}\u{201d}: {}",
+                        created.saved as u64,
+                        title,
+                        e
                     ),
                 });
                 // Signed in or out meanwhile, it is the last account's.
@@ -305,7 +310,7 @@ impl App {
                     kind: CardKind::Playlist,
                     id: created.id,
                     title,
-                    subtitle: format!("Playlist \u{2022} {}", api::songs(created.saved as u64)),
+                    subtitle: tr!("Playlist \u{2022} {}", api::songs(created.saved as u64)),
                     thumb,
                     track: None,
                 };
@@ -374,14 +379,17 @@ impl App {
                         app.header_changed();
                     }
                     app.toast(match privacy {
-                        PlaylistPrivacy::Public => "Anyone can find the playlist now",
+                        PlaylistPrivacy::Public => tr!("Anyone can find the playlist now"),
                         PlaylistPrivacy::Unlisted => {
-                            "Anyone with the link can see the playlist now"
+                            tr!("Anyone with the link can see the playlist now")
                         }
-                        PlaylistPrivacy::Private => "Only you can see the playlist now",
+                        PlaylistPrivacy::Private => tr!("Only you can see the playlist now"),
                     });
                 }
-                Err(e) => app.toast(format!("Couldn't change who can see the playlist: {e}")),
+                Err(e) => app.toast(tr!(
+                    "Couldn't change who can see the playlist: {}",
+                    i18n::text(&e)
+                )),
             },
         );
     }
@@ -420,7 +428,7 @@ impl App {
                         }
                     });
                 }
-                Err(e) => app.toast(format!("Couldn't rename the playlist: {e}")),
+                Err(e) => app.toast(tr!("Couldn't rename the playlist: {}", e)),
             },
         );
     }
@@ -436,10 +444,10 @@ impl App {
             async move { api.delete_playlist(&asked).await },
             move |app, result| {
                 if let Err(e) = result {
-                    app.toast(format!("Couldn't delete \u{201c}{title}\u{201d}: {e}"));
+                    app.toast(tr!("Couldn't delete \u{201c}{}\u{201d}: {}", title, e));
                     return;
                 }
-                app.toast(format!("Deleted \u{201c}{title}\u{201d}"));
+                app.toast(tr!("Deleted \u{201c}{}\u{201d}", title));
                 if app.state.borrow().account != account {
                     return;
                 }
@@ -493,7 +501,7 @@ impl App {
             return;
         };
         let Some(entry) = track.set_video_id.clone() else {
-            self.toast("Can't remove the song");
+            self.toast(tr!("Can't remove the song"));
             return;
         };
         let Some((at, _, next)) = self.edit_page(&target, |page| take(page, &entry)).flatten()
@@ -520,9 +528,10 @@ impl App {
                         app.put_row(at, track_row(&track, at, false, 0, downloaded));
                         app.header_changed();
                     }
-                    app.toast(format!(
-                        "Couldn't remove \u{201c}{}\u{201d}: {e}",
-                        track.title
+                    app.toast(tr!(
+                        "Couldn't remove \u{201c}{}\u{201d}: {}",
+                        track.title,
+                        e
                     ));
                 }
             },
@@ -551,7 +560,7 @@ impl App {
             }
             let Some(before) = successor(&state.page, from, to) else {
                 drop(state);
-                self.toast("Can't move the song there");
+                self.toast(tr!("Can't move the song there"));
                 return;
             };
             (entry, before, to)
@@ -573,7 +582,7 @@ impl App {
                 if let Some(Some((now, back, _))) = back {
                     app.move_row(now, back);
                 }
-                app.toast(format!("Couldn't move the song: {e}"));
+                app.toast(tr!("Couldn't move the song: {}", e));
             },
         );
     }

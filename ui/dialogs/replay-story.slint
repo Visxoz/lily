@@ -19,7 +19,7 @@ export global ReplayStory {
     /// Those with something to show, of "minutes", "top-song", "songs",
     /// "artist", "artists", "albums", "month" and "summary", in that order.
     in property <[string]> pages;
-    in property <string> minutes;
+    in property <int> minutes;
     in property <string> plays;
     /// The top song's plays.
     in property <string> top-plays;
@@ -51,7 +51,7 @@ component Label inherits Text {
 /// The year on the card to share, as `ShareCard` draws it.
 export component ReplayCard inherits ShareCard {
     in property <int> year;
-    in property <string> minutes;
+    in property <int> minutes;
     in property <string> plays;
     in property <StoryRow> song;
     in property <image> cover;
@@ -63,7 +63,7 @@ export component ReplayCard inherits ShareCard {
         VerticalLayout {
             Label {
                 unit: root.unit;
-                text: "REPLAY";
+                text: @tr("REPLAY");
             }
 
             Text {
@@ -85,7 +85,7 @@ export component ReplayCard inherits ShareCard {
             }
 
             Text {
-                text: (root.minutes == "1" ? "minute listened, " : "minutes listened, ") + root.plays;
+                text: @tr("minute listened, {}" | "minutes listened, {}" % root.minutes, root.plays);
                 font-size: 13 * root.unit;
                 font-weight: 600;
                 color: root.secondary;
@@ -96,7 +96,7 @@ export component ReplayCard inherits ShareCard {
             spacing: 8 * root.unit;
             Label {
                 unit: root.unit;
-                text: "TOP SONG";
+                text: @tr("TOP SONG");
             }
 
             HorizontalLayout {
@@ -140,7 +140,7 @@ export component ReplayCard inherits ShareCard {
             spacing: 4 * root.unit;
             Label {
                 unit: root.unit;
-                text: "TOP ARTIST";
+                text: @tr("TOP ARTIST");
             }
 
             Text {
@@ -167,7 +167,7 @@ export component ReplayCard inherits ShareCard {
 /// size and scale.
 export component ReplayCardWindow inherits Window {
     in property <int> year;
-    in property <string> minutes;
+    in property <int> minutes;
     in property <string> plays;
     in property <StoryRow> song;
     in property <image> cover;
@@ -275,7 +275,7 @@ export component ReplayStoryDialog inherits Dialog {
         root.elapsed = 0;
     }
 
-    title: "Replay " + ReplayStory.year;
+    title: @tr("Replay {}", ReplayStory.year);
     dialog-width: 480px;
     open: ReplayStory.open;
     close => { ReplayStory.open = false; }
@@ -355,13 +355,13 @@ export component ReplayStoryDialog inherits Dialog {
             spacing: 12px;
             alignment: center;
             Headline {
-                label: "IN " + ReplayStory.year + " YOU LISTENED FOR";
-                text: ReplayStory.minutes + (ReplayStory.minutes == "1" ? " minute" : " minutes");
+                label: @tr("IN {} YOU LISTENED FOR", ReplayStory.year);
+                text: @tr("{n} minute" | "{n} minutes" % ReplayStory.minutes);
                 size: 52px;
             }
 
             Label {
-                text: "ACROSS " + ReplayStory.plays.to-uppercase();
+                text: @tr("ACROSS {}", ReplayStory.plays.to-uppercase());
             }
         }
 
@@ -370,7 +370,7 @@ export component ReplayStoryDialog inherits Dialog {
             spacing: 16px;
             alignment: center;
             Label {
-                text: "YOUR TOP SONG";
+                text: @tr("YOUR TOP SONG");
             }
 
             HorizontalLayout {
@@ -407,7 +407,7 @@ export component ReplayStoryDialog inherits Dialog {
         if root.kind == "songs": TopList {
             padding: 32px;
             alignment: center;
-            label: "YOUR TOP SONGS";
+            label: @tr("YOUR TOP SONGS");
             rows: ReplayStory.songs;
         }
 
@@ -415,7 +415,7 @@ export component ReplayStoryDialog inherits Dialog {
             padding: 32px;
             alignment: center;
             Headline {
-                label: "YOUR TOP ARTIST";
+                label: @tr("YOUR TOP ARTIST");
                 text: ReplayStory.artists[0].title;
                 size: 52px;
             }
@@ -430,7 +430,7 @@ export component ReplayStoryDialog inherits Dialog {
         if root.kind == "artists": TopList {
             padding: 32px;
             alignment: center;
-            label: "YOUR TOP ARTISTS";
+            label: @tr("YOUR TOP ARTISTS");
             rows: ReplayStory.artists;
             round: true;
         }
@@ -438,7 +438,7 @@ export component ReplayStoryDialog inherits Dialog {
         if root.kind == "albums": TopList {
             padding: 32px;
             alignment: center;
-            label: "YOUR TOP ALBUMS";
+            label: @tr("YOUR TOP ALBUMS");
             rows: ReplayStory.albums;
         }
 
@@ -447,7 +447,7 @@ export component ReplayStoryDialog inherits Dialog {
             spacing: 24px;
             alignment: center;
             Headline {
-                label: "YOUR BIGGEST MONTH";
+                label: @tr("YOUR BIGGEST MONTH");
                 text: ReplayStory.best-name;
             }
 
@@ -468,7 +468,12 @@ export component ReplayStoryDialog inherits Dialog {
                     }
 
                     Text {
-                        text: ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"][i];
+                        // Each its own context, as initials repeat in English but not elsewhere.
+                        text: [
+                            @tr("January" => "J"), @tr("February" => "F"), @tr("March" => "M"), @tr("April" => "A"),
+                            @tr("May" => "M"), @tr("June" => "J"), @tr("July" => "J"), @tr("August" => "A"),
+                            @tr("September" => "S"), @tr("October" => "O"), @tr("November" => "N"), @tr("December" => "D")
+                        ][i];
                         horizontal-alignment: center;
                         font-size: 12px;
                         font-weight: 700;
@@ -507,12 +512,12 @@ export component ReplayStoryDialog inherits Dialog {
                 alignment: center;
                 spacing: 12px;
                 PillButton {
-                    text: "Copy";
+                    text: @tr("Copy");
                     clicked => { ReplayStory.copy(); }
                 }
 
                 PillButton {
-                    text: "Save";
+                    text: @tr("Save");
                     primary: true;
                     clicked => { ReplayStory.save(); }
                 }

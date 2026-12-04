@@ -12,6 +12,7 @@ use crate::app::{
     App, State,
     browse::actions::{card_kind, find_song},
 };
+use crate::i18n::tr;
 use crate::settings::Pins;
 
 /// Library's Pinned row's `section`, as its cards are the pins, not the page's.
@@ -102,9 +103,9 @@ impl App {
             return SharedString::new();
         };
         if state.settings.pinned.has(kind, id) {
-            "Unpin from library".into()
+            tr!("Unpin from library").into()
         } else {
-            "Pin to library".into()
+            tr!("Pin to library").into()
         }
     }
 
@@ -123,9 +124,9 @@ impl App {
             }
         });
         self.toast(if pinning {
-            "Pinned to your library"
+            tr!("Pinned to your library")
         } else {
-            "Unpinned from your library"
+            tr!("Unpinned from your library")
         });
         if playlist {
             self.list_library();

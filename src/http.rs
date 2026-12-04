@@ -8,6 +8,8 @@ use std::{
 
 use reqwest::{Url, redirect};
 
+use crate::i18n::{tr, tr_noop};
+
 /// Domains the app talks to, with their subdomains: YouTube's API and
 /// player, the audio streams, and artwork.
 const ALLOWED_DOMAINS: &[&str] = &[
@@ -109,19 +111,19 @@ pub fn load_proxy() {
 
 /// Saves `text` as the proxy for the next start, or none when it is empty.
 /// Returns its address without any password, and whether it differs from
-/// the one in use, credentials included.
+/// the one in use, credentials included. Errors are in English.
 pub fn save_proxy(text: &str) -> Result<(Option<String>, bool), &'static str> {
     let url = if text.trim().is_empty() {
         match std::fs::remove_file(proxy_path()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err("Couldn't clear the saved proxy.");
+                return Err(tr_noop!("Couldn't clear the saved proxy."));
             }
             _ => None,
         }
     } else {
         let (url, _) = parse_proxy(text)?;
         crate::platform::secret::write(&proxy_path(), url.as_str())
-            .map_err(|_| "Couldn't save the proxy.")?;
+            .map_err(|_| tr_noop!("Couldn't save the proxy."))?;
         Some(url)
     };
     let pending = PROXY.get().map(|(u, _)| u) != url.as_ref();
@@ -155,14 +157,17 @@ fn proxy_server_flag(url: &Url) -> String {
 }
 
 /// A proxy address as typed: HTTP, HTTPS or SOCKS5, with a host and a port.
-/// Without a scheme, HTTP.
+/// Without a scheme, HTTP. Its error is in English, for Settings to show
+/// through `i18n::text` and the log as it is.
 fn parse_proxy(text: &str) -> Result<(Url, reqwest::Proxy), &'static str> {
     let text = text.trim();
     // A sign-in's @, # or / otherwise end the user name or password early.
     let bad = if text.contains('@') {
-        "That isn't a proxy address. Write @, # or / in a user name or password as %40, %23 or %2F."
+        tr_noop!(
+            "That isn't a proxy address. Write @, # or / in a user name or password as %40, %23 or %2F."
+        )
     } else {
-        "That isn't a proxy address, like http://127.0.0.1:8080."
+        tr_noop!("That isn't a proxy address, like http://127.0.0.1:8080.")
     };
     let url = if text.contains("://") {
         Url::parse(text)
@@ -171,13 +176,13 @@ fn parse_proxy(text: &str) -> Result<(Url, reqwest::Proxy), &'static str> {
     }
     .map_err(|_| bad)?;
     if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") {
-        return Err("Use an http:// or socks5:// address.");
+        return Err(tr_noop!("Use an http:// or socks5:// address."));
     }
     if url.host_str().is_none_or(str::is_empty) {
-        return Err("The address needs a host.");
+        return Err(tr_noop!("The address needs a host."));
     }
     if url.port_or_known_default().is_none() {
-        return Err("The address needs a port, like :1080.");
+        return Err(tr_noop!("The address needs a port, like :1080."));
     }
     // hyper-util parses it again as an `http::Uri`, and goes direct should
     // that fail.
@@ -466,9 +471,21 @@ impl From<&str> for FetchError {
     }
 }
 
+impl FetchError {
+    /// What the user is shown: reqwest's words for a dropped connection mean
+    /// little, so those read in the language shown; the rest stay English.
+    pub fn text(&self) -> &str {
+        if self.offline {
+            tr!("No internet connection")
+        } else {
+            &self.message
+        }
+    }
+}
+
 impl From<FetchError> for String {
     fn from(error: FetchError) -> Self {
-        error.message
+        error.text().to_owned()
     }
 }
 
@@ -576,6 +593,18 @@ mod tests {
         assert!(allowed(
             "https://www.gstatic.com/youtube/media/ytm/images/pbg/liked-music-@576.png"
         ));
+    }
+
+    #[test]
+    fn a_dropped_connection_shows_as_offline() {
+        let error = |offline| FetchError {
+            message: "error sending request".into(),
+            offline,
+            lasting: false,
+        };
+        assert_eq!(String::from(error(true)), "No internet connection");
+        assert_eq!(String::from(error(false)), "error sending request");
+        assert_eq!(error(true).to_string(), "error sending request");
     }
 
     #[test]

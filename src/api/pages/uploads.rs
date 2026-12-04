@@ -15,6 +15,7 @@ use crate::api::{
     parse::{Browsed, Item, List},
     signed_in,
 };
+use crate::i18n::tr;
 
 /// The selected tab's list, as Library's own tab comes first; empty should
 /// it have none, as with nothing uploaded.
@@ -68,7 +69,7 @@ fn cards_page(header: Header, list: &List, kind: CardKind) -> Page {
 pub(super) async fn page(q: &Query, list: UploadList) -> Result<Page> {
     let shelf = shelf(&browse(q, list.browse_id()).await?)?;
     let header = Header {
-        label: "Library".to_owned(),
+        label: tr!("Library").to_owned(),
         title: list.title().to_owned(),
         ..Default::default()
     };
@@ -83,7 +84,7 @@ pub(super) async fn page(q: &Query, list: UploadList) -> Result<Page> {
 pub(super) async fn artist(q: &Query, id: &str) -> Result<Page> {
     let page = browse(q, id).await?;
     let header = Header {
-        label: "Artist".to_owned(),
+        label: tr!("Artist").to_owned(),
         title: page.title().unwrap_or_default(),
         ..Default::default()
     };

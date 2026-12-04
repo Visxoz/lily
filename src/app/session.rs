@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     api::{Page, ReplayMonth, Track, Watched, Watchtime},
+    i18n::tr,
     settings,
 };
 
@@ -19,7 +20,6 @@ use crate::{
 const PERSIST_AFTER: Duration = Duration::from_secs(2);
 /// How long YouTube is waited on to take a play off its history.
 const REMOVAL_WAIT: Duration = Duration::from_secs(3);
-const NO_HISTORY: &str = "Songs you play will show up here.";
 
 /// The song playing, and how much of it has been heard.
 #[derive(Default)]
@@ -374,12 +374,15 @@ impl App {
 
     pub(super) fn history_page(&self) -> Option<Page> {
         let tracks = self.state.borrow().history.tracks().cloned().collect();
-        super::browse::page::track_list_page("Recently played", "History", tracks)
+        super::browse::page::track_list_page(tr!("Recently played"), tr!("History"), tracks)
     }
 
     /// This PC's History, or the message in its place.
     pub(super) fn show_local_history(self: &Rc<Self>) {
-        self.show_or_empty(self.history_page(), NO_HISTORY);
+        self.show_or_empty(
+            self.history_page(),
+            tr!("Songs you play will show up here."),
+        );
     }
 
     /// Takes the play at `index` off History at once, from this PC's history
@@ -396,7 +399,7 @@ impl App {
             if online {
                 if track.set_video_id.is_none() {
                     drop(state);
-                    return self.toast("YouTube offers no way to remove this play");
+                    return self.toast(tr!("YouTube offers no way to remove this play"));
                 }
                 let Some(rows) =
                     songs(&mut state.page).filter(|rows| rows.get(index) == Some(&track))
@@ -414,7 +417,7 @@ impl App {
         }
         self.show_history(online);
         // First, as it sends the removal before this one.
-        self.toast_with("Removed from history".into(), "Undo");
+        self.toast_with(tr!("Removed from history").into(), tr!("Undo"));
         self.history_removal.set(Some(Removal {
             track,
             row: index,
@@ -500,17 +503,19 @@ impl App {
             if let Err(e) = result {
                 let title = removal.track.title.clone();
                 app.put_back_play(removal);
-                let message =
-                    format!("Couldn't remove \u{201c}{title}\u{201d} from your history: {e}");
                 // Toasting would send a later removal and lose its Undo;
                 // the play showing again says as much.
                 let pending = app.history_removal.take();
                 let later = pending.is_some();
                 app.history_removal.set(pending);
                 if later {
-                    log::warn!("{message}");
+                    log::warn!("could not remove a play from YouTube's history: {e}");
                 } else {
-                    app.toast(message);
+                    app.toast(tr!(
+                        "Couldn't remove \u{201c}{}\u{201d} from your history: {}",
+                        title,
+                        e
+                    ));
                 }
             }
             then(app);

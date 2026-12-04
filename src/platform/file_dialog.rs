@@ -15,8 +15,10 @@ use windows::{
             FileSaveDialog, IFileDialog, SIGDN_FILESYSPATH,
         },
     },
-    core::{HSTRING, w},
+    core::{HSTRING, PCWSTR, w},
 };
+
+use crate::i18n::tr;
 
 pub enum Pick {
     Folder,
@@ -41,7 +43,7 @@ pub fn pick(owner: isize, kind: Pick, done: impl FnOnce(Option<PathBuf>) + Send 
 fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
     // SAFETY: COM is up on this thread for the dialog's life, and the dialog
     // and its result are released before it shuts down. The filter's strings
-    // are static, and the path is copied out before its string is freed, once.
+    // outlive the dialog, and the path is copied out before its string is freed, once.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
             .ok()
@@ -51,6 +53,8 @@ fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
                 Pick::Save(_) => &FileSaveDialog,
                 Pick::Folder | Pick::Open | Pick::Csv => &FileOpenDialog,
             };
+            // Before the dialog, so it outlives it.
+            let filter_name: HSTRING;
             let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER).ok()?;
             let mut options = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
             if let Pick::Folder = kind {
@@ -58,13 +62,14 @@ fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
             } else {
                 let (name, spec, extension) = match &kind {
                     Pick::Save(file) if file.ends_with(".png") => {
-                        (w!("PNG picture"), w!("*.png"), w!("png"))
+                        (tr!("PNG picture"), w!("*.png"), w!("png"))
                     }
-                    Pick::Csv => (w!("CSV"), w!("*.csv"), w!("csv")),
-                    _ => (w!("JSON"), w!("*.json"), w!("json")),
+                    Pick::Csv => ("CSV", w!("*.csv"), w!("csv")),
+                    _ => ("JSON", w!("*.json"), w!("json")),
                 };
+                filter_name = HSTRING::from(name);
                 let filter = COMDLG_FILTERSPEC {
-                    pszName: name,
+                    pszName: PCWSTR(filter_name.as_ptr()),
                     pszSpec: spec,
                 };
                 dialog.SetFileTypes(&[filter]).ok()?;

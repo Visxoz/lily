@@ -8,6 +8,7 @@ use super::{
     innertube::{Error, Query},
     parse::proto::{field, unbase64},
 };
+use crate::i18n::{self, tr_noop};
 use parse::{Shelves, first_page, next_page};
 
 /// Continuations fetched at most after the first page; the whole feed is
@@ -20,15 +21,15 @@ const AT_ONCE: usize = 4;
 /// listening, each by every English title YouTube has given it.
 const SHELVES: [&[&str]; 6] = [
     &[LISTEN_AGAIN],
-    &[SONG_MIXES, "Quick picks"],
-    &["Forgotten favorites"],
-    &["Trending songs for you"],
+    &[SONG_MIXES, tr_noop!("Quick picks")],
+    &[tr_noop!("Forgotten favorites")],
+    &[tr_noop!("Trending songs for you")],
     &[MIXED_FOR_YOU],
-    &["Fresh finds, old favorites"],
+    &[tr_noop!("Fresh finds, old favorites")],
 ];
-const LISTEN_AGAIN: &str = "Listen again";
-const SONG_MIXES: &str = "Song mixes";
-const MIXED_FOR_YOU: &str = "Mixed for you";
+const LISTEN_AGAIN: &str = tr_noop!("Listen again");
+const SONG_MIXES: &str = tr_noop!("Song mixes");
+const MIXED_FOR_YOU: &str = tr_noop!("Mixed for you");
 /// Song mixes' place in `SHELVES`.
 const SONG_LIST: usize = 1;
 /// Shelves known by the page their title links to, whatever their title.
@@ -48,6 +49,14 @@ fn linked(id: &str) -> Option<&'static str> {
 /// The place in `SHELVES` of a shelf so titled.
 fn slot(title: &str) -> Option<usize> {
     SHELVES.iter().position(|names| names.contains(&title))
+}
+
+/// A shelf's title as Home shows it: one it knows in the app's language,
+/// as the feed and its copies keep YouTube's English.
+pub fn shelf_title(title: &str) -> &str {
+    (SHELVES.iter().copied().flatten())
+        .find(|name| **name == title)
+        .map_or(title, |name| i18n::text(name))
 }
 
 /// A song list of a title Home doesn't know.

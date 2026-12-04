@@ -18,7 +18,7 @@ use tokio::sync::OnceCell;
 pub use convert::{CARD_THUMB, resize_thumb, sort_by_artist};
 pub use format::{format_duration, playlist_meta, plays, songs};
 pub use history::{Watched, Watchtime, forget_tracking, keep_tracking};
-pub use home_feed::{add_recent, arrange as arrange_home};
+pub use home_feed::{add_recent, arrange as arrange_home, shelf_title};
 pub use library::{PlaylistOption, Rating};
 pub use lyrics::Lyrics;
 pub use model::*;

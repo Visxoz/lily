@@ -12,6 +12,7 @@ use super::App;
 use crate::{
     Api as ApiGlobal, AppWindow,
     api::Route,
+    i18n::tr,
     launch::Command,
     platform::tray::{Action, MenuState, Tray},
 };
@@ -112,7 +113,7 @@ impl App {
                 ui.set_full_player(false);
                 self.navigate(Route::Downloads, true);
             }
-            Command::Play(None) if !ui.get_has_track() => self.toast("Nothing is queued"),
+            Command::Play(None) if !ui.get_has_track() => self.toast(tr!("Nothing is queued")),
             Command::Play(None) => {
                 if self.stopped() || self.player.is_paused() {
                     self.toggle_play();

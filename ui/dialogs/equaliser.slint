@@ -35,12 +35,12 @@ export component EqualiserDialog inherits Dialog {
     /// A band's slider, from 0 to 1, moved; `done` once it is let go.
     callback set-eq-band(band: int, value: float, done: bool);
 
-    title: "Equaliser";
+    title: @tr("Equaliser");
     open: root.eq-open;
     close => { root.eq-open = false; }
     SettingRow {
-        label: "Preset";
-        detail: "A starting point; the bands below fine-tune it.";
+        label: @tr("Preset");
+        detail: @tr("A starting point; the bands below fine-tune it.");
         Rectangle {
             width: preset-button.preferred-width;
             preset-menu := PopupMenu {
@@ -67,13 +67,13 @@ export component EqualiserDialog inherits Dialog {
                 }
                 MenuDivider { }
                 MenuEntry {
-                    text: "Save as preset";
+                    text: @tr("Save as preset");
                     activated => { root.eq-naming = true; }
                 }
 
                 // The user's own preset the bands match.
                 if root.eq-preset >= root.eq-presets.length: MenuEntry {
-                    text: "Delete " + root.eq-preset-name;
+                    text: @tr("Delete {}", root.eq-preset-name);
                     icon: Icons.delete;
                     activated => { root.delete-eq-preset(root.eq-preset - root.eq-presets.length); }
                 }
@@ -96,12 +96,12 @@ export component EqualiserDialog inherits Dialog {
     }
 
     SettingRow {
-        label: "Headphone correction";
-        detail: root.hp-model == "" ? "AutoEq's correction for the headphones playing, on top of the bands below."
-            : root.hp-on ? root.hp-model : "Off";
+        label: @tr("Headphone correction");
+        detail: root.hp-model == "" ? @tr("AutoEq's correction for the headphones playing, on top of the bands below.")
+            : root.hp-on ? root.hp-model : @tr("Off");
         PillButton {
             y: (parent.height - self.height) / 2;
-            text: "Choose";
+            text: @tr("Choose");
             small: true;
             clicked => { root.hp-open = true; }
         }
@@ -157,7 +157,7 @@ export component HeadphonesDialog inherits Dialog {
     callback remove();
     callback set-on(on: bool);
 
-    title: "Headphone correction";
+    title: @tr("Headphone correction");
     dialog-width: 480px;
     open: root.hp-open;
     close => { root.hp-open = false; }
@@ -169,12 +169,12 @@ export component HeadphonesDialog inherits Dialog {
         root.showing();
     }
     SettingRow {
-        label: root.hp-device != "" ? root.hp-device : "System default";
-        detail: root.hp-device == "" ? "No output device was found."
-            : root.hp-model != "" ? root.hp-model : "Find your headphones below to correct their sound.";
+        label: root.hp-device != "" ? root.hp-device : @tr("System default");
+        detail: root.hp-device == "" ? @tr("No output device was found.")
+            : root.hp-model != "" ? root.hp-model : @tr("Find your headphones below to correct their sound.");
         if root.hp-model != "": PillButton {
             y: (parent.height - self.height) / 2;
-            text: "Remove";
+            text: @tr("Remove");
             small: true;
             clicked => { root.remove(); }
         }
@@ -187,7 +187,7 @@ export component HeadphonesDialog inherits Dialog {
     }
 
     field := LineEdit {
-        placeholder-text: "Find your headphones";
+        placeholder-text: @tr("Find your headphones");
         enabled: root.hp-device != "";
         edited(text) => { root.search(text); }
     }
@@ -212,7 +212,7 @@ export component HeadphonesDialog inherits Dialog {
     }
 
     Text {
-        text: "Corrections come from AutoEq, which works them out from published measurements of each model.";
+        text: @tr("Corrections come from AutoEq, which works them out from published measurements of each model.");
         wrap: word-wrap;
         font-size: 13px;
         color: Theme.text-secondary;

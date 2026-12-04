@@ -14,7 +14,7 @@ export component RenameDialog inherits Dialog {
         root.rename(field.text);
     }
 
-    title: "Rename playlist";
+    title: @tr("Rename playlist");
     dialog-width: 420px;
     open: root.rename-open;
     close => { root.rename-open = false; }
@@ -34,12 +34,12 @@ export component RenameDialog inherits Dialog {
         alignment: end;
         spacing: 12px;
         PillButton {
-            text: "Cancel";
+            text: @tr("Cancel");
             clicked => { root.rename-open = false; }
         }
 
         PillButton {
-            text: "Save";
+            text: @tr("Save");
             primary: true;
             clicked => { root.save(); }
         }
@@ -49,8 +49,8 @@ export component RenameDialog inherits Dialog {
 /// Asks before deleting one of the account's own playlists, or uploads.
 export component DeleteDialog inherits ConfirmDialog {
     in property <string> name;
-    in property <string> heading: "Delete playlist";
+    in property <string> heading: @tr("Delete playlist");
     title: root.heading;
-    message: "Delete “" + root.name + "”? This can't be undone.";
-    action: "Delete";
+    message: @tr("Delete “{}”? This can't be undone.", root.name);
+    action: @tr("Delete");
 }

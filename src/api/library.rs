@@ -2,9 +2,11 @@ use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
 use super::{Api, PlaylistPrivacy, Result, Track, err};
+use crate::i18n::tr_noop;
 
-/// Why a playlist couldn't be made public or unlisted.
-const NEEDS_CHANNEL: &str = "the account needs a YouTube channel to share playlists";
+/// Why a playlist couldn't be made public or unlisted, which its toast
+/// translates, as the user can act on it.
+const NEEDS_CHANNEL: &str = tr_noop!("the account needs a YouTube channel to share playlists");
 
 /// Songs or actions YouTube takes in one playlist call.
 const PER_REQUEST: usize = 100;

@@ -454,10 +454,10 @@ impl App {
                         });
                         match any.await {
                             Ok(Some(stream)) => Ok(stream),
-                            _ => Err(e.message),
+                            _ => Err(e.into()),
                         }
                     }
-                    Err(e) => Err(e.message),
+                    Err(e) => Err(e.into()),
                 },
             }
         }

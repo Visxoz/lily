@@ -93,12 +93,12 @@ export component LyricsToggles inherits VerticalLayout {
         flex-wrap: wrap;
         spacing: 6px;
         if LyricsExtras.has-romanisation: Pill {
-            label: "Romanisation";
+            label: @tr("Romanisation");
             active: LyricsExtras.romanise;
             clicked => { LyricsExtras.set-romanise(!LyricsExtras.romanise); }
         }
         if LyricsExtras.has-translation: Pill {
-            label: "Translation";
+            label: @tr("Translation");
             active: LyricsExtras.translate;
             clicked => { LyricsExtras.set-translate(!LyricsExtras.translate); }
         }
@@ -106,33 +106,33 @@ export component LyricsToggles inherits VerticalLayout {
             icon: Icons.tune;
             active: LyricsExtras.options;
             accessible-role: button;
-            accessible-label: "Lyrics options";
+            accessible-label: @tr("Lyrics options");
             clicked => { LyricsExtras.options = !LyricsExtras.options; }
         }
         if LyricShare.available: IconButton {
             icon: Icons.share;
             accessible-role: button;
-            accessible-label: "Share lyrics";
+            accessible-label: @tr("Share lyrics");
             clicked => { LyricShare.share(); }
         }
         if LyricsExtras.options && root.has-sources: Pill {
-            label: LyricsExtras.source >= 0 ? LyricsExtras.sources[LyricsExtras.source] : "Source";
+            label: LyricsExtras.source >= 0 ? LyricsExtras.sources[LyricsExtras.source] : @tr("Source");
             active: LyricsExtras.source >= 0;
             clicked => { root.choosing = true; }
         }
         if LyricsExtras.options && root.synced: NudgePill {
-            label: "Earlier";
+            label: @tr("Lyrics timing" => "Earlier");
             by: -1;
         }
         // Resets the timing.
         if LyricsExtras.options && root.synced: Pill {
-            label: (LyricsExtras.offset < 0 ? "-" : LyricsExtras.offset > 0 ? "+" : "") + floor(root.tenths / 10) + "." + mod(root.tenths, 10) + " s";
+            label: @tr("{} s", (LyricsExtras.offset < 0 ? "-" : LyricsExtras.offset > 0 ? "+" : "") + (root.tenths / 10).to-fixed(1));
             active: LyricsExtras.offset != 0;
-            accessible-label: "Reset timing";
+            accessible-label: @tr("Reset timing");
             clicked => { LyricsExtras.set-offset(0); }
         }
         if LyricsExtras.options && root.synced: NudgePill {
-            label: "Later";
+            label: @tr("Lyrics timing" => "Later");
             by: 1;
         }
     }
@@ -140,11 +140,11 @@ export component LyricsToggles inherits VerticalLayout {
         flex-wrap: wrap;
         spacing: 6px;
         Pill {
-            label: "Back";
+            label: @tr("Back");
             clicked => { root.choosing = false; }
         }
         Pill {
-            label: "Automatic";
+            label: @tr("Automatic");
             active: LyricsExtras.source < 0;
             clicked => {
                 root.choosing = false;
@@ -413,7 +413,7 @@ export component Lyrics inherits Flickable {
             }
         }
         if root.source != "" || (LyricsExtras.translate && LyricsExtras.machine-translated): Text {
-            property <string> machine: LyricsExtras.translate && LyricsExtras.machine-translated ? "Machine translation" : "";
+            property <string> machine: LyricsExtras.translate && LyricsExtras.machine-translated ? @tr("Machine translation") : "";
             text: root.source != "" && self.machine != "" ? root.source + "\n" + self.machine : root.source + self.machine;
             font-size: 12px;
             color: Theme.text-secondary;

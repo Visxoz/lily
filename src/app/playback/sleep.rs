@@ -7,11 +7,14 @@ use std::{
 
 use slint::SharedString;
 
-use crate::app::App;
+use crate::{app::App, i18n::tr};
 
 /// What the player bar sends for "End of song"; `-n` is `n` songs, 0 is off.
 const END_OF_SONG: i32 = -1;
-const PAUSED: &str = "Paused by the sleep timer";
+
+fn paused() -> &'static str {
+    tr!("Paused by the sleep timer")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Sleep {
@@ -59,7 +62,7 @@ impl App {
         self.forget_carry_on();
         if !self.player.is_paused() && !self.stopped() {
             self.set_paused(true);
-            self.toast(PAUSED);
+            self.toast(paused());
         }
     }
 
@@ -116,7 +119,7 @@ impl App {
             ui.set_np_premium(false);
             self.report_playback_at(position);
         }
-        self.toast(PAUSED);
+        self.toast(paused());
         true
     }
 

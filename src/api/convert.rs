@@ -59,13 +59,16 @@ fn sized(url: &str, size: &str) -> String {
     url.to_owned()
 }
 
-/// Library's section of saved albums.
-pub(super) const ALBUMS: &str = "Albums";
+/// Library's section of saved albums, found by its title, which a run never
+/// changes, as Library is kept only in memory.
+pub(super) fn albums_title() -> &'static str {
+    crate::i18n::tr!("Albums")
+}
 
 /// Library's saved albums, should `sections` hold them.
 pub(super) fn saved_albums(sections: &mut [Section]) -> Option<&mut Vec<Card>> {
     sections.iter_mut().find_map(|s| match s {
-        Section::Cards { title, cards, .. } if title == ALBUMS => Some(cards),
+        Section::Cards { title, cards, .. } if title == albums_title() => Some(cards),
         _ => None,
     })
 }
@@ -217,7 +220,7 @@ mod tests {
             CardLayout::Grid,
         );
         let albums = card_section(
-            ALBUMS,
+            albums_title(),
             vec![
                 album("c", "Album • 2015"),
                 album("d", "EP • Tame Impala • 2019"),

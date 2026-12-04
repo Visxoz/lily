@@ -12,6 +12,7 @@ use super::{App, SPEEDS, opaque, s, updates::up_to_date_status};
 use crate::{
     AppWindow, LyricsExtras, Theme,
     audio_cache::AudioCache,
+    i18n::{self, tr, trn},
     images, local,
     platform::{
         file_dialog::{self, Pick},
@@ -88,7 +89,9 @@ impl App {
             .filter(|(_, (_, gains))| **gains == settings.equaliser_gains)
             .min_by_key(|(i, _)| *i < crate::audio::eq::PRESETS.len());
         ui.set_eq_preset(preset.map_or(-1, |(i, _)| i as i32));
-        ui.set_eq_preset_name(s(preset.map_or("Custom", |(_, (name, _))| name)));
+        ui.set_eq_preset_name(s(preset.map_or(tr!("Custom"), |(i, (name, _))| {
+            crate::audio::eq::preset_label(i, name)
+        })));
         for (band, &db) in settings.equaliser_gains.iter().enumerate() {
             self.eq_gains.set_row_data(band, db);
         }
@@ -98,6 +101,7 @@ impl App {
         ui.set_reverb(settings.reverb.index());
         ui.set_accent_choice(settings.accent.index());
         ui.set_look_choice(settings.look.index());
+        ui.set_language_choice(crate::i18n::choice(&settings.language) as i32);
     }
 
     /// Lists the music folders, and lets their files be read; run as they change.
@@ -206,14 +210,15 @@ impl App {
     /// Saves the bands under `name`, refusing a new one once the list is full.
     pub(super) fn save_eq_preset(self: &Rc<Self>, name: &str) {
         if name.trim().is_empty() {
-            self.toast("A preset needs a name");
+            self.toast(tr!("A preset needs a name"));
         } else if self.state.borrow_mut().settings.save_eq_preset(name) {
             self.update_settings(|_| {});
             self.show_eq_presets();
         } else {
-            self.toast(format!(
-                "You can keep {} presets. Delete one to save another.",
-                settings::MAX_EQ_PRESETS
+            self.toast(trn!(
+                "You can keep {n} preset. Delete one to save another.",
+                "You can keep {n} presets. Delete one to save another.",
+                settings::MAX_EQ_PRESETS as u64
             ));
         }
     }
@@ -256,15 +261,15 @@ impl App {
                 .map(|i| i + 1)
         });
         let detail = match chosen {
-            None => "Follows the default in Windows.".to_owned(),
+            None => tr!("Follows the default in Windows.").to_owned(),
             // Plugged in, or not listed yet.
             Some(chosen) if current.is_some() || devices.is_empty() => chosen.name.clone(),
-            Some(chosen) => format!(
+            Some(chosen) => tr!(
                 "{} isn't plugged in, so the default plays until it is.",
                 chosen.name
             ),
         };
-        let names: Vec<SharedString> = std::iter::once(s("System default"))
+        let names: Vec<SharedString> = std::iter::once(s(tr!("System default")))
             .chain(devices.iter().map(|(_, name)| s(name)))
             .collect();
         ui.set_output_devices(ModelRc::new(VecModel::from(names)));
@@ -290,7 +295,10 @@ impl App {
             if let Ok(size) = size
                 && app.audio_cache_asks.get() == asked
             {
-                let detail = format!("{} of songs {AUDIO_CACHE_KEPT}", size_text(size));
+                let detail = tr!(
+                    "{} of songs played lately, kept so they play again without the network.",
+                    size_text(size)
+                );
                 app.ui().set_audio_cache_detail(detail.into());
             }
         });
@@ -356,11 +364,11 @@ impl App {
     pub(super) fn back_up_settings(self: &Rc<Self>) {
         let backup = self.state.borrow().settings.backup();
         self.pick(
-            Pick::Save("Lily settings.json".to_owned()),
+            Pick::Save(format!("{}.json", tr!("Lily settings"))),
             move |path| settings::write_atomic(&path, &backup?),
             |app, written| match written {
-                Ok(()) => app.toast("Settings backed up"),
-                Err(e) => app.toast(format!("Couldn't back up the settings: {e}")),
+                Ok(()) => app.toast(tr!("Settings backed up")),
+                Err(e) => app.toast(tr!("Couldn't back up the settings: {}", e)),
             },
         );
     }
@@ -456,7 +464,7 @@ impl App {
         if new.own_flacs != old.own_flacs {
             self.set_own_flacs(new.own_flacs);
         }
-        self.toast("Settings restored");
+        self.toast(tr!("Settings restored"));
     }
 
     /// Saves `address` as the proxy for the next start, returning why it
@@ -469,7 +477,7 @@ impl App {
                 ui.set_proxy_address(saved.unwrap_or_default().into());
                 SharedString::new()
             }
-            Err(e) => e.into(),
+            Err(e) => crate::i18n::text(e).into(),
         }
     }
 
@@ -498,17 +506,14 @@ impl App {
     }
 }
 
-/// What the audio cache's Settings row says it keeps, after "Songs" or a size.
-pub(super) const AUDIO_CACHE_KEPT: &str =
-    "played lately, kept so they play again without the network.";
-
 /// A size in decimal units, as the audio cache's are offered.
 pub(super) fn size_text(bytes: u64) -> String {
     // From where MB would round to 1000.
     if bytes >= 999_500_000 {
-        format!("{} GB", (bytes as f64 / 1e8).round() / 10.0)
+        let gb = (bytes as f64 / 1e8).round() / 10.0;
+        tr!("{} GB", i18n::decimal(gb.to_string()))
     } else {
-        format!("{} MB", (bytes as f64 / 1e6).round())
+        tr!("{} MB", (bytes as f64 / 1e6).round())
     }
 }
 
@@ -516,12 +521,12 @@ pub(super) fn size_text(bytes: u64) -> String {
 /// next start, as the clients took theirs at startup.
 pub(super) fn proxy_detail(saved: bool, pending: bool) -> &'static str {
     match (saved, pending) {
-        (true, false) => "Connects through this proxy.",
-        (true, true) => "Connects through this proxy from Lily's next start.",
-        (false, false) => {
+        (true, false) => tr!("Connects through this proxy."),
+        (true, true) => tr!("Connects through this proxy from Lily's next start."),
+        (false, false) => tr!(
             "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-        }
-        (false, true) => "Follows the proxy set in Windows from Lily's next start.",
+        ),
+        (false, true) => tr!("Follows the proxy set in Windows from Lily's next start."),
     }
 }
 

@@ -1,0 +1,2320 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Lily\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: ui/app.slint
+msgid "Next: {}  •  {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Save preset"
+msgstr ""
+
+#: ui/app.slint ui/page/header.slint ui/page/track-row.slint
+msgid "Delete from uploads"
+msgstr ""
+
+#: ui/app.slint
+msgid "Clear Replay"
+msgstr ""
+
+#: ui/app.slint
+msgid "Clear every play Replay has counted on this PC? This can't be undone."
+msgstr ""
+
+#: ui/app.slint ui/dialogs/settings.slint ui/panel/side-panel.slint
+msgid "Clear"
+msgstr ""
+
+#: ui/app.slint
+msgid "Sign in to {}"
+msgstr ""
+
+#: ui/mini-player.slint
+msgid "Nothing playing"
+msgstr ""
+
+#: ui/dialogs/dialog.slint ui/dialogs/playlist-edit.slint
+#: ui/dialogs/playlist-import.slint ui/dialogs/settings.slint
+#: ui/dialogs/sign-in.slint
+msgid "Cancel"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint ui/dialogs/settings.slint
+msgid "Equaliser"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Preset"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "A starting point; the bands below fine-tune it."
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Save as preset"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Delete {}"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Headphone correction"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "AutoEq's correction for the headphones playing, on top of the bands below."
+msgstr ""
+
+#: ui/dialogs/equaliser.slint ui/dialogs/settings.slint
+msgid "Off"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Choose"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint src/app/preferences.rs
+msgid "System default"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "No output device was found."
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Find your headphones below to correct their sound."
+msgstr ""
+
+#: ui/dialogs/equaliser.slint ui/panel/side-panel.slint
+msgid "Remove"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Find your headphones"
+msgstr ""
+
+#: ui/dialogs/equaliser.slint
+msgid "Corrections come from AutoEq, which works them out from published measurements of each model."
+msgstr ""
+
+#: ui/dialogs/lyric-card.slint ui/panel/lyrics.slint
+msgid "Share lyrics"
+msgstr ""
+
+#: ui/dialogs/lyric-card.slint
+msgid "Pick up to five lines"
+msgstr ""
+
+#: ui/dialogs/lyric-card.slint ui/dialogs/replay-story.slint
+msgid "Copy"
+msgstr ""
+
+#: ui/dialogs/lyric-card.slint ui/dialogs/playlist-edit.slint
+#: ui/dialogs/replay-story.slint ui/panel/side-panel.slint
+msgid "Save"
+msgstr ""
+
+#: ui/dialogs/playlist-edit.slint
+msgid "Rename playlist"
+msgstr ""
+
+#: ui/dialogs/playlist-edit.slint ui/page/header.slint
+msgid "Delete playlist"
+msgstr ""
+
+#: ui/dialogs/playlist-edit.slint
+msgid "Delete “{}”? This can't be undone."
+msgstr ""
+
+#: ui/dialogs/playlist-edit.slint
+msgid "Delete"
+msgstr ""
+
+#: ui/dialogs/playlist-import.slint
+msgid "Import playlist"
+msgstr ""
+
+#: ui/dialogs/playlist-import.slint
+msgid "Name"
+msgstr ""
+
+#: ui/dialogs/playlist-import.slint
+msgid "Retry"
+msgstr ""
+
+#: ui/dialogs/playlist-import.slint
+msgid "Create"
+msgstr ""
+
+#: ui/dialogs/playlist-picker.slint ui/page/cards.slint
+#: ui/shell/player-bar.slint ui/widgets/menu.slint
+msgid "Save to playlist"
+msgstr ""
+
+#: ui/dialogs/playlist-picker.slint
+msgid "You have no playlists of your own yet."
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "REPLAY"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "minute listened, {}"
+msgid_plural "minutes listened, {}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/replay-story.slint
+msgid "TOP SONG"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "TOP ARTIST"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint src/app/library/replay.rs
+msgid "Replay {}"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "IN {} YOU LISTENED FOR"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint ui/shell/player-bar.slint
+#: src/app/library/replay.rs
+msgid "{n} minute"
+msgid_plural "{n} minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/replay-story.slint
+msgid "ACROSS {}"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "YOUR TOP SONG"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "YOUR TOP SONGS"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "YOUR TOP ARTIST"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "YOUR TOP ARTISTS"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "YOUR TOP ALBUMS"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgid "YOUR BIGGEST MONTH"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "January"
+msgid "J"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "February"
+msgid "F"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "March"
+msgid "M"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "April"
+msgid "A"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "May"
+msgid "M"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "June"
+msgid "J"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "July"
+msgid "J"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "August"
+msgid "A"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "September"
+msgid "S"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "October"
+msgid "O"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "November"
+msgid "N"
+msgstr ""
+
+#: ui/dialogs/replay-story.slint
+msgctxt "December"
+msgid "D"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Settings"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Playback"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Sound"
+msgstr ""
+
+#: ui/dialogs/settings.slint ui/shell/sidebar.slint src/api/pages/uploads.rs
+msgid "Library"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Appearance"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Account"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "About"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Audio quality"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "About 50 kbps, a third of the data of Normal."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "About 130 kbps, as YouTube Music plays without Premium."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Low"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Normal"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "High"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Metered"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Same as usual"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Speed"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Faster or slower, the pitch moving with it as on a record."
+msgstr ""
+
+#: ui/dialogs/settings.slint src/app/preferences.rs
+msgid "Custom"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Automix"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Crossfade"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Fades each track into the next. Tracks of an album played in order still run straight on."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Fade on skip"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Blends briefly into the next or previous song, rather than cutting."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Autoplay"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Keeps playing similar music when the queue ends."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Radios"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "What radios and autoplay add to the queue."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Songs and videos"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Songs only"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Output device"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Change"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Pause when unplugged"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Pauses when the device playing is unplugged."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Normalise volume"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Plays every track at a similar loudness, a little quieter than Normal."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Plays every track at a similar loudness, turning quiet ones up and loud ones down."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Quiet"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "{} correction"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Adjust"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Crossfeed"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "For headphones: blends a little of each side into the other, as speakers do."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Mono"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Both sides in each ear, for listening with one earbud."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Balance"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Centre"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Left {}%"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Right {}%"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Reverb"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Plays the music as if in a room, a hall or a cathedral."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Room"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Hall"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Cathedral"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Audio cache"
+msgstr ""
+
+#: ui/dialogs/settings.slint ui/shell/sidebar.slint src/app/library/offline.rs
+msgid "Local files"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Plays your own music from folders on this PC, under Local files."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Plays your own music from these folders, under Local files."
+msgstr ""
+
+#: ui/dialogs/settings.slint ui/shell/page-view.slint
+msgid "Add folder"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Play your FLAC files"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Block AI music"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Experimental. Leaves out songs by artists on a community list."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Blocked artists"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Theme"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Dark"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Light"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Black"
+msgstr ""
+
+#: ui/dialogs/settings.slint src/i18n/mod.rs
+msgid "System"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Accent colour"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Follows the artwork of the song playing."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Language"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Lily's own words. Songs, artists and albums keep the names YouTube gives them."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Applies from Lily's next start."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Close to the system tray"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Albums by artist"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Animated artwork"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Signed in: songs with a Canvas show it."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Sign in on Spotify's page."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Sign out"
+msgstr ""
+
+#: ui/dialogs/settings.slint ui/dialogs/sign-in.slint ui/shell/page-view.slint
+#: ui/shell/sidebar.slint
+msgid "Sign in"
+msgstr ""
+
+#: ui/dialogs/settings.slint src/app/account/mod.rs
+msgid "Signed in"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Not signed in"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Your library and history come from your YouTube account."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Sign in to see your library and history."
+msgstr ""
+
+#: ui/dialogs/settings.slint ui/shell/sidebar.slint src/api/pages/mod.rs
+#: src/app/session.rs
+msgid "History"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "A play reaches Listen again once heard this long, or half a shorter song."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Keeps the songs you play on this PC, under History."
+msgstr ""
+
+#: ui/dialogs/settings.slint ui/panel/lyrics.slint src/app/mod.rs
+msgid "{} s"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "YouTube history"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Like and dislike buttons"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Not available in this build."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Allow access on the Last.fm page in your browser."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Scrobbling what you play as {}."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Logs what you play to your Last.fm profile."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Disconnect"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Connect"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Checking the token."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "User token"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "ListenBrainz user token"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Discord Rich Presence"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Shows what you are listening to on Discord."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Proxy"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Proxy address"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Updates"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Update to {}"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Settings backup"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Back up"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Restore"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Log"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Lily's log is in its data folder, to send with a problem report."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Open folder"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Turn on"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
+msgstr ""
+
+#: ui/dialogs/sign-in.slint
+msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
+msgstr ""
+
+#: ui/dialogs/sign-in.slint
+msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
+msgstr ""
+
+#: ui/dialogs/sign-in.slint
+msgid "Or paste the cookies of a signed-in music.youtube.com session: either a cookies.txt export or the Cookie request header from the browser's developer tools (Network tab). Use a private window and close it afterwards, as YouTube rotates cookies of open sessions."
+msgstr ""
+
+#: ui/dialogs/sign-in.slint
+msgid "Paste cookies instead"
+msgstr ""
+
+#: ui/dialogs/sign-in.slint
+msgid "Sign in with cookies"
+msgstr ""
+
+#: ui/dialogs/sign-in.slint
+msgid "Sign in with Google"
+msgstr ""
+
+#: ui/page/cards.slint ui/page/header.slint src/platform/jump_list.rs
+#: src/platform/tray.rs
+msgid "Play"
+msgstr ""
+
+#: ui/page/cards.slint ui/page/track-row.slint
+msgid "Start radio"
+msgstr ""
+
+#: ui/page/cards.slint ui/page/track-row.slint ui/panel/queue.slint
+#: ui/shell/player-bar.slint
+msgid "Download"
+msgstr ""
+
+#: ui/page/cards.slint ui/page/header.slint ui/page/track-row.slint
+#: ui/panel/queue.slint ui/shell/player-bar.slint ui/shell/sidebar.slint
+msgid "Copy link"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Shuffle"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Your story"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Remove from library"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Save to library"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Subscribed"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Subscribe"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Rename"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Public"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Unlisted"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Private"
+msgstr ""
+
+#: ui/page/track-row.slint ui/panel/queue.slint ui/panel/side-panel.slint
+msgid "Play next"
+msgstr ""
+
+#: ui/page/track-row.slint
+msgid "Add to queue"
+msgstr ""
+
+#: ui/page/track-row.slint ui/panel/queue.slint ui/shell/player-bar.slint
+msgid "Remove download"
+msgstr ""
+
+#: ui/page/track-row.slint
+msgid "Remove from playlist"
+msgstr ""
+
+#: ui/page/track-row.slint
+msgid "Remove from history"
+msgstr ""
+
+#: ui/page/track-row.slint ui/shell/player-bar.slint
+msgid "Go to podcast"
+msgstr ""
+
+#: ui/page/track-row.slint ui/shell/player-bar.slint
+msgid "Go to artist"
+msgstr ""
+
+#: ui/page/track-row.slint ui/shell/player-bar.slint
+msgid "Go to album"
+msgstr ""
+
+#: ui/page/track-row.slint
+msgid "Title"
+msgstr ""
+
+#: ui/page/track-row.slint src/api/parse/mod.rs
+msgid "Album"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Romanisation"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Translation"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Lyrics options"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Source"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgctxt "Lyrics timing"
+msgid "Earlier"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Reset timing"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgctxt "Lyrics timing"
+msgid "Later"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Back"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Automatic"
+msgstr ""
+
+#: ui/panel/lyrics.slint
+msgid "Machine translation"
+msgstr ""
+
+#: ui/panel/queue.slint
+msgid "Play {} next"
+msgstr ""
+
+#: ui/panel/queue.slint
+msgid "Remove {} from queue"
+msgstr ""
+
+#: ui/panel/queue.slint
+msgid "Remove from queue"
+msgstr ""
+
+#: ui/panel/side-panel.slint
+msgid "Up next"
+msgstr ""
+
+#: ui/panel/side-panel.slint
+msgid "Lyrics"
+msgstr ""
+
+#: ui/panel/side-panel.slint
+msgid "{} selected"
+msgstr ""
+
+#: ui/panel/side-panel.slint
+msgid "Queue  •  {n} song"
+msgid_plural "Queue  •  {n} songs"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/panel/side-panel.slint
+msgid "Your queue is empty"
+msgstr ""
+
+#: ui/panel/side-panel.slint
+msgid "Play something and it shows up here."
+msgstr ""
+
+#: ui/shell/page-view.slint src/settings/radar.rs
+msgid "Release Radar"
+msgstr ""
+
+#: ui/shell/page-view.slint src/app/library/replay.rs
+msgid "Replay"
+msgstr ""
+
+#: ui/shell/page-view.slint src/api/model.rs
+msgid "Uploads"
+msgstr ""
+
+#: ui/shell/page-view.slint src/api/model.rs
+msgid "Uploaded albums"
+msgstr ""
+
+#: ui/shell/page-view.slint src/api/model.rs
+msgid "Uploaded artists"
+msgstr ""
+
+#: ui/shell/page-view.slint
+msgid "Import playlist from a file"
+msgstr ""
+
+#: ui/shell/page-view.slint
+msgid "Import playlist from Spotify"
+msgstr ""
+
+#: ui/shell/page-view.slint
+msgid "Try again"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "Best part"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "Speed for this podcast"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "Turn off (end of song)"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "Turn off ({n} song left)"
+msgid_plural "Turn off ({n} songs left)"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/shell/player-bar.slint
+msgid "Turn off ({} min left)"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "End of song"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "After {n} song"
+msgid_plural "After {n} songs"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/shell/player-bar.slint
+msgid "PREMIUM"
+msgstr ""
+
+#: ui/shell/sidebar.slint
+msgid "Your Library"
+msgstr ""
+
+#: ui/shell/sidebar.slint
+msgid "Home"
+msgstr ""
+
+#: ui/shell/sidebar.slint
+msgid "Explore"
+msgstr ""
+
+#: ui/shell/sidebar.slint src/app/library/offline.rs src/platform/jump_list.rs
+msgid "Downloads"
+msgstr ""
+
+#: ui/shell/sidebar.slint
+msgid "Bring your library"
+msgstr ""
+
+#: ui/shell/sidebar.slint
+msgid "Sign in to see your playlists, albums and listening history here."
+msgstr ""
+
+#: ui/shell/top-bar.slint
+msgid "What do you want to play?"
+msgstr ""
+
+#: ui/shell/update-card.slint
+msgid "Update available"
+msgstr ""
+
+#: ui/shell/update-card.slint
+msgid "Update now"
+msgstr ""
+
+#: ui/shell/update-card.slint
+msgid "Later"
+msgstr ""
+
+#: ui/widgets/menu.slint
+msgid "Remove from liked songs"
+msgstr ""
+
+#: ui/widgets/menu.slint
+msgid "Like"
+msgstr ""
+
+#: ui/widgets/menu.slint
+msgid "Remove dislike"
+msgstr ""
+
+#: ui/widgets/menu.slint
+msgid "Dislike"
+msgstr ""
+
+#: ui/widgets/menu.slint
+msgid "Remove rating"
+msgstr ""
+
+#: src/http.rs
+msgid "Couldn't clear the saved proxy."
+msgstr ""
+
+#: src/http.rs
+msgid "Couldn't save the proxy."
+msgstr ""
+
+#: src/http.rs
+msgid "That isn't a proxy address. Write @, # or / in a user name or password as %40, %23 or %2F."
+msgstr ""
+
+#: src/http.rs
+msgid "That isn't a proxy address, like http://127.0.0.1:8080."
+msgstr ""
+
+#: src/http.rs
+msgid "Use an http:// or socks5:// address."
+msgstr ""
+
+#: src/http.rs
+msgid "The address needs a host."
+msgstr ""
+
+#: src/http.rs
+msgid "The address needs a port, like :1080."
+msgstr ""
+
+#: src/http.rs
+msgid "No internet connection"
+msgstr ""
+
+#: src/api/convert.rs src/api/model.rs src/api/pages/artist.rs
+#: src/api/pages/search.rs
+msgid "Albums"
+msgstr ""
+
+#: src/api/format.rs
+msgid "{n} song"
+msgid_plural "{n} songs"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/api/format.rs
+msgid "{n} play"
+msgid_plural "{n} plays"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/api/format.rs
+msgid "{} hr {} min"
+msgstr ""
+
+#: src/api/format.rs
+msgid "{} min"
+msgstr ""
+
+#: src/api/format.rs
+msgid "{n} episode"
+msgid_plural "{n} episodes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/api/home_feed/mod.rs
+msgid "Listen again"
+msgstr ""
+
+#: src/api/home_feed/mod.rs
+msgid "Song mixes"
+msgstr ""
+
+#: src/api/home_feed/mod.rs
+msgid "Quick picks"
+msgstr ""
+
+#: src/api/home_feed/mod.rs
+msgid "Forgotten favorites"
+msgstr ""
+
+#: src/api/home_feed/mod.rs
+msgid "Trending songs for you"
+msgstr ""
+
+#: src/api/home_feed/mod.rs
+msgid "Mixed for you"
+msgstr ""
+
+#: src/api/home_feed/mod.rs
+msgid "Fresh finds, old favorites"
+msgstr ""
+
+#: src/api/import.rs src/settings/mod.rs
+msgid "Couldn't read the file: {}"
+msgstr ""
+
+#: src/api/import.rs
+msgid "The file is too big to be a playlist."
+msgstr ""
+
+#: src/api/model.rs src/api/pages/artist.rs src/api/pages/search.rs
+msgid "Songs"
+msgstr ""
+
+#: src/api/model.rs src/api/pages/search.rs
+msgid "Videos"
+msgstr ""
+
+#: src/api/model.rs src/api/pages/mod.rs src/api/pages/search.rs
+msgid "Artists"
+msgstr ""
+
+#: src/api/model.rs src/api/pages/mod.rs src/api/pages/search.rs
+msgid "Playlists"
+msgstr ""
+
+#: src/api/model.rs src/api/pages/mod.rs
+msgid "Podcasts"
+msgstr ""
+
+#: src/api/model.rs
+msgid "Episodes"
+msgstr ""
+
+#: src/api/model.rs
+msgid "All"
+msgstr ""
+
+#: src/api/pages/artist.rs
+msgid "Singles & EPs"
+msgstr ""
+
+#: src/api/pages/artist.rs
+msgid "Featured on"
+msgstr ""
+
+#: src/api/pages/artist.rs
+msgid "Fans might also like"
+msgstr ""
+
+#: src/api/pages/artist.rs src/api/parse/mod.rs
+msgid "{} subscribers"
+msgstr ""
+
+#: src/api/pages/artist.rs src/api/pages/search.rs src/api/pages/uploads.rs
+#: src/api/parse/mod.rs
+msgid "Artist"
+msgstr ""
+
+#: src/api/pages/explore.rs
+msgid "Genre"
+msgstr ""
+
+#: src/api/pages/mod.rs
+msgid "Trending"
+msgstr ""
+
+#: src/api/pages/mod.rs src/settings/radar.rs
+msgid "New releases"
+msgstr ""
+
+#: src/api/pages/mod.rs src/app/library/replay.rs
+msgid "Top artists"
+msgstr ""
+
+#: src/api/pages/mod.rs
+msgid "Browse moods & genres"
+msgstr ""
+
+#: src/api/pages/mod.rs
+msgid "Moods & moments"
+msgstr ""
+
+#: src/api/pages/mod.rs
+msgid "Genres"
+msgstr ""
+
+#: src/api/pages/mod.rs
+msgid "New albums & singles"
+msgstr ""
+
+#: src/api/pages/mod.rs
+msgid "New music videos"
+msgstr ""
+
+#: src/api/pages/mod.rs src/app/session.rs
+msgid "Songs you play will show up here."
+msgstr ""
+
+#: src/api/pages/mod.rs src/app/session.rs
+msgid "Recently played"
+msgstr ""
+
+#: src/api/pages/playlist.rs src/api/parse/mod.rs
+msgid "Playlist"
+msgstr ""
+
+#: src/api/pages/playlist.rs src/api/parse/mod.rs
+msgid "Podcast"
+msgstr ""
+
+#: src/api/pages/playlist.rs
+msgid "Auto playlist"
+msgstr ""
+
+#: src/api/pages/playlist.rs
+msgid "Liked music"
+msgstr ""
+
+#: src/api/pages/playlist.rs
+msgid "Other versions"
+msgstr ""
+
+#: src/api/pages/search.rs
+msgid "No results for “{}”"
+msgstr ""
+
+#: src/api/pages/search.rs
+msgid "Top result"
+msgstr ""
+
+#: src/api/parse/mod.rs
+msgid "EP"
+msgstr ""
+
+#: src/api/parse/mod.rs
+msgid "Single"
+msgstr ""
+
+#: src/api/parse/mod.rs
+msgid "Audiobook"
+msgstr ""
+
+#: src/api/parse/mod.rs
+msgid "{} monthly audience"
+msgstr ""
+
+#: src/api/parse/mod.rs
+msgid "YouTube answered in an unexpected shape"
+msgstr ""
+
+#: src/api/pages/playlist.rs
+msgid "YouTube Music has no such page"
+msgstr ""
+
+#: src/api/pages/artist.rs
+msgid "YouTube sent no artist"
+msgstr ""
+
+#: src/api/library.rs
+msgid "the account needs a YouTube channel to share playlists"
+msgstr ""
+
+#: src/app/headphones.rs
+msgid "This device"
+msgstr ""
+
+#: src/app/headphones.rs
+msgid "No headphones match “{}”."
+msgstr ""
+
+#: src/app/headphones.rs
+msgid "Couldn't load AutoEq's list: {}"
+msgstr ""
+
+#: src/app/headphones.rs
+msgid "Loading the correction…"
+msgstr ""
+
+#: src/app/headphones.rs
+msgid "Couldn't load the correction: {}"
+msgstr ""
+
+#: src/app/mod.rs
+msgid "Any length"
+msgstr ""
+
+#: src/app/mod.rs
+msgid "Up to {} min"
+msgstr ""
+
+#: src/app/mod.rs
+msgid "Songs played lately, kept so they play again without the network."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "A preset needs a name"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "You can keep {n} preset. Delete one to save another."
+msgid_plural "You can keep {n} presets. Delete one to save another."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/preferences.rs
+msgid "Follows the default in Windows."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "{} isn't plugged in, so the default plays until it is."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "{} of songs played lately, kept so they play again without the network."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Lily settings"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Settings backed up"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Couldn't back up the settings: {}"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Settings restored"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "{} GB"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "{} MB"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Connects through this proxy."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Connects through this proxy from Lily's next start."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Follows the proxy set in Windows from Lily's next start."
+msgstr ""
+
+#: src/app/session.rs
+msgid "YouTube offers no way to remove this play"
+msgstr ""
+
+#: src/app/session.rs
+msgid "Removed from history"
+msgstr ""
+
+#: src/app/session.rs
+msgid "Undo"
+msgstr ""
+
+#: src/app/session.rs
+msgid "Couldn't remove “{}” from your history: {}"
+msgstr ""
+
+#: src/app/tasks.rs
+msgid "something went wrong"
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Lily {}. Checks GitHub for new versions."
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Lily {}. Automatic checks are off."
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Lily {} is available. Installing restarts the app."
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Downloading version {}…"
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Downloading… {}%"
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Restarting to finish the update…"
+msgstr ""
+
+#: src/app/updates.rs
+msgid "The update failed: {}"
+msgstr ""
+
+#: src/app/window.rs
+msgid "Nothing is queued"
+msgstr ""
+
+#: src/app/account/mod.rs
+msgid "Paste your cookies first."
+msgstr ""
+
+#: src/app/account/mod.rs
+msgid "Sign-in failed: {}"
+msgstr ""
+
+#: src/app/account/mod.rs
+msgid "Couldn't sign in with Google: {}. You can paste cookies instead."
+msgstr ""
+
+#: src/app/account/mod.rs src/app/account/spotify.rs
+msgid "Couldn't sign in to Spotify: {}"
+msgstr ""
+
+#: src/app/account/mod.rs
+msgid "YouTube signed you out"
+msgstr ""
+
+#: src/app/account/mod.rs
+msgid "Signed out"
+msgstr ""
+
+#: src/app/account/scrobble.rs
+msgid "{} no longer allows access. Connect it again in Settings."
+msgstr ""
+
+#: src/app/account/scrobble.rs
+msgid "Scrobbling to {} as {}"
+msgstr ""
+
+#: src/app/account/scrobble.rs
+msgid "{} didn't accept that token."
+msgstr ""
+
+#: src/app/account/scrobble.rs
+msgid "Couldn't connect to {}. Try again in Settings."
+msgstr ""
+
+#: src/app/account/spotify.rs
+msgid "Signed in to Spotify"
+msgstr ""
+
+#: src/app/account/spotify.rs
+msgid "Signed out of Spotify"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Couldn't play that song: {}"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Couldn't find that song"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Nothing to play here"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Every song here is by a blocked artist"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Couldn't start the radio: {}"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Link copied"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Couldn't copy the link: {}"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Couldn't load: {}"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Couldn't load the rest of this playlist"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "“{}” plays next"
+msgstr ""
+
+#: src/app/browse/actions.rs
+msgid "Added “{}” to the queue"
+msgstr ""
+
+#: src/app/browse/navigation.rs
+msgid "Sign in to see your playlists, albums and artists."
+msgstr ""
+
+#: src/app/browse/navigation.rs
+msgid "Music you upload to YouTube Music shows up here."
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Pinned"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Good morning"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Good afternoon"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Good evening"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Good night"
+msgstr ""
+
+#: src/app/library/blocked.rs
+msgid "Unblock {}"
+msgstr ""
+
+#: src/app/library/blocked.rs
+msgid "Block {}"
+msgstr ""
+
+#: src/app/library/blocked.rs
+msgid "Blocked {}"
+msgstr ""
+
+#: src/app/library/blocked.rs
+msgid "Unblocked {}"
+msgstr ""
+
+#: src/app/library/blocked.rs
+msgid "Couldn't get the AI music list. It will be tried again."
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Only the first {n} song, as many as a playlist holds, is here."
+msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/import.rs
+msgid "Matched {} of {}"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "No songs to add"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "{n} song will be added"
+msgid_plural "{n} songs will be added"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/import.rs
+msgid "{n} song couldn't be matched."
+msgid_plural "{n} songs couldn't be matched."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/import.rs
+msgid "Couldn't search for {n} song. YouTube may be busy or you may be offline."
+msgid_plural "Couldn't search for {n} songs. YouTube may be busy or you may be offline."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/import.rs
+msgid "No match"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Couldn't search"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Reading your Spotify playlists…"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "there are no playlists in your library"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Pick a playlist to import"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Reading “{}”…"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Couldn't import from Spotify: {}"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Found no songs in “{}”"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Give the playlist a name"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Added to your liked songs"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Disliked"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Dislike removed"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Rating removed"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Removed from your liked songs"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Couldn't rate the song: {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Saved to your library"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Couldn't save it to your library: {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Removed from your library"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Couldn't remove it from your library: {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Subscribed to {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Couldn't subscribe: {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Unsubscribed from {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Couldn't unsubscribe: {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Couldn't load your playlists: {}"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Already in “{}”"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Saved to “{}”"
+msgstr ""
+
+#: src/app/library/mod.rs
+msgid "Couldn't save to “{}”: {}"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Already downloading"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Already downloaded"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Downloading the song"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Downloading {n} song"
+msgid_plural "Downloading {n} songs"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/offline.rs
+msgid "Downloads are ready to play offline"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Couldn't download “{}”: {}"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Offline"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Songs you download will show up here."
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Add a folder of your music to play it here."
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "On this PC"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "No music was found in your folders."
+msgstr ""
+
+#: src/app/library/pins.rs
+msgid "Unpin from library"
+msgstr ""
+
+#: src/app/library/pins.rs
+msgid "Pin to library"
+msgstr ""
+
+#: src/app/library/pins.rs
+msgid "Pinned to your library"
+msgstr ""
+
+#: src/app/library/pins.rs
+msgid "Unpinned from your library"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Saving {n} song as a playlist…"
+msgid_plural "Saving {n} songs as a playlist…"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Couldn't save the playlist: {}"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Saved as “{}”"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Saved only the first {n} song to “{}”: {}"
+msgid_plural "Saved only the first {n} songs to “{}”: {}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Playlist • {}"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Anyone can find the playlist now"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Anyone with the link can see the playlist now"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Only you can see the playlist now"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Couldn't change who can see the playlist: {}"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Couldn't rename the playlist: {}"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs src/app/library/uploads.rs
+msgid "Couldn't delete “{}”: {}"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs src/app/library/uploads.rs
+msgid "Deleted “{}”"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Can't remove the song"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Couldn't remove “{}”: {}"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Can't move the song there"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Couldn't move the song: {}"
+msgstr ""
+
+#: src/app/library/radar.rs
+msgid "No new releases from the artists you follow yet."
+msgstr ""
+
+#: src/app/library/radar.rs
+msgid "Release Radar couldn't reach YouTube."
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "This month"
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "This year"
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "All time"
+msgstr ""
+
+#. A month and its year, as "October 2025".
+#: src/app/library/replay.rs
+msgid "{0} {1}"
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "Nothing played yet"
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "{n} minute listened"
+msgid_plural "{n} minutes listened"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/replay.rs
+msgid "Top songs"
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "Top albums"
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "Couldn't read Replay: {}"
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "Play some music and your Replay builds here."
+msgstr ""
+
+#: src/app/library/replay.rs
+msgid "Couldn't clear Replay"
+msgstr ""
+
+#: src/app/library/uploads.rs
+msgid "Can't delete this upload"
+msgstr ""
+
+#: src/app/now_playing/lyric_card.rs
+msgid "Picture saved"
+msgstr ""
+
+#: src/app/now_playing/lyric_card.rs
+msgid "Couldn't save the picture: {}"
+msgstr ""
+
+#: src/app/now_playing/lyric_card.rs
+msgid "Picture copied"
+msgstr ""
+
+#: src/app/now_playing/lyric_card.rs
+msgid "Couldn't copy the picture: {}"
+msgstr ""
+
+#: src/app/now_playing/lyric_card.rs
+msgid "Couldn't draw the picture"
+msgstr ""
+
+#: src/app/now_playing/lyric_card.rs
+msgid "{} lyrics"
+msgstr ""
+
+#: src/app/now_playing/lyrics.rs
+msgid "Play something to see its lyrics."
+msgstr ""
+
+#: src/app/now_playing/lyrics.rs
+msgid "Couldn't load lyrics: {}"
+msgstr ""
+
+#: src/app/now_playing/lyrics.rs
+msgid "Lyrics aren't available for this song."
+msgstr ""
+
+#: src/app/now_playing/lyrics.rs
+msgid "Source: {}"
+msgstr ""
+
+#: src/app/now_playing/queue_panel.rs
+msgid "Local files can't be saved to a YouTube playlist"
+msgstr ""
+
+#: src/app/now_playing/queue_panel.rs
+msgid "Queue {} {}"
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "Lost the connection. Press play to carry on."
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "Lost the connection; trying again"
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "Back online; carrying on"
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "Couldn't play “{}”: {}"
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "Paused, as the device playing was unplugged"
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "No audio output device"
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "Active: playing 256 kbps Premium streams."
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "This account has no Premium; playing standard streams."
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "When signed in with YouTube Premium, plays 256 kbps Opus."
+msgstr ""
+
+#: src/app/playback/mod.rs
+msgid "YouTube refused the stream"
+msgstr ""
+
+#: src/app/playback/sleep.rs
+msgid "Paused by the sleep timer"
+msgstr ""
+
+#: src/audio/eq.rs
+msgid "Flat"
+msgstr ""
+
+#: src/audio/eq.rs
+msgid "Bass boost"
+msgstr ""
+
+#: src/audio/eq.rs
+msgid "Treble boost"
+msgstr ""
+
+#: src/audio/eq.rs
+msgid "Vocal"
+msgstr ""
+
+#: src/audio/eq.rs
+msgid "Rock"
+msgstr ""
+
+#: src/audio/eq.rs
+msgid "Electronic"
+msgstr ""
+
+#: src/audio/eq.rs
+msgid "Acoustic"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "January"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "February"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "March"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "April"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "May"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "June"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "July"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "August"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "September"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "October"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "November"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "December"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} January"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} February"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} March"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} April"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} May"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} June"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} July"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} August"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} September"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} October"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} November"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "{} December"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "Monday {}"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "Tuesday {}"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "Wednesday {}"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "Thursday {}"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "Friday {}"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "Saturday {}"
+msgstr ""
+
+#: src/i18n/mod.rs
+msgid "Sunday {}"
+msgstr ""
+
+#: src/platform/file_dialog.rs
+msgid "PNG picture"
+msgstr ""
+
+#: src/platform/jump_list.rs
+msgid "Search"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Hide Lily"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Show Lily"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Close mini player"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Mini player"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Pause"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Next"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Previous"
+msgstr ""
+
+#: src/platform/tray.rs
+msgid "Quit"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "Red"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "Orange"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "Green"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "Teal"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "Blue"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "Purple"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "Pink"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "From the artwork"
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "This file is too large to be a settings backup."
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "This file isn't a Lily settings backup."
+msgstr ""
+
+#: src/settings/mod.rs
+msgid "This backup is from a newer version of Lily."
+msgstr ""

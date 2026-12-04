@@ -14,6 +14,7 @@ use crate::api::{
     },
 };
 use crate::http::FetchError;
+use crate::i18n::{tr, tr_noop};
 
 /// The discography's params: every kind of release, newest first.
 const NEWEST_FIRST: &str = "ggMIegYQARoCAQI%3D";
@@ -74,7 +75,7 @@ fn read(body: &str) -> Result<ArtistAnswer> {
         .runs
         .is_empty()
     {
-        return Err("YouTube sent no artist".into());
+        return Err(tr_noop!("YouTube sent no artist").into());
     }
     answer.signed_in = logged_in(body);
     Ok(answer)
@@ -177,11 +178,15 @@ impl Artist {
             releases.into_iter().map(|r| r.card).collect()
         };
         let sections = [
-            track_section("Songs", self.songs, QueueMode::Section),
-            card_section("Albums", cards(albums), CardLayout::Carousel),
-            card_section("Singles & EPs", cards(singles), CardLayout::Carousel),
-            card_section("Featured on", self.playlists, CardLayout::Carousel),
-            card_section("Fans might also like", self.similar, CardLayout::Carousel),
+            track_section(tr!("Songs"), self.songs, QueueMode::Section),
+            card_section(tr!("Albums"), cards(albums), CardLayout::Carousel),
+            card_section(tr!("Singles & EPs"), cards(singles), CardLayout::Carousel),
+            card_section(tr!("Featured on"), self.playlists, CardLayout::Carousel),
+            card_section(
+                tr!("Fans might also like"),
+                self.similar,
+                CardLayout::Carousel,
+            ),
         ];
         Page {
             header: Some(self.header),
@@ -204,7 +209,7 @@ fn release(mut card: Card, runs: &[Run], default: &'static str, artist: &str) ->
     let kind = words().find_map(release_type).unwrap_or(default);
     let year = words().rfind(|t| is_year(t));
     let by = (!artist.is_empty()).then_some(artist);
-    card.subtitle = [Some(kind), by, year]
+    card.subtitle = [Some(crate::i18n::text(kind)), by, year]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -217,7 +222,7 @@ fn release(mut card: Card, runs: &[Run], default: &'static str, artist: &str) ->
 
 /// "59.3M" as "59.3M subscribers", in the app's wording.
 fn subscribers(text: &str) -> Option<String> {
-    count(text).map(|n| format!("{} subscribers", compact(n)))
+    count(text).map(|n| tr!("{} subscribers", compact(n)))
 }
 
 #[derive(Deserialize, Default)]
@@ -250,7 +255,7 @@ impl ArtistAnswer {
         };
         let mut artist = Artist {
             header: Header {
-                label: "Artist".to_owned(),
+                label: tr!("Artist").to_owned(),
                 title: name,
                 subtitle: (subscription.as_ref())
                     .and_then(|s| subscribers(&s.subscriber_count_text.text()))

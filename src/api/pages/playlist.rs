@@ -19,6 +19,7 @@ use crate::api::{
     },
     signed_in,
 };
+use crate::i18n::{self, tr, tr_noop};
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -315,7 +316,7 @@ impl Detail {
             carousels.extend(item.music_carousel_shelf_renderer);
         }
         if header.is_none() && shelf.is_none() {
-            return Err("YouTube Music has no such page".into());
+            return Err(tr_noop!("YouTube Music has no such page").into());
         }
         let signed_in = logged_in(body);
         Ok(Self {
@@ -454,7 +455,7 @@ fn playlist_page(body: &str, id: &str) -> Result<(Page, Option<MoreTracks>)> {
         .or_else(|| tracks.first()?.large_thumb());
     let saved = detail.saved();
     let header = Header {
-        label: "Playlist".to_owned(),
+        label: tr!("Playlist").to_owned(),
         title,
         subtitle: header.map(DetailHeader::owner).unwrap_or_default(),
         meta: playlist_meta(count, &tracks, token.is_none()),
@@ -504,7 +505,7 @@ fn head_podcast(page: &mut Page, show: Option<&str>, id: &str) {
     let Some(header) = page.header.as_mut() else {
         return;
     };
-    header.label = "Podcast".to_owned();
+    header.label = tr!("Podcast").to_owned();
     header.radio_id = None;
     let Some(detail) = show.and_then(|body| Detail::read(body).ok()) else {
         return;
@@ -659,7 +660,7 @@ impl Album {
             None => meta,
         };
         let header = Header {
-            label: self.label.to_owned(),
+            label: i18n::text(self.label).to_owned(),
             title: self.album.1,
             subtitle: join_artists(&self.artists),
             meta,
@@ -675,7 +676,7 @@ impl Album {
             mode: QueueMode::Section,
             numbered: true,
         };
-        let versions = card_section("Other versions", self.versions, CardLayout::Carousel);
+        let versions = card_section(tr!("Other versions"), self.versions, CardLayout::Carousel);
         Page {
             header: Some(header),
             sections: std::iter::once(list).chain(versions).collect(),
@@ -708,12 +709,12 @@ fn liked_card(body: &str) -> Option<Card> {
     } else {
         shelf.items().filter_map(Item::track).count()
     };
-    let label = "Auto playlist";
+    let label = tr!("Auto playlist");
     let count = detail.count(more, listed);
     Some(Card {
         kind: CardKind::Playlist,
         id: "LM".to_owned(),
-        title: "Liked music".to_owned(),
+        title: tr!("Liked music").to_owned(),
         subtitle: count.map_or_else(|| label.to_owned(), |n| format!("{label}{DOT}{}", songs(n))),
         thumb: detail.header.and_then(|h| h.thumbnail.pick(CARD_THUMB)),
         track: None,

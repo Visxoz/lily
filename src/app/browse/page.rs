@@ -12,6 +12,7 @@ use crate::{
     Api as ApiGlobal, CardItem, RowItem, RowKind, Rows, TrackItem,
     api::{self, CardLayout, Header, Page, QueueMode, ReplayPeriod, Route, Section, Track},
     downloads::Downloads,
+    i18n::{self, tr},
     images,
 };
 
@@ -176,7 +177,11 @@ impl Built {
     }
 
     fn section(&mut self, section_index: usize, section: &Section, downloads: &Downloads) {
-        let title = section.title();
+        let title = if self.shelves {
+            api::shelf_title(section.title())
+        } else {
+            section.title()
+        };
         if !title.is_empty() {
             self.rows.push(RowItem {
                 kind: RowKind::Title,
@@ -256,7 +261,7 @@ impl Built {
             return;
         }
         let pinned = Section::Cards {
-            title: "Pinned".to_owned(),
+            title: tr!("Pinned").to_owned(),
             cards,
             layout: CardLayout::Carousel,
         };
@@ -983,16 +988,15 @@ impl App {
 /// The date, as "Tuesday 24 November", and the hour's greeting.
 fn greeting() -> (String, &'static str) {
     let now = crate::app::local_now();
-    let date = format!("{} {} {}", now.weekday(), now.day(), now.month());
-    (date, greeting_for(now.hour()))
+    (i18n::weekday_date(now.date()), greeting_for(now.hour()))
 }
 
 fn greeting_for(hour: u8) -> &'static str {
     match hour {
-        4..12 => "Good morning",
-        12..18 => "Good afternoon",
-        18..23 => "Good evening",
-        _ => "Good night",
+        4..12 => tr!("Good morning"),
+        12..18 => tr!("Good afternoon"),
+        18..23 => tr!("Good evening"),
+        _ => tr!("Good night"),
     }
 }
 

@@ -10,6 +10,7 @@ use std::{
 use slint::{SharedString, Timer, TimerMode};
 
 use crate::app::App;
+use crate::i18n::tr;
 use crate::lastfm;
 use crate::scrobbling::{self, Error, Pending, Play, Service, Session};
 
@@ -270,7 +271,7 @@ impl App {
             Err(_) if self.link(service).generation != generation => {}
             Err(Error::SignedOut) => {
                 self.end_scrobbling(service);
-                self.toast(format!(
+                self.toast(tr!(
                     "{} no longer allows access. Connect it again in Settings.",
                     service.name()
                 ));
@@ -351,11 +352,7 @@ impl App {
 
     fn scrobbling_connected(self: &Rc<Self>, service: Service, session: Session) {
         service.save_session(&session);
-        self.toast(format!(
-            "Scrobbling to {} as {}",
-            service.name(),
-            session.name
-        ));
+        self.toast(tr!("Scrobbling to {} as {}", service.name(), session.name));
         {
             let mut link = self.link_mut(service);
             link.pending.for_account(&session.name);
@@ -373,8 +370,8 @@ impl App {
         self.show_scrobbling_connecting(service, false);
         self.toast(match error {
             // Only a token can be refused while connecting.
-            Error::SignedOut => format!("{name} didn't accept that token."),
-            _ => format!("Couldn't connect to {name}. Try again in Settings."),
+            Error::SignedOut => tr!("{} didn't accept that token.", name),
+            _ => tr!("Couldn't connect to {}. Try again in Settings.", name),
         });
     }
 

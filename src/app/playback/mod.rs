@@ -22,6 +22,7 @@ use super::{App, SongVersion, State};
 use crate::{
     Api as ApiGlobal,
     audio_cache::AudioCache,
+    i18n::tr,
     images,
     platform::network::Online,
     queue::Repeat,
@@ -163,7 +164,7 @@ impl App {
         let paused = self.player.is_paused();
         if paused || tries > MAX_REOPENS {
             if tries > MAX_REOPENS {
-                self.toast("Lost the connection. Press play to carry on.");
+                self.toast(tr!("Lost the connection. Press play to carry on."));
             }
             self.stop();
             // Gave up while playing, not the user's pause.
@@ -173,7 +174,7 @@ impl App {
             return;
         }
         if tries == 1 {
-            self.toast("Lost the connection; trying again");
+            self.toast(tr!("Lost the connection; trying again"));
         }
         self.ui().set_np_loading(true);
         let weak = Rc::downgrade(self);
@@ -233,7 +234,7 @@ impl App {
                     return;
                 }
                 app.state.borrow_mut().playback.carry_on();
-                app.toast("Back online; carrying on");
+                app.toast(tr!("Back online; carrying on"));
                 app.start_current();
             },
         );
@@ -319,8 +320,9 @@ impl App {
             state.playback.failures += 1;
             state.playback.failures
         };
-        self.toast(format!(
-            "Couldn't play \u{201c}{title}\u{201d}: {}",
+        self.toast(tr!(
+            "Couldn't play \u{201c}{}\u{201d}: {}",
+            title,
             toast_reason(error)
         ));
         let has_next = self.state.borrow().queue.peek_next().is_some();
@@ -404,9 +406,9 @@ impl App {
             // The player paused itself; the rest follows as for the user's pause.
             "unplugged" => {
                 self.set_paused(true);
-                self.toast("Paused, as the device playing was unplugged");
+                self.toast(tr!("Paused, as the device playing was unplugged"));
             }
-            "no-device" => self.toast("No audio output device"),
+            "no-device" => self.toast(tr!("No audio output device")),
             "output" => {
                 *self.playing_on.borrow_mut() = Some(message.to_owned());
                 // Windows' default as opened, newer than the last listing.
@@ -634,9 +636,9 @@ impl App {
         if self.premium_shown.replace(status) != status {
             ui.set_premium_status(
                 match status {
-                    PREMIUM_YES => "Active: playing 256 kbps Premium streams.",
-                    PREMIUM_NO => "This account has no Premium; playing standard streams.",
-                    _ => "When signed in with YouTube Premium, plays 256 kbps Opus.",
+                    PREMIUM_YES => tr!("Active: playing 256 kbps Premium streams."),
+                    PREMIUM_NO => tr!("This account has no Premium; playing standard streams."),
+                    _ => tr!("When signed in with YouTube Premium, plays 256 kbps Opus."),
                 }
                 .into(),
             );
@@ -710,7 +712,7 @@ impl App {
 /// asked for reads better than the decoder's wrapping of the 403.
 fn toast_reason(error: &str) -> &str {
     if error.contains("403 Forbidden") {
-        "YouTube refused the stream"
+        tr!("YouTube refused the stream")
     } else {
         error
     }

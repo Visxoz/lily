@@ -157,8 +157,8 @@ impl Radar {
     pub fn page(&self) -> Option<Page> {
         (!self.releases.is_empty()).then(|| Page {
             header: Some(Header {
-                label: "New releases".to_owned(),
-                title: "Release Radar".to_owned(),
+                label: crate::i18n::tr!("New releases").to_owned(),
+                title: crate::i18n::tr!("Release Radar").to_owned(),
                 ..Default::default()
             }),
             sections: vec![Section::Cards {

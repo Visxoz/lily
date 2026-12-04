@@ -11,8 +11,10 @@ use super::{
     convert::{CARD_THUMB, ROW_THUMB, fit_thumb},
     format::songs,
 };
+use crate::i18n::{self, tr, tr_noop};
 
-pub const UNEXPECTED: &str = "YouTube answered in an unexpected shape";
+/// In English, as errors are; a page shows it through `i18n::text`.
+pub const UNEXPECTED: &str = tr_noop!("YouTube answered in an unexpected shape");
 
 pub const DOT: &str = " \u{2022} ";
 
@@ -68,17 +70,19 @@ pub fn song_count(part: &str) -> Option<u64> {
     counted.then(|| count(part))?
 }
 
-/// The release kind a label or shelf title names, as the app words it.
+/// The release kind a label or shelf title names, as the app words it, in
+/// English, to match on; subtitles and an album's header show it through
+/// `i18n::text`.
 pub fn release_type(label: &str) -> Option<&'static str> {
     const TYPES: [(&str, &str); 8] = [
-        ("album", "Album"),
+        ("album", tr_noop!("Album")),
         ("albums", "Album"),
-        ("ep", "EP"),
-        ("single", "Single"),
+        ("ep", tr_noop!("EP")),
+        ("single", tr_noop!("Single")),
         ("singles", "Single"),
         ("singles & eps", "Single"),
-        ("audiobook", "Audiobook"),
-        ("show", "Podcast"),
+        ("audiobook", tr_noop!("Audiobook")),
+        ("show", tr_noop!("Podcast")),
     ];
     let label = label.trim();
     (TYPES.iter())
@@ -159,7 +163,7 @@ pub fn describe(kind: CardKind, runs: &[Run]) -> String {
         CardKind::Album => {
             let mut parts = parts(runs);
             let label = parts.next().and_then(lone).and_then(release_type);
-            let mut words = label.unwrap_or("Album").to_owned();
+            let mut words = i18n::text(label.unwrap_or("Album")).to_owned();
             // A year comes last; failing one, the artists may.
             let last = parts.next_back();
             let year = last.and_then(lone).filter(|t| is_year(t));
@@ -176,13 +180,24 @@ pub fn describe(kind: CardKind, runs: &[Run]) -> String {
             }
             words
         }
-        // Subscribers or a monthly audience, as YouTube words it.
+        // Subscribers or a monthly audience, YouTube's count in the app's words.
         CardKind::Artist => {
             let counted = parts(runs).find(|p| p[0].text.starts_with(|c: char| c.is_ascii_digit()));
-            counted.map_or_else(|| "Artist".to_owned(), text)
+            counted.map(text).map_or_else(
+                || tr!("Artist").to_owned(),
+                |words| {
+                    if let Some(n) = words.strip_suffix(" monthly audience") {
+                        tr!("{} monthly audience", i18n::decimal(n.to_owned()))
+                    } else if let Some(n) = words.strip_suffix(" subscribers") {
+                        tr!("{} subscribers", i18n::decimal(n.to_owned()))
+                    } else {
+                        words
+                    }
+                },
+            )
         }
         CardKind::Playlist => {
-            let mut words = "Playlist".to_owned();
+            let mut words = tr!("Playlist").to_owned();
             if let Some(owner) = runs.iter().find(|r| r.is_artist()) {
                 add(&mut words, &owner.text);
             }
@@ -194,7 +209,7 @@ pub fn describe(kind: CardKind, runs: &[Run]) -> String {
         }
         // The type first, whatever order YouTube gives, then who makes it.
         CardKind::Podcast => {
-            let mut words = "Podcast".to_owned();
+            let mut words = tr!("Podcast").to_owned();
             let author = parts(runs).map(text).find(|t| t != "Podcast");
             if let Some(author) = author {
                 add(&mut words, &author);

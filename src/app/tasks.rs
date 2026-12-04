@@ -38,7 +38,7 @@ pub(super) trait Outcome: Sized {
 /// A failed request, so a page shows its error rather than waiting.
 impl<T> Outcome for api::Result<T> {
     fn panicked() -> Option<Self> {
-        Some(Err("something went wrong".to_owned()))
+        Some(Err(crate::i18n::tr_noop!("something went wrong").to_owned()))
     }
 }
 

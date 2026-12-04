@@ -6,6 +6,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
+
 mod account;
 mod blocked;
 mod episodes;
@@ -178,14 +180,14 @@ impl Accent {
     pub fn name(self) -> &'static str {
         match self {
             Accent::Lily => "Lily",
-            Accent::Red => "Red",
-            Accent::Orange => "Orange",
-            Accent::Green => "Green",
-            Accent::Teal => "Teal",
-            Accent::Blue => "Blue",
-            Accent::Purple => "Purple",
-            Accent::Pink => "Pink",
-            Accent::Artwork => "From the artwork",
+            Accent::Red => tr!("Red"),
+            Accent::Orange => tr!("Orange"),
+            Accent::Green => tr!("Green"),
+            Accent::Teal => tr!("Teal"),
+            Accent::Blue => tr!("Blue"),
+            Accent::Purple => tr!("Purple"),
+            Accent::Pink => tr!("Pink"),
+            Accent::Artwork => tr!("From the artwork"),
         }
     }
 
@@ -320,6 +322,9 @@ pub struct Settings {
     pub reverb: crate::audio::Reverb,
     pub look: Look,
     pub accent: Accent,
+    /// A language of `i18n::CODES` or "en", or empty to follow Windows; read
+    /// at startup.
+    pub language: String,
     /// Library's albums by artist rather than as YouTube Music sorts them.
     pub albums_by_artist: bool,
     /// The full player plays the song's Spotify Canvas or its album's Apple
@@ -545,6 +550,7 @@ impl Default for Settings {
             reverb: crate::audio::Reverb::Off,
             look: Look::Black,
             accent: Accent::Lily,
+            language: String::new(),
             albums_by_artist: false,
             animated_art: false,
             lyrics_translations: false,
@@ -673,9 +679,9 @@ impl Settings {
         // A backup is a few KB, so never more than 1 MB is read.
         File::open(path)
             .and_then(|file| file.take(BACKUP_MAX + 1).read_to_end(&mut json))
-            .map_err(|e| format!("Couldn't read the file: {e}"))?;
+            .map_err(|e| tr!("Couldn't read the file: {}", e))?;
         if json.len() as u64 > BACKUP_MAX {
-            return Err("This file is too large to be a settings backup.".into());
+            return Err(tr!("This file is too large to be a settings backup.").into());
         }
         Self::from_backup(&json).map_err(Into::into)
     }
@@ -684,9 +690,9 @@ impl Settings {
         let backup = serde_json::from_slice::<Backup<Fields>>(json)
             .ok()
             .filter(|b| b.app == BACKUP_APP && b.version > 0)
-            .ok_or("This file isn't a Lily settings backup.")?;
+            .ok_or(tr!("This file isn't a Lily settings backup."))?;
         if backup.version > BACKUP_VERSION {
-            return Err("This backup is from a newer version of Lily.");
+            return Err(tr!("This backup is from a newer version of Lily."));
         }
         Ok(backup.settings)
     }

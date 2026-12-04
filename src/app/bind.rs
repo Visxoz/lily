@@ -256,6 +256,11 @@ impl App {
             app.update_settings(|s| s.accent = Accent::from_index(index));
             app.apply_accent(&app.ui());
         });
+        // Applies from the next start, as Rust's strings are already shown.
+        on!(on_set_language, |app, index| {
+            let language = crate::i18n::setting(usize::try_from(index).unwrap_or_default());
+            app.update_settings(|s| s.language = language.to_owned());
+        });
         on!(on_lastfm_connect, |app| app.connect_lastfm());
         on!(on_lastfm_disconnect, |app| app
             .disconnect_scrobbling(Service::LastFm));

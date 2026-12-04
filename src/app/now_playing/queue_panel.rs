@@ -6,6 +6,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::Drag;
 use crate::app::{App, State, now_playing::queue_item};
+use crate::i18n::{self, tr};
 
 const REBUILD_PAST: usize = 64;
 
@@ -268,12 +269,12 @@ impl App {
         };
         if ids.is_empty() {
             if queued {
-                self.toast("Local files can't be saved to a YouTube playlist");
+                self.toast(tr!("Local files can't be saved to a YouTube playlist"));
             }
             return;
         }
         let today = crate::app::local_now();
-        let title = format!("Queue {} {} {}", today.day(), today.month(), today.year());
+        let title = tr!("Queue {} {}", i18n::day_month(today.date()), today.year());
         self.save_playlist(title, ids, thumb, |_, _| {});
     }
 }

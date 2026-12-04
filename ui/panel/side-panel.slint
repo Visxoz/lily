@@ -69,7 +69,7 @@ export component SidePanel inherits Rectangle {
                 cross-axis-alignment: center;
                 PillGroup {
                     spacing: 8px;
-                    labels: root.full-player ? ["Up next"] : ["Up next", "Lyrics"];
+                    labels: root.full-player ? [@tr("Up next")] : [@tr("Up next"), @tr("Lyrics")];
                     current: root.tab;
                     picked(tab) => {
                         if !root.full-player {
@@ -98,8 +98,8 @@ export component SidePanel inherits Rectangle {
                     spacing: 14px;
                     Text {
                         text: root.queue.length == 0 ? ""
-                            : root.queue-selected > 0 ? root.queue-selected + " selected"
-                            : "Queue  •  " + root.queue.length + (root.queue.length == 1 ? " song" : " songs");
+                            : root.queue-selected > 0 ? @tr("{} selected", root.queue-selected)
+                            : @tr("Queue  •  {n} song" | "Queue  •  {n} songs" % root.queue.length);
                         vertical-alignment: center;
                         font-size: 15px;
                         font-weight: 700;
@@ -111,11 +111,11 @@ export component SidePanel inherits Rectangle {
                     }
 
                     if root.queue-selected > 0: PanelAction {
-                        text: "Play next";
+                        text: @tr("Play next");
                         clicked => { root.queue-play-next-selected(); }
                     }
                     if root.queue-selected > 0: PanelAction {
-                        text: "Remove";
+                        text: @tr("Remove");
                         clicked => { root.queue-remove-selected(); }
                     }
                     if root.queue-selected > 0: IconButton {
@@ -126,11 +126,11 @@ export component SidePanel inherits Rectangle {
                         clicked => { root.queue-clear-selection(); }
                     }
                     if root.queue-selected == 0 && Api.signed-in && root.queue.length > 0: PanelAction {
-                        text: "Save";
+                        text: @tr("Save");
                         clicked => { root.queue-save(); }
                     }
                     if root.queue-selected == 0 && root.queue.length > 1: PanelAction {
-                        text: "Clear";
+                        text: @tr("Clear");
                         clicked => { root.queue-clear(); }
                     }
                 }
@@ -225,7 +225,7 @@ export component SidePanel inherits Rectangle {
                     }
 
                     Text {
-                        text: "Your queue is empty";
+                        text: @tr("Your queue is empty");
                         horizontal-alignment: center;
                         font-size: 16px;
                         font-weight: 700;
@@ -233,7 +233,7 @@ export component SidePanel inherits Rectangle {
                     }
 
                     Text {
-                        text: "Play something and it shows up here.";
+                        text: @tr("Play something and it shows up here.");
                         horizontal-alignment: center;
                         color: Theme.text-secondary;
                     }

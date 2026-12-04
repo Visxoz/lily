@@ -13,6 +13,7 @@ use crate::{
     Api as ApiGlobal, CardItem,
     api::{Api, Card, Route},
     google_sign_in::{self, SignIn, Site},
+    i18n::tr,
     images, settings,
 };
 
@@ -27,7 +28,7 @@ impl App {
     pub(super) fn sign_in(self: &Rc<Self>, cookie: String) {
         if cookie.trim().is_empty() {
             self.ui()
-                .set_sign_in_error("Paste your cookies first.".into());
+                .set_sign_in_error(tr!("Paste your cookies first.").into());
             return;
         }
         let ui = self.ui();
@@ -74,10 +75,10 @@ impl App {
                         if let Some(id) = app.playing_id() {
                             app.load_rating(id);
                         }
-                        app.toast("Signed in");
+                        app.toast(tr!("Signed in"));
                         app.show_fresh(Route::Library);
                     }
-                    Err(e) => ui.set_sign_in_error(format!("Sign-in failed: {e}").into()),
+                    Err(e) => ui.set_sign_in_error(tr!("Sign-in failed: {}", e).into()),
                 }
             },
         );
@@ -179,11 +180,14 @@ impl App {
         self.close_sign_in();
         if site.is_google() {
             self.ui().set_sign_in_error(
-                format!("Couldn't sign in with Google: {error}. You can paste cookies instead.")
-                    .into(),
+                tr!(
+                    "Couldn't sign in with Google: {}. You can paste cookies instead.",
+                    error
+                )
+                .into(),
             );
         } else {
-            self.toast(format!("Couldn't sign in to Spotify: {error}"));
+            self.toast(tr!("Couldn't sign in to Spotify: {}", error));
         }
     }
 
@@ -339,7 +343,7 @@ impl App {
                 return app.watch_sign_in();
             }
             app.show_signed_out();
-            app.toast("YouTube signed you out");
+            app.toast(tr!("YouTube signed you out"));
             let reload = matches!(
                 app.state.borrow().route,
                 Route::Home | Route::Library | Route::History
@@ -453,7 +457,7 @@ impl App {
                 }
                 app.show_signed_out();
                 app.ui().set_settings_open(false);
-                app.toast("Signed out");
+                app.toast(tr!("Signed out"));
                 app.show_fresh(Route::Home);
             });
         });

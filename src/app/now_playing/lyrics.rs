@@ -20,7 +20,9 @@ use crate::{
         self, Track,
         lyrics::{Source, hub, picked},
     },
-    downloads, lyrics_pass,
+    downloads,
+    i18n::tr,
+    lyrics_pass,
     platform::romanise,
     settings::{self, Pick},
 };
@@ -150,7 +152,7 @@ impl App {
             drop(guard);
             // The same song played again then loads afresh.
             self.leave_lyrics();
-            self.show_message("Play something to see its lyrics.");
+            self.show_message(tr!("Play something to see its lyrics."));
             return;
         };
         if lyrics.shown_for.as_ref() == Some(&track.id) {
@@ -373,7 +375,7 @@ impl App {
         if shown {
             match result {
                 Ok((found, _)) => self.show_found(found),
-                Err(e) => self.show_message(&format!("Couldn't load lyrics: {e}")),
+                Err(e) => self.show_message(&tr!("Couldn't load lyrics: {}", e)),
             }
         }
         // `prefetch_sung` waited for these, or asks itself after a failure.
@@ -386,7 +388,7 @@ impl App {
     fn show_found(self: &Rc<Self>, found: Found) {
         match self.keep_found(found) {
             Some(lyrics) => self.show_lyrics(lyrics),
-            None => self.show_message("Lyrics aren't available for this song."),
+            None => self.show_message(tr!("Lyrics aren't available for this song.")),
         }
     }
 
@@ -533,7 +535,10 @@ impl App {
         ui.global::<LyricShare>()
             .set_available(found && lyrics.lines.iter().any(|line| !api::lyrics::is_break(line)));
         ui.set_lyrics_synced(lyrics.is_synced());
-        ui.set_lyrics_source(lyrics.source.as_str().into());
+        // Kept in English, as sources are told apart and saved by it.
+        let source = (lyrics.source.strip_prefix("Source: "))
+            .map_or_else(|| lyrics.source.clone(), |site| tr!("Source: {}", site));
+        ui.set_lyrics_source(source.into());
         ui.set_lyrics_current(-1);
         ui.set_lyrics_loading(false);
         {

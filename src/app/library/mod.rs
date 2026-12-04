@@ -19,6 +19,7 @@ use super::App;
 use crate::{
     Api as ApiGlobal, PlaylistChoice, RowKind,
     api::{Header, Rating, Route},
+    i18n::{self, tr},
 };
 
 impl App {
@@ -83,11 +84,11 @@ impl App {
                     // Liked music, the "LM" playlist, is shown afresh when next opened.
                     app.forget_page(&Route::Playlist("LM".into()));
                     app.toast(match (rating, before) {
-                        (Rating::Like, _) => "Added to your liked songs",
-                        (Rating::Dislike, _) => "Disliked",
-                        (Rating::None, Rating::Dislike) => "Dislike removed",
-                        (Rating::None, Rating::None) => "Rating removed",
-                        (Rating::None, _) => "Removed from your liked songs",
+                        (Rating::Like, _) => tr!("Added to your liked songs"),
+                        (Rating::Dislike, _) => tr!("Disliked"),
+                        (Rating::None, Rating::Dislike) => tr!("Dislike removed"),
+                        (Rating::None, Rating::None) => tr!("Rating removed"),
+                        (Rating::None, _) => tr!("Removed from your liked songs"),
                     });
                 }
                 Err(e) => {
@@ -99,7 +100,7 @@ impl App {
                     {
                         global.set_playing_rating(before.index());
                     }
-                    app.toast(format!("Couldn't rate the song: {e}"));
+                    app.toast(tr!("Couldn't rate the song: {}", e));
                 }
             },
         );
@@ -114,7 +115,7 @@ impl App {
         if ui.get_page_loading() || !ui.get_page_error().is_empty() {
             return;
         }
-        let (route, id, on, done, what, account) = {
+        let (route, id, on, done, failed, account) = {
             let mut state = self.state.borrow_mut();
             let Some(header) = &state.page.header else {
                 return;
@@ -127,22 +128,29 @@ impl App {
             let (Some(now), Some(id)) = (now, id.clone()) else {
                 return;
             };
-            let (done, what) = match (subscribe, !now) {
+            // `failed` is filled with the error once it comes.
+            let (done, failed) = match (subscribe, !now) {
                 (false, true) => (
-                    "Saved to your library".to_owned(),
-                    "save it to your library",
+                    tr!("Saved to your library").to_owned(),
+                    tr!("Couldn't save it to your library: {}"),
                 ),
                 (false, false) => (
-                    "Removed from your library".to_owned(),
-                    "remove it from your library",
+                    tr!("Removed from your library").to_owned(),
+                    tr!("Couldn't remove it from your library: {}"),
                 ),
-                (true, true) => (format!("Subscribed to {}", header.title), "subscribe"),
-                (true, false) => (format!("Unsubscribed from {}", header.title), "unsubscribe"),
+                (true, true) => (
+                    tr!("Subscribed to {}", header.title),
+                    tr!("Couldn't subscribe: {}"),
+                ),
+                (true, false) => (
+                    tr!("Unsubscribed from {}", header.title),
+                    tr!("Couldn't unsubscribe: {}"),
+                ),
             };
             if !state.library_edits.insert(id.clone()) {
                 return;
             }
-            (state.route.clone(), id, !now, done, what, state.account)
+            (state.route.clone(), id, !now, done, failed, state.account)
         };
         self.show_in_library(&route, subscribe, &id, on);
         let api = self.api.clone();
@@ -170,7 +178,7 @@ impl App {
                         }
                         app.toast(done);
                     }
-                    Err(e) => app.toast(format!("Couldn't {what}: {e}")),
+                    Err(e) => app.toast(i18n::fill(failed, None, &[&e])),
                 }
             },
         );
@@ -248,7 +256,7 @@ impl App {
                         state.saving = None;
                         drop(state);
                         ui.set_picker_open(false);
-                        app.toast(format!("Couldn't load your playlists: {e}"));
+                        app.toast(tr!("Couldn't load your playlists: {}", e));
                     }
                 }
             },
@@ -264,7 +272,7 @@ impl App {
             return;
         };
         if playlist.contains {
-            self.toast(format!("Already in \u{201c}{}\u{201d}", playlist.title));
+            self.toast(tr!("Already in \u{201c}{}\u{201d}", playlist.title));
             return;
         }
         let api = self.api.clone();
@@ -275,11 +283,12 @@ impl App {
                 Ok(()) => {
                     // Shown afresh, with the song, when next opened.
                     app.forget_page(&Route::Playlist(playlist.id));
-                    app.toast(format!("Saved to \u{201c}{}\u{201d}", playlist.title));
+                    app.toast(tr!("Saved to \u{201c}{}\u{201d}", playlist.title));
                 }
-                Err(e) => app.toast(format!(
-                    "Couldn't save to \u{201c}{}\u{201d}: {e}",
-                    playlist.title
+                Err(e) => app.toast(tr!(
+                    "Couldn't save to \u{201c}{}\u{201d}: {}",
+                    playlist.title,
+                    e
                 )),
             },
         );

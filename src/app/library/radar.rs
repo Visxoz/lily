@@ -8,13 +8,16 @@ use tokio::task::JoinSet;
 use crate::app::App;
 use crate::{
     api::{self, CardKind, Route, Section},
+    i18n::tr,
     settings::Radar,
 };
 
 /// Artists' pages asked for together.
 const READS_AT_ONCE: usize = 3;
-const EMPTY: &str = "No new releases from the artists you follow yet.";
-const OFFLINE: &str = "Release Radar couldn't reach YouTube.";
+
+fn empty() -> &'static str {
+    tr!("No new releases from the artists you follow yet.")
+}
 
 fn now() -> u64 {
     u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap_or(0)
@@ -66,7 +69,7 @@ impl App {
             }
             let radar = radar.unwrap_or_default();
             if let Some(page) = radar.page() {
-                app.show_or_empty(Some(page), EMPTY);
+                app.show_or_empty(Some(page), empty());
             }
             app.read_radar(radar, account);
         });
@@ -139,8 +142,8 @@ impl App {
         if page.is_none() && offline {
             // A failure, so Try again shows.
             self.ui().set_page_loading(false);
-            return self.show_error(OFFLINE.into());
+            return self.show_error(tr!("Release Radar couldn't reach YouTube.").into());
         }
-        self.show_or_empty(page, EMPTY);
+        self.show_or_empty(page, empty());
     }
 }

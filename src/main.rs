@@ -10,6 +10,7 @@ mod autoeq;
 mod downloads;
 mod google_sign_in;
 mod http;
+mod i18n;
 mod images;
 mod lastfm;
 mod launch;
@@ -248,11 +249,14 @@ fn main() {
     let Some(instance) = platform::single_instance::acquire(WINDOW_CLASS, &arguments) else {
         return;
     };
-    platform::jump_list::set();
     update::clean_up();
     settings::move_data_dir();
     let _ = std::fs::create_dir_all(settings::data_dir());
     logger::open_file();
+    let settings = settings::Settings::load();
+    // Before anything is worded, the jump list's tasks first.
+    i18n::choose(&settings.language);
+    platform::jump_list::set();
     // Before any client is built, as each takes it then.
     http::load_proxy();
 
@@ -283,7 +287,6 @@ fn main() {
         runtime.spawn(async move { api.page(&api::Route::Home, true).await })
     });
 
-    let settings = settings::Settings::load();
     audio_cache::set_budget(settings::mb_bytes(settings.audio_cache_mb));
     runtime.spawn_blocking(|| {
         let cache = audio_cache::AudioCache::default();
@@ -320,6 +323,7 @@ fn main() {
         log::warn!("could not select the Skia renderer: {e}");
     }
     let ui = AppWindow::new().expect("window opens");
+    i18n::apply_to_ui();
     restore_geometry(&ui, settings.window);
 
     let app = App::new(&ui, runtime.handle().clone(), api, settings, home_ahead);

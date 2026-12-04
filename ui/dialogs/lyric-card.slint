@@ -225,7 +225,7 @@ export component ShareLyricsDialog inherits Dialog {
         scroll.content-y = clamp(scroll.visible-height / 2 - y - height / 2, min(0px, scroll.visible-height - scroll.content-height), 0px);
     }
 
-    title: "Share lyrics";
+    title: @tr("Share lyrics");
     dialog-width: 720px;
     open: LyricShare.open;
     close => { LyricShare.open = false; }
@@ -249,7 +249,7 @@ export component ShareLyricsDialog inherits Dialog {
         VerticalLayout {
             spacing: 12px;
             Text {
-                text: "Pick up to five lines";
+                text: @tr("Pick up to five lines");
                 font-size: 13px;
                 color: Theme.text-secondary;
             }
@@ -305,12 +305,12 @@ export component ShareLyricsDialog inherits Dialog {
                 alignment: end;
                 spacing: 12px;
                 PillButton {
-                    text: "Copy";
+                    text: @tr("Copy");
                     clicked => { LyricShare.copy(); }
                 }
 
                 PillButton {
-                    text: "Save";
+                    text: @tr("Save");
                     primary: true;
                     clicked => { LyricShare.save(); }
                 }

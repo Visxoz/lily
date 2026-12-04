@@ -10,6 +10,7 @@ use crate::app::{App, local_now, now_playing::lyric_card::Picture};
 use crate::{
     Api as ApiGlobal, ReplayCardWindow, ReplayStory, StoryRow,
     api::{self, CardLayout, Header, Page, QueueMode, ReplayMonth, ReplayPeriod, Route, Section},
+    i18n::{self, tr, trn},
     images,
     settings::{Replay, Summary},
 };
@@ -19,7 +20,6 @@ const SAVE_AFTER: Duration = Duration::from_secs(15 * 60);
 const TOP: usize = 10;
 /// Of each in the story.
 const LISTED: usize = 5;
-const EMPTY: &str = "Play some music and your Replay builds here.";
 
 pub(in crate::app) fn this_month() -> ReplayMonth {
     let now = local_now();
@@ -32,15 +32,15 @@ pub(in crate::app) fn this_month() -> ReplayMonth {
 /// As the period pills name it.
 fn title(period: ReplayPeriod, now: ReplayMonth) -> String {
     match period {
-        ReplayPeriod::Month(month) if month == now => "This month".to_owned(),
-        ReplayPeriod::Year(year) if year == now.year => "This year".to_owned(),
-        ReplayPeriod::AllTime => "All time".to_owned(),
+        ReplayPeriod::Month(month) if month == now => tr!("This month").to_owned(),
+        ReplayPeriod::Year(year) if year == now.year => tr!("This year").to_owned(),
+        ReplayPeriod::AllTime => tr!("All time").to_owned(),
         ReplayPeriod::Month(month) => {
             let name = month_name(month.month);
             if month.year == now.year {
                 name
             } else {
-                format!("{name} {}", month.year)
+                tr!("{0} {1}", name, month.year)
             }
         }
         ReplayPeriod::Year(year) => year.to_string(),
@@ -81,7 +81,7 @@ fn best_month(months: &[u64; 12]) -> (usize, u64) {
 }
 
 fn month_name(month: u8) -> String {
-    time::Month::try_from(month).map_or_else(|_| month.to_string(), |name| name.to_string())
+    time::Month::try_from(month).map_or_else(|_| month.to_string(), |m| i18n::month(m).to_owned())
 }
 
 /// Puts `art` in row `i` while it still shows `title`, as a story
@@ -102,10 +102,9 @@ fn page(period: ReplayPeriod, now: ReplayMonth, summary: Summary) -> Page {
         albums,
         ..
     } = summary;
-    let subtitle = match (plays, minutes) {
-        (0, _) => "Nothing played yet".to_owned(),
-        (_, 1) => "1 minute listened".to_owned(),
-        _ => format!("{minutes} minutes listened"),
+    let subtitle = match plays {
+        0 => tr!("Nothing played yet").to_owned(),
+        _ => trn!("{n} minute listened", "{n} minutes listened", minutes),
     };
     let cards = |title: &str, cards: Vec<api::Card>| {
         (!cards.is_empty()).then(|| Section::Cards {
@@ -115,14 +114,14 @@ fn page(period: ReplayPeriod, now: ReplayMonth, summary: Summary) -> Page {
         })
     };
     let songs = (!songs.is_empty()).then(|| Section::Tracks {
-        title: "Top songs".to_owned(),
+        title: tr!("Top songs").to_owned(),
         tracks: songs,
         mode: QueueMode::Section,
         numbered: false,
     });
     Page {
         header: Some(Header {
-            label: "Replay".to_owned(),
+            label: tr!("Replay").to_owned(),
             title: title(period, now),
             subtitle,
             meta: if plays == 0 {
@@ -134,8 +133,8 @@ fn page(period: ReplayPeriod, now: ReplayMonth, summary: Summary) -> Page {
         }),
         sections: [
             songs,
-            cards("Top artists", artists),
-            cards("Top albums", albums),
+            cards(tr!("Top artists"), artists),
+            cards(tr!("Top albums"), albums),
         ]
         .into_iter()
         .flatten()
@@ -167,7 +166,7 @@ impl App {
                 Err(e) => {
                     log::warn!("could not read Replay: {e}");
                     app.ui().set_page_loading(false);
-                    return app.show_error(format!("Couldn't read Replay: {e}").into());
+                    return app.show_error(tr!("Couldn't read Replay: {}", e).into());
                 }
             };
             let empty = summary.is_none();
@@ -181,7 +180,10 @@ impl App {
             state.replay_story = story;
             drop(state);
             app.show_replay_periods(period);
-            app.show_or_empty(summary.map(|summary| page(period, now, summary)), EMPTY);
+            app.show_or_empty(
+                summary.map(|summary| page(period, now, summary)),
+                tr!("Play some music and your Replay builds here."),
+            );
         });
     }
 
@@ -239,7 +241,7 @@ impl App {
         let story = ui.global::<ReplayStory>();
         story.set_year(year);
         story.set_pages(ModelRc::new(VecModel::from(pages)));
-        story.set_minutes(summary.minutes.to_string().into());
+        story.set_minutes(i32::try_from(summary.minutes).unwrap_or(i32::MAX));
         story.set_plays(api::plays(summary.plays).into());
         story.set_top_plays(api::plays(summary.top_song_plays.into()).into());
         story.set_songs(rows(
@@ -252,10 +254,7 @@ impl App {
         story.set_months(ModelRc::new(VecModel::from(shares)));
         story.set_best_month(best as i32);
         story.set_best_name(month_name(best as u8 + 1).into());
-        story.set_best_minutes(match best_minutes {
-            1 => "1 minute".into(),
-            m => format!("{m} minutes").into(),
-        });
+        story.set_best_minutes(trn!("{n} minute", "{n} minutes", best_minutes).into());
         story.set_cover(Image::default());
         story.set_backdrop(Image::default());
         story.set_open(true);
@@ -310,7 +309,7 @@ impl App {
 
     pub(in crate::app) fn save_replay_card(self: &Rc<Self>) {
         let year = self.ui().global::<ReplayStory>().get_year();
-        self.save_card(format!("Replay {year}.png"), Self::replay_card);
+        self.save_card(format!("{}.png", tr!("Replay {}", year)), Self::replay_card);
     }
 
     pub(in crate::app) fn copy_replay_card(self: &Rc<Self>) {
@@ -392,7 +391,7 @@ impl App {
                 log::warn!("could not clear Replay: {e}");
             }
             if !matches!(cleared, Ok(Ok(()))) {
-                app.toast("Couldn't clear Replay");
+                app.toast(tr!("Couldn't clear Replay"));
             }
             let route = app.state.borrow().route.clone();
             if matches!(route, Route::Replay(_)) {

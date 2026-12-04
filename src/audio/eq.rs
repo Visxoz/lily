@@ -3,6 +3,8 @@
 
 use std::f64::consts::{PI, SQRT_2};
 
+use crate::i18n::tr_noop;
+
 /// Each band's centre in Hz, an octave apart.
 pub const BANDS: [f64; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0,
@@ -25,31 +27,43 @@ const DENORMAL: f32 = 1e-20;
 
 pub type Gains = [f32; BANDS.len()];
 
-/// Starting points: each band's gain in dB, from low to high.
+/// Starting points: each band's gain in dB, from low to high. Named in
+/// English, shown through `i18n::text`.
 pub const PRESETS: [(&str, Gains); 7] = [
-    ("Flat", [0.0; 10]),
+    (tr_noop!("Flat"), [0.0; 10]),
     (
-        "Bass boost",
+        tr_noop!("Bass boost"),
         [6.0, 6.0, 4.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     ),
     (
-        "Treble boost",
+        tr_noop!("Treble boost"),
         [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0],
     ),
     (
-        "Vocal",
+        tr_noop!("Vocal"),
         [-2.0, -2.0, -1.0, 1.0, 3.0, 4.0, 3.0, 2.0, 1.0, 0.0],
     ),
-    ("Rock", [4.0, 4.0, 2.0, 0.0, -2.0, -1.0, 1.0, 3.0, 4.0, 4.0]),
     (
-        "Electronic",
+        tr_noop!("Rock"),
+        [4.0, 4.0, 2.0, 0.0, -2.0, -1.0, 1.0, 3.0, 4.0, 4.0],
+    ),
+    (
+        tr_noop!("Electronic"),
         [5.0, 5.0, 3.0, 1.0, 0.0, -1.0, 1.0, 3.0, 4.0, 4.0],
     ),
     (
-        "Acoustic",
+        tr_noop!("Acoustic"),
         [3.0, 3.0, 2.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0],
     ),
 ];
+
+/// The preset at `index` as shown: a built-in one in the language shown,
+/// the user's own, `name`, as typed.
+pub fn preset_label(index: usize, name: &str) -> &str {
+    PRESETS
+        .get(index)
+        .map_or(name, |&(id, _)| crate::i18n::text(id))
+}
 
 /// Coefficients of one band's peaking filter, normalised by a0 (RBJ's
 /// Audio EQ Cookbook). A peaking filter's b1 equals its a1, so only a1 is kept.

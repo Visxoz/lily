@@ -7,6 +7,7 @@ use slint::ComponentHandle;
 
 use super::playlist_edit::{recount, songs};
 use crate::app::{App, s};
+use crate::i18n::tr;
 use crate::{
     Api as ApiGlobal,
     api::{CardKind, Page, Route, Section, Track, UPLOADED_ALBUM, UPLOADED_SONG, UploadList},
@@ -61,7 +62,7 @@ impl App {
             _ => return,
         };
         let Some((entity, title)) = asked else {
-            return self.toast("Can't delete this upload");
+            return self.toast(tr!("Can't delete this upload"));
         };
         ui.set_edit_playlist(s(entity));
         ui.set_edit_title(s(title));
@@ -87,10 +88,10 @@ impl App {
             move |app, result| {
                 app.state.borrow_mut().library_edits.remove(&entity);
                 if let Err(e) = result {
-                    app.toast(format!("Couldn't delete \u{201c}{title}\u{201d}: {e}"));
+                    app.toast(tr!("Couldn't delete \u{201c}{}\u{201d}: {}", title, e));
                     return;
                 }
-                app.toast(format!("Deleted \u{201c}{title}\u{201d}"));
+                app.toast(tr!("Deleted \u{201c}{}\u{201d}", title));
                 if app.state.borrow().account != account {
                     return;
                 }

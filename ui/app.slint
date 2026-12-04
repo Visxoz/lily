@@ -205,6 +205,9 @@ export component AppWindow inherits Window {
     in property <int> accent-choice;
     /// The look picked, which may be System; `Theme.look` is the one drawn.
     in property <int> look-choice;
+    in property <[string]> languages;
+    in property <int> language-choice;
+    in property <int> language-shown;
     // Last.fm: whether this build has its keys, the connected account's
     // name or empty, and whether it waits for the user in the browser.
     in property <bool> lastfm-available;
@@ -363,6 +366,7 @@ export component AppWindow inherits Window {
     callback clear-audio-cache();
     callback set-look(index: int);
     callback set-accent(index: int);
+    callback set-language(index: int);
     callback lastfm-connect();
     /// Also stops waiting for a connection.
     callback lastfm-disconnect();
@@ -620,7 +624,7 @@ export component AppWindow inherits Window {
             motion: root.np-motion;
             title: root.np-title;
             artists: root.np-artists;
-            next: root.up-next < 0 ? "" : "Next: " + root.queue[root.up-next].title + "  •  " + root.queue[root.up-next].artists;
+            next: root.up-next < 0 ? "" : @tr("Next: {}  •  {}", root.queue[root.up-next].title, root.queue[root.up-next].artists);
             lyrics: root.lyrics;
             lyrics-synced: root.lyrics-synced;
             lyrics-current: root.lyrics-current;
@@ -828,6 +832,9 @@ export component AppWindow inherits Window {
             accents: root.accents;
             accent-choice: root.accent-choice;
             look-choice: root.look-choice;
+            languages: root.languages;
+            language-choice: root.language-choice;
+            language-shown: root.language-shown;
             close-to-tray: root.close-to-tray;
             set-close-to-tray(v) => { root.set-close-to-tray(v); }
             albums-by-artist: root.albums-by-artist;
@@ -852,6 +859,7 @@ export component AppWindow inherits Window {
             listenbrainz-disconnect => { root.listenbrainz-disconnect(); }
             set-look(i) => { root.set-look(i); }
             set-accent(i) => { root.set-accent(i); }
+            set-language(i) => { root.set-language(i); }
             set-normalise(v) => { root.set-normalise(v); }
             set-crossfade(v) => { root.set-crossfade(v); }
             set-crossfade-secs(i) => { root.set-crossfade-secs(i); }
@@ -942,7 +950,7 @@ export component AppWindow inherits Window {
         }
 
         if eq-naming-linger.shown: RenameDialog {
-            title: "Save preset";
+            title: @tr("Save preset");
             rename-open <=> root.eq-naming;
             rename(name) => { root.save-eq-preset(name); }
         }
@@ -968,16 +976,16 @@ export component AppWindow inherits Window {
 
         DeleteDialog {
             asking <=> root.delete-upload-open;
-            heading: "Delete from uploads";
+            heading: @tr("Delete from uploads");
             name: root.edit-title;
             confirm => { root.delete-upload(root.edit-playlist); }
         }
 
         ConfirmDialog {
             asking <=> root.clear-replay-open;
-            title: "Clear Replay";
-            message: "Clear every play Replay has counted on this PC? This can't be undone.";
-            action: "Clear";
+            title: @tr("Clear Replay");
+            message: @tr("Clear every play Replay has counted on this PC? This can't be undone.");
+            action: @tr("Clear");
             confirm => { root.clear-replay(); }
         }
 
@@ -1013,7 +1021,7 @@ export component AppWindow inherits Window {
 /// Holds Google's or Spotify's sign-in page, which the app places over it.
 export component SignInWindow inherits Window {
     in property <string> site: "YouTube Music";
-    title: "Sign in to " + root.site;
+    title: @tr("Sign in to {}", root.site);
     // White like Google's page, which covers it once loaded, in every look.
     background: #ffffff;
     preferred-width: 480px;

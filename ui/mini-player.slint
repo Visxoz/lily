@@ -73,7 +73,7 @@ export component MiniPlayer inherits Window {
             // Clear of the buttons in the corner.
             padding-right: 52px;
             Text {
-                text: root.has-track ? root.song : "Nothing playing";
+                text: root.has-track ? root.song : @tr("Nothing playing");
                 overflow: elide;
                 font-weight: 600;
                 color: Theme.text;

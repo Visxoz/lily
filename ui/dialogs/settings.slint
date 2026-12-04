@@ -277,6 +277,11 @@ export component SettingsDialog inherits Dialog {
     in property <[AccentChoice]> accents;
     in property <int> accent-choice;
     in property <int> look-choice;
+    // System, English, then each bundled language in its own name; the one
+    // picked, and the one this run shows, as a change waits for a restart.
+    in property <[string]> languages;
+    in property <int> language-choice;
+    in property <int> language-shown;
     in property <bool> close-to-tray;
     in property <bool> albums-by-artist;
     in-out property <bool> animated-art;
@@ -320,6 +325,7 @@ export component SettingsDialog inherits Dialog {
     callback set-check-updates(value: bool);
     callback set-look(index: int);
     callback set-accent(index: int);
+    callback set-language(index: int);
     callback set-close-to-tray(value: bool);
     callback set-albums-by-artist(value: bool);
     callback set-animated-art(value: bool);
@@ -353,12 +359,12 @@ export component SettingsDialog inherits Dialog {
         root.release-focus();
     }
 
-    title: "Settings";
+    title: @tr("Settings");
     dialog-width: 580px;
     open: root.settings-open;
     close => { root.settings-open = false; }
     SectionTabs {
-        labels: ["Playback", "Sound", "Library", "Appearance", "Account", "About"];
+        labels: [@tr("Playback"), @tr("Sound"), @tr("Library"), @tr("Appearance"), @tr("Account"), @tr("About")];
         current: root.tab;
         picked(i) => { root.tab = i; }
     }
@@ -366,22 +372,22 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 0: Tab {
         height: root.tab-height;
         SettingRow {
-            label: "Audio quality";
-            detail: root.quality == 0 ? "About 50 kbps, a third of the data of Normal."
-                : root.quality == 1 ? "About 130 kbps, as YouTube Music plays without Premium."
+            label: @tr("Audio quality");
+            detail: root.quality == 0 ? @tr("About 50 kbps, a third of the data of Normal.")
+                : root.quality == 1 ? @tr("About 130 kbps, as YouTube Music plays without Premium.")
                 : root.premium-status;
             PillGroup {
                 y: (parent.height - self.height) / 2;
                 height: self.preferred-height;
-                labels: ["Low", "Normal", "High"];
+                labels: [@tr("Low"), @tr("Normal"), @tr("High")];
                 current: root.quality;
                 picked(i) => { root.set-quality(i); }
             }
 
             // One word, so the detail keeps its lines whatever is picked.
             ChoiceButton {
-                text: "Metered";
-                choices: ["Same as usual", "Low", "Normal", "High"];
+                text: @tr("Metered");
+                choices: [@tr("Same as usual"), @tr("Low"), @tr("Normal"), @tr("High")];
                 current: root.metered-quality;
                 menu-width: 160px;
                 picked(i) => { root.set-metered-quality(i); }
@@ -389,10 +395,10 @@ export component SettingsDialog inherits Dialog {
         }
 
         SettingRow {
-            label: "Speed";
-            detail: "Faster or slower, keeping the pitch.";
+            label: @tr("Speed");
+            detail: @tr("Faster or slower, keeping the pitch.");
             ChoiceButton {
-                text: root.speed >= 0 ? root.speeds[root.speed] : "Custom";
+                text: root.speed >= 0 ? root.speeds[root.speed] : @tr("Custom");
                 choices: root.speeds;
                 current: root.speed;
                 menu-width: 120px;
@@ -401,18 +407,18 @@ export component SettingsDialog inherits Dialog {
         }
 
         ToggleRow {
-            label: "Automix";
-            detail: "Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on.";
+            label: @tr("Automix");
+            detail: @tr("Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on.");
             checked: root.automix;
             toggled(v) => { root.set-automix(v); }
         }
 
         // Automix blends in its place.
         if !root.automix: SettingRow {
-            label: "Crossfade";
-            detail: "Fades each track into the next. Tracks of an album played in order still run straight on.";
+            label: @tr("Crossfade");
+            detail: @tr("Fades each track into the next. Tracks of an album played in order still run straight on.");
             if root.crossfade: ChoiceButton {
-                text: root.crossfade-secs >= 0 ? root.crossfade-lengths[root.crossfade-secs] : "Custom";
+                text: root.crossfade-secs >= 0 ? root.crossfade-lengths[root.crossfade-secs] : @tr("Custom");
                 choices: root.crossfade-lengths;
                 current: root.crossfade-secs;
                 menu-width: 120px;
@@ -426,22 +432,22 @@ export component SettingsDialog inherits Dialog {
         }
 
         ToggleRow {
-            label: "Fade on skip";
-            detail: "Blends briefly into the next or previous song, rather than cutting.";
+            label: @tr("Fade on skip");
+            detail: @tr("Blends briefly into the next or previous song, rather than cutting.");
             checked: root.fade-on-skip;
             toggled(v) => { root.set-fade-on-skip(v); }
         }
 
         ToggleRow {
-            label: "Autoplay";
-            detail: "Keeps playing similar music when the queue ends.";
+            label: @tr("Autoplay");
+            detail: @tr("Keeps playing similar music when the queue ends.");
             checked: root.autoplay;
             toggled(v) => { root.set-autoplay(v); }
         }
 
         SettingRow {
-            label: "Radios";
-            detail: "What radios and autoplay add to the queue.";
+            label: @tr("Radios");
+            detail: @tr("What radios and autoplay add to the queue.");
             ChoiceButton {
                 text: root.radio-lengths[root.radio-length];
                 choices: root.radio-lengths;
@@ -452,7 +458,7 @@ export component SettingsDialog inherits Dialog {
 
             ChoiceButton {
                 text: self.choices[self.current];
-                choices: ["Songs and videos", "Songs only"];
+                choices: [@tr("Songs and videos"), @tr("Songs only")];
                 current: root.radio-songs-only ? 1 : 0;
                 menu-width: 180px;
                 picked(i) => { root.set-radio-songs-only(i == 1); }
@@ -463,10 +469,10 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 1: Tab {
         height: root.tab-height;
         SettingRow {
-            label: "Output device";
+            label: @tr("Output device");
             detail: root.output-detail;
             ChoiceButton {
-                text: "Change";
+                text: @tr("Change");
                 choices: root.output-devices;
                 current: root.output-device;
                 // Wide enough for a device's name with its driver's after it.
@@ -478,35 +484,35 @@ export component SettingsDialog inherits Dialog {
         }
 
         ToggleRow {
-            label: "Pause when unplugged";
-            detail: "Pauses when the device playing is unplugged.";
+            label: @tr("Pause when unplugged");
+            detail: @tr("Pauses when the device playing is unplugged.");
             checked: root.pause-on-unplug;
             toggled(v) => { root.set-pause-on-unplug(v); }
         }
 
         SettingRow {
-            label: "Normalise volume";
+            label: @tr("Normalise volume");
             // All three two lines long, so the rows below don't move on a pick.
-            detail: root.normalise == 0 ? "Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet."
-                : root.normalise == 1 ? "Plays every track at a similar loudness, a little quieter than Normal."
-                : "Plays every track at a similar loudness, turning quiet ones up and loud ones down.";
+            detail: root.normalise == 0 ? @tr("Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet.")
+                : root.normalise == 1 ? @tr("Plays every track at a similar loudness, a little quieter than Normal.")
+                : @tr("Plays every track at a similar loudness, turning quiet ones up and loud ones down.");
             PillGroup {
                 y: (parent.height - self.height) / 2;
                 height: self.preferred-height;
-                labels: ["Off", "Quiet", "Normal"];
+                labels: [@tr("Off"), @tr("Quiet"), @tr("Normal")];
                 current: root.normalise;
                 picked(i) => { root.set-normalise(i); }
             }
         }
 
         SettingRow {
-            label: "Equaliser";
-            detail: root.correction == "" ? (root.equaliser ? root.eq-preset-name : "Off")
+            label: @tr("Equaliser");
+            detail: root.correction == "" ? (root.equaliser ? root.eq-preset-name : @tr("Off"))
                 : root.equaliser ? root.eq-preset-name + " · " + root.correction
-                : root.correction + " correction";
+                : @tr("{} correction", root.correction);
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Adjust";
+                text: @tr("Adjust");
                 small: true;
                 clicked => {
                     root.settings-open = false;
@@ -516,28 +522,30 @@ export component SettingsDialog inherits Dialog {
         }
 
         ToggleRow {
-            label: "Crossfeed";
-            detail: "For headphones: blends a little of each side into the other, as speakers do.";
+            label: @tr("Crossfeed");
+            detail: @tr("For headphones: blends a little of each side into the other, as speakers do.");
             checked: root.crossfeed;
             toggled(v) => { root.set-crossfeed(v); }
         }
 
         ToggleRow {
-            label: "Mono";
-            detail: "Both sides in each ear, for listening with one earbud.";
+            label: @tr("Mono");
+            detail: @tr("Both sides in each ear, for listening with one earbud.");
             checked: root.mono;
             toggled(v) => { root.set-mono(v); }
         }
 
         SettingRow {
-            label: "Balance";
-            detail: root.balance == 0 ? "Centre" : (root.balance < 0 ? "Left " : "Right ") + round(abs(root.balance) * 100) + "%";
+            label: @tr("Balance");
+            detail: root.balance == 0 ? @tr("Centre")
+                : root.balance < 0 ? @tr("Left {}%", round(abs(root.balance) * 100))
+                : @tr("Right {}%", round(abs(root.balance) * 100));
             Slider {
                 y: (parent.height - self.height) / 2;
                 width: 160px;
                 value: (root.balance + 1) / 2;
                 accessible-role: slider;
-                accessible-label: "Balance";
+                accessible-label: @tr("Balance");
                 accessible-value: parent.detail;
                 changed(v) => { root.set-balance(v, false); }
                 seek(v) => { root.set-balance(v, true); }
@@ -545,11 +553,11 @@ export component SettingsDialog inherits Dialog {
         }
 
         SettingRow {
-            label: "Reverb";
-            detail: "Plays the music as if in a room, a hall or a cathedral.";
+            label: @tr("Reverb");
+            detail: @tr("Plays the music as if in a room, a hall or a cathedral.");
             ChoiceButton {
                 text: self.choices[self.current];
-                choices: ["Off", "Room", "Hall", "Cathedral"];
+                choices: [@tr("Off"), @tr("Room"), @tr("Hall"), @tr("Cathedral")];
                 current: root.reverb;
                 menu-width: 140px;
                 picked(i) => { root.set-reverb(i); }
@@ -560,7 +568,7 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 2: Tab {
         height: root.tab-height;
         SettingRow {
-            label: "Audio cache";
+            label: @tr("Audio cache");
             detail: root.audio-cache-detail;
             ChoiceButton {
                 text: root.audio-cache-sizes[root.audio-cache-size];
@@ -572,20 +580,20 @@ export component SettingsDialog inherits Dialog {
 
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Clear";
+                text: @tr("Clear");
                 small: true;
                 clicked => { root.clear-audio-cache(); }
             }
         }
 
         SettingRow {
-            label: "Local files";
+            label: @tr("Local files");
             detail: root.local-folders.length == 0
-                ? "Plays your own music from folders on this PC, under Local files."
-                : "Plays your own music from these folders, under Local files.";
+                ? @tr("Plays your own music from folders on this PC, under Local files.")
+                : @tr("Plays your own music from these folders, under Local files.");
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Add folder";
+                text: @tr("Add folder");
                 small: true;
                 clicked => { root.add-folder(); }
             }
@@ -598,15 +606,15 @@ export component SettingsDialog inherits Dialog {
         }
 
         if root.local-folders.length > 0: ToggleRow {
-            label: "Play your FLAC files";
-            detail: "Songs these folders hold as FLAC files play from them, in place of YouTube's.";
+            label: @tr("Play your FLAC files");
+            detail: @tr("Songs these folders hold as FLAC files play from them, in place of YouTube's.");
             checked: root.own-flacs;
             toggled(v) => { root.set-own-flacs(v); }
         }
 
         ToggleRow {
-            label: "Block AI music";
-            detail: "Experimental. Leaves out songs by artists on a community list.";
+            label: @tr("Block AI music");
+            detail: @tr("Experimental. Leaves out songs by artists on a community list.");
             // Two-way, so a cancelled popup can put it back off.
             checked <=> root.block-ai;
             toggled(v) => {
@@ -619,9 +627,10 @@ export component SettingsDialog inherits Dialog {
         }
 
         SettingRow {
-            label: "Blocked artists";
-            detail: "Their songs are left out of what plays unless you pick one yourself. "
-                + (root.blocked-artists.length == 0 ? "Block an artist from a song's or artist's menu." : "Remove one here to unblock it.");
+            label: @tr("Blocked artists");
+            detail: root.blocked-artists.length == 0
+                ? @tr("Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu.")
+                : @tr("Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it.");
         }
 
         if root.blocked-artists.length > 0: RemovableList {
@@ -634,19 +643,19 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 3: Tab {
         height: root.tab-height;
         SettingRow {
-            label: "Theme";
+            label: @tr("Theme");
             PillGroup {
                 y: (parent.height - self.height) / 2;
                 height: self.preferred-height;
-                labels: ["Dark", "Light", "Black", "System"];
+                labels: [@tr("Dark"), @tr("Light"), @tr("Black"), @tr("System")];
                 current: root.look-choice;
                 picked(i) => { root.set-look(i); }
             }
         }
 
         SettingRow {
-            label: "Accent colour";
-            detail: root.accents[root.accent-choice].artwork ? "Follows the artwork of the song playing." : root.accents[root.accent-choice].name;
+            label: @tr("Accent colour");
+            detail: root.accents[root.accent-choice].artwork ? @tr("Follows the artwork of the song playing.") : root.accents[root.accent-choice].name;
             HorizontalLayout {
                 alignment: center;
                 spacing: 2px;
@@ -660,23 +669,36 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
+        SettingRow {
+            label: @tr("Language");
+            detail: root.language-choice == root.language-shown ? @tr("Lily's own words. Songs, artists and albums keep the names YouTube gives them.")
+                : @tr("Applies from Lily's next start.");
+            ChoiceButton {
+                text: root.languages[root.language-choice];
+                choices: root.languages;
+                current: root.language-choice;
+                menu-width: 180px;
+                picked(i) => { root.set-language(i); }
+            }
+        }
+
         ToggleRow {
-            label: "Close to the system tray";
-            detail: "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.";
+            label: @tr("Close to the system tray");
+            detail: @tr("Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.");
             checked: root.close-to-tray;
             toggled(v) => { root.set-close-to-tray(v); }
         }
 
         ToggleRow {
-            label: "Albums by artist";
-            detail: "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them.";
+            label: @tr("Albums by artist");
+            detail: @tr("Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them.");
             checked: root.albums-by-artist;
             toggled(v) => { root.set-albums-by-artist(v); }
         }
 
         ToggleRow {
-            label: "Animated artwork";
-            detail: "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover.";
+            label: @tr("Animated artwork");
+            detail: @tr("The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover.");
             // Two-way, so cancelling turns it off.
             checked <=> root.animated-art;
             toggled(v) => {
@@ -691,12 +713,12 @@ export component SettingsDialog inherits Dialog {
         // Hidden while the popup asks.
         if root.animated-art && !root.animated-art-open: SettingRow {
             label: "Spotify Canvas";
-            detail: root.spotify-signed-in ? "Signed in: songs with a Canvas show it."
-                : root.spotify-signing-in ? "Sign in on Spotify's page."
-                : "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers.";
+            detail: root.spotify-signed-in ? @tr("Signed in: songs with a Canvas show it.")
+                : root.spotify-signing-in ? @tr("Sign in on Spotify's page.")
+                : @tr("Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers.");
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: root.spotify-signed-in ? "Sign out" : root.spotify-signing-in ? "Cancel" : "Sign in";
+                text: root.spotify-signed-in ? @tr("Sign out") : root.spotify-signing-in ? @tr("Cancel") : @tr("Sign in");
                 small: true;
                 clicked => {
                     if root.spotify-signed-in || root.spotify-signing-in {
@@ -712,11 +734,11 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 4: Tab {
         height: root.tab-height;
         SettingRow {
-            label: Api.signed-in ? "Signed in" : "Not signed in";
-            detail: Api.signed-in ? "Your library and history come from your YouTube account." : "Sign in to see your library and history.";
+            label: Api.signed-in ? @tr("Signed in") : @tr("Not signed in");
+            detail: Api.signed-in ? @tr("Your library and history come from your YouTube account.") : @tr("Sign in to see your library and history.");
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: Api.signed-in ? "Sign out" : "Sign in";
+                text: Api.signed-in ? @tr("Sign out") : @tr("Sign in");
                 small: true;
                 clicked => {
                     if Api.signed-in {
@@ -730,13 +752,13 @@ export component SettingsDialog inherits Dialog {
         }
 
         SettingRow {
-            label: "History";
-            detail: root.history-paused ? "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
-                : Api.signed-in ? "A play reaches Listen again once heard this long, or half a shorter song."
-                : "Keeps the songs you play on this PC, under History.";
+            label: @tr("History");
+            detail: root.history-paused ? @tr("Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them.")
+                : Api.signed-in ? @tr("A play reaches Listen again once heard this long, or half a shorter song.")
+                : @tr("Keeps the songs you play on this PC, under History.");
             if Api.signed-in && !root.history-paused: ChoiceButton {
                 text: self.choices[self.current];
-                choices: ["10 s", "30 s", "60 s"];
+                choices: [@tr("{} s", 10), @tr("{} s", 30), @tr("{} s", 60)];
                 current: root.play-counts-after;
                 menu-width: 120px;
                 picked(i) => { root.set-play-counts-after(i); }
@@ -750,28 +772,28 @@ export component SettingsDialog inherits Dialog {
 
         // Paused, nothing goes there.
         if Api.signed-in && !root.history-paused: ToggleRow {
-            label: "YouTube history";
-            detail: "Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them.";
+            label: @tr("YouTube history");
+            detail: @tr("Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them.");
             checked: root.youtube-history;
             toggled(v) => { root.set-youtube-history(v); }
         }
 
         if Api.signed-in: ToggleRow {
-            label: "Like and dislike buttons";
-            detail: "Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.";
+            label: @tr("Like and dislike buttons");
+            detail: @tr("Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.");
             checked: root.rating-buttons;
             toggled(v) => { root.set-rating-buttons(v); }
         }
 
         SettingRow {
             label: "Last.fm";
-            detail: !root.lastfm-available ? "Not available in this build."
-                : root.lastfm-connecting ? "Allow access on the Last.fm page in your browser."
-                : root.lastfm-user != "" ? "Scrobbling what you play as " + root.lastfm-user + "."
-                : "Logs what you play to your Last.fm profile.";
+            detail: !root.lastfm-available ? @tr("Not available in this build.")
+                : root.lastfm-connecting ? @tr("Allow access on the Last.fm page in your browser.")
+                : root.lastfm-user != "" ? @tr("Scrobbling what you play as {}.", root.lastfm-user)
+                : @tr("Logs what you play to your Last.fm profile.");
             if root.lastfm-available: PillButton {
                 y: (parent.height - self.height) / 2;
-                text: root.lastfm-connecting ? "Cancel" : root.lastfm-user != "" ? "Disconnect" : "Connect";
+                text: root.lastfm-connecting ? @tr("Cancel") : root.lastfm-user != "" ? @tr("Disconnect") : @tr("Connect");
                 small: true;
                 clicked => {
                     if root.lastfm-connecting || root.lastfm-user != "" {
@@ -785,19 +807,19 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: "ListenBrainz";
-            detail: root.listenbrainz-connecting ? "Checking the token."
-                : root.listenbrainz-user != "" ? "Scrobbling what you play as " + root.listenbrainz-user + "."
-                : "Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings.";
+            detail: root.listenbrainz-connecting ? @tr("Checking the token.")
+                : root.listenbrainz-user != "" ? @tr("Scrobbling what you play as {}.", root.listenbrainz-user)
+                : @tr("Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings.");
             if root.listenbrainz-connecting || root.listenbrainz-user != "": PillButton {
                 y: (parent.height - self.height) / 2;
-                text: root.listenbrainz-connecting ? "Cancel" : "Disconnect";
+                text: root.listenbrainz-connecting ? @tr("Cancel") : @tr("Disconnect");
                 small: true;
                 clicked => { root.listenbrainz-disconnect(); }
             }
             if !root.listenbrainz-connecting && root.listenbrainz-user == "": AddressField {
                 y: (parent.height - self.height) / 2;
-                placeholder: "User token";
-                name: "ListenBrainz user token";
+                placeholder: @tr("User token");
+                name: @tr("ListenBrainz user token");
                 secret: true;
                 accepted(text) => {
                     root.listenbrainz-connect(text);
@@ -807,8 +829,8 @@ export component SettingsDialog inherits Dialog {
         }
 
         ToggleRow {
-            label: "Discord Rich Presence";
-            detail: "Shows what you are listening to on Discord.";
+            label: @tr("Discord Rich Presence");
+            detail: @tr("Shows what you are listening to on Discord.");
             checked: root.discord;
             toggled(v) => { root.set-discord(v); }
         }
@@ -817,13 +839,13 @@ export component SettingsDialog inherits Dialog {
     if root.tab == 5: Tab {
         height: root.tab-height;
         SettingRow {
-            label: "Proxy";
+            label: @tr("Proxy");
             detail: root.proxy-error != "" ? root.proxy-error : root.proxy-detail;
             detail-room: root.proxy-detail;
             AddressField {
                 y: (parent.height - self.height) / 2;
                 placeholder: root.proxy-address != "" ? root.proxy-address : "http://host:port";
-                name: "Proxy address";
+                name: @tr("Proxy address");
                 edited => { root.proxy-error = ""; }
                 accepted(text) => {
                     root.proxy-error = root.set-proxy(text);
@@ -832,18 +854,18 @@ export component SettingsDialog inherits Dialog {
             }
             if root.proxy-address != "": PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Clear";
+                text: @tr("Clear");
                 small: true;
                 clicked => { root.proxy-error = root.set-proxy(""); }
             }
         }
 
         SettingRow {
-            label: "Updates";
+            label: @tr("Updates");
             detail: root.update-status;
             if root.update-version != "" && !root.update-busy: PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Update to " + root.update-version;
+                text: @tr("Update to {}", root.update-version);
                 primary: true;
                 small: true;
                 clicked => { root.install-update(); }
@@ -856,29 +878,29 @@ export component SettingsDialog inherits Dialog {
         }
 
         SettingRow {
-            label: "Settings backup";
-            detail: "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it.";
+            label: @tr("Settings backup");
+            detail: @tr("Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it.");
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Back up";
+                text: @tr("Back up");
                 small: true;
                 clicked => { root.back-up-settings(); }
             }
 
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Restore";
+                text: @tr("Restore");
                 small: true;
                 clicked => { root.restore-settings(); }
             }
         }
 
         SettingRow {
-            label: "Log";
-            detail: "Lily's log is in its data folder, to send with a problem report.";
+            label: @tr("Log");
+            detail: @tr("Lily's log is in its data folder, to send with a problem report.");
             PillButton {
                 y: (parent.height - self.height) / 2;
-                text: "Open folder";
+                text: @tr("Open folder");
                 small: true;
                 clicked => { root.open-data-folder(); }
             }
@@ -890,7 +912,7 @@ export component SettingsDialog inherits Dialog {
         }
 
         Text {
-            text: "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next";
+            text: @tr("Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next");
             font-size: 12px;
             color: Theme.text-dim;
             wrap: word-wrap;
@@ -900,14 +922,14 @@ export component SettingsDialog inherits Dialog {
 
 /// Asks before Block AI music turns on.
 export component BlockAiDialog inherits ConfirmDialog {
-    title: "Block AI music";
-    message: "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays.";
-    action: "Turn on";
+    title: @tr("Block AI music");
+    message: @tr("This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays.");
+    action: @tr("Turn on");
 }
 
 /// Asks before Animated artwork turns on.
 export component AnimatedArtDialog inherits ConfirmDialog {
-    title: "Animated artwork";
-    message: "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes.";
-    action: "Turn on";
+    title: @tr("Animated artwork");
+    message: @tr("Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes.");
+    action: @tr("Turn on");
 }

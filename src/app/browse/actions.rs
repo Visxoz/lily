@@ -2,6 +2,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use crate::api::{self, ArtistRef, CardKind, Page, QueueMode, Route, Section, Track};
 use crate::app::{App, State, library::pins::shown_cards, state::Played};
+use crate::i18n::tr;
 use crate::settings::Settings;
 
 pub(in crate::app) fn card_kind(kind: &str) -> Option<CardKind> {
@@ -130,10 +131,10 @@ impl App {
                 }
                 let mut tracks = match result {
                     Ok(tracks) => tracks,
-                    Err(e) => return app.toast(format!("Couldn't play that song: {e}")),
+                    Err(e) => return app.toast(tr!("Couldn't play that song: {}", e)),
                 };
                 let Some(at) = tracks.iter().position(|t| t.id == id) else {
-                    return app.toast("Couldn't find that song");
+                    return app.toast(tr!("Couldn't find that song"));
                 };
                 let song = tracks.remove(at);
                 let mut queue = app.radio_picks(tracks, false);
@@ -182,7 +183,7 @@ impl App {
     /// as they are.
     fn play_tracks(self: &Rc<Self>, tracks: Vec<Track>, shuffle: bool) {
         if tracks.is_empty() {
-            self.toast("Nothing to play here");
+            self.toast(tr!("Nothing to play here"));
             return;
         }
         // Saving the settings writes to disk, so only for a change.
@@ -198,7 +199,7 @@ impl App {
     fn play_queue(self: &Rc<Self>, mut tracks: Vec<Track>, start: Option<usize>) {
         let start = (self.state.borrow().settings.blocked_artists).leave_out(&mut tracks, start);
         if tracks.is_empty() {
-            self.toast("Every song here is by a blocked artist");
+            self.toast(tr!("Every song here is by a blocked artist"));
             return;
         }
         {
@@ -222,7 +223,7 @@ impl App {
                 Ok(tracks) if tracks.is_empty() => app.play_tracks(tracks, false),
                 // Only blocking empties it, which `play_queue` says.
                 Ok(tracks) => app.play_queue(app.radio_picks(tracks, false), None),
-                Err(e) => app.toast(format!("Couldn't start the radio: {e}")),
+                Err(e) => app.toast(tr!("Couldn't start the radio: {}", e)),
             },
         );
     }
@@ -325,8 +326,8 @@ impl App {
     fn copy_link(self: &Rc<Self>, link: Option<String>) {
         let Some(link) = link else { return };
         match clipboard_win::set_clipboard_string(&link) {
-            Ok(()) => self.toast("Link copied"),
-            Err(e) => self.toast(format!("Couldn't copy the link: {e}")),
+            Ok(()) => self.toast(tr!("Link copied")),
+            Err(e) => self.toast(tr!("Couldn't copy the link: {}", e)),
         }
     }
 
@@ -386,7 +387,7 @@ impl App {
                     async move { api.card_tracks(kind, &id).await },
                     move |app, result| match result {
                         Ok(tracks) => app.play_card_tracks(tracks, radio),
-                        Err(e) => app.toast(format!("Couldn't load: {e}")),
+                        Err(e) => app.toast(tr!("Couldn't load: {}", e)),
                     },
                 );
                 return;
@@ -413,7 +414,7 @@ impl App {
                     }
                     app.play_page(route, page, radio);
                 }
-                Err(e) => app.toast(format!("Couldn't load: {e}")),
+                Err(e) => app.toast(tr!("Couldn't load: {}", e)),
             },
         );
     }
@@ -426,7 +427,7 @@ impl App {
         }
         match tracks.into_iter().next() {
             Some(first) => self.play_with_radio(first),
-            None => self.toast("Nothing to play here"),
+            None => self.toast(tr!("Nothing to play here")),
         }
     }
 
@@ -488,7 +489,7 @@ impl App {
                         tracks.iter().all(|t| state.settings.blocked_artists.has(t))
                     };
                     if gave_up {
-                        app.toast("Couldn't load the rest of this playlist");
+                        app.toast(tr!("Couldn't load the rest of this playlist"));
                         return;
                     }
                     app.play_tracks(std::mem::take(tracks), false);
@@ -515,7 +516,7 @@ impl App {
             async move { api.card_tracks(kind, &id).await },
             |app, result| match result {
                 Ok(tracks) => app.download(tracks),
-                Err(e) => app.toast(format!("Couldn't load: {e}")),
+                Err(e) => app.toast(tr!("Couldn't load: {}", e)),
             },
         );
     }
@@ -566,9 +567,9 @@ impl App {
                 } else {
                     self.queue_inserted(at);
                     self.toast(if action == "next" {
-                        format!("\u{201c}{}\u{201d} plays next", track.title)
+                        tr!("\u{201c}{}\u{201d} plays next", track.title)
                     } else {
-                        format!("Added \u{201c}{}\u{201d} to the queue", track.title)
+                        tr!("Added \u{201c}{}\u{201d} to the queue", track.title)
                     });
                 }
             }

@@ -7,13 +7,13 @@ use std::{
 };
 
 use super::{App, s};
-use crate::update;
+use crate::{i18n::tr, update};
 
 pub(super) fn up_to_date_status(checking: bool) -> String {
     if checking {
-        format!("Lily {}. Checks GitHub for new versions.", update::CURRENT)
+        tr!("Lily {}. Checks GitHub for new versions.", update::CURRENT)
     } else {
-        format!("Lily {}. Automatic checks are off.", update::CURRENT)
+        tr!("Lily {}. Automatic checks are off.", update::CURRENT)
     }
 }
 
@@ -28,7 +28,7 @@ impl App {
                 let ui = app.ui();
                 ui.set_update_version(s(&found.version));
                 ui.set_update_status(
-                    format!(
+                    tr!(
                         "Lily {} is available. Installing restarts the app.",
                         found.version
                     )
@@ -50,7 +50,7 @@ impl App {
         let ui = self.ui();
         ui.set_update_busy(true);
         ui.set_update_progress(0.0);
-        ui.set_update_status(format!("Downloading version {}…", found.version).into());
+        ui.set_update_status(tr!("Downloading version {}…", found.version).into());
         let weak = self.ui.clone();
         let shown = Arc::new(AtomicU8::new(0));
         let progress = move |fraction: f32| {
@@ -58,7 +58,7 @@ impl App {
             if shown.swap(percent, Ordering::Relaxed) != percent {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_update_progress(f32::from(percent) / 100.0);
-                    ui.set_update_status(format!("Downloading… {percent}%").into());
+                    ui.set_update_status(tr!("Downloading… {}%", percent).into());
                 });
             }
         };
@@ -69,12 +69,12 @@ impl App {
             let ui = app.ui();
             match result.and_then(|path| update::stage(&found, path)) {
                 Ok(()) => {
-                    ui.set_update_status("Restarting to finish the update…".into());
+                    ui.set_update_status(tr!("Restarting to finish the update…").into());
                     app.quit();
                 }
                 Err(e) => {
                     ui.set_update_busy(false);
-                    ui.set_update_status(format!("The update failed: {e}").into());
+                    ui.set_update_status(tr!("The update failed: {}", e).into());
                 }
             }
         });

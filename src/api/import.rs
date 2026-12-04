@@ -4,6 +4,8 @@
 
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
+use crate::i18n::tr;
+
 use super::{
     ArtistRef, Result, Track, is_video_id,
     lyrics::matching::{all_artists, same_album, same_edition, same_name, same_song},
@@ -113,9 +115,9 @@ pub fn read(path: &Path) -> Result<(Vec<ImportRow>, bool)> {
     let mut data = Vec::new();
     File::open(path)
         .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut data))
-        .map_err(|e| format!("Couldn't read the file: {e}"))?;
+        .map_err(|e| tr!("Couldn't read the file: {}", e))?;
     if data.len() as u64 > MAX_FILE {
-        return Err("The file is too big to be a playlist.".into());
+        return Err(tr!("The file is too big to be a playlist.").into());
     }
     Ok(rows(&data))
 }

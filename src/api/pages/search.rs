@@ -15,12 +15,13 @@ use crate::api::{
         browse_card, each,
     },
 };
+use crate::i18n::tr;
 
 /// Under songs' cap, as a grid holds all its art outside the cache's budget.
 const SEARCH_CARDS: usize = 60;
 
 fn no_results(query: &str) -> String {
-    format!("No results for \u{201c}{query}\u{201d}")
+    tr!("No results for \u{201c}{}\u{201d}", query)
 }
 
 /// YouTube Music's own filter for `kind`.
@@ -72,14 +73,14 @@ pub(super) async fn search(q: &Query, query: &str) -> Result<Page> {
     if let Ok(Some((card, artist))) = top {
         // Kept first beneath an artist's banner, so the header's tracks stay none.
         header = artist;
-        sections.extend(card_section("Top result", vec![card], CardLayout::Top));
+        sections.extend(card_section(tr!("Top result"), vec![card], CardLayout::Top));
     }
-    sections.extend(track_section("Songs", songs, QueueMode::Radio));
+    sections.extend(track_section(tr!("Songs"), songs, QueueMode::Radio));
     // Uploads too, as edits, mashups and live versions are videos there.
-    sections.extend(track_section("Videos", all(videos), QueueMode::Radio));
-    sections.extend(carousel("Artists", artists));
-    sections.extend(carousel("Albums", albums));
-    sections.extend(carousel("Playlists", playlists));
+    sections.extend(track_section(tr!("Videos"), all(videos), QueueMode::Radio));
+    sections.extend(carousel(tr!("Artists"), artists));
+    sections.extend(carousel(tr!("Albums"), albums));
+    sections.extend(carousel(tr!("Playlists"), playlists));
     if sections.is_empty() {
         return Err(no_results(query));
     }
@@ -230,10 +231,10 @@ fn top(json: &str) -> Result<Option<(Card, Option<Header>)>> {
         return Ok(None);
     };
     let header = (card.kind == CardKind::Artist && card.thumb.is_some()).then(|| Header {
-        label: "Artist".to_owned(),
+        label: tr!("Artist").to_owned(),
         title: card.title.clone(),
         // Bare, it says only what the label does.
-        subtitle: if card.subtitle == "Artist" {
+        subtitle: if card.subtitle == tr!("Artist") {
             String::new()
         } else {
             card.subtitle.clone()

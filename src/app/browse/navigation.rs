@@ -10,13 +10,13 @@ use crate::app::{App, HistoryEntry, s};
 use crate::{
     Api as ApiGlobal, AppWindow,
     api::{self, Page, Route, UploadList},
+    i18n::{self, tr},
     settings,
 };
 
 const PAGE_FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const PAGE_CACHE_SIZE: usize = 12;
 const SUGGEST_DELAY: Duration = Duration::from_millis(150);
-const NO_UPLOADS: &str = "Music you upload to YouTube Music shows up here.";
 
 /// Whether an expired copy shows while it reloads: not one half-loaded, whose
 /// continuation expired too, nor one paging on scroll, as refreshing fetches all.
@@ -112,7 +112,7 @@ impl App {
 
         if route == Route::Library && !signed_in {
             ui.set_page_loading(false);
-            self.show_error("Sign in to see your playlists, albums and artists.".into());
+            self.show_error(tr!("Sign in to see your playlists, albums and artists.").into());
             ui.set_sign_in_open(true);
             return;
         }
@@ -253,7 +253,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!("page failed: {e}");
-                self.show_error(e.into());
+                self.show_error(i18n::text(&e).into());
             }
         }
     }
@@ -520,7 +520,10 @@ impl App {
     /// message in its place.
     fn show_loaded(self: &Rc<Self>, page: Page) {
         let none = page.sections.is_empty() && self.state.borrow().route.is_upload();
-        self.show_or_empty((!none).then_some(page), NO_UPLOADS);
+        self.show_or_empty(
+            (!none).then_some(page),
+            tr!("Music you upload to YouTube Music shows up here."),
+        );
     }
 
     /// A message in place of the page, dropping the last page's scroll and tint.

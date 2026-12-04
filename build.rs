@@ -48,12 +48,79 @@ fn check_wgpu_types(lock: &str) {
     }
 }
 
+/// Rust's own strings in each language, as `i18n` looks them up: only those
+/// the template says `src/` uses, so Slint's aren't carried twice.
+fn bundle_strings() {
+    println!("cargo:rerun-if-changed=lang");
+    let parse = |path: &str| po::parse(&read(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let template = parse("lang/lily.pot");
+    let mut codes: Vec<String> = std::fs::read_dir("lang")
+        .expect("lang/ reads")
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    // Sorted, as `read_dir`'s order isn't fixed, for `i18n::NAMES` to follow.
+    codes.sort();
+    let catalogues: Vec<std::collections::HashMap<String, po::Entry>> = codes
+        .iter()
+        .map(|code| {
+            let entries = parse(&format!("lang/{code}/LC_MESSAGES/lily.po"));
+            (entries.into_iter())
+                .filter(|e| e.context.is_none() && e.translated())
+                .map(|e| (e.id.clone(), e))
+                .collect()
+        })
+        .collect();
+    let mut strings = Vec::new();
+    let mut plurals = Vec::new();
+    let used = |e: &&po::Entry| e.context.is_none() && e.refs.contains("src/");
+    for entry in template.iter().filter(used) {
+        let found = catalogues.iter().map(|c| c.get(&entry.id));
+        if entry.plural.is_some() {
+            let forms: Vec<String> = found
+                .map(|e| format!("&{:?}", e.map_or(&[][..], |e| &e.strs)))
+                .collect();
+            let forms = forms.join(", ");
+            plurals.push((&entry.id, format!("({:?}, [{forms}])", entry.id)));
+        } else {
+            let strs: Vec<&str> = found.map(|e| e.map_or("", |e| &e.strs[0])).collect();
+            strings.push((&entry.id, format!("({:?}, {strs:?})", entry.id)));
+        }
+    }
+    // By id, for `i18n`'s binary search.
+    strings.sort();
+    plurals.sort();
+    let join = |rows: Vec<(&String, String)>| rows.into_iter().map(|r| r.1).collect::<Vec<_>>();
+    let (strings, plurals) = (join(strings), join(plurals));
+    let n = codes.len();
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("strings.rs");
+    let code = format!(
+        "pub const CODES: [&str; {n}] = {codes:?};\n\
+         static STRINGS: [(&str, [&str; {n}]); {}] = [{}];\n\
+         static PLURALS: [(&str, [&[&str]; {n}]); {}] = [{}];\n",
+        strings.len(),
+        strings.join(",\n"),
+        plurals.len(),
+        plurals.join(",\n"),
+    );
+    std::fs::write(out, code).expect("string tables write");
+}
+
+#[path = "src/i18n/po.rs"]
+mod po;
+
 fn main() {
     let lock = read("Cargo.lock");
     check_vendored(&lock);
     check_wgpu_types(&lock);
+    bundle_strings();
 
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    let config = slint_build::CompilerConfiguration::new()
+        .with_style("fluent".into())
+        // One catalogue serves Slint and Rust, so its entries carry no context.
+        .with_default_translation_context(slint_build::DefaultTranslationContext::None)
+        .with_bundled_translations("lang");
     slint_build::compile_with_config("ui/app.slint", config).expect("Slint UI compiles");
 
     // winresource doesn't tell Cargo to watch the icon.

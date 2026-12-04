@@ -15,7 +15,11 @@ use slint::{
 
 use super::super::App;
 use crate::{
-    LyricCardWindow, LyricShare, Theme, api::lyrics::is_break, images, platform::file_dialog::Pick,
+    LyricCardWindow, LyricShare, Theme,
+    api::lyrics::is_break,
+    i18n::{self, tr},
+    images,
+    platform::file_dialog::Pick,
     settings,
 };
 
@@ -125,18 +129,24 @@ impl App {
                 app.send_card(
                     card(app),
                     save,
-                    "Picture saved",
-                    "Couldn't save the picture",
+                    tr!("Picture saved"),
+                    tr!("Couldn't save the picture: {}"),
                 );
             },
         );
     }
 
     pub(in crate::app) fn copy_card(self: &Rc<Self>, picture: Option<Picture>) {
-        self.send_card(picture, copy, "Picture copied", "Couldn't copy the picture");
+        self.send_card(
+            picture,
+            copy,
+            tr!("Picture copied"),
+            tr!("Couldn't copy the picture: {}"),
+        );
     }
 
-    /// Hands the picture to `send` off the UI thread.
+    /// Hands the picture to `send` off the UI thread; `failed` is filled
+    /// with the error.
     fn send_card(
         self: &Rc<Self>,
         picture: Option<Picture>,
@@ -153,7 +163,7 @@ impl App {
         };
         self.spawn(sending, move |app, sent| match sent {
             Ok(()) => app.toast(done),
-            Err(e) => app.toast(format!("{failed}: {e}")),
+            Err(e) => app.toast(i18n::fill(failed, None, &[&e])),
         });
     }
 
@@ -204,7 +214,7 @@ impl App {
         drawn
             .inspect_err(|e| {
                 log::warn!("couldn't draw a card: {e}");
-                self.toast("Couldn't draw the picture");
+                self.toast(tr!("Couldn't draw the picture"));
             })
             .ok()
     }
@@ -253,7 +263,8 @@ fn file_name(title: &str) -> String {
         .collect();
     // Windows drops a name's trailing dots and spaces.
     let name = name.trim().trim_end_matches(['.', ' ']);
-    format!("{} lyrics.png", if name.is_empty() { "Lily" } else { name })
+    let name = if name.is_empty() { "Lily" } else { name };
+    format!("{}.png", tr!("{} lyrics", name))
 }
 
 fn png(picture: &Picture, out: impl Write) -> io::Result<()> {
@@ -388,7 +399,7 @@ mod tests {
     fn draws_a_replay_card() {
         let card = crate::ReplayCardWindow::new().unwrap();
         card.set_year(2026);
-        card.set_minutes("12345".into());
+        card.set_minutes(12345);
         card.set_plays(crate::api::plays(2345).into());
         card.set_song(crate::StoryRow {
             title: "A song with a long title that runs past the card's edge".into(),

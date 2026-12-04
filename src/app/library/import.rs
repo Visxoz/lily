@@ -14,6 +14,7 @@ use crate::{
         import::{self, ImportRow, MAX_ROWS},
     },
     app::App,
+    i18n::{tr, trn},
     motion::SpotifyPlaylist,
     platform::file_dialog::Pick,
 };
@@ -153,29 +154,38 @@ impl Run {
         let [_, matched, missed, failed] = self.counts;
         let mut lines = Vec::new();
         if self.cut {
-            lines.push(format!(
-                "Only the first {}, as many as a playlist holds, are here.",
-                api::songs(MAX_ROWS as u64)
+            lines.push(trn!(
+                "Only the first {n} song, as many as a playlist holds, is here.",
+                "Only the first {n} songs, as many as a playlist holds, are here.",
+                MAX_ROWS as u64
             ));
         }
         if !self.done() {
-            lines.push(format!("Matched {matched} of {}", self.rows.len()));
+            lines.push(tr!("Matched {} of {}", matched, self.rows.len()));
             return lines.join("\n");
         }
         // A song listed twice is added once.
         let unique: HashSet<&str> = self.songs().map(|t| t.id.as_str()).collect();
         lines.push(match unique.len() {
-            0 => "No songs to add".to_owned(),
-            n => format!("{} will be added", api::songs(n as u64)),
+            0 => tr!("No songs to add").to_owned(),
+            n => trn!(
+                "{n} song will be added",
+                "{n} songs will be added",
+                n as u64
+            ),
         });
         if missed > 0 {
-            let n = api::songs(missed as u64);
-            lines.push(format!("{n} couldn't be matched."));
+            lines.push(trn!(
+                "{n} song couldn't be matched.",
+                "{n} songs couldn't be matched.",
+                missed as u64
+            ));
         }
         if failed > 0 {
-            let n = api::songs(failed as u64);
-            lines.push(format!(
-                "Couldn't search for {n}. YouTube may be busy or you may be offline."
+            lines.push(trn!(
+                "Couldn't search for {n} song. YouTube may be busy or you may be offline.",
+                "Couldn't search for {n} songs. YouTube may be busy or you may be offline.",
+                failed as u64
             ));
         }
         lines.join("\n")
@@ -186,8 +196,8 @@ impl Run {
 fn item((row, found): (&ImportRow, &Found)) -> ImportItem {
     let note = match found {
         Found::Searching | Found::Song(_) => "",
-        Found::Missed => "No match",
-        Found::Failed => "Couldn't search",
+        Found::Missed => tr!("No match"),
+        Found::Failed => tr!("Couldn't search"),
     };
     let (title, detail) = match found {
         Found::Song(track) => (track.title.clone(), track.artist_names()),
@@ -218,7 +228,7 @@ impl App {
 
     /// Opens on Spotify's playlists, to pick one.
     pub(in crate::app) fn import_from_spotify(self: &Rc<Self>) {
-        let generation = self.import_waiting("Reading your Spotify playlists\u{2026}");
+        let generation = self.import_waiting(tr!("Reading your Spotify playlists\u{2026}"));
         let motion = self.motion.clone();
         let task = self.spawn(
             async move { motion.spotify_playlists().await },
@@ -233,7 +243,7 @@ impl App {
         }
         let playlists = match listed {
             Ok(playlists) if !playlists.is_empty() => playlists,
-            Ok(_) => return self.import_failed("there are no playlists in your library"),
+            Ok(_) => return self.import_failed(tr!("there are no playlists in your library")),
             Err(e) => return self.import_failed(&e),
         };
         let items: Vec<ImportItem> = (playlists.iter())
@@ -246,7 +256,7 @@ impl App {
         let ui = self.ui();
         let global = ui.global::<PlaylistImport>();
         global.set_items(ModelRc::new(VecModel::from(items)));
-        global.set_status("Pick a playlist to import".into());
+        global.set_status(tr!("Pick a playlist to import").into());
         self.import.borrow_mut().playlists = playlists;
     }
 
@@ -256,7 +266,7 @@ impl App {
         else {
             return;
         };
-        let status = format!("Reading \u{201c}{name}\u{201d}\u{2026}");
+        let status = tr!("Reading \u{201c}{}\u{201d}\u{2026}", name);
         let generation = self.import_waiting(&status);
         let motion = self.motion.clone();
         let task = self.spawn(
@@ -305,13 +315,13 @@ impl App {
     fn import_failed(self: &Rc<Self>, e: &str) {
         self.close_import();
         let e = e.trim_end_matches('.');
-        self.toast(format!("Couldn't import from Spotify: {e}"));
+        self.toast(tr!("Couldn't import from Spotify: {}", e));
     }
 
     fn start_import(self: &Rc<Self>, name: String, rows: Vec<ImportRow>, cut: bool) {
         if rows.is_empty() {
             self.close_import();
-            return self.toast(format!("Found no songs in \u{201c}{name}\u{201d}"));
+            return self.toast(tr!("Found no songs in \u{201c}{}\u{201d}", name));
         }
         let run = Run::new(rows, cut);
         let ui = self.ui();
@@ -428,7 +438,7 @@ impl App {
     pub(in crate::app) fn create_import(self: &Rc<Self>, name: &str) {
         let title = name.trim();
         if title.is_empty() {
-            return self.toast("Give the playlist a name");
+            return self.toast(tr!("Give the playlist a name"));
         }
         let (generation, ids, thumb): (_, Vec<String>, _) = {
             let mut import = self.import.borrow_mut();
@@ -441,7 +451,7 @@ impl App {
             (generation, ids, run.songs().find_map(|t| t.thumb.clone()))
         };
         if ids.is_empty() {
-            return self.toast("No songs to add");
+            return self.toast(tr!("No songs to add"));
         }
         self.ask_searches();
         self.save_playlist(title.to_owned(), ids, thumb, move |app, made| {

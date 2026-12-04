@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use super::super::App;
-use crate::google_sign_in;
+use crate::{google_sign_in, i18n::tr};
 
 impl App {
     pub(in crate::app) fn sign_in_to_spotify(self: &Rc<Self>) {
@@ -21,10 +21,10 @@ impl App {
                     .set_spotify_signed_in(app.motion.spotify_signed_in());
                 match result {
                     Ok(()) => {
-                        app.toast("Signed in to Spotify");
+                        app.toast(tr!("Signed in to Spotify"));
                         app.refresh_motion();
                     }
-                    Err(e) => app.toast(format!("Couldn't sign in to Spotify: {e}")),
+                    Err(e) => app.toast(tr!("Couldn't sign in to Spotify: {}", e)),
                 }
             },
         );
@@ -43,7 +43,7 @@ impl App {
         if self.motion.spotify_signed_in() {
             self.motion.sign_out_of_spotify();
             self.ui().set_spotify_signed_in(false);
-            self.toast("Signed out of Spotify");
+            self.toast(tr!("Signed out of Spotify"));
             self.refresh_motion();
         }
     }

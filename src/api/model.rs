@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use super::convert::{CARD_THUMB, HEADER_THUMB, join_artists, resize_thumb};
+use crate::i18n::tr_noop;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtistRef {
@@ -224,6 +225,8 @@ impl Card {
             kind,
             id: id.clone(),
             title: header.title.clone(),
+            // shortcut: saved pins and Radar's releases keep the language their subtitle was
+            // worded in; store the kind and count and word them when shown should that matter.
             subtitle: header.subtitle.clone(),
             thumb: (header.thumb.as_deref()).map(|url| resize_thumb(url, CARD_THUMB)),
             track: None,
@@ -441,9 +444,9 @@ impl UploadList {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Songs => "Uploads",
-            Self::Albums => "Uploaded albums",
-            Self::Artists => "Uploaded artists",
+            Self::Songs => crate::i18n::tr!("Uploads"),
+            Self::Albums => crate::i18n::tr!("Uploaded albums"),
+            Self::Artists => crate::i18n::tr!("Uploaded artists"),
         }
     }
 }
@@ -501,18 +504,19 @@ pub enum SearchKind {
 impl SearchKind {
     /// Each kind in its declared order, as `filter` numbers them, by its label.
     const ALL: [(Self, &'static str); 7] = [
-        (Self::Songs, "Songs"),
-        (Self::Videos, "Videos"),
-        (Self::Artists, "Artists"),
-        (Self::Albums, "Albums"),
-        (Self::Playlists, "Playlists"),
-        (Self::Podcasts, "Podcasts"),
-        (Self::Episodes, "Episodes"),
+        (Self::Songs, tr_noop!("Songs")),
+        (Self::Videos, tr_noop!("Videos")),
+        (Self::Artists, tr_noop!("Artists")),
+        (Self::Albums, tr_noop!("Albums")),
+        (Self::Playlists, tr_noop!("Playlists")),
+        (Self::Podcasts, tr_noop!("Podcasts")),
+        (Self::Episodes, tr_noop!("Episodes")),
     ];
 
     /// The search page's filters: All, then each kind.
     pub fn filter_labels() -> impl Iterator<Item = &'static str> {
-        std::iter::once("All").chain(Self::ALL.iter().map(|&(_, label)| label))
+        let all = std::iter::once(crate::i18n::tr!("All"));
+        all.chain(Self::ALL.iter().map(|&(_, label)| crate::i18n::text(label)))
     }
 
     /// The kind the filter at `index` shows, none for All at 0.
