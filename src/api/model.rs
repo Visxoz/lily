@@ -141,6 +141,12 @@ impl Card {
         }
     }
 
+    /// The year ending an album's subtitle, "Album • Artist • 2024".
+    pub fn year(&self) -> Option<i32> {
+        let last = self.subtitle.rsplit(super::parse::DOT).next()?;
+        super::parse::is_year(last).then(|| last.parse().ok())?
+    }
+
     /// An album, playlist or artist page as a card to pin, once it has a
     /// title; the header's art, squared, so a banner gives its centre.
     pub fn pinning(route: &Route, header: &Header) -> Option<Self> {
@@ -337,6 +343,9 @@ pub enum Route {
     Downloads,
     /// Songs in the folders the user added.
     LocalFiles,
+    /// New releases from the artists the account follows and plays, made on
+    /// this PC.
+    ReleaseRadar,
     /// Every kind's top results, or one kind's full list.
     Search(String, Option<SearchKind>),
     Album(String),

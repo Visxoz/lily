@@ -6,6 +6,7 @@ mod blocked;
 pub(super) mod offline;
 pub(super) mod pins;
 pub(super) mod playlist_edit;
+mod radar;
 
 use std::rc::Rc;
 

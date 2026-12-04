@@ -24,10 +24,11 @@ pub fn save_home(sections: &[crate::api::Section]) {
     save_json(&home_path(), &sections, "the home feed");
 }
 
-/// Drops the saved feed, sidebar, pages, visitor ID and renewal time, which
+/// Drops the saved feed, sidebar, pages, release radar, visitor ID and renewal time, which
 /// belong to the account signed in when they were saved.
 pub fn remove_account_data() {
     super::pages::remove_pages();
+    super::radar::remove_radar();
     let _ = std::fs::remove_file(home_path());
     let _ = std::fs::remove_file(library_path());
     let _ = std::fs::remove_file(visitor_path());

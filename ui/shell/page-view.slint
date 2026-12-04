@@ -1,9 +1,10 @@
-import { Theme } from "../theme.slint";
+import { Icons, Theme } from "../theme.slint";
 import { Api, RowItem, RowKind } from "../types.slint";
 import { PageRow } from "../page/page-row.slint";
 import { PageDrag } from "../page/track-row.slint";
-import { PillButton, PillGroup, PlayButton } from "../widgets/buttons.slint";
+import { IconButton, PillButton, PillGroup, PlayButton } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
+import { MenuEntry, PopupMenu } from "../widgets/menu.slint";
 import { PagePlaceholder } from "../widgets/skeleton.slint";
 
 /// A round glow of `colour`, fading out from its centre.
@@ -160,6 +161,25 @@ export component PageView inherits Rectangle {
         labels: Api.search-filters;
         current: Api.search-filter;
         picked(i) => { Api.filter-search(i); }
+    }
+
+    // Library's More menu, at the top right of its rows and scrolling with them.
+    if root.nav-current == "library" && Api.signed-in && !root.page-loading && root.page-error == "": IconButton {
+        x: root.width - self.width - Theme.page-padding + 8px;
+        y: root.page-scroll + 18px;
+        size: 40px;
+        icon-size: 24px;
+        icon: Icons.more;
+        clicked => { library-menu.show(); }
+    }
+    library-menu := PopupMenu {
+        x: root.width - self.width - Theme.page-padding;
+        y: root.page-scroll + 62px;
+        MenuEntry {
+            text: "Release Radar";
+            icon: Icons.sparkle;
+            activated => { root.go("release-radar"); }
+        }
     }
 
     // Sticky title once the header scrolls away; not over a search's filters.

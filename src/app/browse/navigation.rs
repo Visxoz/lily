@@ -65,7 +65,7 @@ impl App {
                 Route::Home if signed_in => "home",
                 Route::Home => "trending",
                 Route::Explore => "chips",
-                Route::Library => "grid",
+                Route::Library | Route::ReleaseRadar => "grid",
                 Route::Search(_, None) => "search",
                 Route::Search(_, Some(kind)) if kind.songs() => "songs",
                 Route::Search(..) => "cards",
@@ -110,6 +110,10 @@ impl App {
             }
             Route::LocalFiles => {
                 self.load_local_files(generation);
+                return;
+            }
+            Route::ReleaseRadar => {
+                self.show_release_radar(generation);
                 return;
             }
             _ => {}
@@ -490,7 +494,7 @@ impl App {
     }
 
     /// A message in place of the page, dropping the last page's scroll and tint.
-    fn show_error(&self, error: SharedString) {
+    pub(in crate::app) fn show_error(&self, error: SharedString) {
         let tint = {
             let mut state = self.state.borrow_mut();
             // No page takes it, so it would scroll the next one.

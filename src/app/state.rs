@@ -293,6 +293,8 @@ pub(super) struct State {
     pub(super) sleep: Option<playback::sleep::Sleep>,
     pub(super) replay_curves: now_playing::replays::ReplayCurves,
     pub(super) read_ahead: playback::ahead::ReadAhead,
+    /// Release Radar is reading artists' pages.
+    pub(super) radar_reading: bool,
 }
 
 impl State {

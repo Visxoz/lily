@@ -13,6 +13,7 @@ use crate::api::{
         TwoRow, continued, count, describe, is_year, parts, proto::text_field, release_type,
     },
 };
+use crate::http::FetchError;
 
 /// The discography's params: every kind of release, newest first.
 const NEWEST_FIRST: &str = "ggMIegYQARoCAQI%3D";
@@ -42,6 +43,13 @@ pub(super) async fn artist(q: &Query, id: &str) -> Result<Page> {
 /// The page's songs alone, without the discography.
 pub(super) async fn top_songs(q: &Query, id: &str) -> Result<Vec<Track>> {
     Ok(fetch(q, id).await?.songs)
+}
+
+/// The albums and singles the page shows, in one request: no discography,
+/// nor an alias's page asked again.
+pub(super) async fn releases(q: &Query, id: &str) -> std::result::Result<Vec<Card>, FetchError> {
+    let artist = read(&q.browse(id, None).await?)?.artist(id.to_owned());
+    Ok(artist.releases.into_iter().map(|r| r.card).collect())
 }
 
 /// Asked again by the artist's own ID should `id` be an alias (a secondary channel).

@@ -267,6 +267,7 @@ impl App {
                 sleep: None,
                 replay_curves: Default::default(),
                 read_ahead: Default::default(),
+                radar_reading: false,
             }),
             rows: RefCell::default(),
             rows_route: RefCell::default(),

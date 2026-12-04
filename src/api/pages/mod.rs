@@ -20,6 +20,7 @@ use super::{
     innertube::Query,
     is_video_id, lyrics,
 };
+use crate::http::FetchError;
 
 const HOME_SHELF: usize = 20;
 const HOME_GENRES: usize = 12;
@@ -47,7 +48,9 @@ impl Api {
             Route::Explore => self.explore().await,
             Route::Library => self.library().await,
             Route::History => history(q).await,
-            Route::Downloads | Route::LocalFiles => Err("only on this PC".into()),
+            Route::Downloads | Route::LocalFiles | Route::ReleaseRadar => {
+                Err("only on this PC".into())
+            }
             Route::Search(query, None) => search::search(q, query).await,
             Route::Search(query, Some(kind)) => {
                 let (page, more) = search::search_kind(q, query, *kind).await?;
@@ -304,6 +307,14 @@ impl Api {
     /// A playlist up to `PLAYLIST_LIMIT`, as its owner sees it.
     pub async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         playlist::playlist_tracks(&self.query(), id).await
+    }
+
+    /// The releases an artist's page shows, in one signed-out request.
+    pub async fn latest_releases(
+        &self,
+        artist_id: &str,
+    ) -> std::result::Result<Vec<Card>, FetchError> {
+        artist::releases(&self.query(), artist_id).await
     }
 
     pub async fn radio(&self, radio_id: &str) -> Result<Vec<Track>> {

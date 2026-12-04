@@ -36,6 +36,7 @@ impl App {
             "history" => app.navigate(Route::History, true),
             "downloads" => app.navigate(Route::Downloads, true),
             "local" => app.navigate(Route::LocalFiles, true),
+            "release-radar" => app.navigate(Route::ReleaseRadar, true),
             "add-folder" => app.add_folder(),
             _ => app.reload(),
         });
