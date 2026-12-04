@@ -8,7 +8,7 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 msgid "Next: {}  •  {}"
-msgstr ""
+msgstr "下一首：{}  •  {}"
 
 msgid "Save preset"
 msgstr "保存预置"
@@ -20,16 +20,16 @@ msgid "Clear Replay"
 msgstr "清除音乐回忆"
 
 msgid "Clear every play Replay has counted on this PC? This can't be undone."
-msgstr ""
+msgstr "要清除音乐回忆在此电脑上统计的所有播放记录吗？此操作无法撤销。"
 
 msgid "Clear"
 msgstr "清除"
 
 msgid "Sign in to {}"
-msgstr ""
+msgstr "登录 {}"
 
 msgid "Nothing playing"
-msgstr ""
+msgstr "未在播放"
 
 msgid "Cancel"
 msgstr "取消"
@@ -47,13 +47,13 @@ msgid "Save as preset"
 msgstr "保存为预置"
 
 msgid "Delete {}"
-msgstr ""
+msgstr "删除“{}”"
 
 msgid "Headphone correction"
 msgstr "耳机校正"
 
 msgid "AutoEq's correction for the headphones playing, on top of the bands below."
-msgstr ""
+msgstr "AutoEq 针对当前播放耳机的校正，叠加在下方频段之上。"
 
 msgid "Off"
 msgstr "关闭"
@@ -62,10 +62,10 @@ msgid "Choose"
 msgstr "选取"
 
 msgid "System default"
-msgstr ""
+msgstr "系统默认"
 
 msgid "No output device was found."
-msgstr ""
+msgstr "未找到输出设备。"
 
 msgid "Find your headphones below to correct their sound."
 msgstr "在下方查找你的耳机以校正其声音。"
@@ -86,7 +86,7 @@ msgid "Pick up to five lines"
 msgstr "最多选择五行"
 
 msgid "Copy"
-msgstr ""
+msgstr "复制"
 
 msgid "Save"
 msgstr "保存"
@@ -122,96 +122,96 @@ msgid "You have no playlists of your own yet."
 msgstr "你还没有自己的播放列表。"
 
 msgid "REPLAY"
-msgstr ""
+msgstr "音乐回忆"
 
 msgid "minute listened, {}"
 msgid_plural "minutes listened, {}"
-msgstr[0] ""
+msgstr[0] "分钟收听，{}"
 
 msgid "TOP SONG"
-msgstr ""
+msgstr "热门歌曲"
 
 msgid "TOP ARTIST"
-msgstr ""
+msgstr "热门艺人"
 
 msgid "Replay {}"
 msgstr "{} 年音乐回忆"
 
 msgid "IN {} YOU LISTENED FOR"
-msgstr ""
+msgstr "{} 年你一共听了"
 
 msgid "{n} minute"
 msgid_plural "{n} minutes"
 msgstr[0] "{n} 分钟"
 
 msgid "ACROSS {}"
-msgstr ""
+msgstr "共 {}"
 
 msgid "YOUR TOP SONG"
-msgstr ""
+msgstr "你最常听的歌曲"
 
 msgid "YOUR TOP SONGS"
-msgstr ""
+msgstr "你最常听的歌曲"
 
 msgid "YOUR TOP ARTIST"
-msgstr ""
+msgstr "你最常听的艺人"
 
 msgid "YOUR TOP ARTISTS"
-msgstr ""
+msgstr "你最常听的艺人"
 
 msgid "YOUR TOP ALBUMS"
-msgstr ""
+msgstr "你最常听的专辑"
 
 msgid "YOUR BIGGEST MONTH"
-msgstr ""
+msgstr "你听歌最多的月份"
 
 msgctxt "January"
 msgid "J"
-msgstr ""
+msgstr "1"
 
 msgctxt "February"
 msgid "F"
-msgstr ""
+msgstr "2"
 
 msgctxt "March"
 msgid "M"
-msgstr ""
+msgstr "3"
 
 msgctxt "April"
 msgid "A"
-msgstr ""
+msgstr "4"
 
 msgctxt "May"
 msgid "M"
-msgstr ""
+msgstr "5"
 
 msgctxt "June"
 msgid "J"
-msgstr ""
+msgstr "6"
 
 msgctxt "July"
 msgid "J"
-msgstr ""
+msgstr "7"
 
 msgctxt "August"
 msgid "A"
-msgstr ""
+msgstr "8"
 
 msgctxt "September"
 msgid "S"
-msgstr ""
+msgstr "9"
 
 msgctxt "October"
 msgid "O"
-msgstr ""
+msgstr "10"
 
 msgctxt "November"
 msgid "N"
-msgstr ""
+msgstr "11"
 
 msgctxt "December"
 msgid "D"
-msgstr ""
+msgstr "12"
 
 msgid "Settings"
 msgstr "设置"
@@ -232,13 +232,13 @@ msgid "Account"
 msgstr "账户"
 
 msgid "About"
-msgstr ""
+msgstr "关于"
 
 msgid "Audio quality"
-msgstr ""
+msgstr "音质"
 
 msgid "About 50 kbps, a third of the data of Normal."
-msgstr ""
+msgstr "约 50 kbps，数据量为“标准”的三分之一。"
 
 msgid "About 130 kbps, as YouTube Music plays without Premium."
 msgstr "约 130 kbps，与未开通 Premium 时 YouTube Music 的音质相同。"
@@ -253,16 +253,16 @@ msgid "High"
 msgstr "高"
 
 msgid "Metered"
-msgstr ""
+msgstr "按流量计费"
 
 msgid "Same as usual"
-msgstr ""
+msgstr "与平时相同"
 
 msgid "Speed"
 msgstr "播放速度"
 
 msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr ""
+msgstr "加快或放慢播放，音高随之变化，就像黑胶唱片一样。"
 
 msgid "Custom"
 msgstr "自定"
@@ -283,7 +283,7 @@ msgid "Fade on skip"
 msgstr "跳过时渐变"
 
 msgid "Blends briefly into the next or previous song, rather than cutting."
-msgstr ""
+msgstr "切换到下一首或上一首时短暂渐变过渡，而不是直接切断。"
 
 msgid "Autoplay"
 msgstr "自动播放"
@@ -292,28 +292,28 @@ msgid "Keeps playing similar music when the queue ends."
 msgstr "队列结束后继续播放相似的音乐。"
 
 msgid "Radios"
-msgstr ""
+msgstr "电台"
 
 msgid "What radios and autoplay add to the queue."
-msgstr ""
+msgstr "电台和自动播放添加到队列的内容。"
 
 msgid "Songs and videos"
-msgstr ""
+msgstr "歌曲和视频"
 
 msgid "Songs only"
-msgstr ""
+msgstr "仅歌曲"
 
 msgid "Output device"
-msgstr ""
+msgstr "输出设备"
 
 msgid "Change"
-msgstr ""
+msgstr "更改"
 
 msgid "Pause when unplugged"
 msgstr "拔出时暂停"
 
 msgid "Pauses when the device playing is unplugged."
-msgstr ""
+msgstr "正在播放的设备拔出时暂停。"
 
 msgid "Normalise volume"
 msgstr "标准化音量"
@@ -331,7 +331,7 @@ msgid "Quiet"
 msgstr "安静"
 
 msgid "{} correction"
-msgstr ""
+msgstr "{} 校正"
 
 msgid "Adjust"
 msgstr "调整"
@@ -355,10 +355,10 @@ msgid "Centre"
 msgstr "居中"
 
 msgid "Left {}%"
-msgstr ""
+msgstr "左 {}%"
 
 msgid "Right {}%"
-msgstr ""
+msgstr "右 {}%"
 
 msgid "Reverb"
 msgstr "混响"
@@ -379,22 +379,22 @@ msgid "Audio cache"
 msgstr "音频缓存"
 
 msgid "Local files"
-msgstr ""
+msgstr "本地文件"
 
 msgid "Plays your own music from folders on this PC, under Local files."
-msgstr ""
+msgstr "在“本地文件”中播放此电脑上文件夹里你自己的音乐。"
 
 msgid "Plays your own music from these folders, under Local files."
-msgstr ""
+msgstr "在“本地文件”中播放这些文件夹里你自己的音乐。"
 
 msgid "Add folder"
-msgstr ""
+msgstr "添加文件夹"
 
 msgid "Play your FLAC files"
-msgstr ""
+msgstr "播放你的 FLAC 文件"
 
 msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr ""
+msgstr "这些文件夹中以 FLAC 文件存在的歌曲将从文件播放，而不是从 YouTube 播放。"
 
 msgid "Block AI music"
 msgstr "屏蔽 AI 音乐"
@@ -409,7 +409,7 @@ msgid "Their songs are left out of what plays unless you pick one yourself. Bloc
 msgstr "除非你亲自选择，否则不会播放这些艺人的歌曲。可在歌曲或艺人的菜单中屏蔽艺人。"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr ""
+msgstr "除非你亲自选择，否则不会播放这些艺人的歌曲。在此移除即可取消屏蔽。"
 
 msgid "Theme"
 msgstr "主题"
@@ -433,40 +433,40 @@ msgid "Follows the artwork of the song playing."
 msgstr "跟随正在播放歌曲的插图。"
 
 msgid "Language"
-msgstr ""
+msgstr "语言"
 
 msgid "Lily's own words. Songs, artists and albums keep the names YouTube gives them."
-msgstr ""
+msgstr "Lily 自身的界面语言。歌曲、艺人和专辑仍使用 YouTube 提供的名称。"
 
 msgid "Applies from Lily's next start."
-msgstr ""
+msgstr "Lily 下次启动时生效。"
 
 msgid "Close to the system tray"
-msgstr ""
+msgstr "关闭时最小化到系统托盘"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
-msgstr ""
+msgstr "关闭窗口后音乐会继续播放，可通过系统托盘中的 Lily 图标重新打开或退出。"
 
 msgid "Albums by artist"
 msgstr "专辑按艺人排序"
 
 msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr ""
+msgstr "将你保存的所有专辑载入资料库，并按艺人、再按标题排序，而不是按 YouTube Music 列出的顺序。"
 
 msgid "Animated artwork"
-msgstr ""
+msgstr "动态插图"
 
 msgid "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover."
-msgstr ""
+msgstr "在下方登录后，全屏播放器会播放歌曲的 Spotify Canvas，否则播放其专辑在 Apple Music 或 Tidal 上的动态封面。"
 
 msgid "Signed in: songs with a Canvas show it."
 msgstr "已登录：有 Canvas 的歌曲会显示 Canvas。"
 
 msgid "Sign in on Spotify's page."
-msgstr ""
+msgstr "请在 Spotify 页面上登录。"
 
 msgid "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers."
-msgstr ""
+msgstr "歌曲有循环短片时，优先于 Apple Music 和 Tidal 的专辑封面显示。"
 
 msgid "Sign out"
 msgstr "退出登录"
@@ -490,13 +490,13 @@ msgid "History"
 msgstr "历史记录"
 
 msgid "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
-msgstr ""
+msgstr "已暂停：你播放的歌曲不会记录在这里或 YouTube 上。Last.fm 和 ListenBrainz 仍会收到。"
 
 msgid "A play reaches Listen again once heard this long, or half a shorter song."
-msgstr ""
+msgstr "播放达到此时长（较短的歌曲为一半）后，会进入“再次收听”。"
 
 msgid "Keeps the songs you play on this PC, under History."
-msgstr ""
+msgstr "在此电脑的“历史记录”中保留你播放的歌曲。"
 
 msgid "{} s"
 msgstr "{} 秒"
@@ -544,10 +544,10 @@ msgid "ListenBrainz user token"
 msgstr "ListenBrainz 用户令牌"
 
 msgid "Discord Rich Presence"
-msgstr ""
+msgstr "Discord Rich Presence"
 
 msgid "Shows what you are listening to on Discord."
-msgstr ""
+msgstr "在 Discord 上显示你正在听的内容。"
 
 msgid "Proxy"
 msgstr "代理"
@@ -556,16 +556,16 @@ msgid "Proxy address"
 msgstr "代理地址"
 
 msgid "Updates"
-msgstr ""
+msgstr "更新"
 
 msgid "Update to {}"
-msgstr ""
+msgstr "更新到 {}"
 
 msgid "Settings backup"
-msgstr ""
+msgstr "设置备份"
 
 msgid "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it."
-msgstr ""
+msgstr "将你的设置保存到文件，或从文件恢复。登录信息和代理不包含在内。"
 
 msgid "Back up"
 msgstr "备份"
@@ -574,16 +574,16 @@ msgid "Restore"
 msgstr "恢复"
 
 msgid "Log"
-msgstr ""
+msgstr "日志"
 
 msgid "Lily's log is in its data folder, to send with a problem report."
-msgstr ""
+msgstr "Lily 的日志位于其数据文件夹中，可在报告问题时一并发送。"
 
 msgid "Open folder"
-msgstr ""
+msgstr "打开文件夹"
 
 msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr ""
+msgstr "快捷键：空格 播放/暂停 • Ctrl+K 搜索 • Ctrl+B 侧边栏 • Ctrl+←/→ 上一首/下一首"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "这是一项实验性功能。社区整理的 AI 生成音乐列表中的艺人，其歌曲将按名称匹配，并从队列、电台和随机播放中略过。该列表来自第三方，而非 Lily，Lily 无法核实：其中可能包含真实艺人，与列表中艺人同名的人也会被略过。你亲自选择播放的歌曲仍会播放。"
@@ -592,25 +592,25 @@ msgid "Turn on"
 msgstr "打开"
 
 msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
-msgstr ""
+msgstr "在全屏播放器中播放短片会占用明显更多的内存：显示时约 50 到 80 MB，因为每一帧都是解码后的视频。短片停止或关闭全屏播放器后，大部分内存会被释放。"
 
 msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
-msgstr ""
+msgstr "请在 Google 窗口中完成登录。登录后窗口会自动关闭。"
 
 msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
-msgstr ""
+msgstr "在 Google 自己的页面上使用你的 Google 账户登录。你的密码只会发送给 Google。"
 
 msgid "Or paste the cookies of a signed-in music.youtube.com session: either a cookies.txt export or the Cookie request header from the browser's developer tools (Network tab). Use a private window and close it afterwards, as YouTube rotates cookies of open sessions."
-msgstr ""
+msgstr "或者粘贴已登录 music.youtube.com 会话的 Cookie：可以是 cookies.txt 导出文件，也可以是浏览器开发者工具（“网络”标签页）中的 Cookie 请求标头。请使用无痕窗口并在之后关闭，因为 YouTube 会轮换已打开会话的 Cookie。"
 
 msgid "Paste cookies instead"
-msgstr ""
+msgstr "改为粘贴 Cookie"
 
 msgid "Sign in with cookies"
-msgstr ""
+msgstr "使用 Cookie 登录"
 
 msgid "Sign in with Google"
-msgstr ""
+msgstr "使用 Google 登录"
 
 msgid "Play"
 msgstr "播放"
@@ -622,13 +622,13 @@ msgid "Download"
 msgstr "下载"
 
 msgid "Copy link"
-msgstr "拷贝链接"
+msgstr "复制链接"
 
 msgid "Shuffle"
 msgstr "随机播放"
 
 msgid "Your story"
-msgstr ""
+msgstr "你的故事"
 
 msgid "Remove from library"
 msgstr "从资料库中移除"
@@ -696,12 +696,14 @@ msgstr "歌词选项"
 msgid "Source"
 msgstr "来源"
 
+msgctxt "Lyrics timing"
 msgid "Earlier"
 msgstr "提前"
 
 msgid "Reset timing"
 msgstr "重置时间偏移"
 
+msgctxt "Lyrics timing"
 msgid "Later"
 msgstr "延后"
 
@@ -712,13 +714,13 @@ msgid "Automatic"
 msgstr "自动"
 
 msgid "Machine translation"
-msgstr ""
+msgstr "机器翻译"
 
 msgid "Play {} next"
-msgstr ""
+msgstr "插播 {} 首"
 
 msgid "Remove {} from queue"
-msgstr ""
+msgstr "从队列中移除 {} 首"
 
 msgid "Remove from queue"
 msgstr "从队列中移除"
@@ -737,10 +739,10 @@ msgid_plural "Queue  •  {n} songs"
 msgstr[0] "队列  •  {n} 首歌曲"
 
 msgid "Your queue is empty"
-msgstr ""
+msgstr "你的队列是空的"
 
 msgid "Play something and it shows up here."
-msgstr ""
+msgstr "播放点什么，它就会显示在这里。"
 
 msgid "Release Radar"
 msgstr "新歌雷达"
@@ -758,10 +760,10 @@ msgid "Uploaded artists"
 msgstr "上传的艺人"
 
 msgid "Import playlist from a file"
-msgstr ""
+msgstr "从文件导入播放列表"
 
 msgid "Import playlist from Spotify"
-msgstr ""
+msgstr "从 Spotify 导入播放列表"
 
 msgid "Try again"
 msgstr "重试"
@@ -773,27 +775,27 @@ msgid "Speed for this podcast"
 msgstr "此播客的播放速度"
 
 msgid "Turn off (end of song)"
-msgstr ""
+msgstr "关闭（当前歌曲结束时）"
 
 msgid "Turn off ({n} song left)"
 msgid_plural "Turn off ({n} songs left)"
-msgstr[0] ""
+msgstr[0] "关闭（剩余 {n} 首歌曲）"
 
 msgid "Turn off ({} min left)"
-msgstr ""
+msgstr "关闭（剩余 {} 分钟）"
 
 msgid "End of song"
 msgstr "当前歌曲结束时"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
-msgstr[0] ""
+msgstr[0] "{n} 首歌曲后"
 
 msgid "PREMIUM"
-msgstr ""
+msgstr "PREMIUM"
 
 msgid "Your Library"
-msgstr ""
+msgstr "你的资料库"
 
 msgid "Home"
 msgstr "主页"
@@ -817,7 +819,10 @@ msgid "Update available"
 msgstr "有可用更新"
 
 msgid "Update now"
-msgstr ""
+msgstr "立即更新"
+
+msgid "Later"
+msgstr "稍后"
 
 msgid "Remove from liked songs"
 msgstr "从“赞过的音乐”中移除"
@@ -855,6 +860,9 @@ msgstr "地址需要包含主机名。"
 msgid "The address needs a port, like :1080."
 msgstr "地址需要包含端口，例如 :1080。"
 
+msgid "No internet connection"
+msgstr "无网络连接"
+
 msgid "Albums"
 msgstr "专辑"
 
@@ -867,7 +875,7 @@ msgid_plural "{n} plays"
 msgstr[0] "{n} 次播放"
 
 msgid "{} hr {} min"
-msgstr ""
+msgstr "{} 小时 {} 分钟"
 
 msgid "{} min"
 msgstr "{} 分钟"
@@ -877,7 +885,7 @@ msgid_plural "{n} episodes"
 msgstr[0] "{n} 集"
 
 msgid "Couldn't read the file: {}"
-msgstr ""
+msgstr "无法读取文件：{}"
 
 msgid "The file is too big to be a playlist."
 msgstr "文件过大，不可能是播放列表。"
@@ -963,6 +971,9 @@ msgstr "自动播放列表"
 msgid "Liked music"
 msgstr "赞过的音乐"
 
+msgid "Other versions"
+msgstr "其他版本"
+
 msgid "No results for “{}”"
 msgstr "没有与“{}”相关的结果"
 
@@ -979,62 +990,62 @@ msgid "Audiobook"
 msgstr "有声书"
 
 msgid "This device"
-msgstr ""
+msgstr "此设备"
 
 msgid "No headphones match “{}”."
 msgstr "没有与“{}”匹配的耳机。"
 
 msgid "Couldn't load AutoEq's list: {}"
-msgstr ""
+msgstr "无法载入 AutoEq 列表：{}"
 
 msgid "Loading the correction…"
-msgstr ""
+msgstr "正在载入校正…"
 
 msgid "Couldn't load the correction: {}"
-msgstr ""
+msgstr "无法载入校正：{}"
 
 msgid "Any length"
-msgstr ""
+msgstr "不限时长"
 
 msgid "Up to {} min"
-msgstr ""
+msgstr "{} 分钟以内"
 
 msgid "Songs played lately, kept so they play again without the network."
 msgstr "最近播放的歌曲，保留下来以便无网络时再次播放。"
 
 msgid "A preset needs a name"
-msgstr ""
+msgstr "预置需要名称"
 
 msgid "You can keep {n} preset. Delete one to save another."
 msgid_plural "You can keep {n} presets. Delete one to save another."
 msgstr[0] "最多可保留 {n} 个预置。删除一个后才能保存新的预置。"
 
 msgid "Follows the default in Windows."
-msgstr ""
+msgstr "跟随 Windows 中的默认设置。"
 
 msgid "{} isn't plugged in, so the default plays until it is."
-msgstr ""
+msgstr "{} 未连接，在连接之前将使用默认设备播放。"
 
 msgid "{} of songs played lately, kept so they play again without the network."
 msgstr "最近播放的歌曲占用 {}，保留下来以便无网络时再次播放。"
 
 msgid "Lily settings"
-msgstr ""
+msgstr "Lily 设置"
 
 msgid "Settings backed up"
 msgstr "设置已备份"
 
 msgid "Couldn't back up the settings: {}"
-msgstr ""
+msgstr "无法备份设置：{}"
 
 msgid "Settings restored"
 msgstr "设置已恢复"
 
 msgid "{} GB"
-msgstr ""
+msgstr "{} GB"
 
 msgid "{} MB"
-msgstr ""
+msgstr "{} MB"
 
 msgid "Connects through this proxy."
 msgstr "通过此代理连接。"
@@ -1043,13 +1054,13 @@ msgid "Connects through this proxy from Lily's next start."
 msgstr "Lily 下次启动时将通过此代理连接。"
 
 msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr ""
+msgstr "跟随 Windows 中设置的代理。要使用其他代理，请输入 http:// 或 socks5:// 地址。"
 
 msgid "Follows the proxy set in Windows from Lily's next start."
-msgstr ""
+msgstr "Lily 下次启动时将跟随 Windows 中设置的代理。"
 
 msgid "YouTube offers no way to remove this play"
-msgstr ""
+msgstr "YouTube 不支持移除此播放记录"
 
 msgid "Removed from history"
 msgstr "已从历史记录中移除"
@@ -1058,43 +1069,43 @@ msgid "Undo"
 msgstr "撤销"
 
 msgid "Couldn't remove “{}” from your history: {}"
-msgstr ""
+msgstr "无法从历史记录中移除“{}”：{}"
 
 msgid "something went wrong"
-msgstr ""
+msgstr "出了点问题"
 
 msgid "Lily {}. Checks GitHub for new versions."
-msgstr ""
+msgstr "Lily {}。会在 GitHub 上检查新版本。"
 
 msgid "Lily {}. Automatic checks are off."
-msgstr ""
+msgstr "Lily {}。自动检查已关闭。"
 
 msgid "Lily {} is available. Installing restarts the app."
-msgstr ""
+msgstr "Lily {} 已推出。安装时将重新启动应用。"
 
 msgid "Downloading version {}…"
-msgstr ""
+msgstr "正在下载版本 {}…"
 
 msgid "Downloading… {}%"
-msgstr ""
+msgstr "正在下载… {}%"
 
 msgid "Restarting to finish the update…"
-msgstr ""
+msgstr "正在重新启动以完成更新…"
 
 msgid "The update failed: {}"
-msgstr ""
+msgstr "更新失败：{}"
 
 msgid "Nothing is queued"
-msgstr ""
+msgstr "队列中没有内容"
 
 msgid "Paste your cookies first."
-msgstr ""
+msgstr "请先粘贴你的 Cookie。"
 
 msgid "Sign-in failed: {}"
-msgstr ""
+msgstr "登录失败：{}"
 
 msgid "Couldn't sign in with Google: {}. You can paste cookies instead."
-msgstr ""
+msgstr "无法使用 Google 登录：{}。你可以改为粘贴 Cookie。"
 
 msgid "Couldn't sign in to Spotify: {}"
 msgstr "无法登录 Spotify：{}"
@@ -1109,25 +1120,25 @@ msgid "{} no longer allows access. Connect it again in Settings."
 msgstr "{} 已不再允许访问。请在设置中重新连接。"
 
 msgid "Scrobbling to {} as {}"
-msgstr ""
+msgstr "正在以“{1}”的身份记录到 {0}"
 
 msgid "{} didn't accept that token."
 msgstr "{} 未接受该令牌。"
 
 msgid "Couldn't connect to {}. Try again in Settings."
-msgstr ""
+msgstr "无法连接到 {}。请在设置中重试。"
 
 msgid "Signed in to Spotify"
-msgstr ""
+msgstr "已登录 Spotify"
 
 msgid "Signed out of Spotify"
-msgstr ""
+msgstr "已退出 Spotify"
 
 msgid "Couldn't play that song: {}"
-msgstr ""
+msgstr "无法播放这首歌曲：{}"
 
 msgid "Couldn't find that song"
-msgstr ""
+msgstr "找不到这首歌曲"
 
 msgid "Nothing to play here"
 msgstr "这里没有可播放的内容"
@@ -1139,10 +1150,10 @@ msgid "Couldn't start the radio: {}"
 msgstr "无法创建电台：{}"
 
 msgid "Link copied"
-msgstr "链接已拷贝"
+msgstr "链接已复制"
 
 msgid "Couldn't copy the link: {}"
-msgstr ""
+msgstr "无法复制链接：{}"
 
 msgid "Couldn't load: {}"
 msgstr "无法载入：{}"
@@ -1160,7 +1171,7 @@ msgid "Sign in to see your playlists, albums and artists."
 msgstr "登录后即可查看你的播放列表、专辑和艺人。"
 
 msgid "Music you upload to YouTube Music shows up here."
-msgstr ""
+msgstr "你上传到 YouTube Music 的音乐会显示在这里。"
 
 msgid "Pinned"
 msgstr "置顶项"
@@ -1194,10 +1205,10 @@ msgstr "无法获取 AI 音乐列表。稍后会再次尝试。"
 
 msgid "Only the first {n} song, as many as a playlist holds, is here."
 msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
-msgstr[0] ""
+msgstr[0] "这里只有前 {n} 首歌曲，即一个播放列表的容量上限。"
 
 msgid "Matched {} of {}"
-msgstr ""
+msgstr "已匹配 {} / {}"
 
 msgid "No songs to add"
 msgstr "没有可添加的歌曲"
@@ -1208,7 +1219,7 @@ msgstr[0] "将添加 {n} 首歌曲"
 
 msgid "{n} song couldn't be matched."
 msgid_plural "{n} songs couldn't be matched."
-msgstr[0] ""
+msgstr[0] "有 {n} 首歌曲无法匹配。"
 
 msgid "Couldn't search for {n} song. YouTube may be busy or you may be offline."
 msgid_plural "Couldn't search for {n} songs. YouTube may be busy or you may be offline."
@@ -1221,25 +1232,25 @@ msgid "Couldn't search"
 msgstr "无法搜索"
 
 msgid "Reading your Spotify playlists…"
-msgstr ""
+msgstr "正在读取你的 Spotify 播放列表…"
 
 msgid "there are no playlists in your library"
-msgstr ""
+msgstr "你的资料库中没有播放列表"
 
 msgid "Pick a playlist to import"
-msgstr ""
+msgstr "选择要导入的播放列表"
 
 msgid "Reading “{}”…"
-msgstr ""
+msgstr "正在读取“{}”…"
 
 msgid "Couldn't import from Spotify: {}"
-msgstr ""
+msgstr "无法从 Spotify 导入：{}"
 
 msgid "Found no songs in “{}”"
 msgstr "“{}”中未找到歌曲"
 
 msgid "Give the playlist a name"
-msgstr ""
+msgstr "请为播放列表命名"
 
 msgid "Added to your liked songs"
 msgstr "已添加到“赞过的音乐”"
@@ -1293,7 +1304,7 @@ msgid "Saved to “{}”"
 msgstr "已保存到“{}”"
 
 msgid "Couldn't save to “{}”: {}"
-msgstr ""
+msgstr "无法保存到“{}”：{}"
 
 msgid "Already downloading"
 msgstr "已在下载"
@@ -1302,35 +1313,32 @@ msgid "Already downloaded"
 msgstr "已下载过"
 
 msgid "Downloading the song"
-msgstr ""
+msgstr "正在下载歌曲"
 
 msgid "Downloading {n} song"
 msgid_plural "Downloading {n} songs"
 msgstr[0] "正在下载 {n} 首歌曲"
 
-msgid "the download stopped"
-msgstr ""
-
 msgid "Downloads are ready to play offline"
-msgstr ""
+msgstr "下载内容已可离线播放"
 
 msgid "Couldn't download “{}”: {}"
-msgstr ""
+msgstr "无法下载“{}”：{}"
 
 msgid "Offline"
-msgstr ""
+msgstr "离线"
 
 msgid "Songs you download will show up here."
-msgstr ""
+msgstr "你下载的歌曲会显示在这里。"
 
 msgid "Add a folder of your music to play it here."
-msgstr ""
+msgstr "添加你的音乐文件夹即可在此播放。"
 
 msgid "On this PC"
-msgstr ""
+msgstr "此电脑"
 
 msgid "No music was found in your folders."
-msgstr ""
+msgstr "你的文件夹中没有找到音乐。"
 
 msgid "Unpin from library"
 msgstr "在资料库中取消置顶"
@@ -1356,10 +1364,10 @@ msgstr "已保存为“{}”"
 
 msgid "Saved only the first {n} song to “{}”: {}"
 msgid_plural "Saved only the first {n} songs to “{}”: {}"
-msgstr[0] ""
+msgstr[0] "仅将前 {n} 首歌曲保存到了“{}”：{}"
 
 msgid "Playlist • {}"
-msgstr ""
+msgstr "播放列表 • {}"
 
 msgid "Anyone can find the playlist now"
 msgstr "现在任何人都可以找到此播放列表"
@@ -1377,7 +1385,7 @@ msgid "Couldn't rename the playlist: {}"
 msgstr "无法重新命名播放列表：{}"
 
 msgid "Couldn't delete “{}”: {}"
-msgstr ""
+msgstr "无法删除“{}”：{}"
 
 msgid "Deleted “{}”"
 msgstr "已删除“{}”"
@@ -1386,7 +1394,7 @@ msgid "Can't remove the song"
 msgstr "无法移除歌曲"
 
 msgid "Couldn't remove “{}”: {}"
-msgstr ""
+msgstr "无法移除“{}”：{}"
 
 msgid "Can't move the song there"
 msgstr "无法将歌曲移到该位置"
@@ -1423,34 +1431,34 @@ msgid "Top albums"
 msgstr "热门专辑"
 
 msgid "Couldn't read Replay: {}"
-msgstr ""
+msgstr "无法读取音乐回忆：{}"
 
 msgid "Play some music and your Replay builds here."
 msgstr "播放一些音乐，你的音乐回忆就会在这里生成。"
 
 msgid "Couldn't clear Replay"
-msgstr ""
+msgstr "无法清除音乐回忆"
 
 msgid "Can't delete this upload"
-msgstr ""
+msgstr "无法删除此上传内容"
 
 msgid "Picture saved"
-msgstr ""
+msgstr "图片已保存"
 
 msgid "Couldn't save the picture: {}"
-msgstr ""
+msgstr "无法保存图片：{}"
 
 msgid "Picture copied"
-msgstr ""
+msgstr "图片已复制"
 
 msgid "Couldn't copy the picture: {}"
-msgstr ""
+msgstr "无法复制图片：{}"
 
 msgid "Couldn't draw the picture"
-msgstr ""
+msgstr "无法生成图片"
 
 msgid "{} lyrics"
-msgstr ""
+msgstr "{} 歌词"
 
 msgid "Play something to see its lyrics."
 msgstr "播放歌曲即可查看歌词。"
@@ -1465,10 +1473,10 @@ msgid "Source: {}"
 msgstr "来源：{}"
 
 msgid "Local files can't be saved to a YouTube playlist"
-msgstr ""
+msgstr "本地文件无法保存到 YouTube 播放列表"
 
-msgid "Queue {} {} {}"
-msgstr ""
+msgid "Queue {} {}"
+msgstr "队列 {1}年{0}"
 
 msgid "Lost the connection. Press play to carry on."
 msgstr "连接已中断。按下播放即可继续。"
@@ -1480,13 +1488,13 @@ msgid "Back online; carrying on"
 msgstr "已恢复联网，继续播放"
 
 msgid "Couldn't play “{}”: {}"
-msgstr ""
+msgstr "无法播放“{}”：{}"
 
 msgid "Paused, as the device playing was unplugged"
 msgstr "已暂停，因为正在播放的设备已拔出"
 
 msgid "No audio output device"
-msgstr ""
+msgstr "没有音频输出设备"
 
 msgid "Active: playing 256 kbps Premium streams."
 msgstr "已启用：正在播放 256 kbps Premium 音频流。"
@@ -1498,13 +1506,10 @@ msgid "When signed in with YouTube Premium, plays 256 kbps Opus."
 msgstr "使用 YouTube Premium 登录时，播放 256 kbps Opus。"
 
 msgid "YouTube refused the stream"
-msgstr ""
-
-msgid "Sign in to play your uploads"
-msgstr ""
+msgstr "YouTube 拒绝了音频流"
 
 msgid "Paused by the sleep timer"
-msgstr ""
+msgstr "已由睡眠定时器暂停"
 
 msgid "Flat"
 msgstr "平直"
@@ -1528,79 +1533,115 @@ msgid "Acoustic"
 msgstr "原声"
 
 msgid "January"
-msgstr ""
+msgstr "1月"
 
 msgid "February"
-msgstr ""
+msgstr "2月"
 
 msgid "March"
-msgstr ""
+msgstr "3月"
 
 msgid "April"
-msgstr ""
+msgstr "4月"
 
 msgid "May"
-msgstr ""
+msgstr "5月"
 
 msgid "June"
-msgstr ""
+msgstr "6月"
 
 msgid "July"
-msgstr ""
+msgstr "7月"
 
 msgid "August"
-msgstr ""
+msgstr "8月"
 
 msgid "September"
-msgstr ""
+msgstr "9月"
 
 msgid "October"
-msgstr ""
+msgstr "10月"
 
 msgid "November"
-msgstr ""
+msgstr "11月"
 
 msgid "December"
-msgstr ""
+msgstr "12月"
 
-msgid "Monday"
-msgstr ""
+msgid "{} January"
+msgstr "1月{}日"
 
-msgid "Tuesday"
-msgstr ""
+msgid "{} February"
+msgstr "2月{}日"
 
-msgid "Wednesday"
-msgstr ""
+msgid "{} March"
+msgstr "3月{}日"
 
-msgid "Thursday"
-msgstr ""
+msgid "{} April"
+msgstr "4月{}日"
 
-msgid "Friday"
-msgstr ""
+msgid "{} May"
+msgstr "5月{}日"
 
-msgid "Saturday"
-msgstr ""
+msgid "{} June"
+msgstr "6月{}日"
 
-msgid "Sunday"
-msgstr ""
+msgid "{} July"
+msgstr "7月{}日"
+
+msgid "{} August"
+msgstr "8月{}日"
+
+msgid "{} September"
+msgstr "9月{}日"
+
+msgid "{} October"
+msgstr "10月{}日"
+
+msgid "{} November"
+msgstr "11月{}日"
+
+msgid "{} December"
+msgstr "12月{}日"
+
+msgid "Monday {}"
+msgstr "{} 星期一"
+
+msgid "Tuesday {}"
+msgstr "{} 星期二"
+
+msgid "Wednesday {}"
+msgstr "{} 星期三"
+
+msgid "Thursday {}"
+msgstr "{} 星期四"
+
+msgid "Friday {}"
+msgstr "{} 星期五"
+
+msgid "Saturday {}"
+msgstr "{} 星期六"
+
+msgid "Sunday {}"
+msgstr "{} 星期日"
 
 msgid "PNG picture"
-msgstr ""
+msgstr "PNG 图片"
 
 msgid "Search"
 msgstr "搜索"
 
 msgid "Hide Lily"
-msgstr ""
+msgstr "隐藏 Lily"
 
 msgid "Show Lily"
-msgstr ""
+msgstr "显示 Lily"
 
 msgid "Close mini player"
-msgstr ""
+msgstr "关闭迷你播放器"
 
 msgid "Mini player"
-msgstr ""
+msgstr "迷你播放器"
 
 msgid "Pause"
 msgstr "暂停"
@@ -1612,7 +1653,7 @@ msgid "Previous"
 msgstr "上一首"
 
 msgid "Quit"
-msgstr ""
+msgstr "退出"
 
 msgid "Red"
 msgstr "红色"
@@ -1639,10 +1680,50 @@ msgid "From the artwork"
 msgstr "取自插图"
 
 msgid "This file is too large to be a settings backup."
-msgstr ""
+msgstr "此文件过大，不可能是设置备份。"
 
 msgid "This file isn't a Lily settings backup."
 msgstr "此文件不是 Lily 设置备份。"
 
 msgid "This backup is from a newer version of Lily."
 msgstr "此备份来自较新版本的 Lily。"
+
+#. A month and its year, as "October 2025".
+msgid "{0} {1}"
+msgstr "{1}年{0}"
+
+msgid "Listen again"
+msgstr "再次收听"
+
+msgid "Song mixes"
+msgstr "歌曲合辑"
+
+msgid "Quick picks"
+msgstr "快速精选"
+
+msgid "Forgotten favorites"
+msgstr "被遗忘的最爱"
+
+msgid "Trending songs for you"
+msgstr "为你推荐的热门歌曲"
+
+msgid "Mixed for you"
+msgstr "为你混音"
+
+msgid "Fresh finds, old favorites"
+msgstr "新发现与老最爱"
+
+msgid "{} monthly audience"
+msgstr "{} 位月度听众"
+
+msgid "YouTube answered in an unexpected shape"
+msgstr "YouTube 返回了意外的格式"
+
+msgid "YouTube Music has no such page"
+msgstr "YouTube Music 没有这个页面"
+
+msgid "YouTube sent no artist"
+msgstr "YouTube 没有返回艺人"
+
+msgid "the account needs a YouTube channel to share playlists"
+msgstr "账号需要 YouTube 频道才能分享播放列表"
