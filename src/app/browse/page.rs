@@ -1003,12 +1003,15 @@ fn greeting_for(hour: u8) -> &'static str {
 pub(super) fn route_tint(route: &Route) -> slint::Color {
     let rgb = match route {
         // Transparent, for the page to follow the theme's accent.
-        Route::Home | Route::History | Route::Downloads | Route::Replay(_) => {
+        Route::Home
+        | Route::Explore
+        | Route::Search(..)
+        | Route::History
+        | Route::Downloads
+        | Route::Replay(_) => {
             return slint::Color::default();
         }
-        Route::Explore => 0x1e3264,
         Route::Library => 0x3d1f5c,
-        Route::Search(..) => 0x2a2a2a,
         _ => 0x333333,
     };
     opaque(rgb)

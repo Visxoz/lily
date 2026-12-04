@@ -71,7 +71,8 @@ export component PlayButton {
 
     circle := Rectangle {
         border-radius: self.height / 2;
-        background: Theme.sheen(root.color);
+        // Flat, as on iOS.
+        background: root.color;
         drop-shadow-blur: 12px;
         drop-shadow-offset-y: 4px;
         drop-shadow-color: #00000080;
@@ -105,9 +106,9 @@ export component ActionPill {
     in property <string> icon;
     in property <string> text;
     in property <bool> primary;
-    // `readable` keeps the accent light enough in the dark looks for dark
-    // text to read on it, and dark enough in the light one for white.
-    property <color> fg: root.primary ? Theme.text-inverse : Theme.text;
+    // As on iOS: `readable` keeps the accent legible as text in every look, so
+    // the main action stands out without a solid fill.
+    property <color> fg: root.primary ? Theme.accent : Theme.text;
     callback clicked();
     height: 48px;
     // Capped, eliding the label, as some languages' run long; English's fit.
@@ -118,9 +119,7 @@ export component ActionPill {
 
     Rectangle {
         border-radius: self.height / 2;
-        background: root.primary
-            ? Theme.sheen(Theme.accent)
-            : Theme.hover;
+        background: root.primary ? Theme.accent.with-alpha(0.18) : Theme.hover;
         transform-scale: touch.pressed ? 0.96 : touch.has-hover ? 1.03 : 1.0;
         animate transform-scale {
             duration: Theme.fast;
@@ -128,13 +127,13 @@ export component ActionPill {
         }
         Rectangle {
             border-radius: self.height / 2;
-            background: !touch.has-hover ? transparent : root.primary ? Theme.on-colour.with-alpha(0.12) : Theme.ink.with-alpha(0.06);
+            background: !touch.has-hover ? transparent : root.primary ? Theme.accent.with-alpha(0.1) : Theme.ink.with-alpha(0.06);
             animate background { duration: Theme.fast; }
         }
 
         content := HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 24px;
+            padding-left: 16px;
+            padding-right: 20px;
             spacing: 8px;
             alignment: center;
             Icon {

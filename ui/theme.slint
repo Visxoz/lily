@@ -52,11 +52,6 @@ export global Theme {
     out property <duration> fast: 120ms;
     out property <duration> normal: 220ms;
 
-    /// A sheen across `c`, lit from the top left.
-    public pure function sheen(c: color) -> brush {
-        @linear-gradient(150deg, c.brighter(0.2) 0%, c 50%, c.darker(0.15) 100%)
-    }
-
     /// A colour picked for behind white text, such as an artwork's, paled
     /// in the light look so dark text reads on it.
     public pure function tint(c: color) -> color {
