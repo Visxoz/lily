@@ -596,15 +596,16 @@ impl App {
     }
 }
 
-/// Leaves out songs over the length set (unknown lengths stay), videos and
-/// episodes if asked and songs heard this run, falling back to heard songs,
-/// then all.
+/// Leaves out episodes, then songs over the length set (unknown lengths
+/// stay), videos if asked and songs heard this run, falling back to heard
+/// songs, then all.
 fn radio_tracks(mut tracks: Vec<Track>, played: &Played, settings: &Settings) -> Vec<Track> {
+    tracks.retain(|t| !t.is_episode());
     let longest = match settings.radio_max_minutes {
         0 => u32::MAX,
         minutes => minutes * 60,
     };
-    let songs_only = |t: &Track| !(settings.radio_songs_only && (t.video || t.is_episode()));
+    let songs_only = |t: &Track| !(settings.radio_songs_only && t.video);
     let wanted = |t: &Track| t.duration.unwrap_or(0) <= longest && songs_only(t);
     let fresh = |t: &Track| wanted(t) && !played.contains(&t.id);
     if tracks.iter().any(fresh) {
@@ -697,25 +698,19 @@ mod tests {
     }
 
     #[test]
-    fn radio_leaves_out_episodes_with_songs_only() {
+    fn radio_leaves_out_episodes() {
         let episode = Track {
             episode: Some(Default::default()),
             ..track("episode")
         };
-        let radio = vec![episode, track("song")];
-        let mut settings = Settings {
-            radio_songs_only: true,
+        let settings = Settings {
+            radio_songs_only: false,
             ..Default::default()
         };
         let played = Played::default();
-        assert_eq!(
-            ids(radio_tracks(radio.clone(), &played, &settings)),
-            ["song"]
-        );
-        settings.radio_songs_only = false;
-        assert_eq!(
-            ids(radio_tracks(radio, &played, &settings)),
-            ["episode", "song"]
-        );
+        let radio = vec![episode.clone(), track("song")];
+        assert_eq!(ids(radio_tracks(radio, &played, &settings)), ["song"]);
+        let radio = radio_tracks(vec![episode], &played, &settings);
+        assert!(radio.is_empty(), "never kept as the fallback");
     }
 }

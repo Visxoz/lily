@@ -1131,6 +1131,17 @@ mod tests {
         assert!(episode.duration.is_some() && !episode.artists.is_empty());
         assert!(episode.episode.as_ref().is_some_and(|e| !e.date.is_empty()));
 
+        // The newest episode opens as a song would.
+        let visitor = api.visitor_data(true).await.expect("a visitor ID");
+        let stream = crate::streams::resolve(&episode.id, &visitor, None, None).await;
+        let stream = stream.expect("the episode's stream");
+        let kbps = stream.bitrate_kbps.round();
+        eprintln!(
+            "{}: {} {kbps} kbps, {} bytes",
+            episode.id, stream.mime, stream.size
+        );
+        assert!(stream.size > 0 && stream.duration.is_some_and(|d| d > 60.0));
+
         let shows = Route::Search("The Daily".into(), Some(SearchKind::Podcasts));
         let shows = api.page(&shows, false).await.expect("shows found");
         let mut cards = shows.sections.iter().flat_map(Section::cards);

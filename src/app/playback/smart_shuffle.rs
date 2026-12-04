@@ -168,11 +168,9 @@ impl App {
                         // A batch of blocked songs alone brings nothing new.
                         Ok(tracks) => {
                             let (known, blocked) = (&smart.known, &settings.blocked_artists);
-                            smart.pool.extend(
-                                tracks
-                                    .into_iter()
-                                    .filter(|t| !known.contains(&t.id) && !blocked.has(t)),
-                            );
+                            smart.pool.extend(tracks.into_iter().filter(|t| {
+                                !known.contains(&t.id) && !blocked.has(t) && !t.is_episode()
+                            }));
                             !smart.pool.is_empty()
                         }
                         Err(e) => {

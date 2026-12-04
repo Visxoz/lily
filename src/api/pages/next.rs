@@ -9,7 +9,7 @@ use crate::api::{
     convert::ROW_THUMB,
     err,
     innertube::Query,
-    parse::{Navigation, Runs, Sections, Thumbnails, Watch, artists, each},
+    parse::{Navigation, Runs, Sections, Thumbnails, Watch, artists, each, episode},
     video_id,
 };
 
@@ -205,9 +205,16 @@ impl PanelVideo {
             return None;
         }
         let watch = self.navigation_endpoint.watch_endpoint.as_ref();
+        let (artists, episode) = if watch.is_some_and(Watch::is_episode) {
+            let (shows, episode) = episode([&self.long_byline_text]);
+            (shows, Some(episode))
+        } else {
+            (artists(&self.long_byline_text.runs), None)
+        };
         Some(Track {
             title: self.title.text(),
-            artists: artists(&self.long_byline_text.runs),
+            artists,
+            episode,
             album: self.long_byline_text.album(),
             duration: self.length_text.duration(),
             thumb: self.thumbnail.pick(ROW_THUMB),
@@ -315,8 +322,10 @@ mod tests {
     const SONG_BYLINE: &str = r#"[{"text":"Rich The Kid","navigationEndpoint":{"browseEndpoint":{"browseId":"UCr"}}},{"text":" • "},
         {"text":"The World Is Yours","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_1"}}},{"text":" • "},{"text":"2018"}]"#;
     const VIDEO_BYLINE: &str = r#"[{"text":"Darude","navigationEndpoint":{"browseEndpoint":{"browseId":"UCd"}}},{"text":" • "},{"text":"324M views"}]"#;
+    const EPISODE_BYLINE: &str = r#"[{"text":"Quiet Hours","navigationEndpoint":{"browseEndpoint":{"browseId":"MPSPPLquiet"}}},{"text":" • "},{"text":"Nov 17"}]"#;
     const SONG: &str = "MUSIC_VIDEO_TYPE_ATV";
     const VIDEO: &str = "MUSIC_VIDEO_TYPE_OMV";
+    const EPISODE: &str = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE";
 
     fn next(items: &[String]) -> String {
         let tab = |endpoint: &str, page: &str| {
@@ -353,10 +362,11 @@ mod tests {
             ),
             r#"{"automixPreviewVideoRenderer":{}}"#.to_owned(),
             r#"{"playlistPanelVideoRenderer":{"videoId":7}}"#.to_owned(),
+            item("anEpisode01", EPISODE, EPISODE_BYLINE),
         ];
         let tracks = parse(&next(&items)).tracks().unwrap();
         let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
-        let expected = ["yjDMUQPpJk4", "y6120QOlsfU", "wrappedSong"];
+        let expected = ["yjDMUQPpJk4", "y6120QOlsfU", "wrappedSong", "anEpisode01"];
         assert_eq!(ids, expected, "odd items skipped");
         let song = &tracks[0];
         assert_eq!(song.title, "Title yjDMUQPpJk4");
@@ -370,6 +380,11 @@ mod tests {
         assert!(tracks[1].video);
         assert_eq!(tracks[1].artist_names(), "Darude");
         assert_eq!(tracks[1].album, None);
+        assert!(tracks[..3].iter().all(|t| !t.is_episode()));
+        let episode = &tracks[3];
+        assert!(episode.is_episode() && !episode.video);
+        assert_eq!(episode.show(), Some("PLquiet"));
+        assert_eq!(episode.artist_names(), "Quiet Hours");
     }
 
     #[test]
