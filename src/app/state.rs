@@ -273,6 +273,7 @@ pub(super) struct State {
     /// Bumped by each `load_library`, so only the latest answer is shown.
     pub(super) library_generation: u64,
     pub(super) sleep: Option<playback::sleep::Sleep>,
+    pub(super) replay_curves: now_playing::replays::ReplayCurves,
 }
 
 impl State {

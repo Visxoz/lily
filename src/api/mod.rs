@@ -21,6 +21,7 @@ pub use home_feed::{add_recent, arrange as arrange_home};
 pub use library::{PlaylistOption, Rating};
 pub use lyrics::Lyrics;
 pub use model::*;
+pub use pages::Replays;
 
 /// Longest playlist loaded in one go.
 const PLAYLIST_LIMIT: usize = 500;

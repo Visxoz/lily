@@ -5,6 +5,7 @@ pub(super) mod lyrics;
 pub(super) mod mini;
 pub(super) mod motion;
 pub(super) mod queue_panel;
+pub(super) mod replays;
 
 use std::rc::Rc;
 
@@ -78,7 +79,9 @@ impl App {
             self.refresh_motion();
             self.load_rating(track.id.clone());
             self.leave_lyrics();
+            self.forget_replays();
         }
+        self.load_replays();
         self.load_lyrics();
         // The same song again keeps its lyrics; light the line it starts at.
         self.show_lyric_line(position);

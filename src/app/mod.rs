@@ -264,6 +264,7 @@ impl App {
                 library_revision: 0,
                 library_generation: 0,
                 sleep: None,
+                replay_curves: Default::default(),
             }),
             rows: RefCell::default(),
             rows_route: RefCell::default(),

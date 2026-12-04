@@ -3,11 +3,13 @@ mod explore;
 mod library;
 mod next;
 mod playlist;
+mod replays;
 mod search;
 
 use std::ops::Range;
 
 pub(super) use explore::Genre;
+pub use replays::Replays;
 
 use super::{
     Api, Card, CardKind, CardLayout, Header, Lyrics, More, Page, QueueMode, Result, Route,
@@ -357,6 +359,11 @@ impl Api {
             .await?
             .as_ref()
             .and_then(Lyrics::sung))
+    }
+
+    /// Asked signed out, as it is the same for everyone.
+    pub async fn replays(&self, id: &str) -> Result<Option<Replays>> {
+        replays::replays(&self.query(), id).await
     }
 
     pub async fn suggestions(&self, query: &str) -> Vec<String> {

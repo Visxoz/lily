@@ -187,6 +187,7 @@ impl App {
         self.cancel_hide();
         self.hide_art(false);
         self.restore_lyrics();
+        self.load_replays();
         // Some drivers show a blank window after restoring until something
         // repaints, so repaint now and after the restore animation, which
         // can swallow frames.
@@ -225,6 +226,7 @@ impl App {
             set_animated(window, true);
         });
         self.restore_lyrics();
+        self.load_replays();
     }
 
     pub fn quit(&self) {

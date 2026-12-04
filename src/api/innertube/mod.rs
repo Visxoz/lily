@@ -144,6 +144,7 @@ impl InnerTube {
             tube: self.clone(),
             signed_in: false,
             visitor: None,
+            field_mask: None,
         }
     }
 
@@ -282,6 +283,7 @@ pub struct Query {
     tube: InnerTube,
     signed_in: bool,
     visitor: Option<Arc<str>>,
+    field_mask: Option<&'static str>,
 }
 
 impl Query {
@@ -316,6 +318,12 @@ impl Query {
     /// Sends `visitor` in place of the kept one.
     pub fn visitor(mut self, visitor: Option<&str>) -> Self {
         self.visitor = visitor.map(Arc::from);
+        self
+    }
+
+    /// Asks YouTube to answer with these fields alone, a fraction of the whole.
+    pub fn field_mask(mut self, mask: &'static str) -> Self {
+        self.field_mask = Some(mask);
         self
     }
 
@@ -397,6 +405,9 @@ impl Query {
             .header("X-YouTube-Client-Version", client.version)
             .header("X-Goog-Visitor-Id", visitor)
             .body(body.to_owned());
+        if let Some(mask) = self.field_mask {
+            request = request.header("X-Goog-FieldMask", mask);
+        }
         if let Some(login) = login {
             request = login.sign(request, client.origin);
         }

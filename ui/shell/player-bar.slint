@@ -111,6 +111,12 @@ export component PlayerBar inherits Rectangle {
             activated => { Api.card-action("pin", "song", Api.playing-id); }
         }
 
+        if Api.best-part >= 0: MenuEntry {
+            text: "Best part";
+            icon: Icons.trending-up;
+            activated => { root.seek(Api.best-part); }
+        }
+
         MenuEntry {
             text: "Go to artist";
             icon: Icons.account;
@@ -314,12 +320,27 @@ export component PlayerBar inherits Rectangle {
                 color: Theme.text-secondary;
             }
 
-            Slider {
+            Rectangle {
                 horizontal-stretch: 1;
-                enabled: root.has-track;
-                value: root.np-duration > 0 ? root.np-position / root.np-duration : 0;
-                buffered: root.np-buffered;
-                seek(f) => { root.seek(f); }
+                height: 16px;
+                // YouTube's most replayed curve, rising to the track's top, beneath
+                // the slider so it takes no clicks.
+                if Api.replay-curve != "": Path {
+                    height: 10px;
+                    y: (parent.height - 4px) / 2 - self.height;
+                    viewbox-width: 100;
+                    viewbox-height: 1;
+                    fit: fill;
+                    commands: Api.replay-curve;
+                    fill: Theme.ink.with-alpha(0.12);
+                }
+
+                Slider {
+                    enabled: root.has-track;
+                    value: root.np-duration > 0 ? root.np-position / root.np-duration : 0;
+                    buffered: root.np-buffered;
+                    seek(f) => { root.seek(f); }
+                }
             }
 
             Text {
