@@ -83,6 +83,8 @@ A single exe in Rust, drawn by the GPU, with a mini player that stays on top. It
 
 <img src="docs/looks.svg" width="100%" alt="Three looks, Black, Dark and Light, and nine accents: Lily's orchid, Red, Orange, Green, Teal, Blue, Purple, Pink, or one from the artwork">
 
+Lily speaks the language Windows shows, or one picked in Settings: English, Brazilian Portuguese, Chinese (Simplified), French, German, Italian, Japanese, Korean, Russian, Spanish and Turkish.
+
 ## Install
 
 Grab one from the [latest release](https://github.com/Visxoz/lily/releases/latest):
