@@ -135,9 +135,9 @@ impl Api {
         self.edit_playlist(playlist_id, &actions).await
     }
 
-    /// Makes a private playlist and returns its ID. The create call takes only
-    /// so many songs, so the rest are added after.
-    pub async fn create_playlist(&self, title: &str, video_ids: &[String]) -> Result<String> {
+    /// Makes a private playlist. The create call takes only so many songs, so
+    /// the rest are added after, a batch at a time.
+    pub async fn create_playlist(&self, title: &str, video_ids: &[String]) -> Result<Created> {
         all_video_ids(video_ids)?;
         let (first, rest) = video_ids.split_at(video_ids.len().min(PER_REQUEST));
         let created = self
@@ -154,9 +154,31 @@ impl Api {
             .ok()
             .and_then(|v| v["playlistId"].as_str().map(str::to_owned))
             .ok_or("YouTube did not return the new playlist")?;
-        self.add_to_playlist(&id, rest).await?;
-        Ok(id)
+        let mut saved = first.len();
+        for batch in rest.chunks(PER_REQUEST) {
+            if let Err(e) = self.add_to_playlist(&id, batch).await {
+                return Ok(Created {
+                    id,
+                    saved,
+                    failed: Some(e),
+                });
+            }
+            saved += batch.len();
+        }
+        Ok(Created {
+            id,
+            saved,
+            failed: None,
+        })
     }
+}
+
+/// A playlist made, and how many of its songs went in: all, unless adding a
+/// later batch failed.
+pub struct Created {
+    pub id: String,
+    pub saved: usize,
+    pub failed: Option<String>,
 }
 
 impl Api {
@@ -731,18 +753,30 @@ mod tests {
         let videos = VIDEOS.map(String::from);
         // Named first, so one made by a call that then failed can be found.
         eprintln!("making the private playlist {title:?}");
-        let id = rt
+        let created = rt
             .block_on(api.create_playlist(&title, &videos))
             .expect("scratch playlist made");
+        let id = created.id;
         eprintln!("made it: {id}");
 
         // Spawned, so a failed assertion comes back here to clean up after.
         let edited = rt.block_on(rt.spawn(edit_scratch(api.clone(), id.clone(), title)));
-        let deleted = rt.block_on(api.delete_playlist(&id));
+        delete_scratch(&rt, &api, &id, edited);
+    }
+
+    /// Deletes the scratch playlist however the checks on it went, then
+    /// fails as they did.
+    fn delete_scratch(
+        rt: &tokio::runtime::Runtime,
+        api: &Api,
+        id: &str,
+        checked: std::result::Result<(), tokio::task::JoinError>,
+    ) {
+        let deleted = rt.block_on(api.delete_playlist(id));
         eprintln!("deleted it: {deleted:?}");
         let gone = rt.block_on(async {
             for _ in 0..3 {
-                if load(&api, &id).await.is_err() {
+                if load(api, id).await.is_err() {
                     return true;
                 }
             }
@@ -750,7 +784,7 @@ mod tests {
         });
         eprintln!("gone: {gone}");
 
-        if let Err(e) = edited {
+        if let Err(e) = checked {
             match e.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
                 Err(e) => panic!("{e}"),
@@ -758,5 +792,59 @@ mod tests {
         }
         deleted.expect("scratch playlist deleted");
         assert!(gone, "the deleted playlist {id} still opens");
+    }
+
+    /// Reads a small CSV as the import does, matches its songs, makes them a
+    /// private playlist on the signed-in account, checks it and deletes it.
+    #[test]
+    #[ignore = "edits the signed-in account; run by hand"]
+    fn live_imports_a_csv_into_a_scratch_playlist() {
+        use crate::api::import::{read, searches};
+        let dir = Scratch::new("import");
+        let Some(api) = dir.signed_in() else {
+            return;
+        };
+        let file = dir.0.join("playlist.csv");
+        let csv = "Video ID,Track Name,Artist Name(s),Track Duration (ms)\n\
+            ,Never Gonna Give You Up,Rick Astley,213573\n\
+            kJQP7kiw5Fk,,,\n\
+            ,Zzqxv No Such Song,Nobody Whatsoever,200000\n";
+        std::fs::write(&file, csv).expect("the file is written");
+        let (rows, cut) = read(&file).expect("the file reads");
+        assert_eq!((rows.len(), cut), (3, false));
+        let rt = tokio::runtime::Runtime::new().expect("runtime starts");
+        let mut found: Vec<Option<String>> = rows.iter().map(|r| r.video_id.clone()).collect();
+        for search in searches(&rows) {
+            let asked: Vec<_> = search.iter().map(|&i| rows[i].clone()).collect();
+            let songs = rt.block_on(api.find_songs(&asked)).expect("searched");
+            for (&i, song) in search.iter().zip(songs) {
+                found[i] = song.map(|s| s.id);
+            }
+        }
+        eprintln!("matched: {found:?}");
+        assert!(found[0].is_some(), "the song is found");
+        assert!(found[2].is_none(), "a song that isn't has no match");
+        let songs: Vec<String> = found.into_iter().flatten().collect();
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let title = format!("Lily import test {stamp}");
+        eprintln!("making the private playlist {title:?}");
+        let created = rt
+            .block_on(api.create_playlist(&title, &songs))
+            .expect("scratch playlist made");
+        let id = created.id;
+        eprintln!("made it: {id}");
+
+        let (scratch, target) = (api.clone(), id.clone());
+        let checked = rt.block_on(rt.spawn(async move {
+            let page = load(&scratch, &target).await.expect("the playlist opens");
+            let header = page.header.as_ref().expect("a header");
+            assert_eq!(header.title, title);
+            assert_eq!(header.privacy, Some(PlaylistPrivacy::Private));
+            assert_eq!(ids(&page).len(), songs.len(), "every song was added");
+        }));
+        delete_scratch(&rt, &api, &id, checked);
     }
 }

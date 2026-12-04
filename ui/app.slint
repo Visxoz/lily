@@ -1,6 +1,7 @@
 import { EqualiserDialog, HeadphonesDialog } from "dialogs/equaliser.slint";
 import { LyricCardWindow, LyricShare, ShareLyricsDialog } from "dialogs/lyric-card.slint";
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
+import { ImportDialog, ImportItem, PlaylistImport } from "dialogs/playlist-import.slint";
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
 import { AnimatedArtDialog, BlockAiDialog, SettingsDialog } from "dialogs/settings.slint";
 import { SignInDialog } from "dialogs/sign-in.slint";
@@ -37,6 +38,8 @@ export {
     RowKind,
     QueueItem,
     PlaylistChoice,
+    PlaylistImport,
+    ImportItem,
     AccentChoice,
     Rows,
 }
@@ -429,7 +432,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open || LyricShare.open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open || LyricShare.open || PlaylistImport.open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -456,6 +459,22 @@ export component AppWindow inherits Window {
     changed share-shown => {
         if !root.share-shown {
             LyricShare.closed();
+        }
+    }
+    import-linger := Linger {
+        open: PlaylistImport.open;
+    }
+    property <bool> import-shown: import-linger.shown;
+    changed import-shown => {
+        if !root.import-shown {
+            PlaylistImport.closed();
+        }
+    }
+    // Its name field had it.
+    property <bool> import-open: PlaylistImport.open;
+    changed import-open => {
+        if !root.import-open {
+            keys.focus();
         }
     }
 
@@ -508,6 +527,9 @@ export component AppWindow inherits Window {
                 root.delete-open = false;
                 root.delete-upload-open = false;
                 LyricShare.open = false;
+                if PlaylistImport.open {
+                    PlaylistImport.close();
+                }
                 return accept;
             }
             if ev.text == Key.Escape && root.queue-selected > 0 && root.queue-shown {
@@ -922,6 +944,8 @@ export component AppWindow inherits Window {
         }
 
         if share-linger.shown: ShareLyricsDialog { }
+
+        if import-linger.shown: ImportDialog { }
 
         if sign-in-linger.shown: SignInDialog {
             signing-in: root.signing-in;

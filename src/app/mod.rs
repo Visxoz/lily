@@ -159,6 +159,7 @@ pub struct App {
     headphones_pick: Cell<u64>,
     /// Bumped as the audio cache is measured, so only the last shows.
     audio_cache_asks: Cell<u64>,
+    import: RefCell<library::import::Import>,
     tray: OnceCell<crate::platform::tray::Tray>,
     /// Set as the window minimises on its way to the tray.
     hide_pending: Cell<bool>,
@@ -332,6 +333,7 @@ impl App {
             headphones_search: Cell::new(None),
             headphones_pick: Cell::new(0),
             audio_cache_asks: Cell::new(0),
+            import: RefCell::default(),
             tray: OnceCell::new(),
             hide_pending: Cell::new(false),
             mini: RefCell::new(None),

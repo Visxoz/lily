@@ -18,6 +18,7 @@ use super::{
     convert::{ALBUMS, card_section, saved_albums, track_section},
     format::playlist_meta,
     home_feed,
+    import::ImportRow,
     innertube::Query,
     is_upload_page, is_video_id, lyrics,
 };
@@ -365,6 +366,16 @@ impl Api {
     /// the like) have none.
     pub async fn song_version(&self, video: &Track) -> Result<Option<Track>> {
         search::song_version(&self.query(), video).await
+    }
+
+    /// One search for `rows`, which share a title and artist, and the song
+    /// each matches, if any.
+    pub async fn find_songs(&self, rows: &[ImportRow]) -> Result<Vec<Option<Track>>> {
+        let Some(first) = rows.first() else {
+            return Ok(Vec::new());
+        };
+        let songs = search::songs(&self.query(), &first.query()).await?;
+        Ok(rows.iter().map(|row| row.song(&songs).cloned()).collect())
     }
 
     /// YouTube's lyrics, or another site's better ones that agree with them,

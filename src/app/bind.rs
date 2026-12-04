@@ -4,7 +4,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::App;
 use crate::{
-    Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras,
+    Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras, PlaylistImport,
     api::{Rating, Route, SearchKind, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -41,6 +41,7 @@ impl App {
             "uploaded-albums" => app.navigate(Route::Uploads(UploadList::Albums), true),
             "uploaded-artists" => app.navigate(Route::Uploads(UploadList::Artists), true),
             "add-folder" => app.add_folder(),
+            "import-file" => app.import_from_file(),
             _ => app.reload(),
         });
         on!(on_back, |app| app.go_back());
@@ -289,6 +290,11 @@ impl App {
         on!(share.on_save, |app| app.save_lyric_card());
         on!(share.on_copy, |app| app.copy_lyric_card());
         on!(share.on_closed, |app| app.lyric_share_closed());
+        let import = ui.global::<PlaylistImport>();
+        on!(import.on_retry, |app| app.retry_import());
+        on!(import.on_create, |app, name| app.create_import(&name));
+        on!(import.on_close, |app| app.close_import());
+        on!(import.on_closed, |app| app.import_closed());
         on!(on_set_speed, |app, index| app.set_speed(index as usize));
         on!(on_set_close_to_tray, |app, value| app
             .set_close_to_tray(value));

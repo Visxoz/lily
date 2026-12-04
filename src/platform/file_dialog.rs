@@ -1,4 +1,5 @@
-//! Windows' file dialogs: music folders, settings backups and lyric cards.
+//! Windows' file dialogs: music folders, settings backups, lyric cards and
+//! playlists to import.
 
 use std::path::PathBuf;
 
@@ -21,6 +22,8 @@ pub enum Pick {
     Folder,
     /// A JSON file to read.
     Open,
+    /// A CSV file to read.
+    Csv,
     /// A file to write, named this at first: a PNG picture by its
     /// extension, else JSON.
     Save(String),
@@ -46,7 +49,7 @@ fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
         let picked = (|| {
             let class = match kind {
                 Pick::Save(_) => &FileSaveDialog,
-                Pick::Folder | Pick::Open => &FileOpenDialog,
+                Pick::Folder | Pick::Open | Pick::Csv => &FileOpenDialog,
             };
             let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER).ok()?;
             let mut options = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
@@ -57,6 +60,7 @@ fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
                     Pick::Save(file) if file.ends_with(".png") => {
                         (w!("PNG picture"), w!("*.png"), w!("png"))
                     }
+                    Pick::Csv => (w!("CSV"), w!("*.csv"), w!("csv")),
                     _ => (w!("JSON"), w!("*.json"), w!("json")),
                 };
                 let filter = COMDLG_FILTERSPEC {

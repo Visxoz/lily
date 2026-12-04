@@ -200,6 +200,14 @@ export component PageView inherits Rectangle {
             icon: Icons.account;
             activated => { root.go("uploaded-artists"); }
         }
+
+        MenuDivider { }
+
+        MenuEntry {
+            text: "Import playlist from a file";
+            icon: Icons.save-to-playlist;
+            activated => { root.go("import-file"); }
+        }
     }
 
     // Sticky title once the header scrolls away; not over a search's filters.

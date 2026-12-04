@@ -135,6 +135,12 @@ pub(super) async fn song_version(q: &Query, video: &Track) -> Result<Option<Trac
     Ok(tracks(&shelf).find(|song| !song.video && is_song_version(video, song)))
 }
 
+/// The songs filter's first page, music videos left out.
+pub(super) async fn songs(q: &Query, query: &str) -> Result<Vec<Track>> {
+    let shelf = first_page(q, query, SearchKind::Songs).await?;
+    Ok(tracks(&shelf).filter(|song| !song.video).collect())
+}
+
 /// Adds `new` up to `cap`; says whether it added any with room left.
 fn grow<T>(list: &mut Vec<T>, new: impl Iterator<Item = T>, cap: usize) -> bool {
     let before = list.len();

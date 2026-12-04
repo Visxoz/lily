@@ -130,9 +130,11 @@ pub(super) fn artist(track: &Track) -> Option<String> {
 pub(crate) fn same_song(track: &Track, title: &str, artist: &str, duration: Option<f64>) -> bool {
     let close = matches!((track.duration, duration),
         (Some(length), Some(duration)) if (f64::from(length) - duration).abs() <= 3.0);
-    if !close {
-        return false;
-    }
+    close && same_name(track, title, artist)
+}
+
+/// `same_song` for a song without a length.
+pub(in crate::api) fn same_name(track: &Track, title: &str, artist: &str) -> bool {
     let ((ours, our_versions), (theirs, their_versions)) = (parts(&track.title), parts(title));
     if ours != theirs || (our_versions ^ their_versions) & LYRIC_VERSIONS != 0 {
         return false;
@@ -142,6 +144,27 @@ pub(crate) fn same_song(track: &Track, title: &str, artist: &str, duration: Opti
         .artists
         .iter()
         .any(|a| credits(&a.name).iter().any(|name| theirs.contains(name)))
+}
+
+/// Every artist `artist` credits is among the song's.
+pub(in crate::api) fn all_artists(track: &Track, artist: &str) -> bool {
+    let ours: Vec<String> = track
+        .artists
+        .iter()
+        .flat_map(|a| credits(&a.name))
+        .collect();
+    let theirs = credits(artist);
+    !theirs.is_empty() && theirs.iter().all(|name| ours.contains(name))
+}
+
+/// The same album name, editions aside.
+pub(in crate::api) fn same_album(album: &str, other: &str) -> bool {
+    parts(album).0 == parts(other).0
+}
+
+/// Editions a playlist keeps apart though their lyrics match.
+pub(in crate::api) fn same_edition(title: &str, other: &str) -> bool {
+    (parts(title).1 ^ parts(other).1) & !LYRIC_VERSIONS == 0
 }
 
 /// YouTube's lyrics tokenised once, to hold each site's against.

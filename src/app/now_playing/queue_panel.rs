@@ -5,7 +5,6 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Model};
 
 use crate::Drag;
-use crate::api::{self, Card, CardKind, Route};
 use crate::app::{App, State, now_playing::queue_item};
 
 const REBUILD_PAST: usize = 64;
@@ -275,44 +274,6 @@ impl App {
         }
         let today = crate::app::local_now();
         let title = format!("Queue {} {} {}", today.day(), today.month(), today.year());
-        self.toast(format!(
-            "Saving {} as a playlist…",
-            api::songs(ids.len() as u64)
-        ));
-        let api = self.api.clone();
-        let name = title.clone();
-        let count = ids.len() as u64;
-        let account = self.state.borrow().account;
-        self.spawn(
-            async move { api.create_playlist(&name, &ids).await },
-            move |app, result| match result {
-                Ok(id) => {
-                    app.toast(format!("Saved as \u{201c}{title}\u{201d}"));
-                    // Signed in or out meanwhile, it is the last account's.
-                    if app.state.borrow().account != account {
-                        return;
-                    }
-                    // YouTube's list of playlists takes a while to hold one just
-                    // made, so it joins the sidebar here rather than by a reload.
-                    app.state.borrow_mut().page_cache.remove(&Route::Library);
-                    let card = Card {
-                        kind: CardKind::Playlist,
-                        id,
-                        title,
-                        subtitle: format!("Playlist \u{2022} {}", api::songs(count)),
-                        thumb,
-                        track: None,
-                    };
-                    app.edit_library(move |cards| {
-                        if !cards.iter().any(|c| c.id == card.id) {
-                            // First among the account's own, after Liked music.
-                            let at = cards.iter().position(|c| c.id.starts_with("PL"));
-                            cards.insert(at.unwrap_or(cards.len()), card);
-                        }
-                    });
-                }
-                Err(e) => app.toast(format!("Couldn't save the playlist: {e}")),
-            },
-        );
+        self.save_playlist(title, ids, thumb, |_, _| {});
     }
 }

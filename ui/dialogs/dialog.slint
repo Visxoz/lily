@@ -8,6 +8,8 @@ export component Dialog inherits Rectangle {
     in property <string> title;
     in property <length> dialog-width: 520px;
     in property <bool> open: true;
+    /// A click beside the card closes it.
+    in property <bool> backdrop-closes: true;
     callback close();
     /// Shown, so visible: focus set before then, as in `init`, doesn't take.
     callback opened();
@@ -29,7 +31,11 @@ export component Dialog inherits Rectangle {
     background: root.shown ? #000000b0 : #00000000;
     animate background { duration: Theme.normal; }
     TouchArea {
-        clicked => { root.close(); }
+        clicked => {
+            if root.backdrop-closes {
+                root.close();
+            }
+        }
     }
 
     // Placed explicitly so its fixed size isn't passed up as the window's

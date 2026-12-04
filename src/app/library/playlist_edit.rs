@@ -1,7 +1,8 @@
-//! Edits to the account's own playlists, from the page showing one. Songs
-//! removed or moved show so at once, and go back should YouTube refuse.
+//! Edits to the account's own playlists, from the page showing one, and new
+//! ones saved. Songs removed or moved show so at once, and go back should
+//! YouTube refuse.
 
-use std::{ops::RangeInclusive, rc::Rc, time::Instant};
+use std::{collections::HashSet, ops::RangeInclusive, rc::Rc, time::Instant};
 
 use slint::{ComponentHandle, Model};
 
@@ -254,6 +255,69 @@ impl App {
         };
         self.list_library();
         self.spawn(async move { settings::save_library(&cards) }, |_, ()| {});
+    }
+
+    /// Saves `ids` as a private playlist called `title`, toasting how it went,
+    /// then `done` with whether the playlist was made.
+    pub(in crate::app) fn save_playlist(
+        self: &Rc<Self>,
+        title: String,
+        mut ids: Vec<String>,
+        thumb: Option<String>,
+        done: impl FnOnce(&Rc<Self>, bool) + 'static,
+    ) {
+        // YouTube refuses a song already in the playlist.
+        let mut seen = HashSet::with_capacity(ids.len());
+        ids.retain(|id| seen.insert(id.clone()));
+        self.toast(format!(
+            "Saving {} as a playlist…",
+            api::songs(ids.len() as u64)
+        ));
+        let api = self.api.clone();
+        let name = title.clone();
+        let account = self.state.borrow().account;
+        self.spawn(
+            async move { api.create_playlist(&name, &ids).await },
+            move |app, result| {
+                let created = match result {
+                    Ok(created) => created,
+                    Err(e) => {
+                        app.toast(format!("Couldn't save the playlist: {e}"));
+                        return done(app, false);
+                    }
+                };
+                done(app, true);
+                app.toast(match &created.failed {
+                    None => format!("Saved as \u{201c}{title}\u{201d}"),
+                    Some(e) => format!(
+                        "Saved only the first {} to \u{201c}{title}\u{201d}: {e}",
+                        api::songs(created.saved as u64)
+                    ),
+                });
+                // Signed in or out meanwhile, it is the last account's.
+                if app.state.borrow().account != account {
+                    return;
+                }
+                // YouTube's list of playlists takes a while to hold one just
+                // made, so it joins the sidebar here rather than by a reload.
+                app.state.borrow_mut().page_cache.remove(&Route::Library);
+                let card = Card {
+                    kind: CardKind::Playlist,
+                    id: created.id,
+                    title,
+                    subtitle: format!("Playlist \u{2022} {}", api::songs(created.saved as u64)),
+                    thumb,
+                    track: None,
+                };
+                app.edit_library(move |cards| {
+                    if !cards.iter().any(|c| c.id == card.id) {
+                        // First among the account's own, after Liked music.
+                        let at = cards.iter().position(|c| c.id.starts_with("PL"));
+                        cards.insert(at.unwrap_or(cards.len()), card);
+                    }
+                });
+            },
+        );
     }
 
     /// The header's rename, privacy and delete; the first and last ask first.

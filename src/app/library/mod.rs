@@ -1,8 +1,9 @@
 //! The user's library: ratings, the add-to-playlist picker, saving albums
 //! and playlists and subscribing to artists, their own playlists' edits,
-//! blocked artists, pins, and music kept offline.
+//! playlists imported, blocked artists, pins, and music kept offline.
 
 mod blocked;
+pub(super) mod import;
 pub(super) mod offline;
 pub(super) mod pins;
 pub(super) mod playlist_edit;

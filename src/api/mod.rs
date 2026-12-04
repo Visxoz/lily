@@ -3,6 +3,7 @@ mod convert;
 mod format;
 mod history;
 mod home_feed;
+pub mod import;
 mod innertube;
 mod library;
 pub mod lyrics;

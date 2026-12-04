@@ -1,0 +1,109 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { ListView } from "../widgets/list.slint";
+import { Dialog } from "dialog.slint";
+
+/// A song of the playlist imported, and how its search went.
+export struct ImportItem {
+    title: string,
+    detail: string,
+    /// Why it isn't added, or empty.
+    note: string,
+    /// Not added, or not found yet.
+    dim: bool,
+}
+
+export global PlaylistImport {
+    in-out property <bool> open;
+    in property <[ImportItem]> items;
+    /// The new playlist's name to begin with.
+    in property <string> name;
+    in property <string> status;
+    /// Searching has ended, so the playlist can be made.
+    in property <bool> done;
+    in property <bool> can-retry;
+    callback retry();
+    callback create(name: string);
+    /// Ends the import, its searches too.
+    callback close();
+    /// Gone from the screen, so what it held can go.
+    callback closed();
+}
+
+export component ImportDialog inherits Dialog {
+    property <length> row-height: 48px;
+    title: "Import playlist";
+    dialog-width: 560px;
+    open: PlaylistImport.open;
+    // A stray click beside it would lose a long search; its X still closes it.
+    backdrop-closes: PlaylistImport.done;
+    close => { PlaylistImport.close(); }
+    field := LineEdit {
+        text: PlaylistImport.name;
+        placeholder-text: "Name";
+    }
+
+    Text {
+        text: PlaylistImport.status;
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+
+    songs := ListView {
+        height: min(360px, PlaylistImport.items.length * root.row-height);
+        for item in PlaylistImport.items: Rectangle {
+            width: songs.visible-width;
+            height: root.row-height;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: item.title;
+                        overflow: elide;
+                        font-size: 14px;
+                        color: item.dim ? Theme.text-secondary : Theme.text;
+                    }
+
+                    Text {
+                        text: item.detail;
+                        overflow: elide;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                    }
+                }
+
+                Text {
+                    text: item.note;
+                    vertical-alignment: center;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: 12px;
+        if PlaylistImport.can-retry: PillButton {
+            text: "Retry";
+            clicked => { PlaylistImport.retry(); }
+        }
+        PillButton {
+            text: "Cancel";
+            clicked => { PlaylistImport.close(); }
+        }
+
+        if PlaylistImport.done: PillButton {
+            text: "Create";
+            primary: true;
+            clicked => { PlaylistImport.create(field.text); }
+        }
+    }
+}
