@@ -321,8 +321,9 @@ pub struct Settings {
     /// The full player plays the song's Spotify Canvas or its album's Apple
     /// Music motion cover, where there is one.
     pub animated_art: bool,
-    /// Shows each lyric line's translation beneath it.
-    pub lyrics_translation: bool,
+    /// Asks the translation services for lyrics without their own; renamed
+    /// from `lyrics_translation` so sending lines away is a fresh choice.
+    pub lyrics_translations: bool,
     /// Likewise their romanisation.
     pub lyrics_romanisation: bool,
     pub window: Option<WindowGeometry>,
@@ -540,7 +541,7 @@ impl Default for Settings {
             accent: Accent::Lily,
             albums_by_artist: false,
             animated_art: false,
-            lyrics_translation: false,
+            lyrics_translations: false,
             lyrics_romanisation: false,
             window: None,
             mini_position: None,

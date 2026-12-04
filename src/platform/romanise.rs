@@ -1,7 +1,5 @@
-//! Lyrics in Latin letters, made on the PC: Windows' own ICU transliterates,
-//! and its Japanese analyser reads kanji as Japanese, which ICU reads as
-//! Mandarin. Both are looked up at run time, so a Windows without them only
-//! goes without.
+//! Lyrics in Latin letters through Windows' ICU, with its Japanese analyser
+//! for kanji, which ICU reads as Mandarin; a Windows without them goes without.
 
 use std::{
     ffi::c_void,
@@ -54,25 +52,26 @@ fn reads_in_japanese(text: &str) -> bool {
     text.chars().any(|c| within(&KANA, c) || within(&HAN, c))
 }
 
-/// Whether any line would come out differently, so Romanisation is offered.
-pub fn wanted(lines: &[String]) -> bool {
-    let any = lines
-        .iter()
-        .any(|line| line.chars().any(|c| within(&KANA, c) || transliterable(c)));
-    any && icu().is_some()
+fn has_kana(text: &str) -> bool {
+    text.chars().any(|c| within(&KANA, c))
 }
 
-/// Each line in Latin letters, `""` where it is already, a break, or can't
-/// be read. Kana anywhere make the song Japanese, as Chinese lyrics seldom
-/// hold any, so its kanji are read as Japanese, or, where Windows has no
-/// Japanese, left unread. Blocks, so off the UI thread.
+/// Whether any line would come out differently, so Romanisation is offered.
+/// By script alone, as ICU loads off the UI thread; every Windows Lily runs
+/// on has it.
+pub fn wanted(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .any(|line| has_kana(line) || line.chars().any(transliterable))
+}
+
+/// Each line in Latin letters, `""` where already or unreadable; blocks.
+/// Kana anywhere make the song Japanese, as Chinese lyrics seldom hold any.
 pub fn romanised(lines: &[String]) -> Vec<String> {
     let Some(latin) = icu().and_then(|icu| Transliterator::new(icu, "Any-Latin")) else {
         return vec![String::new(); lines.len()];
     };
-    let japanese = lines
-        .iter()
-        .any(|line| line.chars().any(|c| within(&KANA, c)));
+    let japanese = lines.iter().any(|line| has_kana(line));
     // The analyser is single-threaded, so wants this thread's apartment.
     // SAFETY: paired with `CoUninitialize` below only if it succeeded.
     let apartment = japanese && unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
@@ -98,32 +97,61 @@ pub fn romanised(lines: &[String]) -> Vec<String> {
     read
 }
 
+/// The most the analyser reads at once, in characters.
+const ANALYSED: usize = 100;
+
 /// Word by word, spaced apart, with words in other scripts as written; kana
-/// alone through ICU where the analyser reads nothing.
+/// alone through ICU where the analyser reads nothing, as without Windows'
+/// Japanese.
 fn read_japanese(line: &str, latin: &Transliterator) -> Option<String> {
-    let words = JapanesePhoneticAnalyzer::GetWords(&line.into()).ok()?;
-    if words.Size().ok()? == 0 {
-        return (!line.chars().any(|c| within(&HAN, c)))
-            .then(|| latin.apply(line))
-            .flatten();
-    }
     let mut read = String::with_capacity(line.len() * 2);
     let mut after_word = false;
-    for phoneme in &words {
-        let display = phoneme.DisplayText().ok()?.to_string_lossy();
-        let token = if reads_in_japanese(&display) {
-            latin.apply(&phoneme.YomiText().ok()?.to_string_lossy())?
-        } else {
-            display.clone()
-        };
-        let word = !is_break(&display);
-        if word && after_word {
-            read.push(' ');
+    for piece in pieces(line, ANALYSED) {
+        let words = JapanesePhoneticAnalyzer::GetWords(&piece.into()).ok()?;
+        if words.Size().ok()? == 0 {
+            if !reads_in_japanese(piece) {
+                continue;
+            }
+            return (!line.chars().any(|c| within(&HAN, c)))
+                .then(|| latin.apply(line))
+                .flatten();
         }
-        read.push_str(&token);
-        after_word = word;
+        for phoneme in &words {
+            let display = phoneme.DisplayText().ok()?.to_string_lossy();
+            let token = if reads_in_japanese(&display) {
+                latin.apply(&phoneme.YomiText().ok()?.to_string_lossy())?
+            } else {
+                display.clone()
+            };
+            let word = !is_break(&display);
+            if word && after_word {
+                read.push(' ');
+            }
+            read.push_str(&token);
+            after_word = word;
+        }
     }
     Some(read)
+}
+
+/// `text` in pieces of at most `most` characters, each cut after its last
+/// space where it has one.
+fn pieces(text: &str, most: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.char_indices().nth(most).map_or(rest.len(), |(at, _)| {
+            rest[..at]
+                .char_indices()
+                .rfind(|(_, c)| c.is_whitespace())
+                .map_or(at, |(space, c)| space + c.len_utf8())
+        });
+        let (piece, after) = rest.split_at(end);
+        rest = after;
+        Some(piece)
+    })
 }
 
 type Open = unsafe extern "C" fn(
@@ -249,6 +277,15 @@ mod tests {
         assert!(wants(&["そらへ"]));
         assert!(!wants(&["Walking home tonight", "♪"]));
         assert!(!wants(&["على الطريق"]), "written without most vowels");
+    }
+
+    #[test]
+    fn cuts_long_lines_for_the_analyser_after_a_space() {
+        let cut = |text, most| pieces(text, most).collect::<Vec<_>>();
+        assert_eq!(cut("そらへ", 5), ["そらへ"]);
+        assert_eq!(cut("あい うえお", 4), ["あい ", "うえお"]);
+        assert_eq!(cut("あいうえお", 2), ["あい", "うえ", "お"], "no space");
+        assert!(cut("", 4).is_empty());
     }
 
     #[test]

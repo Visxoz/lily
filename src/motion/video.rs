@@ -361,8 +361,13 @@ impl Mf {
 /// `F` must be the function's own signature.
 unsafe fn function<F: Copy>(library: PCWSTR, name: &CStr) -> std::result::Result<F, String> {
     // SAFETY: `library` is a null-terminated literal; the caller vouches for `F`.
-    unsafe { crate::platform::system_function(library.as_ptr(), name) }
-        .ok_or_else(|| "Media Foundation isn't installed".into())
+    unsafe { crate::platform::system_function(library.as_ptr(), name) }.ok_or_else(|| {
+        // Missing on Windows N, or the function missing from it.
+        format!(
+            "Media Foundation's {} isn't available",
+            name.to_string_lossy()
+        )
+    })
 }
 
 /// Shuts Media Foundation down once the reader is gone.

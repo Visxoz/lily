@@ -155,7 +155,8 @@ fn target() -> &'static str {
     })
 }
 
-/// A language tag's language, Chinese by its script, and English for none.
+/// A language tag's language, Chinese by its script, Filipino and Norwegian
+/// by the services' names, and English for none.
 fn language(tag: &str) -> String {
     let mut parts = tag.split(['-', '_']);
     let language = parts.next().unwrap_or_default().to_ascii_lowercase();
@@ -168,6 +169,7 @@ fn language(tag: &str) -> String {
         }
         "zh" => "zh-CN".to_owned(),
         "nb" | "nn" => "no".to_owned(),
+        "fil" => "tl".to_owned(),
         _ => language,
     }
 }
@@ -231,10 +233,10 @@ fn batches<'a, 'b>(lines: &'b [&'a str]) -> impl Iterator<Item = &'b [&'a str]> 
     let mut rest = lines;
     std::iter::from_fn(move || {
         let (mut taken, mut chars) = (0, 0);
-        while let Some(line) = rest.get(taken)
-            && (taken == 0 || chars + line.len() < BATCH_CHARS)
+        while let Some(length) = rest.get(taken).map(|line| line.chars().count())
+            && (taken == 0 || chars + length < BATCH_CHARS)
         {
-            chars += line.len() + 1;
+            chars += length + 1;
             taken += 1;
         }
         let (batch, after) = rest.split_at(taken);
@@ -318,6 +320,7 @@ mod tests {
         assert_eq!(language("zh-HK"), "zh-TW");
         assert_eq!(language("zh-CN"), "zh-CN");
         assert_eq!(language("nb-NO"), "no");
+        assert_eq!(language("fil-PH"), "tl");
         assert_eq!(language(""), "en");
     }
 
@@ -362,6 +365,10 @@ mod tests {
         let lines = ["a", "b", &long, "c"];
         let batches: Vec<_> = batches(&lines).collect();
         assert_eq!(batches, [&lines[..2], &lines[2..3], &lines[3..]]);
+        // By characters, not their bytes.
+        let wide = "あ".repeat(BATCH_CHARS / 2);
+        let lines = [wide.as_str(), "b"];
+        assert_eq!(super::batches(&lines).count(), 1);
     }
 
     #[tokio::test]

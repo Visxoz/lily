@@ -35,7 +35,7 @@ impl App {
         ui.set_normalise(settings.normalise.index());
         ui.set_discord(settings.discord);
         let extras = ui.global::<LyricsExtras>();
-        extras.set_translate(settings.lyrics_translation);
+        extras.set_translate(settings.lyrics_translations);
         extras.set_romanise(settings.lyrics_romanisation);
         ui.set_autoplay(settings.autoplay);
         ui.set_radio_length(
@@ -430,6 +430,11 @@ impl App {
         }
         if new.animated_art != old.animated_art {
             self.refresh_motion();
+        }
+        if (new.lyrics_translations, new.lyrics_romanisation)
+            != (old.lyrics_translations, old.lyrics_romanisation)
+        {
+            self.make_lyrics_extras();
         }
         // These save again, so only on a change.
         if new.check_updates != old.check_updates {
