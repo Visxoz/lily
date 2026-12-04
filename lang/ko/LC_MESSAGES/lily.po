@@ -1,5 +1,1648 @@
 msgid ""
 msgstr ""
+"Project-Id-Version: Lily\n"
 "Language: ko\n"
+"MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Next: {}  •  {}"
+msgstr ""
+
+msgid "Save preset"
+msgstr "프리셋 저장"
+
+msgid "Delete from uploads"
+msgstr "업로드에서 삭제"
+
+msgid "Clear Replay"
+msgstr "리플레이 지우기"
+
+msgid "Clear every play Replay has counted on this PC? This can't be undone."
+msgstr ""
+
+msgid "Clear"
+msgstr "지우기"
+
+msgid "Sign in to {}"
+msgstr ""
+
+msgid "Nothing playing"
+msgstr ""
+
+msgid "Cancel"
+msgstr "취소"
+
+msgid "Equaliser"
+msgstr "이퀄라이저"
+
+msgid "Preset"
+msgstr "프리셋"
+
+msgid "A starting point; the bands below fine-tune it."
+msgstr "기준이 되는 설정입니다. 아래 대역으로 세부 조정할 수 있습니다."
+
+msgid "Save as preset"
+msgstr "프리셋으로 저장"
+
+msgid "Delete {}"
+msgstr ""
+
+msgid "Headphone correction"
+msgstr "헤드폰 보정"
+
+msgid "AutoEq's correction for the headphones playing, on top of the bands below."
+msgstr ""
+
+msgid "Off"
+msgstr "끔"
+
+msgid "Choose"
+msgstr "선택"
+
+msgid "System default"
+msgstr ""
+
+msgid "No output device was found."
+msgstr ""
+
+msgid "Find your headphones below to correct their sound."
+msgstr "아래에서 헤드폰을 찾아 사운드를 보정하십시오."
+
+msgid "Remove"
+msgstr "제거"
+
+msgid "Find your headphones"
+msgstr "헤드폰 검색"
+
+msgid "Corrections come from AutoEq, which works them out from published measurements of each model."
+msgstr "보정값은 AutoEq에서 제공하며, 각 모델의 공개된 측정값을 바탕으로 계산됩니다."
+
+msgid "Share lyrics"
+msgstr "가사 공유"
+
+msgid "Pick up to five lines"
+msgstr "최대 5줄 선택"
+
+msgid "Copy"
+msgstr ""
+
+msgid "Save"
+msgstr "저장"
+
+msgid "Rename playlist"
+msgstr "플레이리스트 이름 변경"
+
+msgid "Delete playlist"
+msgstr "플레이리스트 삭제"
+
+msgid "Delete “{}”? This can't be undone."
+msgstr "‘{}’ 플레이리스트를 삭제하시겠습니까? 이 작업은 실행 취소할 수 없습니다."
+
+msgid "Delete"
+msgstr "삭제"
+
+msgid "Import playlist"
+msgstr "플레이리스트 가져오기"
+
+msgid "Name"
+msgstr "이름"
+
+msgid "Retry"
+msgstr "다시 시도"
+
+msgid "Create"
+msgstr "생성"
+
+msgid "Save to playlist"
+msgstr "플레이리스트에 저장"
+
+msgid "You have no playlists of your own yet."
+msgstr "아직 직접 만든 플레이리스트가 없습니다."
+
+msgid "REPLAY"
+msgstr ""
+
+msgid "minute listened, {}"
+msgid_plural "minutes listened, {}"
+msgstr[0] ""
+
+msgid "TOP SONG"
+msgstr ""
+
+msgid "TOP ARTIST"
+msgstr ""
+
+msgid "Replay {}"
+msgstr "리플레이 {}"
+
+msgid "IN {} YOU LISTENED FOR"
+msgstr ""
+
+msgid "{n} minute"
+msgid_plural "{n} minutes"
+msgstr[0] "{n}분"
+
+msgid "ACROSS {}"
+msgstr ""
+
+msgid "YOUR TOP SONG"
+msgstr ""
+
+msgid "YOUR TOP SONGS"
+msgstr ""
+
+msgid "YOUR TOP ARTIST"
+msgstr ""
+
+msgid "YOUR TOP ARTISTS"
+msgstr ""
+
+msgid "YOUR TOP ALBUMS"
+msgstr ""
+
+msgid "YOUR BIGGEST MONTH"
+msgstr ""
+
+msgctxt "January"
+msgid "J"
+msgstr ""
+
+msgctxt "February"
+msgid "F"
+msgstr ""
+
+msgctxt "March"
+msgid "M"
+msgstr ""
+
+msgctxt "April"
+msgid "A"
+msgstr ""
+
+msgctxt "May"
+msgid "M"
+msgstr ""
+
+msgctxt "June"
+msgid "J"
+msgstr ""
+
+msgctxt "July"
+msgid "J"
+msgstr ""
+
+msgctxt "August"
+msgid "A"
+msgstr ""
+
+msgctxt "September"
+msgid "S"
+msgstr ""
+
+msgctxt "October"
+msgid "O"
+msgstr ""
+
+msgctxt "November"
+msgid "N"
+msgstr ""
+
+msgctxt "December"
+msgid "D"
+msgstr ""
+
+msgid "Settings"
+msgstr "설정"
+
+msgid "Playback"
+msgstr "재생"
+
+msgid "Sound"
+msgstr "사운드"
+
+msgid "Library"
+msgstr "보관함"
+
+msgid "Appearance"
+msgstr "모양"
+
+msgid "Account"
+msgstr "계정"
+
+msgid "About"
+msgstr ""
+
+msgid "Audio quality"
+msgstr ""
+
+msgid "About 50 kbps, a third of the data of Normal."
+msgstr ""
+
+msgid "About 130 kbps, as YouTube Music plays without Premium."
+msgstr "약 130kbps로, Premium 없이 YouTube Music에서 재생하는 음질과 같습니다."
+
+msgid "Low"
+msgstr "낮음"
+
+msgid "Normal"
+msgstr "보통"
+
+msgid "High"
+msgstr "높음"
+
+msgid "Metered"
+msgstr ""
+
+msgid "Same as usual"
+msgstr ""
+
+msgid "Speed"
+msgstr "재생 속도"
+
+msgid "Faster or slower, the pitch moving with it as on a record."
+msgstr ""
+
+msgid "Custom"
+msgstr "사용자 설정"
+
+msgid "Automix"
+msgstr "Automix"
+
+msgid "Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on."
+msgstr "DJ처럼 각 트랙을 다음 트랙으로 자연스럽게 이어 줍니다. 페이드아웃이나 조용한 인트로에 맞추고, 템포가 맞으면 비트에 맞추며, 베이스는 한 번에 하나만 들리게 합니다. 앨범을 순서대로 재생할 때는 트랙이 그대로 이어집니다."
+
+msgid "Crossfade"
+msgstr "크로스페이드"
+
+msgid "Fades each track into the next. Tracks of an album played in order still run straight on."
+msgstr "각 트랙이 다음 트랙으로 서서히 넘어갑니다. 앨범을 순서대로 재생할 때는 트랙이 그대로 이어집니다."
+
+msgid "Fade on skip"
+msgstr "건너뛸 때 페이드"
+
+msgid "Blends briefly into the next or previous song, rather than cutting."
+msgstr ""
+
+msgid "Autoplay"
+msgstr "자동 재생"
+
+msgid "Keeps playing similar music when the queue ends."
+msgstr "대기 목록이 끝나면 비슷한 음악을 계속 재생합니다."
+
+msgid "Radios"
+msgstr ""
+
+msgid "What radios and autoplay add to the queue."
+msgstr ""
+
+msgid "Songs and videos"
+msgstr ""
+
+msgid "Songs only"
+msgstr ""
+
+msgid "Output device"
+msgstr ""
+
+msgid "Change"
+msgstr ""
+
+msgid "Pause when unplugged"
+msgstr "연결 해제 시 일시 정지"
+
+msgid "Pauses when the device playing is unplugged."
+msgstr ""
+
+msgid "Normalise volume"
+msgstr "사운드 자동 조절"
+
+msgid "Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet."
+msgstr "모든 트랙을 마스터링된 그대로 재생하여 큰 트랙은 크게, 작은 트랙은 작게 들립니다."
+
+msgid "Plays every track at a similar loudness, a little quieter than Normal."
+msgstr "모든 트랙을 ‘보통’보다 조금 작은 비슷한 음량으로 재생합니다."
+
+msgid "Plays every track at a similar loudness, turning quiet ones up and loud ones down."
+msgstr "작은 트랙은 키우고 큰 트랙은 줄여 모든 트랙을 비슷한 음량으로 재생합니다."
+
+msgid "Quiet"
+msgstr "작게"
+
+msgid "{} correction"
+msgstr ""
+
+msgid "Adjust"
+msgstr "조정"
+
+msgid "Crossfeed"
+msgstr "크로스피드"
+
+msgid "For headphones: blends a little of each side into the other, as speakers do."
+msgstr "헤드폰용: 스피커처럼 양쪽 소리를 서로 조금씩 섞습니다."
+
+msgid "Mono"
+msgstr "모노"
+
+msgid "Both sides in each ear, for listening with one earbud."
+msgstr "양쪽 소리를 각 귀에 모두 재생합니다. 이어버드 한쪽으로 들을 때 유용합니다."
+
+msgid "Balance"
+msgstr "밸런스"
+
+msgid "Centre"
+msgstr "중앙"
+
+msgid "Left {}%"
+msgstr ""
+
+msgid "Right {}%"
+msgstr ""
+
+msgid "Reverb"
+msgstr "리버브"
+
+msgid "Plays the music as if in a room, a hall or a cathedral."
+msgstr "방, 홀 또는 성당에 있는 것처럼 음악을 재생합니다."
+
+msgid "Room"
+msgstr "방"
+
+msgid "Hall"
+msgstr "홀"
+
+msgid "Cathedral"
+msgstr "성당"
+
+msgid "Audio cache"
+msgstr "오디오 캐시"
+
+msgid "Local files"
+msgstr ""
+
+msgid "Plays your own music from folders on this PC, under Local files."
+msgstr ""
+
+msgid "Plays your own music from these folders, under Local files."
+msgstr ""
+
+msgid "Add folder"
+msgstr ""
+
+msgid "Play your FLAC files"
+msgstr ""
+
+msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
+msgstr ""
+
+msgid "Block AI music"
+msgstr "AI 음악 차단"
+
+msgid "Experimental. Leaves out songs by artists on a community list."
+msgstr "실험적 기능입니다. 커뮤니티 목록에 있는 아티스트의 노래를 제외합니다."
+
+msgid "Blocked artists"
+msgstr "차단된 아티스트"
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
+msgstr "차단된 아티스트의 노래는 직접 선택하지 않으면 재생되지 않습니다. 노래나 아티스트 메뉴에서 아티스트를 차단할 수 있습니다."
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
+msgstr ""
+
+msgid "Theme"
+msgstr "테마"
+
+msgid "Dark"
+msgstr "다크"
+
+msgid "Light"
+msgstr "라이트"
+
+msgid "Black"
+msgstr "블랙"
+
+msgid "System"
+msgstr "시스템"
+
+msgid "Accent colour"
+msgstr "강조 색상"
+
+msgid "Follows the artwork of the song playing."
+msgstr "재생 중인 노래의 아트워크 색상을 따릅니다."
+
+msgid "Language"
+msgstr ""
+
+msgid "Lily's own words. Songs, artists and albums keep the names YouTube gives them."
+msgstr ""
+
+msgid "Applies from Lily's next start."
+msgstr ""
+
+msgid "Close to the system tray"
+msgstr ""
+
+msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
+msgstr ""
+
+msgid "Albums by artist"
+msgstr "아티스트순 앨범 정렬"
+
+msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
+msgstr ""
+
+msgid "Animated artwork"
+msgstr ""
+
+msgid "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover."
+msgstr ""
+
+msgid "Signed in: songs with a Canvas show it."
+msgstr "로그인됨: Canvas가 있는 노래에 표시됩니다."
+
+msgid "Sign in on Spotify's page."
+msgstr ""
+
+msgid "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers."
+msgstr ""
+
+msgid "Sign out"
+msgstr "로그아웃"
+
+msgid "Sign in"
+msgstr "로그인"
+
+msgid "Signed in"
+msgstr "로그인됨"
+
+msgid "Not signed in"
+msgstr "로그인하지 않음"
+
+msgid "Your library and history come from your YouTube account."
+msgstr "보관함과 기록은 YouTube 계정에서 가져옵니다."
+
+msgid "Sign in to see your library and history."
+msgstr "보관함과 기록을 보려면 로그인하십시오."
+
+msgid "History"
+msgstr "기록"
+
+msgid "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
+msgstr ""
+
+msgid "A play reaches Listen again once heard this long, or half a shorter song."
+msgstr ""
+
+msgid "Keeps the songs you play on this PC, under History."
+msgstr ""
+
+msgid "{} s"
+msgstr "{}초"
+
+msgid "YouTube history"
+msgstr "YouTube 기록"
+
+msgid "Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them."
+msgstr "여기에서 재생한 노래를 YouTube Music 기록에 추가하여 추천 및 다시 듣기에 반영합니다."
+
+msgid "Like and dislike buttons"
+msgstr "좋아요 및 싫어요 버튼"
+
+msgid "Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it."
+msgstr "재생 중인 노래 옆에 표시합니다. 좋아요를 누르면 노래가 좋아요 표시한 음악에 추가되고, 싫어요를 누르면 추천에서 비슷한 노래가 줄어듭니다."
+
+msgid "Not available in this build."
+msgstr "이 빌드에서는 사용할 수 없습니다."
+
+msgid "Allow access on the Last.fm page in your browser."
+msgstr "브라우저의 Last.fm 페이지에서 접근을 허용하십시오."
+
+msgid "Scrobbling what you play as {}."
+msgstr "{} 계정으로 재생한 음악을 스크로블링하고 있습니다."
+
+msgid "Logs what you play to your Last.fm profile."
+msgstr "재생한 음악을 Last.fm 프로필에 기록합니다."
+
+msgid "Disconnect"
+msgstr "연결 해제"
+
+msgid "Connect"
+msgstr "연결"
+
+msgid "Checking the token."
+msgstr "토큰을 확인하는 중입니다."
+
+msgid "Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings."
+msgstr "재생한 음악을 ListenBrainz에 기록합니다. ListenBrainz 설정에서 사용자 토큰을 복사해 붙여 넣으십시오."
+
+msgid "User token"
+msgstr "사용자 토큰"
+
+msgid "ListenBrainz user token"
+msgstr "ListenBrainz 사용자 토큰"
+
+msgid "Discord Rich Presence"
+msgstr ""
+
+msgid "Shows what you are listening to on Discord."
+msgstr ""
+
+msgid "Proxy"
+msgstr "프록시"
+
+msgid "Proxy address"
+msgstr "프록시 주소"
+
+msgid "Updates"
+msgstr ""
+
+msgid "Update to {}"
+msgstr ""
+
+msgid "Settings backup"
+msgstr ""
+
+msgid "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it."
+msgstr ""
+
+msgid "Back up"
+msgstr "백업"
+
+msgid "Restore"
+msgstr "복원"
+
+msgid "Log"
+msgstr ""
+
+msgid "Lily's log is in its data folder, to send with a problem report."
+msgstr ""
+
+msgid "Open folder"
+msgstr ""
+
+msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr ""
+
+msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
+msgstr "실험적 기능입니다. AI 생성 음악에 대한 커뮤니티 목록에 있는 아티스트의 노래를 이름으로 대조해 대기 목록, 라디오 및 임의 재생에서 제외합니다. 이 목록은 Lily가 아닌 제3자가 제공하며 Lily는 이를 확인할 수 없습니다. 실제 아티스트가 포함될 수 있으며, 목록에 있는 아티스트와 이름이 같은 아티스트도 제외됩니다. 직접 선택한 노래는 계속 재생됩니다."
+
+msgid "Turn on"
+msgstr "켜기"
+
+msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
+msgstr ""
+
+msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
+msgstr ""
+
+msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
+msgstr ""
+
+msgid "Or paste the cookies of a signed-in music.youtube.com session: either a cookies.txt export or the Cookie request header from the browser's developer tools (Network tab). Use a private window and close it afterwards, as YouTube rotates cookies of open sessions."
+msgstr ""
+
+msgid "Paste cookies instead"
+msgstr ""
+
+msgid "Sign in with cookies"
+msgstr ""
+
+msgid "Sign in with Google"
+msgstr ""
+
+msgid "Play"
+msgstr "재생"
+
+msgid "Start radio"
+msgstr "라디오 시작"
+
+msgid "Download"
+msgstr "다운로드"
+
+msgid "Copy link"
+msgstr "링크 복사"
+
+msgid "Shuffle"
+msgstr "임의 재생"
+
+msgid "Your story"
+msgstr ""
+
+msgid "Remove from library"
+msgstr "보관함에서 제거"
+
+msgid "Save to library"
+msgstr "보관함에 저장"
+
+msgid "Subscribed"
+msgstr "구독 중"
+
+msgid "Subscribe"
+msgstr "구독"
+
+msgid "Rename"
+msgstr "이름 변경"
+
+msgid "Public"
+msgstr "공개"
+
+msgid "Unlisted"
+msgstr "일부 공개"
+
+msgid "Private"
+msgstr "비공개"
+
+msgid "Play next"
+msgstr "바로 다음에 재생"
+
+msgid "Add to queue"
+msgstr "대기 목록에 추가"
+
+msgid "Remove download"
+msgstr "다운로드 제거"
+
+msgid "Remove from playlist"
+msgstr "플레이리스트에서 제거"
+
+msgid "Remove from history"
+msgstr "기록에서 제거"
+
+msgid "Go to podcast"
+msgstr "팟캐스트로 이동"
+
+msgid "Go to artist"
+msgstr "아티스트로 이동"
+
+msgid "Go to album"
+msgstr "앨범으로 이동"
+
+msgid "Title"
+msgstr "제목"
+
+msgid "Album"
+msgstr "앨범"
+
+msgid "Romanisation"
+msgstr "로마자 표기"
+
+msgid "Translation"
+msgstr "번역"
+
+msgid "Lyrics options"
+msgstr "가사 옵션"
+
+msgid "Source"
+msgstr "출처"
+
+msgid "Earlier"
+msgstr "일찍"
+
+msgid "Reset timing"
+msgstr "타이밍 재설정"
+
+msgid "Later"
+msgstr "늦게"
+
+msgid "Back"
+msgstr "뒤로"
+
+msgid "Automatic"
+msgstr "자동"
+
+msgid "Machine translation"
+msgstr ""
+
+msgid "Play {} next"
+msgstr ""
+
+msgid "Remove {} from queue"
+msgstr ""
+
+msgid "Remove from queue"
+msgstr "대기 목록에서 제거"
+
+msgid "Up next"
+msgstr "재생 대기"
+
+msgid "Lyrics"
+msgstr "가사"
+
+msgid "{} selected"
+msgstr "{}개 선택됨"
+
+msgid "Queue  •  {n} song"
+msgid_plural "Queue  •  {n} songs"
+msgstr[0] "대기 목록  •  {n}곡"
+
+msgid "Your queue is empty"
+msgstr ""
+
+msgid "Play something and it shows up here."
+msgstr ""
+
+msgid "Release Radar"
+msgstr "릴리즈 레이더"
+
+msgid "Replay"
+msgstr "리플레이"
+
+msgid "Uploads"
+msgstr "업로드"
+
+msgid "Uploaded albums"
+msgstr "업로드한 앨범"
+
+msgid "Uploaded artists"
+msgstr "업로드한 아티스트"
+
+msgid "Import playlist from a file"
+msgstr ""
+
+msgid "Import playlist from Spotify"
+msgstr ""
+
+msgid "Try again"
+msgstr "다시 시도"
+
+msgid "Best part"
+msgstr "하이라이트"
+
+msgid "Speed for this podcast"
+msgstr "이 팟캐스트의 재생 속도"
+
+msgid "Turn off (end of song)"
+msgstr ""
+
+msgid "Turn off ({n} song left)"
+msgid_plural "Turn off ({n} songs left)"
+msgstr[0] ""
+
+msgid "Turn off ({} min left)"
+msgstr ""
+
+msgid "End of song"
+msgstr "노래가 끝날 때"
+
+msgid "After {n} song"
+msgid_plural "After {n} songs"
+msgstr[0] ""
+
+msgid "PREMIUM"
+msgstr ""
+
+msgid "Your Library"
+msgstr ""
+
+msgid "Home"
+msgstr "홈"
+
+msgid "Explore"
+msgstr "둘러보기"
+
+msgid "Downloads"
+msgstr "다운로드"
+
+msgid "Bring your library"
+msgstr "보관함 가져오기"
+
+msgid "Sign in to see your playlists, albums and listening history here."
+msgstr "여기에서 플레이리스트, 앨범 및 감상 기록을 보려면 로그인하십시오."
+
+msgid "What do you want to play?"
+msgstr "무엇을 듣고 싶으세요?"
+
+msgid "Update available"
+msgstr "업데이트 사용 가능"
+
+msgid "Update now"
+msgstr ""
+
+msgid "Remove from liked songs"
+msgstr "좋아요 표시한 음악에서 제거"
+
+msgid "Like"
+msgstr "좋아요"
+
+msgid "Remove dislike"
+msgstr "싫어요 취소"
+
+msgid "Dislike"
+msgstr "싫어요"
+
+msgid "Remove rating"
+msgstr "평가 제거"
+
+msgid "Couldn't clear the saved proxy."
+msgstr "저장된 프록시를 지울 수 없습니다."
+
+msgid "Couldn't save the proxy."
+msgstr "프록시를 저장할 수 없습니다."
+
+msgid "That isn't a proxy address. Write @, # or / in a user name or password as %40, %23 or %2F."
+msgstr "올바른 프록시 주소가 아닙니다. 사용자 이름이나 암호에 있는 @, #, /는 %40, %23, %2F로 입력하십시오."
+
+msgid "That isn't a proxy address, like http://127.0.0.1:8080."
+msgstr "올바른 프록시 주소가 아닙니다(예: http://127.0.0.1:8080)."
+
+msgid "Use an http:// or socks5:// address."
+msgstr "http:// 또는 socks5:// 주소를 사용하십시오."
+
+msgid "The address needs a host."
+msgstr "주소에 호스트가 필요합니다."
+
+msgid "The address needs a port, like :1080."
+msgstr "주소에 포트가 필요합니다(예: :1080)."
+
+msgid "Albums"
+msgstr "앨범"
+
+msgid "{n} song"
+msgid_plural "{n} songs"
+msgstr[0] "{n}곡"
+
+msgid "{n} play"
+msgid_plural "{n} plays"
+msgstr[0] "{n}회 재생"
+
+msgid "{} hr {} min"
+msgstr ""
+
+msgid "{} min"
+msgstr "{}분"
+
+msgid "{n} episode"
+msgid_plural "{n} episodes"
+msgstr[0] "에피소드 {n}개"
+
+msgid "Couldn't read the file: {}"
+msgstr ""
+
+msgid "The file is too big to be a playlist."
+msgstr "파일이 너무 커서 플레이리스트로 가져올 수 없습니다."
+
+msgid "Songs"
+msgstr "노래"
+
+msgid "Videos"
+msgstr "동영상"
+
+msgid "Artists"
+msgstr "아티스트"
+
+msgid "Playlists"
+msgstr "플레이리스트"
+
+msgid "Podcasts"
+msgstr "팟캐스트"
+
+msgid "Episodes"
+msgstr "에피소드"
+
+msgid "All"
+msgstr "전체"
+
+msgid "Singles & EPs"
+msgstr "싱글 및 EP"
+
+msgid "Featured on"
+msgstr "추천 콘텐츠"
+
+msgid "Fans might also like"
+msgstr "팬이 좋아할 만한 다른 아티스트"
+
+msgid "{} subscribers"
+msgstr "구독자 {}"
+
+msgid "Artist"
+msgstr "아티스트"
+
+msgid "Genre"
+msgstr "장르"
+
+msgid "Trending"
+msgstr "인기 급상승"
+
+msgid "New releases"
+msgstr "최신 음악"
+
+msgid "Top artists"
+msgstr "인기 아티스트"
+
+msgid "Browse moods & genres"
+msgstr "분위기 및 장르 둘러보기"
+
+msgid "Moods & moments"
+msgstr "분위기 및 상황"
+
+msgid "Genres"
+msgstr "장르"
+
+msgid "New albums & singles"
+msgstr "최신 앨범 및 싱글"
+
+msgid "New music videos"
+msgstr "최신 뮤직 비디오"
+
+msgid "Songs you play will show up here."
+msgstr "재생한 노래가 여기에 표시됩니다."
+
+msgid "Recently played"
+msgstr "최근 재생한 항목"
+
+msgid "Playlist"
+msgstr "플레이리스트"
+
+msgid "Podcast"
+msgstr "팟캐스트"
+
+msgid "Auto playlist"
+msgstr "자동 플레이리스트"
+
+msgid "Liked music"
+msgstr "좋아요 표시한 음악"
+
+msgid "No results for “{}”"
+msgstr "‘{}’ 검색 결과 없음"
+
+msgid "Top result"
+msgstr "최상위 결과"
+
+msgid "EP"
+msgstr "EP"
+
+msgid "Single"
+msgstr "싱글"
+
+msgid "Audiobook"
+msgstr "오디오북"
+
+msgid "This device"
+msgstr ""
+
+msgid "No headphones match “{}”."
+msgstr "‘{}’ 검색어와 일치하는 헤드폰이 없습니다."
+
+msgid "Couldn't load AutoEq's list: {}"
+msgstr ""
+
+msgid "Loading the correction…"
+msgstr ""
+
+msgid "Couldn't load the correction: {}"
+msgstr ""
+
+msgid "Any length"
+msgstr ""
+
+msgid "Up to {} min"
+msgstr ""
+
+msgid "Songs played lately, kept so they play again without the network."
+msgstr "최근 재생한 노래를 보관해 네트워크 없이도 다시 재생할 수 있습니다."
+
+msgid "A preset needs a name"
+msgstr ""
+
+msgid "You can keep {n} preset. Delete one to save another."
+msgid_plural "You can keep {n} presets. Delete one to save another."
+msgstr[0] "프리셋은 {n}개까지 저장할 수 있습니다. 다른 프리셋을 저장하려면 하나를 삭제하십시오."
+
+msgid "Follows the default in Windows."
+msgstr ""
+
+msgid "{} isn't plugged in, so the default plays until it is."
+msgstr ""
+
+msgid "{} of songs played lately, kept so they play again without the network."
+msgstr "최근 재생한 노래 {} 분량을 보관해 네트워크 없이도 다시 재생할 수 있습니다."
+
+msgid "Lily settings"
+msgstr ""
+
+msgid "Settings backed up"
+msgstr "설정 백업됨"
+
+msgid "Couldn't back up the settings: {}"
+msgstr ""
+
+msgid "Settings restored"
+msgstr "설정 복원됨"
+
+msgid "{} GB"
+msgstr ""
+
+msgid "{} MB"
+msgstr ""
+
+msgid "Connects through this proxy."
+msgstr "이 프록시를 통해 연결합니다."
+
+msgid "Connects through this proxy from Lily's next start."
+msgstr "다음에 Lily를 시작할 때부터 이 프록시를 통해 연결합니다."
+
+msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
+msgstr ""
+
+msgid "Follows the proxy set in Windows from Lily's next start."
+msgstr ""
+
+msgid "YouTube offers no way to remove this play"
+msgstr ""
+
+msgid "Removed from history"
+msgstr "기록에서 제거됨"
+
+msgid "Undo"
+msgstr "실행 취소"
+
+msgid "Couldn't remove “{}” from your history: {}"
+msgstr ""
+
+msgid "something went wrong"
+msgstr ""
+
+msgid "Lily {}. Checks GitHub for new versions."
+msgstr ""
+
+msgid "Lily {}. Automatic checks are off."
+msgstr ""
+
+msgid "Lily {} is available. Installing restarts the app."
+msgstr ""
+
+msgid "Downloading version {}…"
+msgstr ""
+
+msgid "Downloading… {}%"
+msgstr ""
+
+msgid "Restarting to finish the update…"
+msgstr ""
+
+msgid "The update failed: {}"
+msgstr ""
+
+msgid "Nothing is queued"
+msgstr ""
+
+msgid "Paste your cookies first."
+msgstr ""
+
+msgid "Sign-in failed: {}"
+msgstr ""
+
+msgid "Couldn't sign in with Google: {}. You can paste cookies instead."
+msgstr ""
+
+msgid "Couldn't sign in to Spotify: {}"
+msgstr "Spotify에 로그인할 수 없습니다: {}"
+
+msgid "YouTube signed you out"
+msgstr "YouTube에서 로그아웃됨"
+
+msgid "Signed out"
+msgstr "로그아웃됨"
+
+msgid "{} no longer allows access. Connect it again in Settings."
+msgstr "{} 서비스에서 더 이상 접근을 허용하지 않습니다. 설정에서 다시 연결하십시오."
+
+msgid "Scrobbling to {} as {}"
+msgstr ""
+
+msgid "{} didn't accept that token."
+msgstr "{} 서비스에서 이 토큰을 허용하지 않았습니다."
+
+msgid "Couldn't connect to {}. Try again in Settings."
+msgstr ""
+
+msgid "Signed in to Spotify"
+msgstr ""
+
+msgid "Signed out of Spotify"
+msgstr ""
+
+msgid "Couldn't play that song: {}"
+msgstr ""
+
+msgid "Couldn't find that song"
+msgstr ""
+
+msgid "Nothing to play here"
+msgstr "재생할 항목 없음"
+
+msgid "Every song here is by a blocked artist"
+msgstr "여기 있는 모든 노래가 차단된 아티스트의 노래입니다"
+
+msgid "Couldn't start the radio: {}"
+msgstr "라디오를 시작할 수 없습니다: {}"
+
+msgid "Link copied"
+msgstr "링크 복사됨"
+
+msgid "Couldn't copy the link: {}"
+msgstr ""
+
+msgid "Couldn't load: {}"
+msgstr "불러올 수 없습니다: {}"
+
+msgid "Couldn't load the rest of this playlist"
+msgstr "이 플레이리스트의 나머지를 불러올 수 없습니다"
+
+msgid "“{}” plays next"
+msgstr "바로 다음에 재생: ‘{}’"
+
+msgid "Added “{}” to the queue"
+msgstr "대기 목록에 추가됨: ‘{}’"
+
+msgid "Sign in to see your playlists, albums and artists."
+msgstr "플레이리스트, 앨범 및 아티스트를 보려면 로그인하십시오."
+
+msgid "Music you upload to YouTube Music shows up here."
+msgstr ""
+
+msgid "Pinned"
+msgstr "고정 항목"
+
+msgid "Good morning"
+msgstr "좋은 아침입니다"
+
+msgid "Good afternoon"
+msgstr "좋은 오후입니다"
+
+msgid "Good evening"
+msgstr "좋은 저녁입니다"
+
+msgid "Good night"
+msgstr "편안한 밤 되세요"
+
+msgid "Unblock {}"
+msgstr "{} 차단 해제"
+
+msgid "Block {}"
+msgstr "{} 차단"
+
+msgid "Blocked {}"
+msgstr "차단됨: {}"
+
+msgid "Unblocked {}"
+msgstr "차단 해제됨: {}"
+
+msgid "Couldn't get the AI music list. It will be tried again."
+msgstr "AI 음악 목록을 가져올 수 없습니다. 나중에 다시 시도합니다."
+
+msgid "Only the first {n} song, as many as a playlist holds, is here."
+msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
+msgstr[0] ""
+
+msgid "Matched {} of {}"
+msgstr ""
+
+msgid "No songs to add"
+msgstr "추가할 노래 없음"
+
+msgid "{n} song will be added"
+msgid_plural "{n} songs will be added"
+msgstr[0] "{n}곡이 추가됩니다"
+
+msgid "{n} song couldn't be matched."
+msgid_plural "{n} songs couldn't be matched."
+msgstr[0] ""
+
+msgid "Couldn't search for {n} song. YouTube may be busy or you may be offline."
+msgid_plural "Couldn't search for {n} songs. YouTube may be busy or you may be offline."
+msgstr[0] "{n}곡을 검색할 수 없습니다. YouTube가 혼잡하거나 오프라인 상태일 수 있습니다."
+
+msgid "No match"
+msgstr "일치 항목 없음"
+
+msgid "Couldn't search"
+msgstr "검색 실패"
+
+msgid "Reading your Spotify playlists…"
+msgstr ""
+
+msgid "there are no playlists in your library"
+msgstr ""
+
+msgid "Pick a playlist to import"
+msgstr ""
+
+msgid "Reading “{}”…"
+msgstr ""
+
+msgid "Couldn't import from Spotify: {}"
+msgstr ""
+
+msgid "Found no songs in “{}”"
+msgstr "‘{}’ 파일에서 노래를 찾을 수 없습니다"
+
+msgid "Give the playlist a name"
+msgstr ""
+
+msgid "Added to your liked songs"
+msgstr "좋아요 표시한 음악에 추가됨"
+
+msgid "Disliked"
+msgstr "싫어요 표시함"
+
+msgid "Dislike removed"
+msgstr "싫어요 취소됨"
+
+msgid "Rating removed"
+msgstr "평가 제거됨"
+
+msgid "Removed from your liked songs"
+msgstr "좋아요 표시한 음악에서 제거됨"
+
+msgid "Couldn't rate the song: {}"
+msgstr "노래를 평가할 수 없습니다: {}"
+
+msgid "Saved to your library"
+msgstr "보관함에 저장됨"
+
+msgid "Couldn't save it to your library: {}"
+msgstr "보관함에 저장할 수 없습니다: {}"
+
+msgid "Removed from your library"
+msgstr "보관함에서 제거됨"
+
+msgid "Couldn't remove it from your library: {}"
+msgstr "보관함에서 제거할 수 없습니다: {}"
+
+msgid "Subscribed to {}"
+msgstr "구독됨: {}"
+
+msgid "Couldn't subscribe: {}"
+msgstr "구독할 수 없습니다: {}"
+
+msgid "Unsubscribed from {}"
+msgstr "구독 취소됨: {}"
+
+msgid "Couldn't unsubscribe: {}"
+msgstr "구독을 취소할 수 없습니다: {}"
+
+msgid "Couldn't load your playlists: {}"
+msgstr "플레이리스트를 불러올 수 없습니다: {}"
+
+msgid "Already in “{}”"
+msgstr "이미 ‘{}’ 플레이리스트에 있음"
+
+msgid "Saved to “{}”"
+msgstr "‘{}’ 플레이리스트에 저장됨"
+
+msgid "Couldn't save to “{}”: {}"
+msgstr ""
+
+msgid "Already downloading"
+msgstr "이미 다운로드 중"
+
+msgid "Already downloaded"
+msgstr "이미 다운로드됨"
+
+msgid "Downloading the song"
+msgstr ""
+
+msgid "Downloading {n} song"
+msgid_plural "Downloading {n} songs"
+msgstr[0] "{n}곡 다운로드 중"
+
+msgid "the download stopped"
+msgstr ""
+
+msgid "Downloads are ready to play offline"
+msgstr ""
+
+msgid "Couldn't download “{}”: {}"
+msgstr ""
+
+msgid "Offline"
+msgstr ""
+
+msgid "Songs you download will show up here."
+msgstr ""
+
+msgid "Add a folder of your music to play it here."
+msgstr ""
+
+msgid "On this PC"
+msgstr ""
+
+msgid "No music was found in your folders."
+msgstr ""
+
+msgid "Unpin from library"
+msgstr "보관함에서 고정 해제"
+
+msgid "Pin to library"
+msgstr "보관함에 고정"
+
+msgid "Pinned to your library"
+msgstr "보관함에 고정됨"
+
+msgid "Unpinned from your library"
+msgstr "보관함에서 고정 해제됨"
+
+msgid "Saving {n} song as a playlist…"
+msgid_plural "Saving {n} songs as a playlist…"
+msgstr[0] "{n}곡을 플레이리스트로 저장하는 중…"
+
+msgid "Couldn't save the playlist: {}"
+msgstr "플레이리스트를 저장할 수 없습니다: {}"
+
+msgid "Saved as “{}”"
+msgstr "‘{}’ 플레이리스트로 저장됨"
+
+msgid "Saved only the first {n} song to “{}”: {}"
+msgid_plural "Saved only the first {n} songs to “{}”: {}"
+msgstr[0] ""
+
+msgid "Playlist • {}"
+msgstr ""
+
+msgid "Anyone can find the playlist now"
+msgstr "이제 플레이리스트가 공개로 설정됨"
+
+msgid "Anyone with the link can see the playlist now"
+msgstr "이제 플레이리스트가 일부 공개로 설정됨"
+
+msgid "Only you can see the playlist now"
+msgstr "이제 플레이리스트가 비공개로 설정됨"
+
+msgid "Couldn't change who can see the playlist: {}"
+msgstr "플레이리스트 공개 범위를 변경할 수 없습니다: {}"
+
+msgid "Couldn't rename the playlist: {}"
+msgstr "플레이리스트 이름을 변경할 수 없습니다: {}"
+
+msgid "Couldn't delete “{}”: {}"
+msgstr ""
+
+msgid "Deleted “{}”"
+msgstr "삭제됨: ‘{}’"
+
+msgid "Can't remove the song"
+msgstr "노래를 제거할 수 없습니다"
+
+msgid "Couldn't remove “{}”: {}"
+msgstr ""
+
+msgid "Can't move the song there"
+msgstr "노래를 그 위치로 이동할 수 없습니다"
+
+msgid "Couldn't move the song: {}"
+msgstr "노래를 이동할 수 없습니다: {}"
+
+msgid "No new releases from the artists you follow yet."
+msgstr "아직 구독한 아티스트의 최신 음악이 없습니다."
+
+msgid "Release Radar couldn't reach YouTube."
+msgstr "릴리즈 레이더에서 YouTube에 연결할 수 없습니다."
+
+msgid "This month"
+msgstr "이번 달"
+
+msgid "This year"
+msgstr "올해"
+
+msgid "All time"
+msgstr "전체 기간"
+
+msgid "Nothing played yet"
+msgstr "아직 재생한 항목 없음"
+
+msgid "{n} minute listened"
+msgid_plural "{n} minutes listened"
+msgstr[0] "{n}분 감상"
+
+msgid "Top songs"
+msgstr "인기곡"
+
+msgid "Top albums"
+msgstr "인기 앨범"
+
+msgid "Couldn't read Replay: {}"
+msgstr ""
+
+msgid "Play some music and your Replay builds here."
+msgstr "음악을 재생하면 여기에 리플레이가 만들어집니다."
+
+msgid "Couldn't clear Replay"
+msgstr ""
+
+msgid "Can't delete this upload"
+msgstr ""
+
+msgid "Picture saved"
+msgstr ""
+
+msgid "Couldn't save the picture: {}"
+msgstr ""
+
+msgid "Picture copied"
+msgstr ""
+
+msgid "Couldn't copy the picture: {}"
+msgstr ""
+
+msgid "Couldn't draw the picture"
+msgstr ""
+
+msgid "{} lyrics"
+msgstr ""
+
+msgid "Play something to see its lyrics."
+msgstr "가사를 보려면 노래를 재생하십시오."
+
+msgid "Couldn't load lyrics: {}"
+msgstr "가사를 불러올 수 없습니다: {}"
+
+msgid "Lyrics aren't available for this song."
+msgstr "이 노래의 가사를 사용할 수 없습니다."
+
+msgid "Source: {}"
+msgstr "출처: {}"
+
+msgid "Local files can't be saved to a YouTube playlist"
+msgstr ""
+
+msgid "Queue {} {} {}"
+msgstr ""
+
+msgid "Lost the connection. Press play to carry on."
+msgstr "연결이 끊어졌습니다. 계속하려면 재생을 누르십시오."
+
+msgid "Lost the connection; trying again"
+msgstr "연결이 끊어짐, 다시 시도하는 중"
+
+msgid "Back online; carrying on"
+msgstr "다시 연결되어 계속 재생합니다"
+
+msgid "Couldn't play “{}”: {}"
+msgstr ""
+
+msgid "Paused, as the device playing was unplugged"
+msgstr "재생 기기의 연결이 해제되어 일시 정지됨"
+
+msgid "No audio output device"
+msgstr ""
+
+msgid "Active: playing 256 kbps Premium streams."
+msgstr "활성: 256kbps Premium 스트림을 재생하고 있습니다."
+
+msgid "This account has no Premium; playing standard streams."
+msgstr "이 계정에는 Premium이 없어 일반 스트림을 재생합니다."
+
+msgid "When signed in with YouTube Premium, plays 256 kbps Opus."
+msgstr "YouTube Premium으로 로그인하면 256kbps Opus로 재생합니다."
+
+msgid "YouTube refused the stream"
+msgstr ""
+
+msgid "Sign in to play your uploads"
+msgstr ""
+
+msgid "Paused by the sleep timer"
+msgstr ""
+
+msgid "Flat"
+msgstr "플랫"
+
+msgid "Bass boost"
+msgstr "저음 강화"
+
+msgid "Treble boost"
+msgstr "고음 강화"
+
+msgid "Vocal"
+msgstr "보컬"
+
+msgid "Rock"
+msgstr "록"
+
+msgid "Electronic"
+msgstr "일렉트로닉"
+
+msgid "Acoustic"
+msgstr "어쿠스틱"
+
+msgid "January"
+msgstr ""
+
+msgid "February"
+msgstr ""
+
+msgid "March"
+msgstr ""
+
+msgid "April"
+msgstr ""
+
+msgid "May"
+msgstr ""
+
+msgid "June"
+msgstr ""
+
+msgid "July"
+msgstr ""
+
+msgid "August"
+msgstr ""
+
+msgid "September"
+msgstr ""
+
+msgid "October"
+msgstr ""
+
+msgid "November"
+msgstr ""
+
+msgid "December"
+msgstr ""
+
+msgid "Monday"
+msgstr ""
+
+msgid "Tuesday"
+msgstr ""
+
+msgid "Wednesday"
+msgstr ""
+
+msgid "Thursday"
+msgstr ""
+
+msgid "Friday"
+msgstr ""
+
+msgid "Saturday"
+msgstr ""
+
+msgid "Sunday"
+msgstr ""
+
+msgid "PNG picture"
+msgstr ""
+
+msgid "Search"
+msgstr "검색"
+
+msgid "Hide Lily"
+msgstr ""
+
+msgid "Show Lily"
+msgstr ""
+
+msgid "Close mini player"
+msgstr ""
+
+msgid "Mini player"
+msgstr ""
+
+msgid "Pause"
+msgstr "일시 정지"
+
+msgid "Next"
+msgstr "다음"
+
+msgid "Previous"
+msgstr "이전"
+
+msgid "Quit"
+msgstr ""
+
+msgid "Red"
+msgstr "빨간색"
+
+msgid "Orange"
+msgstr "주황색"
+
+msgid "Green"
+msgstr "초록색"
+
+msgid "Teal"
+msgstr "청록색"
+
+msgid "Blue"
+msgstr "파란색"
+
+msgid "Purple"
+msgstr "보라색"
+
+msgid "Pink"
+msgstr "분홍색"
+
+msgid "From the artwork"
+msgstr "아트워크 색상"
+
+msgid "This file is too large to be a settings backup."
+msgstr ""
+
+msgid "This file isn't a Lily settings backup."
+msgstr "이 파일은 Lily 설정 백업이 아닙니다."
+
+msgid "This backup is from a newer version of Lily."
+msgstr "이 백업은 더 최신 버전의 Lily에서 만들어졌습니다."
