@@ -3,7 +3,10 @@
 
 use std::rc::Rc;
 
-use crate::app::{App, session::Flush};
+use crate::{
+    api::Track,
+    app::{App, SPEEDS, session::Flush},
+};
 
 /// Pressing previous later than this restarts the track instead.
 const RESTART_AFTER_SECS: f64 = 3.0;
@@ -160,6 +163,9 @@ impl App {
         if paused {
             self.forget_carry_on();
             self.report_watchtime(Flush::Now);
+            if self.keep_episode_place() {
+                self.persist_soon();
+            }
         }
     }
 
@@ -194,17 +200,46 @@ impl App {
         self.report_playback_at(secs);
     }
 
-    /// Plays at the speed Settings lists at `index`.
+    /// Plays music, and shows without their own, at the speed Settings lists
+    /// at `index`.
     pub(in crate::app) fn set_speed(&self, index: usize) {
-        let Some(&speed) = crate::app::SPEEDS.get(index) else {
+        let Some(&speed) = SPEEDS.get(index) else {
             return;
         };
         self.update_settings(|s| s.speed = speed);
         self.speed_changed();
     }
 
+    /// Plays every episode of the playing one's show at the speed Settings
+    /// lists at `index`.
+    pub(in crate::app) fn set_show_speed(self: &Rc<Self>, index: usize) {
+        let Some(&speed) = SPEEDS.get(index) else {
+            return;
+        };
+        let changed = {
+            let state = &mut *self.state.borrow_mut();
+            let Some(show) = state.queue.current().and_then(Track::show) else {
+                return;
+            };
+            state.episodes.set_speed(show, speed)
+        };
+        if changed {
+            self.speed_changed();
+            self.persist_soon();
+        }
+    }
+
+    /// Plays at the current track's speed, which a song or episode starting
+    /// may change.
+    pub(in crate::app) fn apply_speed(&self) {
+        let speed = self.state.borrow().speed();
+        self.player.set_speed(speed);
+        let index = SPEEDS.iter().position(|&s| s == speed);
+        self.ui().set_np_speed(index.map_or(-1, |i| i as i32));
+    }
+
     pub(in crate::app) fn speed_changed(&self) {
-        self.player.set_speed(self.state.borrow().settings.speed);
+        self.apply_speed();
         // The overlay and Discord show clock time, which the speed scales.
         let track = self.state.borrow().queue.current().cloned();
         if let Some(track) = track {

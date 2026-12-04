@@ -5,7 +5,7 @@ use slint::ComponentHandle;
 use super::{App, library::replay::this_month};
 use crate::{
     Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras, PlaylistImport, ReplayStory,
-    api::{Rating, ReplayPeriod, Route, UploadList},
+    api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
     platform::network,
@@ -105,15 +105,15 @@ impl App {
             }
         });
         on!(on_np_go_artist, |app| {
-            let id = app
+            let route = app
                 .state
                 .borrow()
                 .queue
                 .current()
-                .and_then(|t| t.first_artist_id().map(str::to_owned));
-            if let Some(id) = id {
+                .and_then(Track::artist_route);
+            if let Some(route) = route {
                 app.ui().set_full_player(false);
-                app.navigate(Route::Artist(id), true);
+                app.navigate(route, true);
             }
         });
         on!(on_np_go_album, |app| {
@@ -304,6 +304,8 @@ impl App {
         on!(story.on_copy, |app| app.copy_replay_card());
         on!(story.on_closed, |app| app.replay_story_closed());
         on!(on_set_speed, |app, index| app.set_speed(index as usize));
+        on!(on_set_show_speed, |app, index| app
+            .set_show_speed(index as usize));
         on!(on_set_close_to_tray, |app, value| app
             .set_close_to_tray(value));
         on!(on_set_albums_by_artist, |app, value| app

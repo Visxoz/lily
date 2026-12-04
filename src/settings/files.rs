@@ -206,6 +206,7 @@ impl Saves {
 pub static SESSION_SAVES: Saves = Saves::new();
 pub static HISTORY_SAVES: Saves = Saves::new();
 pub static LYRICS_PICKS_SAVES: Saves = Saves::new();
+pub static EPISODES_SAVES: Saves = Saves::new();
 
 /// Older versions kept a second copy of the session cookie for Premium,
 /// which would go stale now that the cookie is renewed.

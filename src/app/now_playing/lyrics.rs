@@ -561,7 +561,7 @@ impl App {
                 return;
             }
             let position = state.lyrics.time(position);
-            let speed = f64::from(state.settings.speed);
+            let speed = f64::from(state.speed());
             let line = lyrics.starts.partition_point(|&start| start <= position);
             let words = line.checked_sub(1).map(|i| {
                 let own = lyrics.words.get(i).map_or(&[][..], Vec::as_slice);

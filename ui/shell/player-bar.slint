@@ -25,6 +25,9 @@ export component PlayerBar inherits Rectangle {
     in property <string> np-quality;
     in property <bool> np-has-artist;
     in property <bool> np-has-album;
+    in property <bool> np-podcast;
+    in property <int> np-speed;
+    in property <[string]> speeds;
     in property <float> volume;
     in property <bool> muted;
     in property <bool> shuffle;
@@ -51,6 +54,7 @@ export component PlayerBar inherits Rectangle {
     callback open-panel(tab: int);
     callback toggle-mini-player();
     callback set-sleep(minutes: int);
+    callback set-show-speed(index: int);
 
     pure function fmt(secs: float) -> string {
         if secs < 0 {
@@ -79,7 +83,10 @@ export component PlayerBar inherits Rectangle {
     property <string> pin-label;
     // An open menu is about the song it opened on, so it goes as that moves on.
     property <string> playing-id: Api.playing-id;
-    changed playing-id => { menu.close(); }
+    changed playing-id => {
+        menu.close();
+        speed-menu.close();
+    }
 
     function open-menu(x: length, y: length) {
         if root.has-track {
@@ -118,17 +125,25 @@ export component PlayerBar inherits Rectangle {
         }
 
         MenuEntry {
-            text: "Go to artist";
+            text: root.np-podcast ? "Go to podcast" : "Go to artist";
             icon: Icons.account;
             enabled: root.np-has-artist;
             activated => { root.np-go-artist(); }
         }
 
-        MenuEntry {
+        if !root.np-podcast: MenuEntry {
             text: "Go to album";
             icon: Icons.album;
             enabled: root.np-has-album;
             activated => { root.np-go-album(); }
+        }
+
+        // Its own popup, as the speeds would make this one too long. A
+        // podcast's speed is kept by its show, which only a linked one has.
+        if root.np-podcast && root.np-has-artist: MenuEntry {
+            text: "Speed for this podcast";
+            icon: Icons.clock;
+            activated => { speed-menu.show(); }
         }
 
         if !Api.playing-local: MenuEntry {
@@ -141,6 +156,18 @@ export component PlayerBar inherits Rectangle {
             text: root.block-label;
             icon: Icons.block;
             activated => { Api.card-action("block", "song", Api.playing-id); }
+        }
+    }
+
+    // Where the song menu opened, which closes as this opens.
+    speed-menu := PopupMenu {
+        x: root.menu-at.x - root.absolute-position.x;
+        y: root.menu-at.y - root.absolute-position.y;
+        for label[i] in root.speeds: MenuEntry {
+            text: label;
+            icon: i == root.np-speed ? Icons.check : "";
+            active: i == root.np-speed;
+            activated => { root.set-show-speed(i); }
         }
     }
 

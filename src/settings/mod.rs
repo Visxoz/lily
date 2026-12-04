@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 mod account;
 mod blocked;
+mod episodes;
 mod files;
 mod history;
 mod lyrics_picks;
@@ -23,9 +24,10 @@ pub use account::{
     save_library, save_renewal, save_visitor, time_left,
 };
 pub use blocked::{Blocked, Listed};
+pub use episodes::Episodes;
 pub use files::{
-    HISTORY_SAVES, LYRICS_PICKS_SAVES, SESSION_SAVES, data_dir, move_data_dir, partial, prune,
-    remove_old_cookie, touch, write_atomic, write_atomic_parts,
+    EPISODES_SAVES, HISTORY_SAVES, LYRICS_PICKS_SAVES, SESSION_SAVES, data_dir, move_data_dir,
+    partial, prune, remove_old_cookie, touch, write_atomic, write_atomic_parts,
 };
 pub(crate) use files::{read_json, read_json_within, save_json};
 pub use history::History;

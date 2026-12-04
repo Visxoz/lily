@@ -264,6 +264,7 @@ pub(super) struct State {
     /// Music videos looked up for a song version, by video ID.
     pub(super) song_versions: HashMap<String, SongVersion>,
     pub(super) history: settings::History,
+    pub(super) episodes: settings::Episodes,
     /// While History shows: the generation it was opened at, which reshowing
     /// it keeps, and whether it is the account's rather than this PC's.
     pub(super) history_shown: Option<(u64, bool)>,
@@ -314,6 +315,14 @@ impl State {
     /// Whether plays go to the account's YouTube history.
     pub(super) fn reports_plays(&self) -> bool {
         self.account_history() && !self.settings.history_paused
+    }
+
+    /// The current track's: its show's own, else Settings', so a show's
+    /// never reaches music.
+    pub(super) fn speed(&self) -> f32 {
+        (self.queue.current().and_then(Track::show))
+            .and_then(|show| self.episodes.speed(show))
+            .unwrap_or(self.settings.speed)
     }
 
     /// Replaces the queue, dropping Smart Shuffle's batch for the old one.

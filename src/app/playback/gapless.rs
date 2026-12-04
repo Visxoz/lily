@@ -161,13 +161,18 @@ impl App {
             let next = state.queue.peek_next();
             let transition = next_transition(&state);
             // Opening takes clock time; what is held is in song time.
-            let lead = GAPLESS_LEAD_SECS * f64::from(state.settings.speed) + transition.hold_secs();
+            let lead = GAPLESS_LEAD_SECS * f64::from(state.speed()) + transition.hold_secs();
+            // Only resolved ahead, as `start_current` gives an episode its
+            // place and its show's speed.
+            let episode = next.is_some_and(Track::is_episode)
+                || state.queue.current().is_some_and(Track::is_episode);
             let next = next.map(|t| t.id.as_str());
             let stale = playback
                 .queued
                 .as_ref()
                 .is_some_and(|(id, ..)| next != Some(id.as_str()));
             let near_end = playback.started
+                && !episode
                 && state.sleep != Some(Sleep::EndOfSong)
                 && playback.duration > 0.0
                 && playback.duration - position <= lead

@@ -173,8 +173,9 @@ impl App {
         ui.set_has_track(true);
         ui.set_np_title(s(&track.title));
         ui.set_np_artists(s(track.artist_names()));
-        ui.set_np_has_artist(track.first_artist_id().is_some());
+        ui.set_np_has_artist(track.show().or(track.first_artist_id()).is_some());
         ui.set_np_has_album(track.album_id().is_some());
+        ui.set_np_podcast(track.is_episode());
         ui.set_np_duration(self.state.borrow().playback.duration as f32);
         ui.set_np_position(position as f32);
         let api = ui.global::<ApiGlobal>();
@@ -233,7 +234,7 @@ impl App {
     fn update_presence_at(&self, position: f64) {
         let state = self.state.borrow();
         // Discord counts the time left on the clock.
-        let speed = f64::from(state.settings.speed);
+        let speed = f64::from(state.speed());
         let track = match state.queue.current() {
             // A local file has no YouTube page to show, nor one others can see
             // an upload's; the last song's goes too.

@@ -210,8 +210,9 @@ impl App {
     /// Listen again and Replay once it counts; saved with the next play or
     /// on exit, Replay's later. Time heard with history paused leaves Replay out.
     pub(super) fn listened(self: &Rc<Self>, position: f64) {
-        let (heard, length, unsaved) = {
+        let (heard, length, unsaved, minute) = {
             let mut state = self.state.borrow_mut();
+            let speed = f64::from(state.speed());
             let State {
                 playback,
                 settings,
@@ -222,9 +223,9 @@ impl App {
             } = &mut *state;
             let length = Duration::from_secs_f64(playback.duration.max(0.0));
             let listening = &mut playback.listening;
+            let before = listening.heard.as_secs() / 60;
             let now = Instant::now();
             if let Some((last, at)) = listening.last_tick.replace((position, now)) {
-                let speed = f64::from(settings.speed);
                 let moved = played_through(position - last, now - at, speed);
                 listening.heard += moved;
                 if let Some(watch) = listening.watch.as_mut().filter(|_| !moved.is_zero()) {
@@ -249,10 +250,19 @@ impl App {
                     listening.replay = Some((id, month));
                 }
             }
-            (heard, length, !replay.is_empty())
+            (
+                heard,
+                length,
+                !replay.is_empty(),
+                heard.as_secs() / 60 != before,
+            )
         };
         if unsaved {
             self.save_replay_soon();
+        }
+        // Saved each minute heard, so a crash loses a minute at most.
+        if self.keep_episode_place() && minute {
+            self.persist_soon();
         }
         self.scrobble_heard(heard, length);
         self.report_watchtime(Flush::Due);
@@ -544,13 +554,16 @@ impl App {
     /// The UI thread only takes copies, so a scroll never waits on the disk.
     fn persist_in_background(self: &Rc<Self>) {
         let session = self.session();
-        let (history, picks) = {
+        self.keep_episode_place();
+        let (history, picks, episodes) = {
             let state = self.state.borrow();
-            (state.history.unsaved(), state.lyrics.picks.unsaved())
+            let picks = state.lyrics.picks.unsaved();
+            (state.history.unsaved(), picks, state.episodes.unsaved())
         };
         let session_ticket = settings::SESSION_SAVES.ticket();
         let history_ticket = settings::HISTORY_SAVES.ticket();
         let picks_ticket = settings::LYRICS_PICKS_SAVES.ticket();
+        let episodes_ticket = settings::EPISODES_SAVES.ticket();
         let api = self.api.clone();
         self.spawn(
             async move {
@@ -564,15 +577,21 @@ impl App {
                 });
                 let picks = picks
                     .and_then(|(picks, revision)| picks.save(picks_ticket).then_some(revision));
-                (history, picks)
+                let episodes = episodes.and_then(|(episodes, revision)| {
+                    episodes.save(episodes_ticket).then_some(revision)
+                });
+                (history, picks, episodes)
             },
-            |app, (history, picks)| {
+            |app, (history, picks, episodes)| {
                 let mut state = app.state.borrow_mut();
                 if let Some(revision) = history {
                     state.history.saved_up_to(revision);
                 }
                 if let Some(revision) = picks {
                     state.lyrics.picks.saved_up_to(revision);
+                }
+                if let Some(revision) = episodes {
+                    state.episodes.saved_up_to(revision);
                 }
             },
         );
@@ -583,6 +602,7 @@ impl App {
     pub(super) fn persist(&self) {
         self.persist_timer.stop();
         let session = self.session();
+        self.keep_episode_place();
         self.player.stop();
         if let Some(session) = session {
             session.save(settings::SESSION_SAVES.ticket());
@@ -598,11 +618,34 @@ impl App {
         {
             state.lyrics.picks.saved_up_to(revision);
         }
+        if let Some((episodes, revision)) = state.episodes.unsaved()
+            && episodes.save(settings::EPISODES_SAVES.ticket())
+        {
+            state.episodes.saved_up_to(revision);
+        }
         state.searches.save();
         state.scrobbler.save();
         drop(state);
         self.save_replay_now();
         self.api.save_session();
+    }
+
+    /// Keeps where the episode shown got to, once it has sounded or knows
+    /// where to start, as one stopped was kept as it stopped. Returns
+    /// whether that moved.
+    pub(super) fn keep_episode_place(&self) -> bool {
+        let state = &mut *self.state.borrow_mut();
+        let Some(track) = state.queue.current().filter(|t| t.is_episode()) else {
+            return false;
+        };
+        // As `position` reads it, only once known to be an episode.
+        let playback = &state.playback;
+        let position = match &playback.resume {
+            _ if playback.started => self.player.position(),
+            Some((id, position)) if *id == track.id => *position,
+            _ => return false,
+        };
+        (state.episodes).leave(&track.id, position, playback.duration)
     }
 
     pub(super) fn resume_position(&self) -> f64 {
@@ -655,14 +698,22 @@ impl App {
             return;
         };
         let track = session.queue[session.index].clone();
-        {
+        let position = {
             let mut state = self.state.borrow_mut();
+            // An episode's place may have been kept since, as by a pause.
+            let position = if track.is_episode() {
+                state.episodes.place(&track.id).unwrap_or(0.0)
+            } else {
+                session.position
+            };
             state.set_queue(session.queue, session.index, false);
             state.queue.mark_recommended(session.recommended);
-            state.playback.resume = Some((track.id.clone(), session.position));
+            state.playback.resume = Some((track.id.clone(), position));
             state.playback.duration = track.duration.map_or(session.duration, f64::from);
-        }
-        self.show_track_details(&self.ui(), &track, session.position);
+            position
+        };
+        self.apply_speed();
+        self.show_track_details(&self.ui(), &track, position);
         self.show_playing(false);
         self.load_player_art(&track);
         self.refresh_queue();

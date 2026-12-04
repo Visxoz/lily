@@ -67,6 +67,7 @@ impl<T> Outcome for Option<T> {
 impl Outcome for () {}
 impl<T> Outcome for Vec<T> {}
 impl<A, B> Outcome for (A, B) {}
+impl<A, B, C> Outcome for (A, B, C) {}
 impl<T> Outcome for Result<T, tokio::task::JoinError> {}
 
 /// The panic is already logged by the hook; a task cancelled at shutdown ends

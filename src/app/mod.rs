@@ -260,6 +260,7 @@ impl App {
                 page_cache: HashMap::new(),
                 song_versions: HashMap::new(),
                 history: settings::History::load(),
+                episodes: settings::Episodes::load(),
                 history_shown: None,
                 played: state::Played::default(),
                 searches: settings::Searches::load(),
@@ -430,7 +431,7 @@ impl App {
 
     /// How much faster than the clock song time passes.
     fn speed(&self) -> f64 {
-        f64::from(self.state.borrow().settings.speed)
+        f64::from(self.state.borrow().speed())
     }
 
     fn show_playing(self: &Rc<Self>, playing: bool) {

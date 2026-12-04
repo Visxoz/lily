@@ -577,13 +577,7 @@ impl App {
             "remove-download" => self.remove_download(&track.id),
             // An episode's show, in place of an artist.
             "artist" => {
-                let route = match track.show() {
-                    Some(show) => Some(Route::Podcast(show.to_owned())),
-                    None => track
-                        .first_artist_id()
-                        .map(|id| Route::Artist(id.to_owned())),
-                };
-                if let Some(route) = route {
+                if let Some(route) = track.artist_route() {
                     self.navigate(route, true);
                 }
             }

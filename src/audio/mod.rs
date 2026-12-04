@@ -529,6 +529,10 @@ impl Player {
         }
     }
 
+    pub fn speed(&self) -> f32 {
+        f32::from_bits(self.shared.speed.load(Ordering::Relaxed))
+    }
+
     pub fn set_normalise(&self, normalise: Normalise) {
         self.shared
             .normalise

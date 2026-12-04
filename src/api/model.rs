@@ -84,6 +84,14 @@ impl Track {
         self.episode.as_ref()?.show.as_deref()
     }
 
+    /// Where Go to artist leads: an episode's show, else the first artist.
+    pub fn artist_route(&self) -> Option<Route> {
+        match self.show() {
+            Some(show) => Some(Route::Podcast(show.to_owned())),
+            None => (self.first_artist_id()).map(|id| Route::Artist(id.to_owned())),
+        }
+    }
+
     /// Music YouTube makes a radio of: not a local file, upload or episode.
     pub fn seeds_radio(&self) -> bool {
         !self.is_local() && !self.upload && !self.is_episode()
