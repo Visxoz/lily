@@ -1,5 +1,6 @@
-//! A playlist imported from a CSV file: each song matched to YouTube Music's
-//! by a search, a few at a time, then saved as a private playlist.
+//! A playlist imported from a CSV file or Spotify: each song matched to
+//! YouTube Music's by a search, a few at a time, then saved as a private
+//! playlist.
 
 use std::{collections::HashSet, rc::Rc};
 
@@ -13,6 +14,7 @@ use crate::{
         import::{self, ImportRow, MAX_ROWS},
     },
     app::App,
+    motion::SpotifyPlaylist,
     platform::file_dialog::Pick,
 };
 
@@ -28,6 +30,23 @@ pub(in crate::app) struct Import {
     /// Bumped as one opens or closes, so a late answer lands in none.
     generation: u64,
     run: Option<Run>,
+    /// Spotify's playlists while one is being picked.
+    playlists: Vec<SpotifyPlaylist>,
+    /// Spotify's playlists or songs being read.
+    reading: Option<AbortHandle>,
+}
+
+impl Import {
+    /// Drops what was open, for what opens next.
+    fn reset(&mut self) -> u64 {
+        self.generation += 1;
+        self.run = None;
+        self.playlists = Vec::new();
+        if let Some(task) = self.reading.take() {
+            task.abort();
+        }
+        self.generation
+    }
 }
 
 struct Run {
@@ -197,8 +216,101 @@ impl App {
         );
     }
 
+    /// Opens on Spotify's playlists, to pick one.
+    pub(in crate::app) fn import_from_spotify(self: &Rc<Self>) {
+        let generation = self.import_waiting("Reading your Spotify playlists\u{2026}");
+        let motion = self.motion.clone();
+        let task = self.spawn(
+            async move { motion.spotify_playlists().await },
+            move |app, listed| app.spotify_listed(generation, listed),
+        );
+        self.import.borrow_mut().reading = Some(task);
+    }
+
+    fn spotify_listed(self: &Rc<Self>, generation: u64, listed: api::Result<Vec<SpotifyPlaylist>>) {
+        if !self.spotify_answered(generation) {
+            return;
+        }
+        let playlists = match listed {
+            Ok(playlists) if !playlists.is_empty() => playlists,
+            Ok(_) => return self.import_failed("there are no playlists in your library"),
+            Err(e) => return self.import_failed(&e),
+        };
+        let items: Vec<ImportItem> = (playlists.iter())
+            .map(|playlist| ImportItem {
+                title: playlist.name.as_str().into(),
+                detail: playlist.count.map(api::songs).unwrap_or_default().into(),
+                ..Default::default()
+            })
+            .collect();
+        let ui = self.ui();
+        let global = ui.global::<PlaylistImport>();
+        global.set_items(ModelRc::new(VecModel::from(items)));
+        global.set_status("Pick a playlist to import".into());
+        self.import.borrow_mut().playlists = playlists;
+    }
+
+    pub(in crate::app) fn pick_spotify_playlist(self: &Rc<Self>, index: usize) {
+        let Some(SpotifyPlaylist { uri, name, .. }) =
+            self.import.borrow().playlists.get(index).cloned()
+        else {
+            return;
+        };
+        let status = format!("Reading \u{201c}{name}\u{201d}\u{2026}");
+        let generation = self.import_waiting(&status);
+        let motion = self.motion.clone();
+        let task = self.spawn(
+            async move { motion.spotify_rows(&uri).await },
+            move |app, read| {
+                if app.spotify_answered(generation) {
+                    match read {
+                        Ok((rows, cut)) => app.start_import(name, rows, cut),
+                        Err(e) => app.import_failed(&e),
+                    }
+                }
+            },
+        );
+        self.import.borrow_mut().reading = Some(task);
+    }
+
+    /// Shows the dialog waiting on Spotify, past whatever it held, without a
+    /// name to edit until the songs are in.
+    fn import_waiting(&self, status: &str) -> u64 {
+        let generation = self.import.borrow_mut().reset();
+        let ui = self.ui();
+        let global = ui.global::<PlaylistImport>();
+        global.set_items(ModelRc::default());
+        global.set_name("".into());
+        global.set_status(status.into());
+        global.set_done(false);
+        global.set_can_retry(false);
+        global.set_choosing(true);
+        global.set_open(true);
+        generation
+    }
+
+    /// Whether Spotify's answer is still the one waited on; Spotify may have
+    /// taken its sign-in back either way.
+    fn spotify_answered(&self, generation: u64) -> bool {
+        self.ui()
+            .set_spotify_signed_in(self.motion.spotify_signed_in());
+        let mut import = self.import.borrow_mut();
+        if import.generation != generation {
+            return false;
+        }
+        import.reading = None;
+        true
+    }
+
+    fn import_failed(self: &Rc<Self>, e: &str) {
+        self.close_import();
+        let e = e.trim_end_matches('.');
+        self.toast(format!("Couldn't import from Spotify: {e}"));
+    }
+
     fn start_import(self: &Rc<Self>, name: String, rows: Vec<ImportRow>, cut: bool) {
         if rows.is_empty() {
+            self.close_import();
             return self.toast(format!("Found no songs in \u{201c}{name}\u{201d}"));
         }
         let run = Run::new(rows, cut);
@@ -206,9 +318,10 @@ impl App {
         let global = ui.global::<PlaylistImport>();
         global.set_name(name.into());
         global.set_items(ModelRc::from(run.items.clone()));
+        global.set_choosing(false);
         {
             let mut import = self.import.borrow_mut();
-            import.generation += 1;
+            import.reset();
             import.run = Some(run);
         }
         global.set_open(true);
@@ -348,11 +461,7 @@ impl App {
 
     /// Ends the import, aborting its searches.
     pub(in crate::app) fn close_import(&self) {
-        {
-            let mut import = self.import.borrow_mut();
-            import.generation += 1;
-            import.run = None;
-        }
+        self.import.borrow_mut().reset();
         self.ui().global::<PlaylistImport>().set_open(false);
     }
 

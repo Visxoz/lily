@@ -35,6 +35,7 @@ export component PageView inherits Rectangle {
     property <bool> home: root.rows.length > 0 && root.rows[0].kind == RowKind.greeting;
     in-out property <length> page-scroll;
     in-out property <bool> sign-in-open;
+    in property <bool> spotify-signed-in;
 
     callback go(nav: string);
 
@@ -207,6 +208,12 @@ export component PageView inherits Rectangle {
             text: "Import playlist from a file";
             icon: Icons.save-to-playlist;
             activated => { root.go("import-file"); }
+        }
+
+        if root.spotify-signed-in: MenuEntry {
+            text: "Import playlist from Spotify";
+            icon: Icons.save-to-playlist;
+            activated => { root.go("import-spotify"); }
         }
     }
 

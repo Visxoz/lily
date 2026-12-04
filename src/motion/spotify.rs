@@ -1,7 +1,8 @@
-//! Spotify's Canvas, the looping clip behind a song, read as its web player
-//! reads it with the user's `sp_dc` cookie. Token codes are made with a key
-//! from the player's script, which Spotify rotates, so a refused code has the
-//! page checked for a new script.
+//! Spotify's Canvas, the looping clip behind a song, and the library's
+//! playlists for import, read as its web player reads them with the user's
+//! `sp_dc` cookie. Token codes are made with a key from the player's script,
+//! which Spotify rotates, so a refused code has the page checked for a new
+//! script.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,12 +14,20 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use url::Url;
 
+use crate::api::import::{ImportRow, MAX_ROWS};
 use crate::http::motion_allowed;
 use crate::motion::names::{Candidate, sure};
 
 const PLAYER: &str = "https://open.spotify.com/";
 const SCRIPT_PREFIX: &str = "https://open.spotifycdn.com/cdn/build/web-player/web-player.";
 const SEARCH: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
+const LIKED: &str = "spotify:collection:tracks";
+const LIBRARY_PAGE: usize = 50;
+/// Far beyond a real library, so a wrong count can't page on for ever.
+const MAX_PLAYLISTS: usize = 5000;
+const TRACK_PAGE: usize = 100;
+const UNREAD_LIBRARY: &str = "Spotify's library couldn't be read.";
+const UNREAD_PLAYLIST: &str = "Spotify's playlist couldn't be read.";
 const CANVASES: &str = "https://spclient.wg.spotify.com/canvaz-cache/v0/canvases";
 /// How long a read of the player's script stands, found or not.
 const BACKOFF: Duration = Duration::from_secs(10 * 60);
@@ -27,15 +36,46 @@ const SCRIPT_LIMIT: usize = 16 << 20;
 const ANSWER_LIMIT: usize = 2 << 20;
 
 /// What the web player's script holds: the newest key its token codes are
-/// made with and the search's hash, with the script's address, which changes
-/// with its content.
+/// made with and its queries' hashes, with the script's address, which
+/// changes with its content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Default))]
 struct Config {
     version: u64,
     secret: String,
     search: String,
     #[serde(default)]
     script: String,
+    /// Import's, none in a config kept from before or a script without them.
+    #[serde(default)]
+    library: Option<String>,
+    #[serde(default)]
+    playlist: Option<String>,
+    #[serde(default)]
+    liked: Option<String>,
+}
+
+impl Config {
+    fn imports(&self) -> bool {
+        self.library.is_some() && self.playlist.is_some() && self.liked.is_some()
+    }
+}
+
+/// A playlist in the Spotify library, Liked Songs among them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpotifyPlaylist {
+    pub uri: String,
+    pub name: String,
+    /// Liked Songs' alone, as the library counts no other.
+    pub count: Option<u64>,
+}
+
+/// How many entries a page held, and Spotify's count of them all, as
+/// entries that aren't songs are passed over.
+struct Page<T> {
+    items: Vec<T>,
+    read: usize,
+    total: usize,
 }
 
 #[derive(Clone)]
@@ -83,7 +123,8 @@ pub enum CanvasError {
 
 enum Fail {
     NotSession,
-    SearchMoved,
+    /// Spotify no longer knows a query's hash, or the script had none.
+    Moved,
     Parse(&'static str),
     /// For good this run: a key or hash fresh from the script refused, or a
     /// URL off the allowlist.
@@ -96,7 +137,7 @@ impl Fail {
     fn sentence(&self) -> String {
         match self {
             Fail::NotSession => "Spotify took the cookie as signed out.".into(),
-            Fail::SearchMoved => "Spotify's search has moved.".into(),
+            Fail::Moved => "Spotify's web player has changed.".into(),
             Fail::Parse(sentence) => (*sentence).into(),
             Fail::Refused(sentence) | Fail::Network(sentence) => sentence.clone(),
             Fail::Status(status, what) => format!("{what} answered {status}."),
@@ -141,32 +182,96 @@ impl Spotify {
         let Some(artist) = artists.first() else {
             return Ok(None);
         };
+        let looked_up = self
+            .signed_in(client, cookie, |session| async move {
+                lookup(client, &session, title, artist, album, duration).await
+            })
+            .await;
+        looked_up.map_err(|fail| {
+            if matches!(fail, Fail::Refused(_) | Fail::Status(401, _) | Fail::Moved) {
+                self.state().withdrawn = true;
+            }
+            fail.into()
+        })
+    }
+
+    /// The library's playlists, Liked Songs among them; asked for by the
+    /// user, so neither held back by Canvas's refusals nor counted in them.
+    pub async fn playlists(
+        &self,
+        client: &reqwest::Client,
+        cookie: &str,
+    ) -> Result<Vec<SpotifyPlaylist>, CanvasError> {
+        let listed = self.signed_in(client, cookie, |session| async move {
+            let hash = session.config.library.as_deref();
+            let read = pages(MAX_PLAYLISTS, UNREAD_LIBRARY, |offset| {
+                // Liked Songs and playlists in folders listed with the rest.
+                let variables = json!({
+                    "filters": ["Playlists"], "order": null, "textFilter": null,
+                    "features": ["LIKED_SONGS"], "limit": LIBRARY_PAGE, "offset": offset,
+                    "flatten": true, "folderUri": null, "includeFoldersWhenFlattening": true,
+                });
+                let session = &session;
+                async move {
+                    let answer = pathfinder(client, session, "libraryV3", hash, variables).await?;
+                    library(&answer).ok_or(Fail::Parse(UNREAD_LIBRARY))
+                }
+            });
+            read.await.map(|(playlists, _)| playlists)
+        });
+        Ok(listed.await?)
+    }
+
+    /// A playlist's songs, with whether there were more than a playlist
+    /// holds.
+    pub async fn rows(
+        &self,
+        client: &reqwest::Client,
+        cookie: &str,
+        uri: &str,
+    ) -> Result<(Vec<ImportRow>, bool), CanvasError> {
+        let read = self.signed_in(client, cookie, |session| async move {
+            let query = TrackQuery::new(uri, &session.config);
+            pages(MAX_ROWS, UNREAD_PLAYLIST, |offset| {
+                let (session, query) = (&session, &query);
+                async move {
+                    let mut variables = query.variables.clone();
+                    variables["offset"] = offset.into();
+                    variables["limit"] = TRACK_PAGE.into();
+                    let answer =
+                        pathfinder(client, session, query.operation, query.hash, variables).await?;
+                    query.tracks(&answer).ok_or(Fail::Parse(UNREAD_PLAYLIST))
+                }
+            })
+            .await
+        });
+        Ok(read.await?)
+    }
+
+    /// `work` with a session, run again once with a fresh token should
+    /// Spotify refuse the one it had, or with a fresh script should it no
+    /// longer know a query.
+    async fn signed_in<T, F: Future<Output = Result<T, Fail>>>(
+        &self,
+        client: &reqwest::Client,
+        cookie: &str,
+        work: impl Fn(Session) -> F,
+    ) -> Result<T, Fail> {
         let mut stale = None;
         let mut retried = false;
-        let fail = loop {
-            let session = match self.session(client, cookie, stale.as_ref()).await {
-                Ok(session) => session,
-                Err(fail) => break fail,
-            };
-            match lookup(client, &session, title, artist, album, duration).await {
-                Ok(found) => return Ok(found),
-                Err(Fail::SearchMoved) if !retried => stale = Some(session.config),
+        loop {
+            let session = self.session(client, cookie, stale.as_ref()).await?;
+            let (config, bearer) = (session.config.clone(), session.token.bearer.clone());
+            match work(session).await {
+                Err(Fail::Moved) if !retried => stale = Some(config),
                 // A token can lapse before its time, so a fresh one is tried.
                 Err(Fail::Status(401, _)) if !retried => {
-                    let lapsed = |token: &mut Token| token.bearer == session.token.bearer;
-                    self.state().token.take_if(lapsed);
+                    self.state().token.take_if(|token| token.bearer == bearer);
                 }
-                Err(fail) => break fail,
+                done => return done,
             }
             retried = true;
-        };
-        if matches!(
-            fail,
-            Fail::Refused(_) | Fail::Status(401, _) | Fail::SearchMoved
-        ) {
-            self.state().withdrawn = true;
         }
-        Err(fail.into())
     }
 
     /// Mints a token with the cookie, failing unless Spotify answers it
@@ -230,10 +335,9 @@ impl Spotify {
         stale: Option<&Config>,
     ) -> Result<Session, Fail> {
         let generation = self.state().generation;
+        // Only a stale config was to be had, so the query itself moved.
         let Some(mut config) = self.config(client, stale).await? else {
-            return Err(Fail::Refused(
-                "Spotify refused its web player's search.".into(),
-            ));
+            return Err(Fail::Refused(Fail::Moved.sentence()));
         };
         let token = loop {
             match token(client, Some(cookie), &config).await {
@@ -323,8 +427,9 @@ impl Spotify {
                 "Spotify's player script is on a host Lily doesn't use.".into(),
             ));
         }
+        // Read again should the held one lack import's queries.
         let held = self.state().config.clone();
-        if let Some(held) = held.filter(|held| held.script == script.as_str()) {
+        if let Some(held) = held.filter(|held| held.script == script.as_str() && held.imports()) {
             return Ok(held);
         }
         let body = fetch(
@@ -429,13 +534,28 @@ async fn search(
     query: &str,
     session: &Session,
 ) -> Result<Vec<Candidate>, Fail> {
+    let variables = json!({
+        "query": query, "limit": 10, "numberOfTopResults": 10, "offset": 0,
+        "includeAuthors": false, "includeEpisodeContentRatingsV2": false,
+    });
+    let hash = Some(session.config.search.as_str());
+    let answer = pathfinder(client, session, "searchSuggestions", hash, variables).await?;
+    candidates(&answer).ok_or(Fail::Parse("Spotify's search answer couldn't be read."))
+}
+
+/// A persisted query, `Moved` once Spotify no longer knows its hash or the
+/// script had none.
+async fn pathfinder(
+    client: &reqwest::Client,
+    session: &Session,
+    operation: &str,
+    hash: Option<&str>,
+    variables: Value,
+) -> Result<Value, Fail> {
     let body = json!({
-        "operationName": "searchSuggestions",
-        "variables": {
-            "query": query, "limit": 10, "numberOfTopResults": 10, "offset": 0,
-            "includeAuthors": false, "includeEpisodeContentRatingsV2": false,
-        },
-        "extensions": {"persistedQuery": {"version": 1, "sha256Hash": session.config.search}},
+        "operationName": operation,
+        "variables": variables,
+        "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hash.ok_or(Fail::Moved)?}},
     });
     let request = client
         .post(SEARCH)
@@ -443,13 +563,13 @@ async fn search(
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header("App-Platform", "WebPlayer")
         .body(body.to_string());
-    let data = match fetch(request, "Spotify's search", ANSWER_LIMIT).await {
+    let data = match fetch(request, "Spotify's web player", ANSWER_LIMIT).await {
         // Spotify answers a hash it no longer knows with 412 "Invalid query hash".
-        Err(Fail::Status(400 | 412, _)) => return Err(Fail::SearchMoved),
+        Err(Fail::Status(400 | 412, _)) => return Err(Fail::Moved),
         data => data?,
     };
-    let unread = || Fail::Parse("Spotify's search answer couldn't be read.");
-    let answer: Value = serde_json::from_slice(&data).map_err(|_| unread())?;
+    let answer: Value = serde_json::from_slice(&data)
+        .map_err(|_| Fail::Parse("Spotify's answer couldn't be read."))?;
     let moved = answer["errors"].as_array().is_some_and(|errors| {
         errors.iter().any(|error| {
             error["message"]
@@ -458,9 +578,128 @@ async fn search(
         })
     });
     if moved {
-        return Err(Fail::SearchMoved);
+        return Err(Fail::Moved);
     }
-    candidates(&answer).ok_or_else(unread)
+    Ok(answer)
+}
+
+/// The library's playlists and Liked Songs, folders passed over; None for an
+/// answer in another shape.
+fn library(answer: &Value) -> Option<Page<SpotifyPlaylist>> {
+    page(answer.pointer("/data/me/libraryV3")?, |entry| {
+        let data = entry.pointer("/item/data")?;
+        let uri = data["uri"].as_str()?;
+        if data["__typename"].as_str() != Some("Playlist") && uri != LIKED {
+            return None;
+        }
+        Some(SpotifyPlaylist {
+            uri: uri.to_owned(),
+            name: data["name"].as_str()?.to_owned(),
+            count: data["count"].as_u64(),
+        })
+    })
+}
+
+/// A page of a list, every entry counting toward the next page's offset
+/// whether read or passed over.
+fn page<T>(list: &Value, item: impl Fn(&Value) -> Option<T>) -> Option<Page<T>> {
+    let entries = list["items"].as_array()?;
+    Some(Page {
+        items: entries.iter().filter_map(item).collect(),
+        read: entries.len(),
+        total: usize::try_from(list["totalCount"].as_u64()?).ok()?,
+    })
+}
+
+/// From the first entry until Spotify's count or `cap` items, each page
+/// starting where the last ended, with whether more were left; `unread`
+/// when a page comes back empty short of the count.
+async fn pages<T, F: Future<Output = Result<Page<T>, Fail>>>(
+    cap: usize,
+    unread: &'static str,
+    mut fetch: impl FnMut(usize) -> F,
+) -> Result<(Vec<T>, bool), Fail> {
+    let mut items = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = fetch(offset).await?;
+        items.extend(page.items);
+        offset += page.read;
+        let whole = offset >= page.total;
+        if whole || items.len() >= cap {
+            let cut = !whole || items.len() > cap;
+            items.truncate(cap);
+            return Ok((items, cut));
+        }
+        // Ending there would import part unseen, and asking again never ends.
+        if page.read == 0 {
+            return Err(Fail::Parse(unread));
+        }
+    }
+}
+
+/// Liked Songs' query or a playlist's, as they differ in name, variables and
+/// the answer's shape.
+struct TrackQuery<'a> {
+    operation: &'static str,
+    hash: Option<&'a str>,
+    variables: Value,
+    /// Where the songs sit in the answer, and the key each one's data is under.
+    list: &'static str,
+    entry: &'static str,
+}
+
+impl<'a> TrackQuery<'a> {
+    fn new(uri: &str, config: &'a Config) -> Self {
+        if uri == LIKED {
+            Self {
+                operation: "fetchLibraryTracks",
+                hash: config.liked.as_deref(),
+                variables: json!({}),
+                list: "/data/me/library/tracks",
+                entry: "track",
+            }
+        } else {
+            Self {
+                operation: "fetchPlaylistContents",
+                hash: config.playlist.as_deref(),
+                variables: json!({"uri": uri, "includeEpisodeContentRatingsV2": true}),
+                list: "/data/playlistV2/content",
+                entry: "itemV2",
+            }
+        }
+    }
+
+    /// Local files, episodes and songs gone from Spotify passed over; None
+    /// for an answer in another shape.
+    fn tracks(&self, answer: &Value) -> Option<Page<ImportRow>> {
+        page(answer.pointer(self.list)?, |entry| {
+            row(entry.get(self.entry)?.get("data")?)
+        })
+    }
+}
+
+/// Artists joined as Exportify joins them.
+fn row(track: &Value) -> Option<ImportRow> {
+    if track["__typename"].as_str() != Some("Track") {
+        return None;
+    }
+    let artists = track.pointer("/artists/items").and_then(Value::as_array);
+    let artist: Vec<&str> = (artists.into_iter().flatten())
+        .filter_map(|a| a.pointer("/profile/name")?.as_str())
+        .collect();
+    // A playlist's songs name it `trackDuration`, Liked Songs `duration`.
+    let milliseconds = (track.pointer("/trackDuration/totalMilliseconds"))
+        .or_else(|| track.pointer("/duration/totalMilliseconds"))
+        .and_then(Value::as_f64);
+    let album = track.pointer("/albumOfTrack/name").and_then(Value::as_str);
+    ImportRow::checked(
+        track["name"].as_str()?.to_owned(),
+        artist.join(", "),
+        album.unwrap_or_default().to_owned(),
+        milliseconds.map(|ms| ms / 1000.0),
+        None,
+    )
 }
 
 /// The tracks among the top results; None for an answer in another shape, so
@@ -549,8 +788,8 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// The newest of the script's `{secret:'…',version:N}` keys and the search's
-/// hash.
+/// The newest of the script's `{secret:'…',version:N}` keys and its queries'
+/// hashes, the search's needed.
 fn config_in_script(script: &[u8]) -> Option<Config> {
     let mut best: Option<(u64, Vec<u8>)> = None;
     let mut rest = script;
@@ -601,18 +840,27 @@ fn config_in_script(script: &[u8]) -> Option<Config> {
         }
     }
     let (version, secret) = best?;
-    let marker = br#""searchSuggestions","query",""#;
+    Some(Config {
+        version,
+        secret: String::from_utf8_lossy(&secret).into_owned(),
+        search: query_hash(script, "searchSuggestions")?,
+        script: String::new(),
+        library: query_hash(script, "libraryV3"),
+        playlist: query_hash(script, "fetchPlaylistContents"),
+        liked: query_hash(script, "fetchLibraryTracks"),
+    })
+}
+
+/// A query's hash, only whole and lowercase.
+fn query_hash(script: &[u8], operation: &str) -> Option<String> {
+    let marker = format!(r#""{operation}","query",""#);
     let hash = script
-        .get(find(script, marker)? + marker.len()..)?
+        .get(find(script, marker.as_bytes())? + marker.len()..)?
         .get(..65)?;
     let (&closing, hex) = hash.split_last()?;
     let lower_hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
-    (closing == b'"' && hex.iter().all(lower_hex)).then(|| Config {
-        version,
-        secret: String::from_utf8_lossy(&secret).into_owned(),
-        search: String::from_utf8_lossy(hex).into_owned(),
-        script: String::new(),
-    })
+    (closing == b'"' && hex.iter().all(lower_hex))
+        .then(|| String::from_utf8_lossy(hex).into_owned())
 }
 
 /// As the web player derives it: each character's code XOR a rolling 9 to
@@ -824,7 +1072,7 @@ mod tests {
             version: 15,
             secret: r#"a\b"c"#.into(),
             search: hash.clone(),
-            script: String::new(),
+            ..Config::default()
         };
         assert_eq!(config_in_script(script.as_bytes()), Some(expected));
         let single =
@@ -871,6 +1119,7 @@ mod tests {
             secret: "k".into(),
             search: hash(),
             script: "https://open.spotifycdn.com/cdn/build/web-player/web-player.1a.js".into(),
+            ..Config::default()
         };
         crate::settings::write_atomic(&file, &serde_json::to_vec(&saved).unwrap()).unwrap();
         let spotify = Spotify::new(file.clone());
@@ -1025,6 +1274,184 @@ mod tests {
         let client = reqwest::Client::new();
         send(spotify.canvas(&client, "", "", &[], None, None));
         send(spotify.check(&client, ""));
+        send(spotify.playlists(&client, ""));
+        send(spotify.rows(&client, "", ""));
+    }
+
+    // Import
+
+    #[test]
+    fn reads_imports_hashes_where_the_script_has_them() {
+        let (search, other) = (hash(), "fedcba9876543210".repeat(4));
+        let script = format!(
+            r#"{{secret:'k',version:3}};a=new x.l("searchSuggestions","query","{search}",null),
+            b=new x.l("libraryV3","query","{other}",null),c=new x.l("fetchPlaylistContents","query","{other}",null);"#
+        );
+        let config = config_in_script(script.as_bytes()).unwrap();
+        assert_eq!(config.search, search);
+        assert_eq!(config.library.as_deref(), Some(other.as_str()));
+        assert_eq!(config.playlist.as_deref(), Some(other.as_str()));
+        assert_eq!(config.liked, None, "one missing costs Canvas nothing");
+        assert!(!config.imports());
+
+        let kept = format!(r#"{{"version":3,"secret":"k","search":"{search}"}}"#);
+        let kept: Config = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept.library, None, "a config kept from before import reads");
+    }
+
+    fn json(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn reads_the_playlists_and_liked_songs_passing_over_folders() {
+        let answer = json(
+            r#"{"data":{"me":{"libraryV3":{"totalCount":5,"items":[
+            {"item":{"data":{"__typename":"PseudoPlaylist","uri":"spotify:collection:tracks","name":"Liked Songs","count":321}}},
+            {"item":{"data":{"__typename":"Folder","uri":"spotify:user:me:folder:1","name":"Old"}}},
+            {"item":{"data":{"__typename":"Playlist","uri":"spotify:playlist:a","name":"Road trip"}}},
+            {"item":{"data":{"__typename":"PseudoPlaylist","uri":"spotify:collection:your-episodes","name":"Your Episodes"}}},
+            {"item":{"data":{"__typename":"NotFound"}}}
+            ]}}}}"#,
+        );
+        let page = library(&answer).unwrap();
+        let playlist = |uri: &str, name: &str, count| SpotifyPlaylist {
+            uri: uri.into(),
+            name: name.into(),
+            count,
+        };
+        assert_eq!(
+            page.items,
+            [
+                playlist(LIKED, "Liked Songs", Some(321)),
+                playlist("spotify:playlist:a", "Road trip", None),
+            ]
+        );
+        assert_eq!((page.read, page.total), (5, 5));
+        assert!(
+            library(&json(r#"{"data":{"me":null}}"#)).is_none(),
+            "signed out isn't empty"
+        );
+    }
+
+    #[test]
+    fn reads_a_playlists_songs_passing_over_what_is_no_song() {
+        let answer = json(
+            r#"{"data":{"playlistV2":{"content":{"totalCount":6,"items":[
+            {"itemV2":{"data":{"__typename":"Track","name":"Get Lucky (feat. Pharrell Williams)",
+              "albumOfTrack":{"name":"Random Access Memories"},
+              "artists":{"items":[{"profile":{"name":"Daft Punk"}},{"profile":{"name":"Pharrell Williams"}}]},
+              "trackDuration":{"totalMilliseconds":369626}}}},
+            {"itemV2":{"data":{"__typename":"LocalTrack","name":"Demo","artistName":"Me"}}},
+            {"itemV2":{"data":{"__typename":"NotFound"}}},
+            {"itemV2":{"data":{"__typename":"Episode","name":"Show"}}},
+            {"itemV2":{"data":{"__typename":"Track","name":"Nobody's","artists":{"items":[]}}}},
+            {"itemV2":null}
+            ]}}}}"#,
+        );
+        let config = Config {
+            playlist: Some(hash()),
+            ..Config::default()
+        };
+        let query = TrackQuery::new("spotify:playlist:a", &config);
+        assert_eq!(query.operation, "fetchPlaylistContents");
+        assert_eq!(query.hash, Some(hash().as_str()));
+        let page = query.tracks(&answer).unwrap();
+        let [song] = page.items.as_slice() else {
+            panic!("{} songs", page.items.len());
+        };
+        assert_eq!(song.artist, "Daft Punk, Pharrell Williams");
+        assert_eq!(song.album, "Random Access Memories");
+        assert_eq!(song.duration, Some(369.626));
+        assert_eq!((page.read, page.total), (6, 6), "every entry counts");
+    }
+
+    #[test]
+    fn reads_liked_songs_by_their_own_length() {
+        let answer = json(
+            r#"{"data":{"me":{"library":{"tracks":{"totalCount":1,"items":[
+            {"track":{"data":{"__typename":"Track","name":"Song","artists":{"items":[{"profile":{"name":"Band"}}]},
+              "albumOfTrack":{"name":"Record"},"duration":{"totalMilliseconds":225000}}}}]}}}}}"#,
+        );
+        let config = Config::default();
+        let liked = TrackQuery::new(LIKED, &config);
+        assert_eq!(liked.operation, "fetchLibraryTracks");
+        assert_eq!(
+            liked.tracks(&answer).unwrap().items[0].duration,
+            Some(225.0)
+        );
+        let playlist = TrackQuery::new("spotify:playlist:a", &config);
+        assert!(
+            playlist.tracks(&answer).is_none(),
+            "read only as its own kind"
+        );
+        let uncounted = json(r#"{"data":{"me":{"library":{"tracks":{"items":[]}}}}}"#);
+        assert!(
+            liked.tracks(&uncounted).is_none(),
+            "without a count it could end early"
+        );
+    }
+
+    /// What was read, and the offsets asked.
+    type Paged = (Result<(Vec<usize>, bool), String>, Vec<usize>);
+
+    fn paged(cap: usize, answer: impl Fn(usize) -> Page<usize>) -> Paged {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = pages(cap, "stalled", |offset| {
+            asked.borrow_mut().push(offset);
+            std::future::ready(Ok(answer(offset)))
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let read = runtime.block_on(read).map_err(|f| f.sentence());
+        (read, asked.into_inner())
+    }
+
+    #[test]
+    fn pages_until_the_count_or_the_cap() {
+        let hundreds = |offset: usize| Page {
+            items: (offset..offset + 100).collect(),
+            read: 100,
+            total: 1000,
+        };
+        let (read, asked) = paged(250, hundreds);
+        assert_eq!(asked, [0, 100, 200], "stops once past the cap");
+        assert_eq!(read.unwrap(), ((0..250).collect(), true));
+
+        let sparse = |offset: usize| Page {
+            items: vec![offset],
+            read: 100,
+            total: 250,
+        };
+        let (read, asked) = paged(3, sparse);
+        assert_eq!(asked, [0, 100, 200], "the cap counts items kept");
+        assert_eq!(read.unwrap(), (vec![0, 100, 200], false));
+
+        let exact = |_| Page {
+            items: vec![1, 2],
+            read: 2,
+            total: 2,
+        };
+        assert_eq!(paged(2, exact).0.unwrap(), (vec![1, 2], false));
+        let empty = |_| Page {
+            items: Vec::new(),
+            read: 0,
+            total: 0,
+        };
+        assert_eq!(paged(9, empty).0.unwrap(), (Vec::new(), false));
+    }
+
+    #[test]
+    fn fails_on_an_empty_page_short_of_the_count() {
+        let stalls = |offset: usize| Page {
+            items: if offset == 0 { vec![1, 2] } else { Vec::new() },
+            read: if offset == 0 { 30 } else { 0 },
+            total: 1000,
+        };
+        let (read, asked) = paged(usize::MAX, stalls);
+        assert_eq!(asked, [0, 30], "a short page isn't taken for a full one");
+        assert_eq!(read.unwrap_err(), "stalled");
     }
 
     // Live

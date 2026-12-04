@@ -42,6 +42,7 @@ impl App {
             "uploaded-artists" => app.navigate(Route::Uploads(UploadList::Artists), true),
             "add-folder" => app.add_folder(),
             "import-file" => app.import_from_file(),
+            "import-spotify" => app.import_from_spotify(),
             _ => app.reload(),
         });
         on!(on_back, |app| app.go_back());
@@ -291,6 +292,8 @@ impl App {
         on!(share.on_copy, |app| app.copy_lyric_card());
         on!(share.on_closed, |app| app.lyric_share_closed());
         let import = ui.global::<PlaylistImport>();
+        on!(import.on_pick, |app, index| app
+            .pick_spotify_playlist(index as usize));
         on!(import.on_retry, |app| app.retry_import());
         on!(import.on_create, |app, name| app.create_import(&name));
         on!(import.on_close, |app| app.close_import());

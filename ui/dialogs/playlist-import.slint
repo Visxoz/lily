@@ -23,6 +23,9 @@ export global PlaylistImport {
     /// Searching has ended, so the playlist can be made.
     in property <bool> done;
     in property <bool> can-retry;
+    /// Waiting on Spotify: any items are its playlists, one to be picked.
+    in property <bool> choosing;
+    callback pick(index: int);
     callback retry();
     callback create(name: string);
     /// Ends the import, its searches too.
@@ -37,10 +40,12 @@ export component ImportDialog inherits Dialog {
     dialog-width: 560px;
     open: PlaylistImport.open;
     // A stray click beside it would lose a long search; its X still closes it.
-    backdrop-closes: PlaylistImport.done;
+    backdrop-closes: PlaylistImport.done || PlaylistImport.choosing;
     close => { PlaylistImport.close(); }
-    field := LineEdit {
-        text: PlaylistImport.name;
+    // Follows the name given until edited.
+    property <string> typed: PlaylistImport.name;
+    if !PlaylistImport.choosing: LineEdit {
+        text <=> root.typed;
         placeholder-text: "Name";
     }
 
@@ -53,9 +58,17 @@ export component ImportDialog inherits Dialog {
 
     songs := ListView {
         height: min(360px, PlaylistImport.items.length * root.row-height);
-        for item in PlaylistImport.items: Rectangle {
+        for item[index] in PlaylistImport.items: Rectangle {
             width: songs.visible-width;
             height: root.row-height;
+            border-radius: 8px;
+            background: touch.enabled && touch.has-hover ? Theme.hover : transparent;
+            touch := TouchArea {
+                enabled: PlaylistImport.choosing;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => { PlaylistImport.pick(index); }
+            }
+
             HorizontalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
@@ -103,7 +116,7 @@ export component ImportDialog inherits Dialog {
         if PlaylistImport.done: PillButton {
             text: "Create";
             primary: true;
-            clicked => { PlaylistImport.create(field.text); }
+            clicked => { PlaylistImport.create(root.typed); }
         }
     }
 }

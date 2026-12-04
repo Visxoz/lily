@@ -16,9 +16,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+pub use spotify::SpotifyPlaylist;
 use url::Url;
 
-use crate::{api::Track, settings::touch};
+use crate::{
+    api::{Track, import::ImportRow},
+    settings::touch,
+};
 
 /// Answers kept for the run, at a few hundred bytes each.
 const LOOKUP_LIMIT: usize = 500;
@@ -233,19 +237,52 @@ impl Motion {
                 track.duration,
             )
             .await;
-        match found {
-            Ok(url) => Ok(url),
-            Err(spotify::CanvasError::SignedOut) => {
+        self.unless_signed_out(cookie, found)
+    }
+
+    /// The library's playlists, Liked Songs among them, for an import.
+    pub async fn spotify_playlists(&self) -> Result<Vec<SpotifyPlaylist>, String> {
+        let cookie = self.spotify_cookie()?;
+        let found = (self.spotify)
+            .playlists(crate::http::motion_client(), &cookie)
+            .await;
+        self.unless_signed_out(&cookie, found)
+    }
+
+    /// A playlist's songs to import, and whether there were more than a
+    /// playlist holds.
+    pub async fn spotify_rows(&self, uri: &str) -> Result<(Vec<ImportRow>, bool), String> {
+        let cookie = self.spotify_cookie()?;
+        let found = (self.spotify)
+            .rows(crate::http::motion_client(), &cookie, uri)
+            .await;
+        self.unless_signed_out(&cookie, found)
+    }
+
+    fn spotify_cookie(&self) -> Result<String, String> {
+        lock(&self.cookie)
+            .clone()
+            .ok_or_else(|| "Spotify isn't signed in".to_owned())
+    }
+
+    /// Forgets a sign-in Spotify took as signed out.
+    fn unless_signed_out<T>(
+        &self,
+        cookie: &str,
+        found: Result<T, spotify::CanvasError>,
+    ) -> Result<T, String> {
+        found.map_err(|e| match e {
+            spotify::CanvasError::SignedOut => {
                 // Unless signed in again meanwhile.
                 if lock(&self.cookie).as_deref() == Some(cookie) {
                     log::warn!("Spotify's sign-in no longer works, so it was forgotten");
                     self.sign_out_of_spotify();
                 }
                 // An error, so the memo never keeps this session's answer for the next.
-                Err("Spotify took its sign-in as signed out".to_owned())
+                "Spotify took its sign-in as signed out".to_owned()
             }
-            Err(spotify::CanvasError::Failed(e)) => Err(e),
-        }
+            spotify::CanvasError::Failed(e) => e,
+        })
     }
 
     /// `ask`'s answer, kept for the run once it has one.
