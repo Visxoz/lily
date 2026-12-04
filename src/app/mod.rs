@@ -137,6 +137,14 @@ pub struct App {
     local_check: Cell<Option<bool>>,
     /// The local library's revision Local files last showed.
     local_shown: Cell<u64>,
+    /// The FLAC files songs play from, with the library revision they were
+    /// read from; `None` while `own_flacs` is off.
+    own_flacs: RefCell<Option<(u64, Arc<local::Matches>)>>,
+    /// Songs whose own file failed to play this run, which stream instead.
+    own_flacs_failed: RefCell<HashSet<String>>,
+    /// YouTube's loudness for songs whose own file has no ReplayGain, by
+    /// video ID; `None` while asked, or should YouTube have none.
+    own_flacs_loudness: RefCell<HashMap<String, Option<f32>>>,
     /// Settings' devices after "System default": cpal ID and name.
     output_devices: RefCell<Vec<(String, String)>>,
     /// The cpal ID of the device the engine last opened, until another is chosen.
@@ -314,6 +322,9 @@ impl App {
             watcher: RefCell::new(None),
             local_check: Cell::new(None),
             local_shown: Cell::new(0),
+            own_flacs: RefCell::default(),
+            own_flacs_failed: RefCell::default(),
+            own_flacs_loudness: RefCell::default(),
             output_devices: RefCell::default(),
             playing_on: RefCell::default(),
             default_output: RefCell::default(),

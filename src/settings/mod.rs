@@ -331,6 +331,8 @@ pub struct Settings {
     pub mini_position: Option<(i32, i32)>,
     /// Where the user's own music is, shown under Local files.
     pub local_folders: Vec<PathBuf>,
+    /// A song the folders hold as a FLAC file plays from it, in place of YouTube's.
+    pub own_flacs: bool,
     /// The output device chosen, or `None` to follow Windows' default.
     pub output_device: Option<OutputDevice>,
     /// The signed-in account's picture, shown at once on the next start.
@@ -546,6 +548,7 @@ impl Default for Settings {
             window: None,
             mini_position: None,
             local_folders: Vec::new(),
+            own_flacs: false,
             output_device: None,
             account_photo: None,
             pinned: Pins::default(),
@@ -955,6 +958,7 @@ mod tests {
             "a length Settings offers"
         );
         assert!(settings.pause_on_unplug);
+        assert!(!settings.own_flacs, "off until chosen");
         assert_eq!(settings.quality, Quality::High);
         assert_eq!(settings.audio_cache_mb, DEFAULT_AUDIO_CACHE_MB);
     }

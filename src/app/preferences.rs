@@ -65,6 +65,7 @@ impl App {
         ui.set_automix(settings.automix);
         ui.set_fade_on_skip(settings.fade_on_skip);
         ui.set_pause_on_unplug(settings.pause_on_unplug);
+        ui.set_own_flacs(settings.own_flacs);
         ui.set_speed(
             SPEEDS
                 .iter()
@@ -451,6 +452,9 @@ impl App {
         }
         if new.block_ai != old.block_ai {
             self.set_block_ai(new.block_ai);
+        }
+        if new.own_flacs != old.own_flacs {
+            self.set_own_flacs(new.own_flacs);
         }
         self.toast("Settings restored");
     }

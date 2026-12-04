@@ -3,7 +3,7 @@
 
 mod formats;
 pub mod hub;
-mod matching;
+pub(crate) mod matching;
 mod sites;
 pub mod translate;
 mod youtube;

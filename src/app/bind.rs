@@ -172,6 +172,7 @@ impl App {
             .change_transition(|s| s.automix = value));
         on!(on_set_fade_on_skip, |app, value| app
             .update_settings(|s| s.fade_on_skip = value));
+        on!(on_set_own_flacs, |app, value| app.set_own_flacs(value));
         on!(on_set_pause_on_unplug, |app, value| {
             app.update_settings(|s| s.pause_on_unplug = value);
             app.player.set_pause_on_unplug(value);

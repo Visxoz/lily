@@ -49,6 +49,20 @@ const VERSION_WORDS: [&str; 19] = [
     "orchestral",
     "rework",
 ];
+/// Words that set a recording apart though its lyrics match, which only
+/// `parts`' callers matching audio tell apart.
+const EDITION_WORDS: [&str; 8] = [
+    "8d",
+    "clean",
+    "acapella",
+    "acappella",
+    "capella",
+    "cappella",
+    "recorded",
+    "dub",
+];
+/// The bits of `parts`' versions that lyrics tell apart.
+const LYRIC_VERSIONS: u32 = (1 << VERSION_WORDS.len()) - 1;
 const CREDIT_JOINS: [&str; 8] = [
     " and ",
     " x ",
@@ -113,10 +127,14 @@ pub(super) fn artist(track: &Track) -> Option<String> {
 
 /// The same name, the same version, a shared artist and within 3 s. Remasters
 /// count as the same, as their words and timing are.
-pub(super) fn same_song(track: &Track, title: &str, artist: &str, duration: Option<f64>) -> bool {
+pub(crate) fn same_song(track: &Track, title: &str, artist: &str, duration: Option<f64>) -> bool {
     let close = matches!((track.duration, duration),
         (Some(length), Some(duration)) if (f64::from(length) - duration).abs() <= 3.0);
-    if !close || parts(&track.title) != parts(title) {
+    if !close {
+        return false;
+    }
+    let ((ours, our_versions), (theirs, their_versions)) = (parts(&track.title), parts(title));
+    if ours != theirs || (our_versions ^ their_versions) & LYRIC_VERSIONS != 0 {
         return false;
     }
     let theirs = credits(artist);
@@ -273,9 +291,9 @@ fn is_packaging(group: &str) -> bool {
     PACKAGING.contains(&label)
 }
 
-/// The name outside brackets and before any " - " suffix, and the version words
-/// in the rest, as bits of `VERSION_WORDS`.
-fn parts(title: &str) -> (String, u32) {
+/// The name outside brackets and before any " - " suffix, and the version and
+/// edition words in the rest, as bits of `VERSION_WORDS` then `EDITION_WORDS`.
+pub(crate) fn parts(title: &str) -> (String, u32) {
     let kept = self::title(title);
     let (mut outside, mut rest) = (String::new(), String::new());
     scan(&kept, |part, bracketed| {
@@ -301,7 +319,9 @@ fn parts(title: &str) -> (String, u32) {
         name = key(&kept);
     }
     let versions = words(&folded(&rest))
-        .filter_map(|word| VERSION_WORDS.iter().position(|&version| version == word))
+        .filter_map(|word| {
+            (VERSION_WORDS.iter().chain(&EDITION_WORDS)).position(|&version| version == word)
+        })
         .fold(0, |set, i| set | 1 << i);
     (name, versions)
 }

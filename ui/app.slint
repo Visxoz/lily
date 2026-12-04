@@ -167,6 +167,7 @@ export component AppWindow inherits Window {
     in property <bool> automix;
     in property <bool> fade-on-skip;
     in property <bool> pause-on-unplug;
+    in property <bool> own-flacs;
     in property <bool> close-to-tray;
     in property <bool> albums-by-artist;
     // Set by the switch too, so it can be put back off.
@@ -303,6 +304,7 @@ export component AppWindow inherits Window {
     callback set-check-updates(value: bool);
     callback install-update();
     callback remove-folder(index: int);
+    callback set-own-flacs(value: bool);
     callback unblock-artist(index: int);
     callback set-block-ai(value: bool);
     /// Saves a proxy for the next start, or Windows' for an empty address,
@@ -826,6 +828,8 @@ export component AppWindow inherits Window {
             proxy-address: root.proxy-address;
             add-folder => { root.go("add-folder"); }
             remove-folder(i) => { root.remove-folder(i); }
+            own-flacs: root.own-flacs;
+            set-own-flacs(v) => { root.set-own-flacs(v); }
             blocked-artists: root.blocked-artists;
             unblock-artist(i) => { root.unblock-artist(i); }
             block-ai <=> root.block-ai;

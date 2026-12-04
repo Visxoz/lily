@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use slint::{ComponentHandle, Model};
@@ -14,11 +15,15 @@ use crate::app::{App, browse::page::track_list_page};
 use crate::{
     Api as ApiGlobal, RowKind,
     api::{self, Route, Track},
+    audio::Normalise,
     downloads::Saved,
     local,
     platform::file_dialog::Pick,
-    streams::ResolvedStream,
+    streams::{self, ResolvedStream},
 };
+
+/// How long a song waits on its own FLAC file before it streams.
+const OWN_FLAC_WAIT: Duration = Duration::from_secs(2);
 
 /// Reads the folders' music, saving what changed, with the library's
 /// revision. The folders are read once locked, so a scan waiting behind
@@ -47,6 +52,93 @@ fn local_stream(path: &Path) -> ResolvedStream {
 }
 
 impl App {
+    /// `video_id`'s song among the user's own FLAC files, while the setting
+    /// is on and its file hasn't failed this run, once its file is found there.
+    pub(in crate::app) fn own_flac(
+        self: &Rc<Self>,
+        video_id: &str,
+    ) -> Option<impl Future<Output = Option<ResolvedStream>> + Send + use<>> {
+        let matches = Arc::clone(&self.own_flacs.borrow().as_ref()?.1);
+        // A local track plays from its own file.
+        if !api::is_video_id(video_id) || self.own_flacs_failed.borrow().contains(video_id) {
+            return None;
+        }
+        let (path, loudness_db) = {
+            let state = self.state.borrow();
+            // As the queue has it, with the names and length it is matched by.
+            let song = state.queue.items().find(|t| t.id == video_id)?;
+            let (path, loudness) = matches.find(song)?;
+            (path.to_owned(), loudness)
+        };
+        let loudness_db = loudness_db.or_else(|| self.youtube_loudness(video_id));
+        Some(async move {
+            let file = PathBuf::from(&path);
+            let found = move || (local::owns(&file) && file.is_file()).then_some(file);
+            // Off Tokio's workers, and not for long, as a share may have gone
+            // to sleep since it was read.
+            match tokio::time::timeout(OWN_FLAC_WAIT, tokio::task::spawn_blocking(found)).await {
+                Ok(found) => Some(ResolvedStream {
+                    loudness_db,
+                    ..local_stream(&found.ok()??)
+                }),
+                Err(_) => {
+                    matches.stall(&path);
+                    None
+                }
+            }
+        })
+    }
+
+    /// YouTube's loudness for `id`, for its own file without ReplayGain. Asked
+    /// once, off the song's path, so known by the time it follows another;
+    /// one started first plays as it is.
+    fn youtube_loudness(self: &Rc<Self>, id: &str) -> Option<f32> {
+        if let Some(&known) = self.own_flacs_loudness.borrow().get(id) {
+            return known;
+        }
+        if self.state.borrow().settings.normalise == Normalise::Off {
+            return None;
+        }
+        let (api, id, video_id) = (self.api.clone(), id.to_owned(), id.to_owned());
+        (self.own_flacs_loudness.borrow_mut()).insert(id.clone(), None);
+        let ask = async move {
+            let visitor = api.visitor_data(false).await?;
+            match streams::resolve(&video_id, &visitor, None, None).await {
+                Ok(stream) => Ok(stream.loudness_db),
+                // One these clients never play, as an upload, has none to give.
+                Err(e) if e.lasting => Ok(None),
+                Err(e) => Err(e.message),
+            }
+        };
+        self.spawn(ask, move |app, loudness| {
+            let mut known = app.own_flacs_loudness.borrow_mut();
+            match loudness {
+                Ok(db) => known.insert(id, db),
+                // Asked again next time.
+                Err(_) => known.remove(&id),
+            };
+        });
+        None
+    }
+
+    /// Whether `file`, playing as `id`, was the user's own FLAC of the song,
+    /// which then streams for the rest of the run.
+    pub(in crate::app) fn own_flac_failed(&self, id: &str, file: &Path) -> bool {
+        let own = api::is_video_id(id) && local::owns(file);
+        if own {
+            self.own_flacs_failed.borrow_mut().insert(id.to_owned());
+        }
+        own
+    }
+
+    /// Plays songs from the user's own FLAC files, or stops.
+    pub(in crate::app) fn set_own_flacs(self: &Rc<Self>, on: bool) {
+        self.update_settings(|s| s.own_flacs = on);
+        // The next track, queued from one or the other, is queued again.
+        self.unqueue_next();
+        self.local_files_changed();
+    }
+
     /// The file `id` plays from: a local file's own path, or its download.
     pub(in crate::app) fn offline_stream(self: &Rc<Self>, id: &str) -> Option<ResolvedStream> {
         let path = Path::new(id);
@@ -257,39 +349,68 @@ impl App {
 
     /// After files in the folders came, went or changed, as at the start:
     /// songs whose files have gone leave the queue, and Local files is read
-    /// again should it be open. One check runs at a time, and changes
-    /// meanwhile bring one more.
+    /// again should it be open, as are the FLAC files songs play from. One
+    /// check runs at a time, and changes meanwhile bring one more.
     pub(in crate::app) fn local_files_changed(self: &Rc<Self>) {
+        let matching = {
+            let settings = &self.state.borrow().settings;
+            settings.own_flacs && !settings.local_folders.is_empty()
+        };
+        if !matching {
+            self.own_flacs.take();
+        }
         if self.local_check.get().is_some() {
             self.local_check.set(Some(true));
             return;
         }
-        let (paths, scan, generation) = {
+        let (paths, scan, shown, generation) = {
             let state = self.state.borrow();
             let paths: HashSet<String> = (state.queue.items())
                 .filter(|t| t.is_local())
                 .map(|t| t.id.clone())
                 .collect();
-            let scan = (state.route == Route::LocalFiles
-                && !state.settings.local_folders.is_empty())
-            .then(|| Arc::clone(&self.local));
-            (paths, scan, state.page_generation)
+            let shown =
+                state.route == Route::LocalFiles && !state.settings.local_folders.is_empty();
+            let scan = (matching || shown).then(|| Arc::clone(&self.local));
+            (paths, scan, shown, state.page_generation)
         };
         if paths.is_empty() && scan.is_none() {
             return;
         }
+        // Read again only once the library changed.
+        let read = (self.own_flacs.borrow().as_ref()).map(|(revision, _)| *revision);
         self.local_check.set(Some(false));
         let check = self.rt.spawn_blocking(move || {
-            let scanned = scan.map(|library| scan_library(&library));
-            (local::gone(paths), scanned)
+            let scanned = scan.as_deref().map(scan_library);
+            let flacs = scan.filter(|_| matching).and_then(|library| {
+                let library = library.lock().unwrap_or_else(PoisonError::into_inner);
+                let library = library.as_ref()?;
+                let revision = library.revision();
+                (read != Some(revision)).then(|| (revision, Arc::new(local::Matches::new(library))))
+            });
+            (local::gone(paths), scanned, flacs)
         });
         self.spawn(check, move |app, result| {
             let again = app.local_check.take() == Some(true);
-            if let Ok((gone, scanned)) = result {
+            if let Ok((gone, scanned, flacs)) = result {
+                // Unless turned off meanwhile. A file changed may play now,
+                // so the next track is queued again should its file differ.
+                if flacs.is_some() && app.state.borrow().settings.own_flacs {
+                    let old = app.own_flacs.replace(flacs);
+                    app.own_flacs_failed.borrow_mut().clear();
+                    let differs = (app.state.borrow().queue.peek_next()).is_some_and(|next| {
+                        let new = app.own_flacs.borrow();
+                        let was = old.as_ref().and_then(|(_, m)| m.find(next));
+                        was != new.as_ref().and_then(|(_, m)| m.find(next))
+                    });
+                    if differs {
+                        app.unqueue_next();
+                    }
+                }
                 if !gone.is_empty() {
                     app.remove_gone(&gone);
                 }
-                if let Some((tracks, revision)) = scanned
+                if let Some((tracks, revision)) = scanned.filter(|_| shown)
                     && revision != app.local_shown.get()
                     && app.state.borrow().page_generation == generation
                 {
@@ -355,6 +476,7 @@ impl App {
         if !self.state.borrow().settings.local_folders.contains(&folder) {
             self.update_settings(|s| s.local_folders.push(folder));
             self.show_folders();
+            self.local_files_changed();
         }
         self.show_fresh(Route::LocalFiles);
     }
@@ -367,6 +489,7 @@ impl App {
             s.local_folders.remove(index);
         });
         self.show_folders();
+        self.local_files_changed();
         if self.state.borrow().route == Route::LocalFiles {
             self.reload();
         }

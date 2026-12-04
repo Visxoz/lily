@@ -82,6 +82,7 @@ pub(super) struct Tags {
     album: Option<String>,
     track_nr: Option<u16>,
     disc: Option<u16>,
+    gain: Option<f32>,
 }
 
 impl Tags {
@@ -108,6 +109,12 @@ impl Tags {
             }
             Some(StandardTag::DiscNumber(n)) => {
                 self.disc = self.disc.or(u16::try_from(*n).ok());
+            }
+            Some(StandardTag::ReplayGainTrackGain(text)) if self.gain.is_none() => {
+                // As "-7.53 dB", or without the space.
+                let unit = |c: char| c.is_alphabetic() || c.is_whitespace();
+                let db = text.trim_end_matches(unit).trim().parse().ok();
+                self.gain = db.filter(|db: &f32| db.is_finite());
             }
             _ => {}
         }
@@ -195,6 +202,7 @@ pub(super) fn song(path: &Path, found: Tags, cover: bool, seconds: Option<f64>) 
         by: album_artist.unwrap_or_else(|| track.artist_names()),
         disc: found.disc.unwrap_or(0),
         cover,
+        gain: found.gain,
         track,
     })
 }
@@ -236,7 +244,7 @@ mod tests {
         use crate::local::tests::{FLAC_BLOCK, FLAC_FRAME, FLAC_HEAD, flac, secs};
         // 20 frames of 0.512 s; a value under 256 never makes a sync code.
         let samples: Vec<i16> = (0..20 * FLAC_BLOCK).map(|i| (i % 200) as i16).collect();
-        let bytes = flac(&samples);
+        let bytes = flac(&samples, &[]);
         let dir = std::env::temp_dir().join(format!("lily-cut-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (whole, cut) = (dir.join("whole.flac"), dir.join("cut.flac"));
@@ -246,5 +254,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // 10 whole frames of the cut one play.
         assert_eq!(lengths, (Some(10), Some(5)));
+    }
+
+    #[test]
+    fn reads_replaygain() {
+        use crate::local::tests::{FLAC_BLOCK, flac};
+        let samples = [0; FLAC_BLOCK];
+        let path = std::env::temp_dir().join(format!("lily-gain-{}.flac", std::process::id()));
+        let read = |comments: &[&str]| {
+            std::fs::write(&path, flac(&samples, comments)).unwrap();
+            read_song(&path).unwrap().unwrap().gain
+        };
+        let found = [
+            read(&["REPLAYGAIN_TRACK_GAIN=-7.5 dB"]),
+            read(&["REPLAYGAIN_TRACK_GAIN=+1.5dB"]),
+            read(&[]),
+        ];
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(found, [Some(-7.5), Some(1.5), None]);
     }
 }

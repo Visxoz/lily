@@ -250,7 +250,7 @@ mod tests {
     fn a_damaged_flac_frame_loses_only_itself() {
         use crate::local::tests::{FLAC_BLOCK, FLAC_FRAME, FLAC_HEAD, flac};
         let samples: Vec<i16> = (0..4 * FLAC_BLOCK).map(|i| (i % 200) as i16).collect();
-        let mut bytes = flac(&samples);
+        let mut bytes = flac(&samples, &[]);
         // A sample in the second frame's body.
         bytes[FLAC_HEAD + FLAC_FRAME + 100] ^= 0x01;
         let mut decoder = Decoder::open(std::io::Cursor::new(bytes), "audio/flac").unwrap();

@@ -391,17 +391,19 @@ impl App {
         (id == video_id && self.player.holds(&stream.url)).then(|| (stream.clone(), *at))
     }
 
-    /// A download or local file first, then a stream held whole or kept, as
-    /// any other prefetched (for Previous, say) would download again. A
-    /// `guess` is a song the pointer rests on (`Resolver::guess`).
+    /// The user's own FLAC of the song, a download or local file first, then
+    /// a stream held whole or kept, as any other prefetched (for Previous,
+    /// say) would download again. A `guess` is a song the pointer rests on
+    /// (`Resolver::guess`).
     pub(in crate::app) fn resolve_future(
         self: &Rc<Self>,
         video_id: String,
         prefetched: Option<ResolvedStream>,
         guess: bool,
     ) -> impl Future<Output = Result<ResolvedStream, String>> + Send + 'static {
-        // Only `offline_stream` and `find` vouch for a file, which may since
-        // have gone.
+        let own = self.own_flac(&video_id);
+        // Only `own_flac`, `offline_stream` and `find` vouch for a file, which
+        // may since have gone.
         let offline = self.offline_stream(&video_id);
         let prefetched = prefetched.filter(|s| s.file.is_none());
         let held = prefetched
@@ -417,6 +419,11 @@ impl App {
         // found to have it after all asks again for those kept meanwhile.
         let premium_copy = want_premium && self.premium.status() != PREMIUM_NO;
         async move {
+            if let Some(own) = own
+                && let Some(stream) = own.await
+            {
+                return Ok(stream);
+            }
             if let Some(stream) = offline {
                 return Ok(stream);
             }

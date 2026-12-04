@@ -259,6 +259,10 @@ impl App {
                 if id.as_ref() != Some(&playing) {
                     return false;
                 }
+                // The user's own file steps aside, leaving any copy kept to play.
+                if (stream.file.as_deref()).is_some_and(|f| self.own_flac_failed(&playing, f)) {
+                    return true;
+                }
                 // Played from memory or kept as it streamed, the copy is refused.
                 let cache = AudioCache::default();
                 cache.failed_to_play(&playing);
@@ -292,7 +296,7 @@ impl App {
         };
         if let Some((id, carry_play, kept)) = retry {
             if kept {
-                log::warn!("{id}: its kept copy failed to play ({error}); streaming it instead");
+                log::warn!("{id}: its file failed to play ({error}); streaming it instead");
             } else {
                 self.premium.suspect_player();
                 premium::diag(format!(
@@ -374,12 +378,16 @@ impl App {
             "next-failed" if message != "dropped" => {
                 let playback = &mut self.state.borrow_mut().playback;
                 playback.queued_failed = true;
-                // A kept copy that would not open is refused before it is current.
-                let cache = AudioCache::default();
+                // A kept copy that would not open is refused before it is
+                // current, and the user's own file steps aside.
                 if let Some((id, stream, _)) = &playback.queued
-                    && stream.file.as_ref().is_some_and(|f| cache.owns(f))
+                    && let Some(file) = &stream.file
                 {
-                    cache.failed_to_play(id);
+                    let own = self.own_flac_failed(id, file);
+                    let cache = AudioCache::default();
+                    if !own && cache.owns(file) {
+                        cache.failed_to_play(id);
+                    }
                 }
             }
             "ended" => {

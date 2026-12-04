@@ -289,6 +289,7 @@ export component SettingsDialog inherits Dialog {
     in property <string> listenbrainz-user;
     in property <bool> listenbrainz-connecting;
     in property <[string]> local-folders;
+    in property <bool> own-flacs;
     in property <[string]> blocked-artists;
     in-out property <bool> block-ai;
     in-out property <bool> block-ai-open;
@@ -332,6 +333,7 @@ export component SettingsDialog inherits Dialog {
     callback sign-out();
     callback add-folder();
     callback remove-folder(index: int);
+    callback set-own-flacs(value: bool);
     callback unblock-artist(index: int);
     callback set-block-ai(value: bool);
     callback set-proxy(address: string) -> string;
@@ -593,6 +595,13 @@ export component SettingsDialog inherits Dialog {
             names: root.local-folders;
             other: root.blocked-artists.length;
             remove(i) => { root.remove-folder(i); }
+        }
+
+        if root.local-folders.length > 0: ToggleRow {
+            label: "Play your FLAC files";
+            detail: "Songs these folders hold as FLAC files play from them, in place of YouTube's.";
+            checked: root.own-flacs;
+            toggled(v) => { root.set-own-flacs(v); }
         }
 
         ToggleRow {

@@ -385,5 +385,11 @@ mod tests {
         };
         assert_eq!(quality_label(&stream(774, 284.6)), "OPUS 256");
         assert_eq!(quality_label(&stream(251, 146.4)), "OPUS 146");
+        // A file, as a song's own FLAC plays.
+        let file = ResolvedStream {
+            codec: "flac".into(),
+            ..Default::default()
+        };
+        assert_eq!(quality_label(&file), "FLAC");
     }
 }
