@@ -8,7 +8,7 @@ use icu_normalizer::{
 };
 use windows_sys::Win32::Globalization::LCMAP_SIMPLIFIED_CHINESE;
 
-use super::Lyrics;
+use super::{Lyrics, Word};
 use crate::api::{Track, convert::map_string};
 
 const BARE_CREDITS: [&str; 5] = ["feat", "feat.", "ft", "ft.", "featuring"];
@@ -351,9 +351,20 @@ impl Tokens {
 fn tokens(lyrics: &Lyrics, most: usize, mut id: impl FnMut(&str) -> usize) -> Tokens {
     let mut tokens = Tokens::default();
     let timed = lyrics.is_synced();
+    let first_start = |words: &[Vec<Word>], line: usize| {
+        (words.get(line).and_then(|words| words.first())).map_or(f64::INFINITY, |w| w.start)
+    };
     for (line, text) in lyrics.lines.iter().enumerate() {
         let first = tokens.ids.len();
-        let text = folded(text);
+        // Background vocals in sung order, as YouTube's lines hold them.
+        let joined = (lyrics.background.get(line).filter(|b| !b.is_empty())).map(|behind| {
+            if first_start(&lyrics.background_words, line) < first_start(&lyrics.words, line) {
+                format!("{behind} {text}")
+            } else {
+                format!("{text} {behind}")
+            }
+        });
+        let text = folded(joined.as_deref().unwrap_or(text));
         for word in words(&text) {
             let mut from = 0;
             for (at, c) in word.char_indices().filter(|&(_, c)| stands_alone(c)) {
@@ -750,6 +761,43 @@ mod tests {
             &[10.2, 12.0, 14.2, 18.2, 22.2],
         );
         assert!(agrees(&lyrics(&LINES, &STARTS), &candidate));
+    }
+
+    #[test]
+    fn background_vocals_count_as_their_lines_words() {
+        let reference = lyrics(&["Alpha (beta gamma delta)", "(epsilon zeta) eta"], &[]);
+        let candidate = Lyrics {
+            background: vec!["(beta gamma delta)".into(), "(epsilon zeta)".into()],
+            ..lyrics(&["Alpha", "eta"], &[])
+        };
+        assert!(agrees(&reference, &candidate));
+    }
+
+    #[test]
+    fn a_line_opening_with_its_background_still_gives_its_timing() {
+        let reference = lyrics(&["(Ooh) alpha beta", "(Aah) gamma delta"], &[10.0, 14.0]);
+        let word = |text: &str, start: f64| Word {
+            text: text.into(),
+            start,
+            end: start + 1.0,
+        };
+        let candidate = |late: f64| Lyrics {
+            words: vec![
+                vec![word("alpha beta", 11.0 + late)],
+                vec![word("gamma delta", 15.0 + late)],
+            ],
+            background: vec!["(Ooh)".into(), "(Aah)".into()],
+            background_words: vec![
+                vec![word("(Ooh)", 10.0 + late)],
+                vec![word("(Aah)", 14.0 + late)],
+            ],
+            ..lyrics(&["alpha beta", "gamma delta"], &[10.0 + late, 14.0 + late])
+        };
+        assert!(agrees(&reference, &candidate(0.0)));
+        assert!(
+            !agrees(&reference, &candidate(3.0)),
+            "out of time, though every line opens with its background"
+        );
     }
 
     #[test]

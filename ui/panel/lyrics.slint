@@ -9,12 +9,17 @@ export struct LyricWord {
     end: float,
 }
 
-/// A line, with its words when sung word by word.
+/// A line, with its words when sung word by word, and any background vocals
+/// with theirs.
 export struct LyricLine {
     text: string,
     words: [LyricWord],
     translation: string,
     romanised: string,
+    background: string,
+    background-words: [LyricWord],
+    /// A duet's second singer, on the right.
+    trailing: bool,
 }
 
 /// Which extras the lyrics have, and which are shown; the sources they can be
@@ -148,6 +153,48 @@ export component LyricsToggles inherits VerticalLayout {
     }
 }
 
+/// A line's text, or its words filling in as sung. Word-timed lines always
+/// wrap as words, so a line keeps its height as it starts and ends.
+component Sung inherits VerticalLayout {
+    in property <string> text;
+    in property <[LyricWord]> words;
+    in property <bool> trailing;
+    in property <float> time;
+    in property <bool> current;
+    /// The line's opacity; the current line's unsung words take `rest`.
+    in property <float> line-alpha;
+    in property <float> rest;
+    in property <length> size;
+    in property <color> colour;
+    if root.words.length == 0: Text {
+        text: root.text;
+        wrap: word-wrap;
+        horizontal-alignment: root.trailing ? right : left;
+        font-size: root.size;
+        font-weight: 700;
+        font-family: Theme.display-font;
+        color: root.colour;
+        opacity: root.line-alpha;
+        animate opacity { duration: Theme.normal; }
+    }
+    if root.words.length > 0: FlexboxLayout {
+        alignment: root.trailing ? end : start;
+        for word in root.words: Text {
+            // How much has been sung, 0 to 1.
+            property <float> sung: root.current ? clamp((root.time - word.start) / max(word.end - word.start, 0.001), 0, 1) : 0;
+            property <color> dim: root.colour.with-alpha(root.current ? root.rest : root.line-alpha);
+            text: word.text;
+            font-size: root.size;
+            font-weight: 700;
+            font-family: Theme.display-font;
+            // A hard stop where the singing has got to.
+            color: self.sung <= 0 ? self.dim
+                : self.sung >= 1 ? root.colour
+                : @linear-gradient(90deg, root.colour 0%, root.colour self.sung * 100%, self.dim self.sung * 100%, self.dim 100%);
+        }
+    }
+}
+
 component Extra inherits Text {
     wrap: word-wrap;
     font-weight: 600;
@@ -199,7 +246,8 @@ export component Lyrics inherits Flickable {
     property <float> clock-rate: LyricsClock.rate;
     // Only a word-timed line on screen reads the time, and the clock is left
     // as it was once the song moves to lyrics without word timing.
-    property <bool> filling: root.shown && root.current >= 0 && root.lines[root.current].words.length > 0
+    property <bool> filling: root.shown && root.current >= 0
+        && (root.lines[root.current].words.length > 0 || root.lines[root.current].background-words.length > 0)
         && root.clock-rate > 0 && root.clock-at < LyricsClock.until && !Api.minimised;
     property <duration> clock-set;
     property <duration> clock-now;
@@ -318,41 +366,39 @@ export component Lyrics inherits Flickable {
             }
 
             VerticalLayout {
-                if line.words.length == 0: Text {
+                Sung {
                     text: line.text;
-                    wrap: word-wrap;
-                    font-size: root.line-size;
-                    font-weight: 700;
-                    font-family: Theme.display-font;
-                    color: Theme.text;
-                    opacity: alpha;
-                    animate opacity { duration: Theme.normal; }
+                    words: line.words;
+                    trailing: line.trailing;
+                    time: root.time;
+                    current: is-current;
+                    line-alpha: alpha;
+                    rest: root.rest-opacity;
+                    size: root.line-size;
+                    colour: Theme.text;
                 }
-                // Word-timed lines always wrap as words, so a line keeps its
-                // height as it starts and ends.
-                if line.words.length > 0: FlexboxLayout {
-                    for word in line.words: Text {
-                        // How much has been sung, 0 to 1.
-                        property <float> sung: is-current ? clamp((root.time - word.start) / max(word.end - word.start, 0.001), 0, 1) : 0;
-                        property <color> dim: Theme.text.with-alpha(is-current ? root.rest-opacity : alpha);
-                        text: word.text;
-                        font-size: root.line-size;
-                        font-weight: 700;
-                        font-family: Theme.display-font;
-                        // A hard stop where the singing has got to.
-                        color: self.sung <= 0 ? self.dim
-                            : self.sung >= 1 ? Theme.text
-                            : @linear-gradient(90deg, Theme.text 0%, Theme.text self.sung * 100%, self.dim self.sung * 100%, self.dim 100%);
-                    }
+                // Fainter beneath, filling by its own words.
+                if line.background != "": Sung {
+                    text: line.background;
+                    words: line.background-words;
+                    trailing: line.trailing;
+                    time: root.time;
+                    current: is-current;
+                    line-alpha: alpha;
+                    rest: root.rest-opacity;
+                    size: root.line-size * 0.8;
+                    colour: Theme.text-secondary;
                 }
                 if LyricsExtras.romanise && line.romanised != "": Extra {
                     text: line.romanised;
                     font-size: root.line-size * 0.7;
+                    horizontal-alignment: line.trailing ? right : left;
                     opacity: alpha;
                 }
                 if LyricsExtras.translate && line.translation != "": Extra {
                     text: line.translation;
                     font-size: root.line-size * 0.7;
+                    horizontal-alignment: line.trailing ? right : left;
                     opacity: alpha;
                 }
             }

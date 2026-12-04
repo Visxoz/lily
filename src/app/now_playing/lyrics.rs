@@ -491,21 +491,24 @@ impl App {
                 .map(Into::into)
                 .unwrap_or_default()
         };
+        let model = |words: &[api::lyrics::Word]| {
+            if words.is_empty() {
+                return ModelRc::default();
+            }
+            ModelRc::new(VecModel::from_iter(words.iter().map(|word| LyricWord {
+                text: word.text.as_str().into(),
+                start: word.start as f32,
+                end: word.end as f32,
+            })))
+        };
         let lines = lyrics.lines.iter().enumerate().map(|(i, text)| LyricLine {
             text: text.into(),
             translation: extra(&lyrics.translations, i),
             romanised: extra(&lyrics.romanised, i),
-            words: words
-                .get(i)
-                .filter(|words| !words.is_empty())
-                .map(|words| {
-                    ModelRc::new(VecModel::from_iter(words.iter().map(|word| LyricWord {
-                        text: word.text.as_str().into(),
-                        start: word.start as f32,
-                        end: word.end as f32,
-                    })))
-                })
-                .unwrap_or_default(),
+            words: model(words.get(i).map_or(&[], Vec::as_slice)),
+            background: extra(&lyrics.background, i),
+            background_words: model(lyrics.background_words(i)),
+            trailing: lyrics.trailing.binary_search(&i).is_ok(),
         });
         ui.set_lyrics(ModelRc::new(VecModel::from_iter(lines)));
         let extras = ui.global::<LyricsExtras>();
@@ -537,7 +540,10 @@ impl App {
             let position = state.lyrics.time(position);
             let speed = f64::from(state.settings.speed);
             let line = lyrics.starts.partition_point(|&start| start <= position);
-            let words = line.checked_sub(1).and_then(|i| lyrics.words.get(i));
+            let words = line.checked_sub(1).map(|i| {
+                let own = lyrics.words.get(i).map_or(&[][..], Vec::as_slice);
+                own.iter().chain(lyrics.background_words(i))
+            });
             (
                 line as i32 - 1,
                 // On the clock, as the timer counts.
@@ -545,7 +551,7 @@ impl App {
                     .starts
                     .get(line)
                     .map(|start| (start - position) / speed),
-                words.and_then(|words| words.iter().map(|w| w.end).reduce(f64::max)),
+                words.and_then(|words| words.map(|w| w.end).reduce(f64::max)),
                 speed,
                 // Until a track has started, the engine's position is not the bar's.
                 state.playback.started,

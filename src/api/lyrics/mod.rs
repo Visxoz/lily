@@ -31,6 +31,13 @@ pub struct Lyrics {
     pub translations: Vec<String>,
     /// Each line in Latin letters, likewise.
     pub romanised: Vec<String>,
+    /// A duet's second singer's lines, by index, drawn on the right.
+    pub trailing: Vec<usize>,
+    /// Each line's background vocals, sung apart from its words, `""` where
+    /// it has none; empty without any.
+    pub background: Vec<String>,
+    /// Their words, likewise.
+    pub background_words: Vec<Vec<Word>>,
     /// Where they come from, such as "Source: Musixmatch".
     pub source: String,
 }
@@ -64,8 +71,17 @@ impl Lyrics {
     /// Within the lines and words any site's may have, as the panel builds
     /// them all.
     pub fn within_limits(&self) -> bool {
+        let words = self.words.iter().chain(&self.background_words);
         self.lines.len() <= formats::MAX_LINES
-            && self.words.iter().map(Vec::len).sum::<usize>() <= formats::MAX_WORDS
+            && words.map(Vec::len).sum::<usize>() <= formats::MAX_WORDS
+    }
+
+    /// Line `i`'s background vocals' words, sung in time with its own.
+    pub fn background_words(&self, i: usize) -> &[Word] {
+        match self.background_words.get(i) {
+            Some(words) if self.is_synced() => words,
+            _ => &[],
+        }
     }
 
     /// Sung spans, sorted and merged: word timing where present, else each
@@ -78,6 +94,8 @@ impl Lyrics {
         let ends = (self.ends.len() == self.lines.len()).then_some(&self.ends);
         let mut spans = Vec::new();
         for (i, (line, &start)) in self.lines.iter().zip(&self.starts).enumerate() {
+            // Background vocals are sung too, so no blend cuts them.
+            spans.extend(self.background_words(i).iter().map(|w| w.start..w.end));
             match self.words.get(i).filter(|w| !w.is_empty()) {
                 Some(words) => spans.extend(words.iter().map(|w| w.start..w.end)),
                 // A blank or "♪" line is a break, which still ends the one before.
@@ -544,6 +562,28 @@ mod tests {
             serde_json::from_str::<Lyrics>("{}").unwrap(),
             Lyrics::default()
         );
+        let older = r#"{"lines":["Alpha"],"starts":[1.0],"ends":[],"words":[],"translations":[],"romanised":[],"source":"S"}"#;
+        assert_eq!(
+            serde_json::from_str::<Lyrics>(older).unwrap(),
+            Lyrics {
+                source: "S".into(),
+                ..timed_lines(&["Alpha"], &[1.0], Vec::new())
+            },
+            "saved before duets"
+        );
+    }
+
+    #[test]
+    fn background_vocals_are_sung_too() {
+        let lyrics = Lyrics {
+            background_words: vec![words(&[(0.5, 0.9)]), Vec::new()],
+            ..timed_lines(
+                &["One", "Two"],
+                &[1.0, 9.0],
+                vec![words(&[(1.0, 2.0)]), Vec::new()],
+            )
+        };
+        assert_eq!(lyrics.sung(), Some(vec![0.5..2.0, 9.0..14.0]));
     }
 
     #[test]

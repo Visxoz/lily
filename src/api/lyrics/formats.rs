@@ -1,7 +1,7 @@
 //! The lyrics formats other sites serve: Apple Music's TTML, LRC, and Tencent Music's KRC and QRC.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::mem;
 
@@ -41,6 +41,9 @@ pub(super) fn ttml(text: &str, source: &str) -> Option<Lyrics> {
         words: or_empty(reader.words, Vec::is_empty),
         translations,
         romanised,
+        trailing: reader.trailing,
+        background: or_empty(reader.background, String::is_empty),
+        background_words: or_empty(reader.background_words, Vec::is_empty),
         source: source.to_owned(),
     })
 }
@@ -92,7 +95,14 @@ struct Reader<'a> {
     words: Vec<Vec<Word>>,
     /// Each line's translation and romanisation.
     extras: [Vec<String>; 2],
+    background: Vec<String>,
+    background_words: Vec<Vec<Word>>,
+    trailing: Vec<usize>,
     timed: bool,
+    /// The head's singers; the first of them to sing leads.
+    persons: HashSet<&'a str>,
+    lead: Option<&'a str>,
+    agent: Option<&'a str>,
     // Only <body>'s <p> is sung; <head> holds the extras by line key.
     in_body: bool,
     in_line: bool,
@@ -108,6 +118,11 @@ struct Reader<'a> {
     line_words: Vec<Word>,
     /// Text since the last span boundary, its whitespace collapsed.
     pending: String,
+    /// The words and pending text of whichever of the line and its background
+    /// isn't being read.
+    aside: (Vec<Word>, String),
+    /// How many spans hold the open background span.
+    background_depth: Option<usize>,
     spans: Vec<Span>,
 }
 
@@ -149,6 +164,9 @@ impl<'a> Reader<'a> {
         }
         match node.tag_name().name() {
             "body" => self.in_body = true,
+            "agent" if !self.in_body && attribute(node, "type") == Some("person") => {
+                self.persons.extend(attribute(node, "id"));
+            }
             name @ ("translation" | "transliteration") if !self.in_body => {
                 let kind = if name == "translation" {
                     TRANSLATION
@@ -174,20 +192,29 @@ impl<'a> Reader<'a> {
                 self.begin = time(node, "begin");
                 self.end = time(node, "end");
                 self.key = attribute(node, "key");
+                self.agent = attribute(node, "agent");
             }
             "span" if self.in_line => {
-                let kind = match attribute(node, "role") {
+                let role = attribute(node, "role");
+                let kind = match role {
                     Some("x-translation") => Some(TRANSLATION),
                     Some("x-roman") => Some(ROMANISED),
                     _ => None,
                 };
                 if let Some(kind) = kind {
-                    if self.inline[kind].is_empty() {
+                    // The background's own go unread.
+                    if self.inline[kind].is_empty() && self.background_depth.is_none() {
                         self.inline[kind] = text_of(node);
                     }
                     return false;
                 }
                 self.flush();
+                if role == Some("x-bg") && self.background_depth.is_none() {
+                    self.background_depth = Some(self.spans.len());
+                    self.swap_aside();
+                    // Apart from an earlier background.
+                    collapse(" ", &mut self.pending);
+                }
                 if let Some(parent) = self.spans.last_mut() {
                     parent.has_child = true;
                 }
@@ -206,9 +233,21 @@ impl<'a> Reader<'a> {
             "body" => self.in_body = false,
             "translation" | "transliteration" => self.section = None,
             "p" if self.in_line => self.end_line(),
-            "span" if self.in_line => self.end_span(),
+            "span" if self.in_line => {
+                self.end_span();
+                if self.background_depth == Some(self.spans.len()) {
+                    self.swap_aside();
+                    self.background_depth = None;
+                }
+            }
             _ => {}
         }
+    }
+
+    /// As a background span opens or closes.
+    fn swap_aside(&mut self) {
+        mem::swap(&mut self.line_words, &mut self.aside.0);
+        mem::swap(&mut self.pending, &mut self.aside.1);
     }
 
     /// The innermost timed spans are the words; any other span's text is untimed.
@@ -237,22 +276,29 @@ impl<'a> Reader<'a> {
     }
 
     fn end_line(&mut self) {
-        self.flush();
-        let mut words = mem::take(&mut self.line_words);
-        if let Some(last) = words.last_mut()
-            && last.text.ends_with(' ')
-        {
-            last.text.pop();
+        // A `<p>` nested in a background span (malformed) closes that too.
+        if self.background_depth.take().is_some() {
+            self.swap_aside();
         }
-        let text: String = if words.is_empty() {
-            self.pending.trim().to_owned()
-        } else {
-            words.iter().map(|word| word.text.as_str()).collect()
-        };
+        let (mut text, mut words) = self.finish();
+        self.swap_aside();
+        let (mut behind, mut behind_words) = self.finish();
+        // A background alone stands as the line.
+        if text.is_empty() {
+            mem::swap(&mut text, &mut behind);
+            mem::swap(&mut words, &mut behind_words);
+        }
         if !text.is_empty() {
-            let first = words.first().map_or(f64::INFINITY, |word| word.start);
-            let start = self.begin.unwrap_or(f64::INFINITY).min(first);
+            let first = |words: &[Word]| words.first().map_or(f64::INFINITY, |word| word.start);
+            let start = (self.begin.unwrap_or(f64::INFINITY))
+                .min(first(&words))
+                .min(first(&behind_words));
             self.timed |= start.is_finite();
+            if let Some(agent) = self.agent.filter(|agent| self.persons.contains(agent))
+                && *self.lead.get_or_insert(agent) != agent
+            {
+                self.trailing.push(self.lines.len());
+            }
             let start = if start.is_finite() {
                 start
             } else {
@@ -273,11 +319,30 @@ impl<'a> Reader<'a> {
             self.starts.push(start);
             self.ends.push(self.end);
             self.words.push(words);
+            self.background.push(behind);
+            self.background_words.push(behind_words);
         }
         self.in_line = false;
         self.inline = Default::default();
-        self.pending.clear();
         self.spans.clear();
+    }
+
+    /// The line's text and words read so far, without a trailing space.
+    fn finish(&mut self) -> (String, Vec<Word>) {
+        self.flush();
+        let mut words = mem::take(&mut self.line_words);
+        if let Some(last) = words.last_mut()
+            && last.text.ends_with(' ')
+        {
+            last.text.pop();
+        }
+        let text = if words.is_empty() {
+            self.pending.trim().to_owned()
+        } else {
+            words.iter().map(|word| word.text.as_str()).collect()
+        };
+        self.pending.clear();
+        (text, words)
     }
 
     /// Untimed text, such as a space or comma, joins the word before; before the first word it waits, and is the
@@ -768,18 +833,16 @@ mod tests {
     }
 
     #[test]
-    fn keeps_background_vocals_inline_and_takes_translated_spans_aside() {
-        let body = r#"<p begin="1.000" end="2.500"><span begin="1.000" end="1.500">Lorem</span> <span ttm:role="x-bg"><span begin="1.400" end="2.000">(Ip-</span><span begin="2.000" end="2.500">sum)</span></span><span ttm:role="x-translation" xml:lang="fr"><span begin="1.000" end="2.000">Autre</span></span><span ttm:role="x-roman">Roma</span></p>"#;
+    fn reads_background_vocals_apart_and_takes_translated_spans_aside() {
+        let body = r#"<p begin="1.000" end="2.500"><span begin="1.000" end="1.500">Lorem</span> <span ttm:role="x-bg"><span begin="1.400" end="2.000">(Ip-</span><span begin="2.000" end="2.500">sum)</span><span ttm:role="x-translation">Fond</span></span><span ttm:role="x-translation" xml:lang="fr"><span begin="1.000" end="2.000">Autre</span></span><span ttm:role="x-roman">Roma</span></p>"#;
         let head = r#"<translations><translation xml:lang="fr"><text for="L1">Tête</text></translation></translations>"#;
         let read = document(&body.replace("<p ", r#"<p lrc:key="L1" "#), head, "Word").unwrap();
-        assert_eq!(read.lines, ["Lorem (Ip-sum)"]);
+        assert_eq!(read.lines, ["Lorem"]);
+        assert_eq!(read.words, [[word("Lorem", 1.0, 1.5)]]);
+        assert_eq!(read.background, ["(Ip-sum)"]);
         assert_eq!(
-            read.words,
-            [[
-                word("Lorem ", 1.0, 1.5),
-                word("(Ip-", 1.4, 2.0),
-                word("sum)", 2.0, 2.5)
-            ]]
+            read.background_words,
+            [[word("(Ip-", 1.4, 2.0), word("sum)", 2.0, 2.5)]]
         );
         assert_eq!(
             read.translations,
@@ -787,6 +850,49 @@ mod tests {
             "the line's own over the head's"
         );
         assert_eq!(read.romanised, ["Roma"]);
+    }
+
+    #[test]
+    fn a_line_nested_in_a_background_ends_it() {
+        let read = ttml(
+            r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
+<p begin="1.000" end="2.000"><span begin="1.000" end="1.500">Lorem</span> <span ttm:role="x-bg"><p begin="1.500" end="2.000">(Ip)</p></span></p>
+<p begin="3.000" end="4.000"><span begin="3.000" end="4.000">Amet</span></p>
+</div></body></tt>"#,
+            "",
+        )
+        .unwrap();
+        assert_eq!(read.lines, ["Lorem", "Amet"]);
+        assert_eq!(read.background, ["(Ip)", ""]);
+        assert_eq!(read.words[1], [word("Amet", 3.0, 4.0)]);
+    }
+
+    #[test]
+    fn puts_a_duets_second_singer_on_the_right() {
+        let read = ttml(
+            r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata><ttm:agent type="person" xml:id="v2"/><ttm:agent type="person" xml:id="v1"/><ttm:agent type="group" xml:id="v1000"/></metadata></head><body><div>
+<p begin="1.000" end="2.000" ttm:agent="v1">One</p>
+<p begin="3.000" end="4.000" ttm:agent="v2">Two</p>
+<p begin="5.000" end="6.000" ttm:agent="v1000">Both</p>
+<p begin="7.000" end="9.000" ttm:agent="v2"><span ttm:role="x-bg"><span begin="7.000" end="8.000">(Oh)</span></span></p>
+<p begin="9.500" end="11.000" ttm:agent="v1"><span ttm:role="x-bg"><span begin="9.000" end="9.500">(Ah)</span></span> <span begin="10.000" end="11.000">Three</span></p>
+</div></body></tt>"#,
+            "",
+        )
+        .unwrap();
+        assert_eq!(read.lines, ["One", "Two", "Both", "(Oh)", "Three"]);
+        assert_eq!(
+            read.trailing,
+            [1, 3],
+            "the first to sing leads; a group isn't one"
+        );
+        assert_eq!(
+            read.background,
+            ["", "", "", "", "(Ah)"],
+            "alone, it's the line"
+        );
+        assert_eq!(read.words[3], [word("(Oh)", 7.0, 8.0)]);
+        assert_eq!(read.starts[4], 9.0, "from its background");
     }
 
     #[test]
