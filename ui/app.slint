@@ -527,7 +527,9 @@ export component AppWindow inherits Window {
                 root.delete-open = false;
                 root.delete-upload-open = false;
                 LyricShare.open = false;
-                if PlaylistImport.open {
+                // As its backdrop, so a search or its matches aren't lost by a
+                // stray key.
+                if PlaylistImport.open && PlaylistImport.choosing {
                     PlaylistImport.close();
                 }
                 return accept;
