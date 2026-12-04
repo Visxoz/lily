@@ -363,6 +363,8 @@ export component PlayerBar inherits Rectangle {
                 }
 
                 Slider {
+                    // Out of a layout, so it has no width of its own.
+                    width: parent.width;
                     enabled: root.has-track;
                     value: root.np-duration > 0 ? root.np-position / root.np-duration : 0;
                     buffered: root.np-buffered;
