@@ -259,8 +259,8 @@ impl App {
     }
 
     /// Fetches the whole of the expired page on screen, cached at `cached_at`,
-    /// and swaps it in where the user has scrolled to should it differ. A
-    /// failure keeps the copy.
+    /// and swaps it in where the user has scrolled to should it differ, or
+    /// takes it without redrawing should it show the same. A failure keeps the copy.
     fn refresh_page(
         self: &Rc<Self>,
         route: Route,
@@ -305,7 +305,7 @@ impl App {
                 }
                 // Put in order for the comparison, so shown without sorting again.
                 let mut sorted = None;
-                let (ours, swap) = {
+                let (ours, swap, adopt) = {
                     let state = app.state.borrow();
                     // Gone, as after a like or signing out, it is to load
                     // afresh. Still ours, it is cached even once the user has
@@ -328,20 +328,30 @@ impl App {
                     }
                     // Home's shelves differ on every load and Home never moves
                     // what is shown, so its fresh feed waits for the next visit.
-                    let swap = current
-                        && !home
-                        && (state.page.header != page.header || {
-                            // Against the fresh copy as it would show.
-                            let shown_as = if super::page::orders_albums(&state, &page) {
-                                let mut sections = page.sections.clone();
-                                api::sort_by_artist(&mut sections);
-                                &*sorted.insert(sections)
-                            } else {
-                                &page.sections
-                            };
-                            state.page.sections != *shown_as
-                        });
-                    (ours, swap)
+                    let (swap, adopt) = if current && !home {
+                        // Against the fresh copy as it would show.
+                        let shown_as = if super::page::orders_albums(&state, &page) {
+                            let mut sections = page.sections.clone();
+                            api::sort_by_artist(&mut sections);
+                            &*sorted.insert(sections)
+                        } else {
+                            &page.sections
+                        };
+                        let same =
+                            state.page.header == page.header && state.page.sections == *shown_as;
+                        // The disk's copy of an own playlist lacks its entry IDs,
+                        // which no row shows, so it takes them without redrawing.
+                        let adopt = !same
+                            && page.header.as_ref().is_some_and(|h| h.editable)
+                            && settings::kept_alike(
+                                (&state.page.header, &state.page.sections),
+                                (&page.header, shown_as),
+                            );
+                        (!same && !adopt, adopt)
+                    } else {
+                        (false, false)
+                    };
+                    (ours, swap, adopt)
                 };
                 if ours && home {
                     app.save_home(page.sections.clone());
@@ -350,13 +360,15 @@ impl App {
                     "refreshed an expired page: {}",
                     if swap {
                         "swapped in"
+                    } else if adopt {
+                        "taken in place"
                     } else if ours {
                         "cached for the next visit"
                     } else {
                         "dropped"
                     }
                 );
-                if !swap {
+                if !swap && !adopt {
                     if ours {
                         app.cache_page(route, page);
                     }
@@ -365,13 +377,20 @@ impl App {
                 if ours {
                     app.cache_page(route, page.clone());
                 }
+                let arranged = sorted.is_some();
+                if let Some(sections) = sorted {
+                    page.sections = sections;
+                }
+                if adopt {
+                    app.state.borrow_mut().page = page;
+                    app.offer_edits();
+                    return;
+                }
                 app.prepare_reshow();
-                match sorted {
-                    Some(sections) => {
-                        page.sections = sections;
-                        app.show_arranged(page);
-                    }
-                    None => app.show_loaded(page),
+                if arranged {
+                    app.show_arranged(page);
+                } else {
+                    app.show_loaded(page);
                 }
             },
         );

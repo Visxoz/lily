@@ -34,7 +34,9 @@ pub use files::{
 pub(crate) use files::{read_json, read_json_within, save_json};
 pub use history::History;
 pub use lyrics_picks::{LyricsPicks, MAX_TENTHS, Pick};
-pub use pages::{keeps_page, load_page, page_ticket, save_page, sweep_pages, worth_saving};
+pub use pages::{
+    keeps_page, kept_alike, load_page, page_ticket, save_page, sweep_pages, worth_saving,
+};
 pub use pins::Pins;
 pub use radar::Radar;
 pub use replay::{Plays, Replay, Summary};

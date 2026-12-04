@@ -34,18 +34,39 @@ struct Kept {
 impl From<Page> for Kept {
     fn from(page: Page) -> Self {
         let mut header = page.header;
-        // Not editable, as its entry IDs aren't saved, nor offered to the
-        // library, as it is the account's own; the fresh copy brings both back.
-        if let Some(h) = header.as_mut().filter(|h| h.editable) {
-            h.editable = false;
-            h.saved = None;
-            h.save_id = None;
-        }
+        unkept(&mut header);
         Self {
             header,
             sections: page.sections,
         }
     }
+}
+
+/// Not editable, as its entry IDs aren't saved, nor offered to the library,
+/// as it is the account's own; the fresh copy brings both back.
+fn unkept(header: &mut Option<Header>) {
+    if let Some(h) = header.as_mut().filter(|h| h.editable) {
+        h.editable = false;
+        h.saved = None;
+        h.save_id = None;
+    }
+}
+
+/// Whether two copies of a page differ only in what isn't kept, so a fresh
+/// one shows just as the disk's did.
+pub fn kept_alike(a: (&Option<Header>, &[Section]), b: (&Option<Header>, &[Section])) -> bool {
+    let kept = |(header, sections): (&Option<Header>, &[Section])| {
+        let mut header = header.clone();
+        unkept(&mut header);
+        let mut sections = sections.to_vec();
+        for section in &mut sections {
+            if let Section::Tracks { tracks, .. } = section {
+                tracks.iter_mut().for_each(|t| t.set_video_id = None);
+            }
+        }
+        (header, sections)
+    };
+    kept(a) == kept(b)
 }
 
 /// Saves are numbered on the UI thread, so a late one never undoes a newer
@@ -300,6 +321,31 @@ mod tests {
 
     fn title(dir: &Path, route: &Route) -> Option<String> {
         Some(load_in(dir, route)?.header?.title)
+    }
+
+    #[test]
+    fn an_own_playlist_read_back_is_alike_its_fresh_copy() {
+        let alike =
+            |a: &Page, b: &Page| kept_alike((&a.header, &a.sections), (&b.header, &b.sections));
+        let fresh = page("Mine", 2);
+        let json = serde_json::to_string(&Kept::from(fresh.clone())).unwrap();
+        let kept: Kept = serde_json::from_str(&json).unwrap();
+        let read = Page {
+            header: kept.header,
+            sections: kept.sections,
+            ..Default::default()
+        };
+        assert_ne!(read.header, fresh.header);
+        assert!(alike(&read, &fresh), "differs only in what isn't kept");
+        assert!(!alike(&read, &page("Renamed", 2)));
+        assert!(!alike(&read, &page("Mine", 3)));
+
+        // Only an own playlist's library flags go unkept.
+        let mut theirs = page("Theirs", 2);
+        theirs.header.as_mut().unwrap().editable = false;
+        let mut saved = theirs.clone();
+        saved.header.as_mut().unwrap().saved = Some(true);
+        assert!(!alike(&theirs, &saved));
     }
 
     // One test, as dropping the pages voids every ticket taken before.
