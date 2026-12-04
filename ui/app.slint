@@ -74,6 +74,7 @@ export component AppWindow inherits Window {
     in property <bool> page-loading;
     in property <string> page-shape;
     in property <string> page-error;
+    in property <bool> page-empty;
     in property <string> page-title;
     in property <bool> page-can-play;
     in property <color> accent: transparent;
@@ -612,6 +613,7 @@ export component AppWindow inherits Window {
                     page-loading: root.page-loading;
                     page-shape: root.page-shape;
                     page-error: root.page-error;
+                    page-empty: root.page-empty;
                     page-title: root.page-title;
                     page-can-play: root.page-can-play;
                     accent: root.accent;

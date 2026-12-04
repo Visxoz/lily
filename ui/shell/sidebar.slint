@@ -199,41 +199,47 @@ export component Sidebar inherits Rectangle {
                 wide: root.wide;
             }
         }
-        if !Api.signed-in && root.wide: Rectangle {
-            height: card.preferred-height;
-            border-radius: 8px;
-            background: Theme.elevated;
-            card := VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                Text {
-                    text: "Bring your library";
-                    font-size: 16px;
-                    font-weight: 700;
-                    color: Theme.text;
-                }
+        // Out of the layout, so it never sets the sidebar's least height:
+        // in a short window it hides rather than pushing the player bar off.
+        if !Api.signed-in: Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            preferred-height: 0px;
+            Rectangle {
+                y: 0;
+                height: card.preferred-height;
+                visible: root.wide && self.height <= parent.height;
+                border-radius: 8px;
+                background: Theme.elevated;
+                card := VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+                    Text {
+                        text: "Bring your library";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: Theme.text;
+                    }
 
-                Text {
-                    text: "Sign in to see your playlists, albums and listening history here.";
-                    font-size: 13px;
-                    color: Theme.text-secondary;
-                    wrap: word-wrap;
-                }
+                    Text {
+                        text: "Sign in to see your playlists, albums and listening history here.";
+                        font-size: 13px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
 
-                HorizontalLayout {
-                    alignment: start;
-                    padding-top: 6px;
-                    PillButton {
-                        text: "Sign in";
-                        primary: true;
-                        small: true;
-                        clicked => { root.sign-in-open = true; }
+                    HorizontalLayout {
+                        alignment: start;
+                        padding-top: 6px;
+                        PillButton {
+                            text: "Sign in";
+                            primary: true;
+                            small: true;
+                            clicked => { root.sign-in-open = true; }
+                        }
                     }
                 }
             }
-        }
-        if !Api.signed-in: Rectangle {
-            vertical-stretch: 1;
         }
     }
 }

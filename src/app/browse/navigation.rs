@@ -479,7 +479,11 @@ impl App {
                 ui.set_page_error(SharedString::new());
                 self.show_page(page)
             }
-            None => self.show_error(empty.into()),
+            None => {
+                self.show_error(empty.into());
+                // Nothing failed, so nothing to try again.
+                ui.set_page_empty(true);
+            }
         }
     }
 
@@ -494,6 +498,7 @@ impl App {
         let ui = self.ui();
         ui.set_accent(tint);
         ui.set_page_error(error);
+        ui.set_page_empty(false);
     }
 
     /// A cached Library with part of its albums loads the rest once they go by

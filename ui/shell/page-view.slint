@@ -22,6 +22,7 @@ export component PageView inherits Rectangle {
     /// What the loading page looks like: see `PagePlaceholder`.
     in property <string> page-shape;
     in property <string> page-error;
+    in property <bool> page-empty;
     in property <string> page-title;
     in property <bool> page-can-play;
     /// The page's tint, or transparent for the theme's own.
@@ -236,8 +237,8 @@ export component PageView inherits Rectangle {
             wrap: word-wrap;
         }
 
-        // Downloads has nothing to try again.
-        if root.nav-current != "downloads": HorizontalLayout {
+        // An empty page has nothing to try again; Local files offers a folder.
+        if root.nav-current == "local" || !root.page-empty: HorizontalLayout {
             alignment: center;
             PillButton {
                 text: root.nav-current == "local" ? "Add folder"
