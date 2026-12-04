@@ -245,6 +245,8 @@ export component SidePanel inherits Rectangle {
                 if root.lyrics-loading: LyricsPlaceholder { }
                 if !root.lyrics-loading: VerticalLayout {
                     LyricsToggles {
+                        // In line with the tabs above.
+                        padding-left: 16px;
                         synced: root.lyrics-synced;
                     }
                     Lyrics {

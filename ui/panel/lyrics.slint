@@ -175,6 +175,10 @@ component Sung inherits VerticalLayout {
     in property <float> rest;
     in property <length> size;
     in property <color> colour;
+    /// Fading out under the lyrics' top edge, in the colour so it doesn't lag
+    /// behind the scroll as the animated opacity would.
+    in property <float> edge: 1;
+    property <color> shown: root.colour.transparentize(1 - root.edge);
     if root.words.length == 0: Text {
         text: root.text;
         wrap: word-wrap;
@@ -182,7 +186,7 @@ component Sung inherits VerticalLayout {
         font-size: root.size;
         font-weight: 700;
         font-family: Theme.display-font;
-        color: root.colour;
+        color: root.shown;
         opacity: root.line-alpha;
         animate opacity { duration: Theme.normal; }
     }
@@ -191,15 +195,15 @@ component Sung inherits VerticalLayout {
         for word in root.words: Text {
             // How much has been sung, 0 to 1.
             property <float> sung: root.current ? clamp((root.time - word.start) / max(word.end - word.start, 0.001), 0, 1) : 0;
-            property <color> dim: root.colour.with-alpha(root.current ? root.rest : root.line-alpha);
+            property <color> dim: root.colour.with-alpha((root.current ? root.rest : root.line-alpha) * root.edge);
             text: word.text;
             font-size: root.size;
             font-weight: 700;
             font-family: Theme.display-font;
             // A hard stop where the singing has got to.
             color: self.sung <= 0 ? self.dim
-                : self.sung >= 1 ? root.colour
-                : @linear-gradient(90deg, root.colour 0%, root.colour self.sung * 100%, self.dim self.sung * 100%, self.dim 100%);
+                : self.sung >= 1 ? root.shown
+                : @linear-gradient(90deg, root.shown 0%, root.shown self.sung * 100%, self.dim self.sung * 100%, self.dim 100%);
         }
     }
 }
@@ -342,6 +346,8 @@ export component Lyrics inherits Flickable {
         for line[i] in root.lines: TouchArea {
             property <bool> is-current: i == root.current;
             property <float> alpha: !root.synced || self.is-current ? 1 : self.has-hover ? 0.8 : root.rest-opacity;
+            // Gone by the time it reaches the top, so lines never cut off sharply under the toggles.
+            property <float> edge: clamp((self.y + root.content-y + 8px) / 24px, 0, 1);
             enabled: root.synced;
             mouse-cursor: self.enabled ? pointer : default;
             clicked => { root.line-clicked(i); }
@@ -385,6 +391,7 @@ export component Lyrics inherits Flickable {
                     rest: root.rest-opacity;
                     size: root.line-size;
                     colour: Theme.text;
+                    edge: edge;
                 }
                 // Fainter beneath, filling by its own words.
                 if line.background != "": Sung {
@@ -397,17 +404,20 @@ export component Lyrics inherits Flickable {
                     rest: root.rest-opacity;
                     size: root.line-size * 0.8;
                     colour: Theme.text-secondary;
+                    edge: edge;
                 }
                 if LyricsExtras.romanise && line.romanised != "": Extra {
                     text: line.romanised;
                     font-size: root.line-size * 0.7;
                     horizontal-alignment: line.trailing ? right : left;
+                    color: Theme.text-secondary.transparentize(1 - edge);
                     opacity: alpha;
                 }
                 if LyricsExtras.translate && line.translation != "": Extra {
                     text: line.translation;
                     font-size: root.line-size * 0.7;
                     horizontal-alignment: line.trailing ? right : left;
+                    color: Theme.text-secondary.transparentize(1 - edge);
                     opacity: alpha;
                 }
             }
