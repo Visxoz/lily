@@ -68,6 +68,11 @@ export component TrackRow inherits Rectangle {
             PageDrag.target = root.index;
         }
     }
+    // By song, as a row kept under the pointer through a scroll takes another.
+    property <string> hovered: touch.has-hover ? root.track.id : "";
+    changed hovered => {
+        Api.hover-track(root.section, root.index, self.hovered != "");
+    }
     property <bool> dragging;
     // Ended elsewhere, as by leaving the page.
     property <bool> drag-live: PageDrag.from >= 0;

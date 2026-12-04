@@ -81,7 +81,7 @@ impl App {
             self.put_song_version(&video_id, &song);
             return;
         }
-        let resolve = self.resolve_future(song.id.clone(), None);
+        let resolve = self.resolve_future(song.id.clone(), None, false);
         self.spawn(resolve, move |app, result| {
             app.state.borrow_mut().playback.prefetching.remove(&song.id);
             let stream = match result {
@@ -100,7 +100,7 @@ impl App {
                 app.state
                     .borrow_mut()
                     .playback
-                    .store_prefetched(song.id.clone(), stream);
+                    .store_prefetched(song.id.clone(), stream, None);
             }
         });
     }

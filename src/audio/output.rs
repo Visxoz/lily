@@ -266,6 +266,7 @@ mod tests {
             loudness_gain: AtomicU32::new(loudness.to_bits()),
             download: Mutex::new(None),
             next_download: Mutex::new(None),
+            ahead: Mutex::default(),
             device: Mutex::new(None),
             speed: AtomicU32::new(1f32.to_bits()),
         }

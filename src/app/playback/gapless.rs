@@ -196,7 +196,8 @@ impl App {
         };
         // Kept with the stream, so one put back stays only as fresh as it was.
         let resolved_at = prefetched.as_ref().map_or_else(Instant::now, |(_, at)| *at);
-        let resolve = self.resolve_future(next_id.clone(), prefetched.map(|(stream, _)| stream));
+        let prefetched = prefetched.map(|(stream, _)| stream);
+        let resolve = self.resolve_future(next_id.clone(), prefetched, false);
         self.spawn(resolve, move |app, result| {
             let (current, still_next) = {
                 let state = app.state.borrow();

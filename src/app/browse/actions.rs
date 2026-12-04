@@ -36,7 +36,7 @@ fn row_track(state: &State, section: usize, index: usize) -> Option<&Track> {
 }
 
 impl App {
-    fn section_track(&self, section: usize, index: usize) -> Option<Track> {
+    pub(in crate::app) fn section_track(&self, section: usize, index: usize) -> Option<Track> {
         row_track(&self.state.borrow(), section, index).cloned()
     }
 

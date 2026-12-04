@@ -165,7 +165,19 @@ impl Download {
 
     /// Stops the download and fails any blocked read.
     pub fn cancel(&self) {
+        self.end(true);
+    }
+
+    /// `cancel`, unless all of it has arrived, so one being kept is written out.
+    pub fn cancel_unless_done(&self) {
+        self.end(false);
+    }
+
+    fn end(&self, done_too: bool) {
         let mut state = self.state.lock().unwrap();
+        if state.done && !done_too {
+            return;
+        }
         state.cancelled = true;
         // Nothing reads a cancelled download, though a slot or a thread
         // waiting on the network may hold it a while yet.
@@ -191,7 +203,12 @@ impl Download {
     /// there. A cancelled download is emptied, even one that was done.
     pub fn whole(&self, url: &str) -> bool {
         let state = self.state.lock().unwrap();
-        !self.url.is_empty() && self.url == url && state.done && !state.cancelled
+        self.serves(url) && state.done && !state.cancelled
+    }
+
+    /// Whether it downloads `url`, whole yet or not.
+    pub fn serves(&self, url: &str) -> bool {
+        !self.url.is_empty() && self.url == url
     }
 
     /// Whether it gave up on a connection that stopped answering, rather
@@ -344,6 +361,22 @@ mod tests {
         );
         download.cancel();
         assert!(!download.whole(URL), "cancelled, so emptied");
+    }
+
+    #[test]
+    fn a_read_ahead_stops_only_until_all_of_it_has_arrived() {
+        let download = Download {
+            url: URL.into(),
+            ..Download::default()
+        };
+        assert!(download.serves(URL), "whole or not");
+        download.state.lock().unwrap().put(0, &[1, 2, 3]);
+        download.state.lock().unwrap().done = true;
+        download.cancel_unless_done();
+        assert!(download.whole(URL), "left to be written out");
+        download.state.lock().unwrap().done = false;
+        download.cancel_unless_done();
+        assert!(download.state.lock().unwrap().cancelled);
     }
 
     pub(super) const MB: u64 = CHUNK;

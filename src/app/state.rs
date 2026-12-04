@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub(super) const PLAYED_LIMIT: usize = 1_000;
+/// Streams resolved ahead that are kept.
+const PREFETCH_LIMIT: usize = 100;
 
 /// Song IDs heard this run, evicting the oldest past `PLAYED_LIMIT`.
 #[derive(Default)]
@@ -197,16 +199,32 @@ impl Playback {
         });
     }
 
-    /// Keeps the stream for `id`, dropping stale ones such as tracks skipped past.
-    /// Only the newest keeps its first bytes; an older one's warm-up still
-    /// running fills a cell nothing else holds.
-    pub(super) fn store_prefetched(&mut self, id: String, stream: ResolvedStream) {
-        self.prefetched
-            .retain(|_, (_, at)| at.elapsed() < playback::PREFETCH_FRESH);
-        for (old, _) in self.prefetched.values_mut() {
-            old.head = Default::default();
+    /// Keeps the stream for `id`, dropping stale ones such as tracks skipped
+    /// past, and the oldest past `PREFETCH_LIMIT`, as songs hovered are kept
+    /// too. Only the newest, and `spare`, keep their first bytes; an older
+    /// one's warm-up still running fills a cell nothing else holds.
+    pub(super) fn store_prefetched(
+        &mut self,
+        id: String,
+        stream: ResolvedStream,
+        spare: Option<&str>,
+    ) {
+        let prefetched = &mut self.prefetched;
+        prefetched.retain(|_, (_, at)| at.elapsed() < playback::PREFETCH_FRESH);
+        if prefetched.len() >= PREFETCH_LIMIT
+            && !prefetched.contains_key(&id)
+            && let Some(oldest) = (prefetched.iter())
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(old, _)| old.clone())
+        {
+            prefetched.remove(&oldest);
         }
-        self.prefetched.insert(id, (stream, Instant::now()));
+        for (old, (stream, _)) in prefetched.iter_mut() {
+            if spare != Some(old.as_str()) {
+                stream.head = Default::default();
+            }
+        }
+        prefetched.insert(id, (stream, Instant::now()));
     }
 }
 
@@ -274,6 +292,7 @@ pub(super) struct State {
     pub(super) library_generation: u64,
     pub(super) sleep: Option<playback::sleep::Sleep>,
     pub(super) replay_curves: now_playing::replays::ReplayCurves,
+    pub(super) read_ahead: playback::ahead::ReadAhead,
 }
 
 impl State {
@@ -404,6 +423,27 @@ mod tests {
         playback.set_playing("b".into(), stream, Instant::now());
         assert!(playback.has_prefetched("a"));
         assert!(!playback.has_prefetched("b"));
+    }
+
+    #[test]
+    fn first_bytes_stay_with_the_newest_and_the_one_spared() {
+        let mut playback = Playback::default();
+        let warmed = || {
+            let stream = ResolvedStream::default();
+            stream.head.set(vec![1]).unwrap();
+            stream
+        };
+        let head = |p: &Playback, id: &str| p.prefetched[id].0.head.get().is_some();
+        playback.store_prefetched("next".into(), warmed(), None);
+        playback.store_prefetched("hovered".into(), warmed(), Some("next"));
+        assert!(head(&playback, "next") && head(&playback, "hovered"));
+        playback.store_prefetched("other".into(), warmed(), None);
+        assert!(!head(&playback, "next") && !head(&playback, "hovered"));
+        for i in 0..PREFETCH_LIMIT {
+            playback.store_prefetched(i.to_string(), warmed(), None);
+        }
+        assert_eq!(playback.prefetched.len(), PREFETCH_LIMIT, "the oldest go");
+        assert!(head(&playback, &(PREFETCH_LIMIT - 1).to_string()));
     }
 
     #[test]

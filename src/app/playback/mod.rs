@@ -1,6 +1,7 @@
 //! Loading tracks and reacting to the player, with the transport controls in
 //! `transport.rs`.
 
+pub(super) mod ahead;
 pub(super) mod gapless;
 pub(super) mod premium_state;
 pub(super) mod resolve;
@@ -109,7 +110,8 @@ impl App {
         ui.set_np_premium(false);
 
         let resolved_at = prefetched.as_ref().map_or_else(Instant::now, |(_, at)| *at);
-        let resolve = self.resolve_future(track.id.clone(), prefetched.map(|(stream, _)| stream));
+        let prefetched = prefetched.map(|(stream, _)| stream);
+        let resolve = self.resolve_future(track.id.clone(), prefetched, false);
         self.spawn(resolve, move |app, result| {
             if app.state.borrow().playback.generation != generation {
                 return;
@@ -497,7 +499,7 @@ impl App {
     /// kept only if nothing started since.
     pub(super) fn resolve_ahead(self: &Rc<Self>, id: String, generation: Option<u64>) {
         (self.state.borrow_mut().playback.prefetching).insert(id.clone());
-        let resolve = self.resolve_future(id.clone(), None);
+        let resolve = self.resolve_future(id.clone(), None, false);
         self.spawn(resolve, move |app, result| {
             let mut state = app.state.borrow_mut();
             state.playback.prefetching.remove(&id);
@@ -505,7 +507,7 @@ impl App {
                 Ok(_) if generation.is_some_and(|g| g != state.playback.generation) => {}
                 Ok(stream) => {
                     app.warm_stream(&stream);
-                    state.playback.store_prefetched(id, stream);
+                    state.playback.store_prefetched(id, stream, None);
                 }
                 Err(e) => log::debug!("prefetch failed: {e}"),
             }
@@ -642,12 +644,13 @@ impl App {
         }
         let started = self.state.borrow().playback.started;
         let mut filling = false;
+        let mut buffered = 0.0;
         if ui.get_has_track() && started {
             let position = self.player.position();
             ui.set_np_position(position as f32);
             self.show_lyric_line(position);
             self.listened(position);
-            let buffered = self.player.buffered();
+            buffered = self.player.buffered();
             // Only while it moves, as a long stream's or a stalled one's never fills.
             filling = buffered < 1.0 && buffered != ui.get_np_buffered();
             ui.set_np_buffered(buffered);
@@ -655,12 +658,15 @@ impl App {
             ui.set_np_loading(stalled && filling);
             self.update_gapless(position);
         }
+        self.read_ahead(buffered);
         self.check_sleep();
         self.sync_mini();
         // Paused, the bar still fills as the download goes on; Settings shows
         // the Premium status, which changes off the UI thread.
+        // A read ahead goes on through a pause, and the queue may change meanwhile.
         let busy = ui.global::<ApiGlobal>().get_is_playing()
             || filling
+            || self.player.reading_ahead()
             || matches!(self.state.borrow().sleep, Some(Sleep::At(_)))
             || self.mini.borrow().is_some()
             || ui.get_settings_open();

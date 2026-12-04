@@ -34,6 +34,12 @@ pub(super) struct Listening {
     watch: Option<Watch>,
 }
 
+impl Listening {
+    pub(super) fn heard(&self) -> Duration {
+        self.heard
+    }
+}
+
 /// A play's watch-time pings.
 pub(super) struct Watch {
     /// Signing in or out since stops them.

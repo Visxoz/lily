@@ -84,6 +84,9 @@ struct Resolver {
     reopening: bool,
     /// Its play goes to the account's history, as `record_play` decides.
     reports_play: bool,
+    /// A song the pointer rests on, which may never play, so its answer says
+    /// nothing of the account; a run of hovered uploads would read as no Premium.
+    guess: bool,
 }
 
 impl Resolver {
@@ -98,12 +101,14 @@ impl Resolver {
             want_premium,
             reopening,
             reports_play,
+            guess,
             ..
         } = self;
         let video_id = video_id.as_str();
         if !api::is_video_id(video_id) {
             return Err("not a YouTube song".into());
         }
+        let counts = !guess;
         let epoch = streams::refusal(video_id)?;
         let started = Instant::now();
         let visitor = api.visitor_data(false).await?;
@@ -126,15 +131,17 @@ impl Resolver {
                         // A reopened song's play was reported already, and a
                         // brand channel's or another login's play must be
                         // reported as it, not as this request asked.
-                        *reports_play && !reopening && api.signs_in_as_primary(),
+                        *reports_play && counts && !reopening && api.signs_in_as_primary(),
                     )
                     .await
                     {
                         Ok(premium::Outcome::Stream(stream)) => {
-                            if stream.premium {
-                                premium.record_premium();
-                            } else {
-                                premium.record_miss();
+                            if counts {
+                                if stream.premium {
+                                    premium.record_premium();
+                                } else {
+                                    premium.record_miss();
+                                }
                             }
                             log::info!(
                                 "{video_id}: {} stream resolved in {} ms",
@@ -144,7 +151,9 @@ impl Resolver {
                             return Ok((stream, true));
                         }
                         Ok(premium::Outcome::NoPremiumFormats) => {
-                            premium.record_miss();
+                            if counts {
+                                premium.record_miss();
+                            }
                             settled = true;
                         }
                         // Offline: don't poison Premium or wait on the free clients.
@@ -158,7 +167,7 @@ impl Resolver {
                             premium::diag(format!(
                                 "{video_id}: Premium path failed, using the free stream: {e}"
                             ));
-                            if !reopening {
+                            if counts && !reopening {
                                 premium.record_error();
                             }
                         }
@@ -166,7 +175,7 @@ impl Resolver {
                 }
                 Err(e) => premium::diag(format!("could not prepare the player: {e}")),
             }
-        } else if let Some(cookie) = cookie.filter(|_| premium.take_recheck()) {
+        } else if let Some(cookie) = cookie.filter(|_| counts && premium.take_recheck()) {
             // Checked off the playback path: this song plays the free
             // stream at once, and the next one gets Premium if it is back.
             let premium = Arc::clone(premium);
@@ -338,6 +347,7 @@ impl App {
             video_id,
             want_premium,
             quality,
+            guess: false,
         }
     }
 
@@ -350,11 +360,13 @@ impl App {
     }
 
     /// A download or local file first, then a stream held whole or kept, as
-    /// any other prefetched (for Previous, say) would download again.
+    /// any other prefetched (for Previous, say) would download again. A
+    /// `guess` is a song the pointer rests on (`Resolver::guess`).
     pub(in crate::app) fn resolve_future(
         self: &Rc<Self>,
         video_id: String,
         prefetched: Option<ResolvedStream>,
+        guess: bool,
     ) -> impl Future<Output = Result<ResolvedStream, String>> + Send + 'static {
         // Only `offline_stream` and `find` vouch for a file, which may since
         // have gone.
@@ -364,7 +376,10 @@ impl App {
             .as_ref()
             .is_some_and(|s| self.player.holds(&s.url));
         let quality = self.state.borrow().settings.quality_now(network::metered);
-        let resolver = self.resolver(video_id, quality);
+        let resolver = Resolver {
+            guess,
+            ..self.resolver(video_id, quality)
+        };
         let want_premium = resolver.want_premium;
         // An account taken as without Premium plays any copy kept, but one
         // found to have it after all asks again for those kept meanwhile.

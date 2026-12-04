@@ -47,7 +47,7 @@ pub fn set_budget(bytes: u64) {
     BUDGET.store(bytes, Ordering::Relaxed);
 }
 
-fn budget() -> u64 {
+pub fn budget() -> u64 {
     BUDGET.load(Ordering::Relaxed)
 }
 

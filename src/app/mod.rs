@@ -124,6 +124,7 @@ pub struct App {
     ai_artists_purge_owed: Cell<bool>,
     /// A song stopped offline, waiting for the network.
     network_wait: Cell<Option<AbortHandle>>,
+    guess: playback::ahead::Guess,
     persist_timer: Timer,
     /// Retries scrobbles a service could not take.
     scrobble_timer: Timer,
@@ -265,6 +266,7 @@ impl App {
                 library_generation: 0,
                 sleep: None,
                 replay_curves: Default::default(),
+                read_ahead: Default::default(),
             }),
             rows: RefCell::default(),
             rows_route: RefCell::default(),
@@ -303,6 +305,7 @@ impl App {
             ai_artists_load: Cell::new(None),
             ai_artists_purge_owed: Cell::new(false),
             network_wait: Cell::new(None),
+            guess: Default::default(),
             persist_timer: Timer::default(),
             scrobble_timer: Timer::default(),
             home_ahead: RefCell::new(home_ahead),

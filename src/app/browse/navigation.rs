@@ -48,6 +48,8 @@ impl App {
                 (route == Route::History).then_some((state.page_generation, online));
             state.page_generation
         };
+        // Its rows go without a leave.
+        self.forget_guess();
         self.update_nav(&ui);
         ui.invoke_close_search();
         let signed_in = self.state.borrow().signed_in;

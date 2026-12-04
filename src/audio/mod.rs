@@ -18,7 +18,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
         mpsc::{self, Sender},
     },
@@ -246,6 +246,8 @@ struct Shared {
     download: Mutex<Option<Arc<Download>>>,
     /// The queued track's download.
     next_download: Mutex<Option<Arc<Download>>>,
+    /// A song read ahead whole, held weakly so it is freed once kept.
+    ahead: Mutex<Weak<Download>>,
     /// The chosen output device's cpal ID, or `None` for the default.
     device: Mutex<Option<String>>,
     /// The playback speed, as f32 bits.
@@ -268,6 +270,7 @@ impl Default for Shared {
             loudness_gain: AtomicU32::new(1f32.to_bits()),
             download: Mutex::new(None),
             next_download: Mutex::new(None),
+            ahead: Mutex::new(Weak::new()),
             device: Mutex::new(None),
             speed: AtomicU32::new(1f32.to_bits()),
         }
@@ -351,15 +354,50 @@ impl Player {
     }
 
     /// Starts the spec's download, or takes the current one should it hold
-    /// all of the same stream, so a replay neither asks nor downloads again.
+    /// all of the same stream, so a replay neither asks nor downloads again,
+    /// or the one reading it ahead.
     fn start(&self, spec: StreamSpec) -> (Arc<Download>, Opening) {
         let download = match spec.input {
-            Input::Stream(source, refresh, keep) => self
-                .held(&source.url)
+            Input::Stream(source, refresh, keep) => (self.held(&source.url))
+                .or_else(|| self.take_ahead(&source.url))
                 .unwrap_or_else(|| Download::start(source, refresh, keep)),
             Input::File(path) => Download::open(path),
         };
         (download, spec.opening)
+    }
+
+    /// Reads a stream whole into `keep` with nothing playing it, in place of
+    /// any read before, so a lost connection later doesn't stop the music.
+    /// Its own thread holds it, so it is freed once kept or failed.
+    pub fn read_ahead(&self, source: Source, refresh: Refresh, keep: Keep) {
+        let download = Download::start(source, refresh, Some(keep));
+        let old = std::mem::replace(
+            &mut *self.shared.ahead.lock().unwrap(),
+            Arc::downgrade(&download),
+        );
+        if let Some(old) = old.upgrade() {
+            old.cancel_unless_done();
+        }
+    }
+
+    /// Stops the read ahead, unless all of it has arrived and is being kept.
+    pub fn stop_reading_ahead(&self) {
+        let old = std::mem::take(&mut *self.shared.ahead.lock().unwrap());
+        if let Some(old) = old.upgrade() {
+            old.cancel_unless_done();
+        }
+    }
+
+    /// Whether the read ahead is still downloading or being kept.
+    pub fn reading_ahead(&self) -> bool {
+        self.shared.ahead.lock().unwrap().strong_count() > 0
+    }
+
+    fn take_ahead(&self, url: &str) -> Option<Arc<Download>> {
+        let mut ahead = self.shared.ahead.lock().unwrap();
+        let download = ahead.upgrade().filter(|d| d.serves(url))?;
+        *ahead = Weak::new();
+        Some(download)
     }
 
     fn held(&self, url: &str) -> Option<Arc<Download>> {

@@ -105,6 +105,8 @@ export struct PlaylistChoice {
 export global Api {
     callback navigate(kind: string, id: string);
     callback play-track(section: int, index: int);
+    /// The pointer entering or leaving a song row, so its song can be got ready.
+    callback hover-track(section: int, index: int, on: bool);
     /// A page or queue row without its artwork has come on screen.
     callback row-art(row: int);
     callback queue-art(row: int);

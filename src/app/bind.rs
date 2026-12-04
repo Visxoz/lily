@@ -357,6 +357,8 @@ impl App {
             .on_grid_lines(row, first, end));
         on!(api.on_play_track, |app, section, index| app
             .play_from_section(section as usize, index as usize));
+        on!(api.on_hover_track, |app, section, index, on| app
+            .hover_track(section as usize, index as usize, on));
         on!(api.on_track_action, |app, action, section, index| app
             .track_action(&action, section as usize, index as usize));
         on!(api.on_play_card, |app, kind, id| app.play_card(
