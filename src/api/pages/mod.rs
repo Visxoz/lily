@@ -309,7 +309,12 @@ impl Api {
     }
 
     pub async fn track_radio(&self, video_id: &str) -> Result<Vec<Track>> {
-        next::track_radio(&self.query(), video_id).await
+        next::track_radio(&self.query(), video_id, false).await
+    }
+
+    /// The song itself, then its radio.
+    pub async fn song_radio(&self, video_id: &str) -> Result<Vec<Track>> {
+        next::track_radio(&self.query(), video_id, true).await
     }
 
     /// A music video's song, by title and artists; uploads (slowed edits and

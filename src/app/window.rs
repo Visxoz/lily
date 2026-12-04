@@ -1,4 +1,4 @@
-//! The main window going to the tray and back, and quitting.
+//! The main window going to the tray and back, launch commands, and quitting.
 
 use std::{rc::Rc, time::Duration};
 
@@ -11,6 +11,8 @@ use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetW
 use super::App;
 use crate::{
     Api as ApiGlobal, AppWindow,
+    api::Route,
+    launch::Command,
     platform::tray::{Action, MenuState, Tray},
 };
 
@@ -80,12 +82,43 @@ impl App {
         match action {
             Action::Toggle if is_shown(&self.ui()) => self.hide_to_tray(),
             Action::Toggle | Action::Show => self.show_window(),
+            Action::Launch(command) => {
+                self.show_window();
+                self.launch(command);
+            }
             Action::MiniPlayer => self.toggle_mini_player(),
             Action::PlayPause => self.toggle_play(),
             Action::Next => self.skip(),
             Action::Previous => self.previous(),
             Action::Quit => self.quit(),
             Action::SettingChanged => self.follow_system_look(),
+        }
+    }
+
+    /// What a launch asked for, this copy's own or a second one's.
+    pub fn launch(self: &Rc<Self>, command: Command) {
+        let ui = self.ui();
+        match command {
+            Command::Search(query) => {
+                // The full player hides the search box.
+                ui.set_full_player(false);
+                if query.is_empty() {
+                    ui.invoke_focus_search();
+                } else {
+                    self.search(&query);
+                }
+            }
+            Command::Downloads => {
+                ui.set_full_player(false);
+                self.navigate(Route::Downloads, true);
+            }
+            Command::Play(None) if !ui.get_has_track() => self.toast("Nothing is queued"),
+            Command::Play(None) => {
+                if self.stopped() || self.player.is_paused() {
+                    self.toggle_play();
+                }
+            }
+            Command::Play(Some(id)) => self.play_song(id),
         }
     }
 

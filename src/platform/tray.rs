@@ -1,4 +1,5 @@
-//! The tray icon, and the hidden window that hears its clicks and a second launch.
+//! The tray icon, and the hidden window that hears its clicks and a second
+//! launch, with any arguments it hands over.
 
 use std::{
     cell::{Cell, RefCell},
@@ -20,11 +21,13 @@ use windows_sys::Win32::{
             DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON,
             LR_DEFAULTCOLOR, LoadImageW, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
             RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_LBUTTONUP,
-            WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
+            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_COPYDATA,
+            WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
         },
     },
 };
+
+use super::single_instance;
 
 /// By which a second launch finds this copy.
 pub const CLASS: &str = "LilyTray";
@@ -32,10 +35,12 @@ pub const CLASS: &str = "LilyTray";
 pub const WM_SHOW: u32 = WM_APP + 1;
 const WM_ICON: u32 = WM_APP + 2;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Action {
     Toggle,
     Show,
+    /// What a second launch asked for.
+    Launch(crate::launch::Command),
     MiniPlayer,
     PlayPause,
     Next,
@@ -162,7 +167,7 @@ impl Handler {
             .ok()
             .and_then(|id| items.get(id.checked_sub(1)?));
         if let Some(Some((action, ..))) = chosen {
-            self.defer(*action);
+            self.defer(action.clone());
         }
     }
 }
@@ -174,6 +179,14 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             WM_SHOW => {
                 handler.defer(Action::Show);
                 return 0;
+            }
+            WM_COPYDATA => {
+                // SAFETY: Windows passed this message's own lparam.
+                if let Some(command) = unsafe { single_instance::handed_over(lparam) } {
+                    handler.defer(command.map_or(Action::Show, Action::Launch));
+                    // Taken, so the second launch needn't ask for the window too.
+                    return 1;
+                }
             }
             // As `taskkill` sends; destroying this window would leave the app out of reach.
             WM_CLOSE => {

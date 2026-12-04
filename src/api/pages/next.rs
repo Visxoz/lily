@@ -33,8 +33,13 @@ pub(super) async fn radio(q: &Query, playlist_id: &str) -> Result<Vec<Track>> {
     ask(&q.clone().signed_in(), body).await?.tracks()
 }
 
-pub(super) async fn track_radio(q: &Query, id: &str) -> Result<Vec<Track>> {
-    let body = json!({ "playlistId": format!("RDAMVM{}", video_id(id)?), "params": RADIO });
+pub(super) async fn track_radio(q: &Query, id: &str, with_song: bool) -> Result<Vec<Track>> {
+    let id = video_id(id)?;
+    let mut body = json!({ "playlistId": format!("RDAMVM{id}"), "params": RADIO });
+    // Asked with its video, the radio starts with the song itself.
+    if with_song {
+        body["videoId"] = id.into();
+    }
     ask(q, body).await?.tracks()
 }
 

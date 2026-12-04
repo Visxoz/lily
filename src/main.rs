@@ -12,6 +12,7 @@ mod google_sign_in;
 mod http;
 mod images;
 mod lastfm;
+mod launch;
 mod listenbrainz;
 mod local;
 mod logger;
@@ -243,9 +244,11 @@ fn main() {
         unsafe { std::env::set_var("WGPU_VALIDATION", "0") };
     }
     logger::init();
-    let Some(instance) = platform::single_instance::acquire(WINDOW_CLASS) else {
+    let arguments = launch::arguments();
+    let Some(instance) = platform::single_instance::acquire(WINDOW_CLASS, &arguments) else {
         return;
     };
+    platform::jump_list::set();
     update::clean_up();
     settings::move_data_dir();
     let _ = std::fs::create_dir_all(settings::data_dir());
@@ -329,7 +332,13 @@ fn main() {
     watch_window_events(&ui, &app);
 
     let start_app = Rc::clone(&app);
-    slint::Timer::single_shot(Duration::ZERO, move || start_app.start());
+    let command = launch::Command::parse(&arguments);
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        start_app.start();
+        if let Some(command) = command {
+            start_app.launch(command);
+        }
+    });
     let _soak = app.soak();
 
     // The native window appears some time after the event loop starts.

@@ -110,6 +110,34 @@ impl App {
         );
     }
 
+    /// A song known by its video ID alone, as a launch names it, with its
+    /// radio after.
+    pub(in crate::app) fn play_song(self: &Rc<Self>, id: String) {
+        let queue_generation = self.state.borrow().queue_generation;
+        let api = self.api.clone();
+        let seed = id.clone();
+        self.spawn(
+            async move { api.song_radio(&seed).await },
+            move |app, result| {
+                // A queue chosen meanwhile stands.
+                if app.state.borrow().queue_generation != queue_generation {
+                    return;
+                }
+                let mut tracks = match result {
+                    Ok(tracks) => tracks,
+                    Err(e) => return app.toast(format!("Couldn't play that song: {e}")),
+                };
+                let Some(at) = tracks.iter().position(|t| t.id == id) else {
+                    return app.toast("Couldn't find that song");
+                };
+                let song = tracks.remove(at);
+                let mut queue = app.radio_picks(tracks, false);
+                queue.insert(0, song);
+                app.play_queue(queue, Some(0));
+            },
+        );
+    }
+
     /// For radios, which may repeat what is queued or already heard this run.
     pub(in crate::app) fn append_unique(self: &Rc<Self>, tracks: Vec<Track>) {
         let picks = self.radio_picks(tracks, true);

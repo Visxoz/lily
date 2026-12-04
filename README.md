@@ -64,7 +64,7 @@ Download songs, albums and playlists to play without a connection, and play your
 <td width="33%" valign="top">
 
 ### Native
-A single exe in Rust, drawn by the GPU, with a mini player that stays on top. It reopens on the song you left, at the second you left it, and minimised gets by on about 34 MB of RAM.
+A single exe in Rust, drawn by the GPU, with a mini player that stays on top. It reopens on the song you left, at the second you left it, and minimised gets by on about 34 MB of RAM. Its taskbar icon's jump list offers Search, Downloads and Play, as do `lily.exe --search <words>`, `--downloads` and `--play <song link>`.
 
 </td>
 </tr>
