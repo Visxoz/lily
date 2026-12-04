@@ -11,46 +11,46 @@ msgid "Next: {}  •  {}"
 msgstr "Sıradaki: {}  •  {}"
 
 msgid "Save preset"
-msgstr "Hazır Ayarı Kaydet"
+msgstr "Ön ayarı kaydet"
 
 msgid "Delete from uploads"
-msgstr "Yüklemelerden Sil"
+msgstr "Yüklemelerden sil"
 
 msgid "Clear Replay"
-msgstr "Dinlediklerini Temizle"
+msgstr "Dinlediklerin'i temizle"
 
 msgid "Clear every play Replay has counted on this PC? This can't be undone."
-msgstr "Dinlediklerin’in bu bilgisayarda saydığı tüm dinlemeler temizlensin mi? Bu işlem geri alınamaz."
+msgstr "Dinlediklerin'in bu bilgisayarda saydığı tüm dinlemeler temizlensin mi? Bu işlem geri alınamaz."
 
 msgid "Clear"
 msgstr "Temizle"
 
 msgid "Sign in to {}"
-msgstr "{} Girişi"
+msgstr "{} girişi"
 
 msgid "Nothing playing"
-msgstr "Çalan bir şey yok"
+msgstr "Şu anda çalan bir şey yok"
 
 msgid "Cancel"
-msgstr "Vazgeç"
+msgstr "İptal"
 
 msgid "Equaliser"
 msgstr "Ekolayzır"
 
 msgid "Preset"
-msgstr "Hazır Ayar"
+msgstr "Ön ayar"
 
 msgid "A starting point; the bands below fine-tune it."
 msgstr "Bir başlangıç noktası; aşağıdaki bantlarla ince ayar yapılır."
 
 msgid "Save as preset"
-msgstr "Hazır Ayar Olarak Kaydet"
+msgstr "Ön ayar olarak kaydet"
 
 msgid "Delete {}"
 msgstr "Sil: {}"
 
 msgid "Headphone correction"
-msgstr "Kulaklık Düzeltmesi"
+msgstr "Kulaklık düzeltmesi"
 
 msgid "AutoEq's correction for the headphones playing, on top of the bands below."
 msgstr "Çalan kulaklık için AutoEq düzeltmesi; aşağıdaki bantlara ek olarak uygulanır."
@@ -62,7 +62,7 @@ msgid "Choose"
 msgstr "Seç"
 
 msgid "System default"
-msgstr "Sistem Varsayılanı"
+msgstr "Sistem varsayılanı"
 
 msgid "No output device was found."
 msgstr "Çıkış aygıtı bulunamadı."
@@ -80,7 +80,7 @@ msgid "Corrections come from AutoEq, which works them out from published measure
 msgstr "Düzeltmeler AutoEq projesinden gelir; AutoEq bunları her modelin yayımlanmış ölçümlerinden hesaplar."
 
 msgid "Share lyrics"
-msgstr "Sözleri Paylaş"
+msgstr "Sözleri paylaş"
 
 msgid "Pick up to five lines"
 msgstr "En fazla beş satır seçin"
@@ -92,10 +92,10 @@ msgid "Save"
 msgstr "Kaydet"
 
 msgid "Rename playlist"
-msgstr "Listeyi Yeniden Adlandır"
+msgstr "Oynatma listesini yeniden adlandır"
 
 msgid "Delete playlist"
-msgstr "Listeyi Sil"
+msgstr "Oynatma listesini sil"
 
 msgid "Delete “{}”? This can't be undone."
 msgstr "“{}” silinsin mi? Bu işlem geri alınamaz."
@@ -104,22 +104,22 @@ msgid "Delete"
 msgstr "Sil"
 
 msgid "Import playlist"
-msgstr "Listeyi İçe Aktar"
+msgstr "Oynatma listesi içe aktar"
 
 msgid "Name"
 msgstr "Ad"
 
 msgid "Retry"
-msgstr "Yeniden Dene"
+msgstr "Tekrar dene"
 
 msgid "Create"
 msgstr "Oluştur"
 
 msgid "Save to playlist"
-msgstr "Listeye Kaydet"
+msgstr "Oynatma listesine kaydet"
 
 msgid "You have no playlists of your own yet."
-msgstr "Henüz size ait bir liste yok."
+msgstr "Henüz size ait bir oynatma listeniz yok."
 
 msgid "REPLAY"
 msgstr "DİNLEDİKLERİN"
@@ -130,7 +130,7 @@ msgstr[0] "dakika dinleme, {}"
 msgstr[1] "dakika dinleme, {}"
 
 msgid "TOP SONG"
-msgstr "EN ÇOK DİNLENEN PARÇA"
+msgstr "EN ÇOK DİNLENEN ŞARKI"
 
 msgid "TOP ARTIST"
 msgstr "EN ÇOK DİNLENEN SANATÇI"
@@ -150,10 +150,10 @@ msgid "ACROSS {}"
 msgstr "TOPLAM {}"
 
 msgid "YOUR TOP SONG"
-msgstr "EN ÇOK DİNLEDİĞİNİZ PARÇA"
+msgstr "EN ÇOK DİNLEDİĞİNİZ ŞARKI"
 
 msgid "YOUR TOP SONGS"
-msgstr "EN ÇOK DİNLEDİĞİNİZ PARÇALAR"
+msgstr "EN ÇOK DİNLEDİĞİNİZ ŞARKILAR"
 
 msgid "YOUR TOP ARTIST"
 msgstr "EN ÇOK DİNLEDİĞİNİZ SANATÇI"
@@ -219,13 +219,13 @@ msgid "Settings"
 msgstr "Ayarlar"
 
 msgid "Playback"
-msgstr "Çalma"
+msgstr "Oynatma"
 
 msgid "Sound"
 msgstr "Ses"
 
 msgid "Library"
-msgstr "Arşiv"
+msgstr "Kitaplık"
 
 msgid "Appearance"
 msgstr "Görünüm"
@@ -237,13 +237,13 @@ msgid "About"
 msgstr "Hakkında"
 
 msgid "Audio quality"
-msgstr "Ses Kalitesi"
+msgstr "Ses kalitesi"
 
 msgid "About 50 kbps, a third of the data of Normal."
-msgstr "Yaklaşık 50 kbps; Normal’in üçte biri kadar veri."
+msgstr "Yaklaşık 50 kb/sn; Normal kalitenin üçte biri kadar veri kullanır."
 
 msgid "About 130 kbps, as YouTube Music plays without Premium."
-msgstr "Yaklaşık 130 kbps; YouTube Music’in Premium olmadan çaldığı kalite."
+msgstr "YouTube Music'in Premium olmadan sunduğu yaklaşık 130 kb/sn kalite."
 
 msgid "Low"
 msgstr "Düşük"
@@ -255,82 +255,82 @@ msgid "High"
 msgstr "Yüksek"
 
 msgid "Metered"
-msgstr "Tarifeli"
+msgstr "Kotalı"
 
 msgid "Same as usual"
-msgstr "Her Zamanki Gibi"
+msgstr "Her zamanki gibi"
 
 msgid "Speed"
 msgstr "Hız"
 
 msgid "Faster or slower, keeping the pitch."
-msgstr "Daha hızlı ya da daha yavaş; ses perdesi değişmez."
+msgstr "Müziği hızlandırır veya yavaşlatır; sesin perdesi değişmez."
 
 msgid "Custom"
 msgstr "Özel"
 
 msgid "Automix"
-msgstr "Automix"
+msgstr "Otomatik miks"
 
 msgid "Blends each track into the next as a DJ would: over a fade-out or a quiet intro, on the beat when tempos agree, one bass at a time. Tracks of an album played in order still run straight on."
-msgstr "Her parçayı bir DJ gibi bir sonrakine bağlar: sesin azaldığı bir bitişin ya da sessiz bir girişin üzerinden, tempolar uyduğunda ritme göre, aynı anda tek bir bas ile. Sırayla çalınan albüm parçaları yine kesintisiz devam eder."
+msgstr "DJ miksinde olduğu gibi her parçayı bir sonrakine bağlar: sesin azaldığı veya parçanın sakin başladığı bölümlerde, tempolar uyuştuğunda ritme göre ve bas seslerini sırayla geçirir. Albüm parçaları sırasıyla çalarken geçiş uygulanmaz."
 
 msgid "Crossfade"
-msgstr "Parçalar Arası Geçiş"
+msgstr "Çapraz geçiş"
 
 msgid "Fades each track into the next. Tracks of an album played in order still run straight on."
-msgstr "Her parçayı yumuşak bir geçişle bir sonrakine bağlar. Sırayla çalınan albüm parçaları yine kesintisiz devam eder."
+msgstr "Parçalar arasında yumuşak geçiş yapar. Albüm parçaları sırasıyla çalarken geçiş uygulanmaz."
 
 msgid "Fade on skip"
-msgstr "Parça Atlarken Yumuşak Geçiş"
+msgstr "Atlarken yumuşak geçiş"
 
 msgid "Blends briefly into the next or previous song, rather than cutting."
-msgstr "Sesi kesmek yerine sonraki ya da önceki parçaya kısa bir geçişle bağlanır."
+msgstr "Sesi kesmek yerine sonraki veya önceki şarkıya kısa bir geçişle bağlanır."
 
 msgid "Autoplay"
-msgstr "Otomatik Çalma"
+msgstr "Otomatik oynat"
 
 msgid "Keeps playing similar music when the queue ends."
-msgstr "Sıra bittiğinde benzer müzikler çalmaya devam eder."
+msgstr "Sıra bittiğinde benzer müzikleri çalmaya devam eder."
 
 msgid "Radios"
 msgstr "Radyolar"
 
 msgid "What radios and autoplay add to the queue."
-msgstr "Radyoların ve otomatik çalmanın sıraya ekledikleri."
+msgstr "Radyoların ve otomatik oynatmanın sıraya ekledikleri."
 
 msgid "Songs and videos"
-msgstr "Parçalar ve Videolar"
+msgstr "Şarkılar ve videolar"
 
 msgid "Songs only"
-msgstr "Yalnızca Parçalar"
+msgstr "Yalnızca şarkılar"
 
 msgid "Output device"
-msgstr "Çıkış Aygıtı"
+msgstr "Çıkış aygıtı"
 
 msgid "Change"
 msgstr "Değiştir"
 
 msgid "Pause when unplugged"
-msgstr "Çıkarıldığında Duraklat"
+msgstr "Bağlantı kesilince duraklat"
 
 msgid "Pauses when the device playing is unplugged."
-msgstr "Çalan aygıt çıkarıldığında duraklatır."
+msgstr "Çalan ses aygıtı çıkarıldığında çalmayı duraklatır."
 
 msgid "Normalise volume"
-msgstr "Ses Düzeyini Eşitle"
+msgstr "Ses düzeyini dengele"
 
 msgid "Plays every track as it was mastered, leaving loud ones loud and quiet ones quiet."
-msgstr "Her parçayı ses düzeyine dokunmadan çalar; yüksek sesli olanlar yüksek, kısık olanlar kısık kalır."
+msgstr "Parçaları özgün ses seviyelerinde çalar; yüksek olanlar yüksek, kısık olanlar kısık kalır."
 
 msgid "Plays every track at a similar loudness, a little quieter than Normal."
-msgstr "Her parçayı benzer bir ses yüksekliğinde, Normal’den biraz daha kısık çalar."
+msgstr "Tüm parçaları birbirine yakın ses seviyesinde, Normal ayarından biraz daha kısık çalar."
 
 msgid "Plays every track at a similar loudness, turning quiet ones up and loud ones down."
-msgstr "Her parçayı benzer bir ses yüksekliğinde çalar; kısık olanların sesini açar, yüksek olanlarınkini kısar."
+msgstr "Tüm parçaların ses seviyesini birbirine yaklaştırır; kısık olanları yükseltir, yüksek olanları azaltır."
 
 msgid "Quiet"
-msgstr "Kısık"
+msgstr "Sessiz"
 
 msgid "{} correction"
 msgstr "{} düzeltmesi"
@@ -339,16 +339,16 @@ msgid "Adjust"
 msgstr "Ayarla"
 
 msgid "Crossfeed"
-msgstr "Çapraz Besleme"
+msgstr "Kanallar arası ses geçişi"
 
 msgid "For headphones: blends a little of each side into the other, as speakers do."
-msgstr "Kulaklıklar için: hoparlörlerde olduğu gibi her kanaldan diğerine biraz karıştırır."
+msgstr "Kulaklıkta hoparlör dinleme hissi vermek için iki kanalın sesini hafifçe birbirine karıştırır."
 
 msgid "Mono"
 msgstr "Mono"
 
 msgid "Both sides in each ear, for listening with one earbud."
-msgstr "Tek kulaklıkla dinlemek için her iki ses kanalını da o kulaklığa verir."
+msgstr "Tek kulaklıkla dinlerken iki kanalın sesini aynı kulağa verir."
 
 msgid "Balance"
 msgstr "Denge"
@@ -366,7 +366,7 @@ msgid "Reverb"
 msgstr "Yankı"
 
 msgid "Plays the music as if in a room, a hall or a cathedral."
-msgstr "Müziği bir odada, salonda ya da katedraldeymiş gibi çalar."
+msgstr "Müziği bir odada, salonda veya katedraldeymiş gibi çalar."
 
 msgid "Room"
 msgstr "Oda"
@@ -378,40 +378,40 @@ msgid "Cathedral"
 msgstr "Katedral"
 
 msgid "Audio cache"
-msgstr "Ses Önbelleği"
+msgstr "Ses önbelleği"
 
 msgid "Local files"
-msgstr "Yerel Dosyalar"
+msgstr "Yerel dosyalar"
 
 msgid "Plays your own music from folders on this PC, under Local files."
-msgstr "Bu bilgisayardaki klasörlerden kendi müziğinizi Yerel Dosyalar altında çalar."
+msgstr "Bu bilgisayardaki klasörlerde bulunan kendi müziklerinizi Yerel dosyalar bölümünde çalar."
 
 msgid "Plays your own music from these folders, under Local files."
-msgstr "Bu klasörlerden kendi müziğinizi Yerel Dosyalar altında çalar."
+msgstr "Seçtiğiniz klasörlerdeki kendi müziklerinizi Yerel dosyalar bölümünde çalar."
 
 msgid "Add folder"
-msgstr "Klasör Ekle"
+msgstr "Klasör ekle"
 
 msgid "Play your FLAC files"
-msgstr "FLAC Dosyalarınızı Çalın"
+msgstr "FLAC dosyalarınızı çal"
 
 msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr "Bu klasörlerde FLAC dosyası olarak bulunan parçalar, YouTube’unkiler yerine bu dosyalardan çalınır."
+msgstr "Bu klasörlerde FLAC dosyası olarak bulunan şarkılar, YouTube'unkiler yerine bu dosyalardan çalınır."
 
 msgid "Block AI music"
-msgstr "Yapay Zekâ Müziğini Engelle"
+msgstr "Yapay zekâ müziklerini engelle"
 
 msgid "Experimental. Leaves out songs by artists on a community list."
-msgstr "Deneysel. Bir topluluk listesindeki sanatçıların parçalarını dışarıda bırakır."
+msgstr "Deneyseldir. Topluluk tarafından hazırlanan listedeki sanatçıların şarkılarını çalma listelerinin dışında tutar."
 
 msgid "Blocked artists"
-msgstr "Engellenen Sanatçılar"
+msgstr "Engellenen sanatçılar"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
-msgstr "Bu sanatçıların parçaları, kendiniz seçmedikçe çalınmaz. Bir sanatçıyı bir parçanın ya da sanatçının menüsünden engelleyebilirsiniz."
+msgstr "Bu sanatçıların şarkıları, siz kendiniz seçip çalmadığınız sürece oynatma sırasına alınmaz. Bir şarkının veya sanatçının menüsünden sanatçıyı engelleyin."
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr "Bu sanatçıların parçaları, kendiniz seçmedikçe çalınmaz. Bir sanatçının engelini kaldırmak için onu buradan kaldırın."
+msgstr "Bu sanatçıların şarkıları, siz kendiniz seçip çalmadığınız sürece oynatma sırasına alınmaz. Engeli kaldırmak için sanatçıyı buradan silin."
 
 msgid "Theme"
 msgstr "Tema"
@@ -429,115 +429,115 @@ msgid "System"
 msgstr "Sistem"
 
 msgid "Accent colour"
-msgstr "Vurgu Rengi"
+msgstr "Vurgu rengi"
 
 msgid "Follows the artwork of the song playing."
-msgstr "Çalan parçanın kapağına uyar."
+msgstr "Çalan şarkının kapak görselindeki renkleri kullanır."
 
 msgid "Language"
 msgstr "Dil"
 
 msgid "Lily's own words. Songs, artists and albums keep the names YouTube gives them."
-msgstr "Lily’nin kendi metinleri. Parçalar, sanatçılar ve albümler YouTube’un verdiği adları korur."
+msgstr "Lily'nin kendi metinleri. Şarkılar, sanatçılar ve albümler YouTube'un verdiği adları korur."
 
 msgid "Applies from Lily's next start."
-msgstr "Lily’nin bir sonraki açılışında uygulanır."
+msgstr "Lily'nin bir sonraki açılışında uygulanır."
 
 msgid "Close to the system tray"
-msgstr "Sistem Tepsisine Kapat"
+msgstr "Sistem tepsisine küçült"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
-msgstr "Pencere kapatıldığında müzik çalmaya devam eder; Lily’yi geri getirmek ya da kapatmak için sistem tepsisindeki simgesini kullanın."
+msgstr "Pencereyi kapattığınızda müzik çalmaya devam eder. Lily'yi yeniden açmak veya uygulamadan çıkmak için sistem tepsisindeki simgesini kullanın."
 
 msgid "Albums by artist"
-msgstr "Albümleri Sanatçıya Göre Sırala"
+msgstr "Albümleri sanatçıya göre sırala"
 
 msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr "Kaydettiğiniz tüm albümleri Arşiv’e yükler ve YouTube Music’in sırası yerine önce sanatçıya, sonra başlığa göre sıralar."
+msgstr "Kaydettiğiniz tüm albümleri Kitaplık bölümüne yükler ve YouTube Music'teki sıralama yerine önce sanatçıya, ardından albüm adına göre sıralar."
 
 msgid "Animated artwork"
-msgstr "Hareketli Kapak"
+msgstr "Hareketli kapak görseli"
 
 msgid "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover."
-msgstr "Aşağıda giriş yaptığınızda tam ekran oynatıcı parçanın Spotify Canvas’ını, aksi halde albümünün Apple Music ya da Tidal hareketli kapağını oynatır."
+msgstr "Aşağıdan oturum açtıktan sonra tam oynatıcıda şarkının Spotify Canvas görseli, yoksa albümün Apple Music veya Tidal hareketli kapak görseli gösterilir."
 
 msgid "Signed in: songs with a Canvas show it."
-msgstr "Giriş yapıldı: Canvas’ı olan parçalar onu gösterir."
+msgstr "Oturum açıldığında Canvas görseli bulunan şarkılarda bu görsel gösterilir."
 
 msgid "Sign in on Spotify's page."
-msgstr "Spotify’ın sayfasında giriş yapın."
+msgstr "Spotify sayfasından oturum açın."
 
 msgid "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers."
-msgstr "Varsa her parçanın döngüdeki klibi; Apple Music’in ve Tidal’ın albüm kapaklarından önce gelir."
+msgstr "Her şarkının varsa döngüsel video klibini, Apple Music ve Tidal albüm kapaklarından önce gösterir."
 
 msgid "Sign out"
-msgstr "Çıkış Yap"
+msgstr "Oturumu kapat"
 
 msgid "Sign in"
-msgstr "Giriş Yap"
+msgstr "Giriş yap"
 
 msgid "Signed in"
-msgstr "Giriş yapıldı"
+msgstr "Oturum açık"
 
 msgid "Not signed in"
-msgstr "Giriş yapılmadı"
+msgstr "Oturum açık değil"
 
 msgid "Your library and history come from your YouTube account."
-msgstr "Arşiviniz ve geçmişiniz YouTube hesabınızdan gelir."
+msgstr "Kitaplığınız ve geçmişiniz YouTube hesabınızdan alınır."
 
 msgid "Sign in to see your library and history."
-msgstr "Arşivinizi ve geçmişinizi görmek için giriş yapın."
+msgstr "Kitaplığınızı ve geçmişinizi görmek için oturum açın."
 
 msgid "History"
 msgstr "Geçmiş"
 
 msgid "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
-msgstr "Duraklatıldı: çaldığınız parçalar ne burada ne de YouTube’da saklanır. Last.fm ve ListenBrainz yine de alır."
+msgstr "Duraklatıldı: çaldığınız şarkılar ne burada ne de YouTube'da saklanır. Last.fm ve ListenBrainz yine de alır."
 
 msgid "A play reaches Listen again once heard this long, or half a shorter song."
-msgstr "Bir parça bu kadar süre, daha kısaysa yarısı kadar dinlendiğinde Tekrar Dinle’ye girer."
+msgstr "Bir şarkı bu kadar süre, daha kısaysa yarısı kadar dinlendiğinde Yeniden dinle bölümüne girer."
 
 msgid "Keeps the songs you play on this PC, under History."
-msgstr "Çaldığınız parçaları bu bilgisayarda, Geçmiş altında saklar."
+msgstr "Çaldığınız şarkıları bu bilgisayarda, Geçmiş bölümünde saklar."
 
 msgid "{} s"
 msgstr "{} sn"
 
 msgid "YouTube history"
-msgstr "YouTube Geçmişi"
+msgstr "YouTube geçmişi"
 
 msgid "Adds songs played here to your YouTube Music history, so your recommendations and Listen again reflect them."
-msgstr "Burada çalınan parçaları YouTube Music geçmişinize ekler; böylece önerileriniz ve Tekrar Dinle bunları yansıtır."
+msgstr "Burada çaldığınız şarkıları YouTube Music geçmişinize ekler; böylece önerileriniz ve Yeniden dinle bölümü bu dinlemeleri dikkate alır."
 
 msgid "Like and dislike buttons"
-msgstr "Beğen ve Beğenme Düğmeleri"
+msgstr "Beğenme ve beğenmeme düğmeleri"
 
 msgid "Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it."
-msgstr "Bunları çalan parçanın yanında gösterir. Beğenmek parçayı Beğendiğim Müzikler’e ekler; beğenmemek önerilerinizi ondan uzaklaştırır."
+msgstr "Çalan şarkının yanında beğenme ve beğenmeme düğmelerini gösterir. Beğenmek şarkıyı Beğenilen müziklere ekler; beğenmemek ise önerilerinizde benzer içeriklerin azaltılmasını sağlar."
 
 msgid "Not available in this build."
-msgstr "Bu derlemede kullanılamıyor."
+msgstr "Bu sürümde kullanılamıyor."
 
 msgid "Allow access on the Last.fm page in your browser."
-msgstr "Tarayıcınızdaki Last.fm sayfasında erişime izin verin."
+msgstr "Tarayıcınızda açılan Last.fm sayfasından erişime izin verin."
 
 msgid "Scrobbling what you play as {}."
-msgstr "Çaldıklarınız {} olarak skroplanıyor."
+msgstr "Çaldığınız parçalar şu adla kaydediliyor: {}."
 
 msgid "Logs what you play to your Last.fm profile."
-msgstr "Çaldıklarınızı Last.fm profilinize kaydeder."
+msgstr "Çaldığınız parçaları Last.fm profilinize kaydeder."
 
 msgid "Disconnect"
-msgstr "Bağlantıyı Kes"
+msgstr "Bağlantıyı kes"
 
 msgid "Connect"
 msgstr "Bağlan"
 
 msgid "Checking the token."
-msgstr "Belirteç denetleniyor."
+msgstr "Belirteç kontrol ediliyor."
 
 msgid "Logs what you play to ListenBrainz. Paste the user token from your ListenBrainz settings."
-msgstr "Çaldıklarınızı ListenBrainz’e kaydeder. ListenBrainz ayarlarınızdaki kullanıcı belirtecini yapıştırın."
+msgstr "Çaldığınız parçaları ListenBrainz'e kaydeder. ListenBrainz ayarlarınızdan aldığınız kullanıcı belirtecini yapıştırın."
 
 msgid "User token"
 msgstr "Kullanıcı belirteci"
@@ -546,85 +546,85 @@ msgid "ListenBrainz user token"
 msgstr "ListenBrainz kullanıcı belirteci"
 
 msgid "Discord Rich Presence"
-msgstr "Discord Rich Presence"
+msgstr "Discord Zengin Durum"
 
 msgid "Shows what you are listening to on Discord."
-msgstr "Ne dinlediğinizi Discord’da gösterir."
+msgstr "Dinlediğiniz müziği Discord durumunuzda gösterir."
 
 msgid "Proxy"
 msgstr "Proxy"
 
 msgid "Proxy address"
-msgstr "Proxy Adresi"
+msgstr "Proxy adresi"
 
 msgid "Updates"
 msgstr "Güncellemeler"
 
 msgid "Update to {}"
-msgstr "{} Sürümüne Güncelle"
+msgstr "Şuna güncelle: {}"
 
 msgid "Settings backup"
-msgstr "Ayar Yedeği"
+msgstr "Ayar yedeği"
 
 msgid "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it."
-msgstr "Ayarlarınızı bir dosyaya kaydeder ya da bir dosyadan geri yükler. Oturum bilgileri ve proxy buna dahil edilmez."
+msgstr "Ayarlarınızı bir dosyaya kaydeder veya bir dosyadan geri yükler. Oturum bilgileri ve proxy buna dahil edilmez."
 
 msgid "Back up"
 msgstr "Yedekle"
 
 msgid "Restore"
-msgstr "Geri Yükle"
+msgstr "Geri yükle"
 
 msgid "Log"
 msgstr "Günlük"
 
 msgid "Lily's log is in its data folder, to send with a problem report."
-msgstr "Lily’nin günlüğü veri klasöründedir; bir sorun bildirirken gönderebilirsiniz."
+msgstr "Lily'nin günlüğü veri klasöründedir; bir sorun bildirirken gönderebilirsiniz."
 
 msgid "Open folder"
-msgstr "Klasörü Aç"
+msgstr "Klasörü aç"
 
 msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr "Kısayollar: Boşluk çal/duraklat • Ctrl+K ara • Ctrl+B kenar çubuğu • Ctrl+←/→ önceki/sonraki"
+msgstr "Kısayollar: Boşluk oynat/duraklat • Ctrl+K ara • Ctrl+B kenar çubuğu • Ctrl+←/→ önceki/sonraki"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
-msgstr "Bu deneysel bir özelliktir. Yapay zekâ ile üretilmiş müziklere ait bir topluluk listesindeki sanatçıların parçaları, ada göre eşleştirilerek sıralardan, radyolardan ve karıştırmalardan çıkarılır. Liste Lily’den değil, üçüncü bir taraftan gelir ve Lily onu denetleyemez: listede gerçek sanatçılar da olabilir ve listedeki bir sanatçıyla aynı adı taşıyan herkes de dışarıda kalır. Çalmak için kendiniz seçtiğiniz bir parça yine çalınır."
+msgstr "Bu özellik deneyseldir. Topluluk tarafından hazırlanan yapay zekâ müziği sanatçıları listesinde bulunan isimlerin şarkıları, ada göre eşleştirilerek kuyruklardan, radyolardan ve karıştırılmış çalma listelerinden çıkarılır. Liste Lily tarafından değil, üçüncü bir tarafça sağlanır ve Lily listeyi doğrulayamaz. Gerçek sanatçılar yanlışlıkla listelenmiş olabilir; listedeki bir sanatçıyla aynı adı taşıyan herkes de engellenebilir. Kendiniz seçerek çaldığınız şarkılar yine çalınır."
 
 msgid "Turn on"
-msgstr "Aç"
+msgstr "Etkinleştir"
 
 msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
-msgstr "Tam ekran oynatıcıda klip oynatmak belirgin biçimde daha fazla bellek kullanır: her kare çözülmüş video olduğundan, bir klip gösterilirken yaklaşık 50 ile 80 MB arası. Bunun çoğu klip durduğunda ya da tam ekran oynatıcı kapandığında geri verilir."
+msgstr "Tam oynatıcıda bir klip göstermek daha fazla bellek kullanır: klip oynarken her kare video olarak çözümlendiği için yaklaşık 50–80 MB bellek gerekir. Klip durduğunda veya tam oynatıcı kapandığında belleğin çoğu serbest bırakılır."
 
 msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
-msgstr "Google penceresinde girişi tamamlayın. Giriş yaptığınızda pencere kendiliğinden kapanır."
+msgstr "Google penceresinde oturum açma işlemini tamamlayın. Giriş yaptığınızda pencere otomatik olarak kapanır."
 
 msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
-msgstr "Google hesabınızla Google’ın kendi sayfasında giriş yapın. Parolanız yalnızca Google’a gider."
+msgstr "Google hesabınızla Google'ın kendi sayfasında oturum açın. Parolanız yalnızca Google'a gönderilir."
 
 msgid "Or paste the cookies of a signed-in music.youtube.com session: either a cookies.txt export or the Cookie request header from the browser's developer tools (Network tab). Use a private window and close it afterwards, as YouTube rotates cookies of open sessions."
-msgstr "Ya da giriş yapılmış bir music.youtube.com oturumunun çerezlerini yapıştırın: bir cookies.txt dışa aktarımı ya da tarayıcının geliştirici araçlarındaki (Ağ sekmesi) Cookie istek üst bilgisi. Gizli bir pencere kullanın ve ardından kapatın; YouTube açık oturumların çerezlerini yeniler."
+msgstr "Veya giriş yapılmış bir music.youtube.com oturumunun çerezlerini yapıştırın: bir cookies.txt dışa aktarımı veya tarayıcının geliştirici araçlarındaki (Ağ sekmesi) Cookie istek üst bilgisi. Gizli bir pencere kullanın ve ardından kapatın; YouTube açık oturumların çerezlerini yeniler."
 
 msgid "Paste cookies instead"
-msgstr "Bunun Yerine Çerez Yapıştır"
+msgstr "Bunun yerine çerezleri yapıştır"
 
 msgid "Sign in with cookies"
-msgstr "Çerezlerle Giriş Yap"
+msgstr "Çerezlerle giriş yap"
 
 msgid "Sign in with Google"
-msgstr "Google ile Giriş Yap"
+msgstr "Google ile giriş yap"
 
 msgid "Play"
-msgstr "Çal"
+msgstr "Oynat"
 
 msgid "Start radio"
-msgstr "Radyoyu Başlat"
+msgstr "Radyoyu başlat"
 
 msgid "Download"
 msgstr "İndir"
 
 msgid "Copy link"
-msgstr "Bağlantıyı Kopyala"
+msgstr "Bağlantıyı kopyala"
 
 msgid "Shuffle"
 msgstr "Karıştır"
@@ -633,52 +633,52 @@ msgid "Your story"
 msgstr "Hikâyeniz"
 
 msgid "Remove from library"
-msgstr "Arşivden Kaldır"
+msgstr "Kitaplıktan kaldır"
 
 msgid "Save to library"
-msgstr "Arşive Ekle"
+msgstr "Kitaplığa kaydet"
 
 msgid "Subscribed"
-msgstr "Abone Olundu"
+msgstr "Abone olundu"
 
 msgid "Subscribe"
-msgstr "Abone Ol"
+msgstr "Abone ol"
 
 msgid "Rename"
-msgstr "Yeniden Adlandır"
+msgstr "Yeniden adlandır"
 
 msgid "Public"
-msgstr "Herkese Açık"
+msgstr "Herkese açık"
 
 msgid "Unlisted"
-msgstr "Liste Dışı"
+msgstr "Listelenmemiş"
 
 msgid "Private"
 msgstr "Gizli"
 
 msgid "Play next"
-msgstr "Sıradaki Olarak Çal"
+msgstr "Sonraki olarak çal"
 
 msgid "Add to queue"
-msgstr "Sıraya Ekle"
+msgstr "Sıraya ekle"
 
 msgid "Remove download"
-msgstr "İndirileni Sil"
+msgstr "İndirmeyi kaldır"
 
 msgid "Remove from playlist"
-msgstr "Listeden Kaldır"
+msgstr "Çalma listesinden kaldır"
 
 msgid "Remove from history"
-msgstr "Geçmişten Kaldır"
+msgstr "Geçmişten kaldır"
 
 msgid "Go to podcast"
-msgstr "Podcast’e Git"
+msgstr "Podcast'e git"
 
 msgid "Go to artist"
-msgstr "Sanatçıya Git"
+msgstr "Sanatçıya git"
 
 msgid "Go to album"
-msgstr "Albüme Git"
+msgstr "Albüme git"
 
 msgid "Title"
 msgstr "Başlık"
@@ -687,27 +687,27 @@ msgid "Album"
 msgstr "Albüm"
 
 msgid "Romanisation"
-msgstr "Latin Harflerine Aktarım"
+msgstr "Latin harflerine aktarım"
 
 msgid "Translation"
 msgstr "Çeviri"
 
 msgid "Lyrics options"
-msgstr "Şarkı Sözü Seçenekleri"
+msgstr "Şarkı sözü seçenekleri"
 
 msgid "Source"
 msgstr "Kaynak"
 
 msgctxt "Lyrics timing"
 msgid "Earlier"
-msgstr "Daha Önce"
+msgstr "Daha erken"
 
 msgid "Reset timing"
-msgstr "Zamanlamayı Sıfırla"
+msgstr "Zamanlamayı sıfırla"
 
 msgctxt "Lyrics timing"
 msgid "Later"
-msgstr "Daha Sonra"
+msgstr "Daha geç"
 
 msgid "Back"
 msgstr "Geri"
@@ -719,33 +719,33 @@ msgid "Machine translation"
 msgstr "Makine çevirisi"
 
 msgid "Play {} next"
-msgstr "{} Parçayı Sıradaki Olarak Çal"
+msgstr "Sonraki olarak çal: {} parça"
 
 msgid "Remove {} from queue"
-msgstr "{} Parçayı Sıradan Kaldır"
+msgstr "Sıradan kaldır: {} parça"
 
 msgid "Remove from queue"
-msgstr "Sıradan Kaldır"
+msgstr "Sıradan kaldır"
 
 msgid "Up next"
 msgstr "Sıradaki"
 
 msgid "Lyrics"
-msgstr "Şarkı Sözleri"
+msgstr "Şarkı sözleri"
 
 msgid "{} selected"
 msgstr "{} seçili"
 
 msgid "Queue  •  {n} song"
 msgid_plural "Queue  •  {n} songs"
-msgstr[0] "Sıra  •  {n} parça"
-msgstr[1] "Sıra  •  {n} parça"
+msgstr[0] "Sıra  •  {n} şarkı"
+msgstr[1] "Sıra  •  {n} şarkı"
 
 msgid "Your queue is empty"
 msgstr "Sıranız boş"
 
 msgid "Play something and it shows up here."
-msgstr "Bir şey çalın, burada görünsün."
+msgstr "Bir şey çaldığınızda burada görünür."
 
 msgid "Release Radar"
 msgstr "Yeni Müzik Radarı"
@@ -757,53 +757,53 @@ msgid "Uploads"
 msgstr "Yüklemeler"
 
 msgid "Uploaded albums"
-msgstr "Yüklenen Albümler"
+msgstr "Yüklenen albümler"
 
 msgid "Uploaded artists"
-msgstr "Yüklenen Sanatçılar"
+msgstr "Yüklenen sanatçılar"
 
 msgid "Import playlist from a file"
-msgstr "Dosyadan Liste İçe Aktar"
+msgstr "Dosyadan oynatma listesi içe aktar"
 
 msgid "Import playlist from Spotify"
-msgstr "Spotify’dan Liste İçe Aktar"
+msgstr "Spotify'dan oynatma listesi içe aktar"
 
 msgid "Try again"
-msgstr "Yeniden Dene"
+msgstr "Tekrar dene"
 
 msgid "Best part"
-msgstr "En Sevilen Kısım"
+msgstr "En sevilen kısım"
 
 msgid "Speed for this podcast"
-msgstr "Bu Podcast İçin Hız"
+msgstr "Bu podcast için hız"
 
 msgid "Turn off (end of song)"
-msgstr "Kapat (parçanın sonunda)"
+msgstr "Kapat (şarkı sonunda)"
 
 msgid "Turn off ({n} song left)"
 msgid_plural "Turn off ({n} songs left)"
-msgstr[0] "Kapat ({n} parça kaldı)"
-msgstr[1] "Kapat ({n} parça kaldı)"
+msgstr[0] "Kapat ({n} şarkı kaldı)"
+msgstr[1] "Kapat ({n} şarkı kaldı)"
 
 msgid "Turn off ({} min left)"
 msgstr "Kapat ({} dk kaldı)"
 
 msgid "End of song"
-msgstr "Parçanın Sonunda"
+msgstr "Şarkı sonunda"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
-msgstr[0] "{n} Parça Sonra"
-msgstr[1] "{n} Parça Sonra"
+msgstr[0] "{n} şarkı sonra"
+msgstr[1] "{n} şarkı sonra"
 
 msgid "PREMIUM"
 msgstr "PREMIUM"
 
 msgid "Your Library"
-msgstr "Arşiviniz"
+msgstr "Kitaplığınız"
 
 msgid "Home"
-msgstr "Ana Sayfa"
+msgstr "Ana sayfa"
 
 msgid "Explore"
 msgstr "Keşfet"
@@ -812,37 +812,37 @@ msgid "Downloads"
 msgstr "İndirilenler"
 
 msgid "Bring your library"
-msgstr "Arşivinizi Getirin"
+msgstr "Kitaplığınızı getirin"
 
 msgid "Sign in to see your playlists, albums and listening history here."
-msgstr "Listelerinizi, albümlerinizi ve dinleme geçmişinizi burada görmek için giriş yapın."
+msgstr "Oynatma listelerinizi, albümlerinizi ve dinleme geçmişinizi görmek için giriş yapın."
 
 msgid "What do you want to play?"
-msgstr "Ne çalmak istersiniz?"
+msgstr "Ne dinlemek istersiniz?"
 
 msgid "Update available"
-msgstr "Güncelleme Mevcut"
+msgstr "Güncelleme mevcut"
 
 msgid "Update now"
-msgstr "Şimdi Güncelle"
+msgstr "Şimdi güncelle"
 
 msgid "Later"
-msgstr "Daha Sonra"
+msgstr "Daha sonra"
 
 msgid "Remove from liked songs"
-msgstr "Beğenilenlerden Kaldır"
+msgstr "Beğenilenlerden kaldır"
 
 msgid "Like"
 msgstr "Beğen"
 
 msgid "Remove dislike"
-msgstr "Beğenmemeyi Kaldır"
+msgstr "Beğenmeyi kaldır"
 
 msgid "Dislike"
 msgstr "Beğenme"
 
 msgid "Remove rating"
-msgstr "Derecelendirmeyi Kaldır"
+msgstr "Derecelendirmeyi kaldır"
 
 msgid "Couldn't clear the saved proxy."
 msgstr "Kayıtlı proxy temizlenemedi."
@@ -851,13 +851,13 @@ msgid "Couldn't save the proxy."
 msgstr "Proxy kaydedilemedi."
 
 msgid "That isn't a proxy address. Write @, # or / in a user name or password as %40, %23 or %2F."
-msgstr "Bu bir proxy adresi değil. Kullanıcı adı ya da paroladaki @, # veya / karakterlerini %40, %23 veya %2F olarak yazın."
+msgstr "Bu bir proxy adresi değil. Kullanıcı adı veya paroladaki @, # veya / karakterlerini %40, %23 veya %2F olarak yazın."
 
 msgid "That isn't a proxy address, like http://127.0.0.1:8080."
 msgstr "Bu bir proxy adresi değil; adres http://127.0.0.1:8080 gibi olmalı."
 
 msgid "Use an http:// or socks5:// address."
-msgstr "http:// ya da socks5:// ile başlayan bir adres kullanın."
+msgstr "http:// veya socks5:// ile başlayan bir adres kullanın."
 
 msgid "The address needs a host."
 msgstr "Adreste bir ana bilgisayar (host) belirtilmelidir."
@@ -873,8 +873,8 @@ msgstr "Albümler"
 
 msgid "{n} song"
 msgid_plural "{n} songs"
-msgstr[0] "{n} parça"
-msgstr[1] "{n} parça"
+msgstr[0] "{n} şarkı"
+msgstr[1] "{n} şarkı"
 
 msgid "{n} play"
 msgid_plural "{n} plays"
@@ -896,10 +896,10 @@ msgid "Couldn't read the file: {}"
 msgstr "Dosya okunamadı: {}"
 
 msgid "The file is too big to be a playlist."
-msgstr "Dosya bir liste olamayacak kadar büyük."
+msgstr "Dosya bir oynatma listesi olamayacak kadar büyük."
 
 msgid "Songs"
-msgstr "Parçalar"
+msgstr "Şarkılar"
 
 msgid "Videos"
 msgstr "Videolar"
@@ -908,10 +908,10 @@ msgid "Artists"
 msgstr "Sanatçılar"
 
 msgid "Playlists"
-msgstr "Listeler"
+msgstr "Oynatma listeleri"
 
 msgid "Podcasts"
-msgstr "Podcast’ler"
+msgstr "Podcast'ler"
 
 msgid "Episodes"
 msgstr "Bölümler"
@@ -920,13 +920,13 @@ msgid "All"
 msgstr "Tümü"
 
 msgid "Singles & EPs"
-msgstr "Single’lar ve EP’ler"
+msgstr "Single'lar ve EP'ler"
 
 msgid "Featured on"
-msgstr "Yer Aldığı Listeler"
+msgstr "Yer aldığı oynatma listeleri"
 
 msgid "Fans might also like"
-msgstr "Hayranlar Bunları da Beğenebilir"
+msgstr "Hayranlar bunları da beğenebilir"
 
 msgid "{} subscribers"
 msgstr "{} abone"
@@ -941,52 +941,52 @@ msgid "Trending"
 msgstr "Trendler"
 
 msgid "New releases"
-msgstr "Yeni Çıkanlar"
+msgstr "Yeni çıkanlar"
 
 msgid "Top artists"
-msgstr "En Çok Dinlenen Sanatçılar"
+msgstr "En çok dinlenen sanatçılar"
 
 msgid "Browse moods & genres"
-msgstr "Ruh Hâllerine ve Türlere Göz At"
+msgstr "Ruh hâllerine ve türlere göz at"
 
 msgid "Moods & moments"
-msgstr "Ruh Hâlleri ve Anlar"
+msgstr "Ruh hâlleri ve anlar"
 
 msgid "Genres"
 msgstr "Türler"
 
 msgid "New albums & singles"
-msgstr "Yeni Albümler ve Single’lar"
+msgstr "Yeni albümler ve single'lar"
 
 msgid "New music videos"
-msgstr "Yeni Müzik Videoları"
+msgstr "Yeni müzik videoları"
 
 msgid "Songs you play will show up here."
-msgstr "Çaldığınız parçalar burada görünür."
+msgstr "Çaldığınız şarkılar burada görünür."
 
 msgid "Recently played"
-msgstr "Son Çalınanlar"
+msgstr "Son çalınanlar"
 
 msgid "Playlist"
-msgstr "Liste"
+msgstr "Oynatma listesi"
 
 msgid "Podcast"
 msgstr "Podcast"
 
 msgid "Auto playlist"
-msgstr "Otomatik Liste"
+msgstr "Otomatik oynatma listesi"
 
 msgid "Liked music"
-msgstr "Beğendiğim Müzikler"
+msgstr "Beğenilen müzikler"
 
 msgid "Other versions"
-msgstr "Diğer Sürümler"
+msgstr "Diğer sürümler"
 
 msgid "No results for “{}”"
 msgstr "“{}” için sonuç yok"
 
 msgid "Top result"
-msgstr "En İyi Sonuç"
+msgstr "En iyi sonuç"
 
 msgid "EP"
 msgstr "EP"
@@ -995,7 +995,7 @@ msgid "Single"
 msgstr "Single"
 
 msgid "Audiobook"
-msgstr "Sesli Kitap"
+msgstr "Sesli kitap"
 
 msgid "This device"
 msgstr "Bu aygıt"
@@ -1013,30 +1013,30 @@ msgid "Couldn't load the correction: {}"
 msgstr "Düzeltme yüklenemedi: {}"
 
 msgid "Any length"
-msgstr "Her Uzunlukta"
+msgstr "Her uzunlukta"
 
 msgid "Up to {} min"
-msgstr "En Fazla {} dk"
+msgstr "En fazla {} dk"
 
 msgid "Songs played lately, kept so they play again without the network."
-msgstr "Son çaldığınız parçalar, internet bağlantısı olmadan yeniden çalınabilmeleri için saklanır."
+msgstr "Son çaldığınız şarkılar, internet bağlantısı olmadan yeniden çalınabilmeleri için saklanır."
 
 msgid "A preset needs a name"
-msgstr "Hazır ayarın bir adı olmalı"
+msgstr "Ön ayarın bir adı olmalı"
 
 msgid "You can keep {n} preset. Delete one to save another."
 msgid_plural "You can keep {n} presets. Delete one to save another."
-msgstr[0] "En fazla {n} hazır ayar saklayabilirsiniz. Yenisini kaydetmek için birini silin."
-msgstr[1] "En fazla {n} hazır ayar saklayabilirsiniz. Yenisini kaydetmek için birini silin."
+msgstr[0] "En fazla {n} ön ayar saklayabilirsiniz. Yenisini kaydetmek için birini silin."
+msgstr[1] "En fazla {n} ön ayar saklayabilirsiniz. Yenisini kaydetmek için birini silin."
 
 msgid "Follows the default in Windows."
-msgstr "Windows’taki varsayılan aygıtı izler."
+msgstr "Windows'taki varsayılan aygıtı izler."
 
 msgid "{} isn't plugged in, so the default plays until it is."
 msgstr "{} takılı değil; takılana kadar varsayılan aygıt çalar."
 
 msgid "{} of songs played lately, kept so they play again without the network."
-msgstr "Ağ olmadan yeniden çalınabilmeleri için saklanan son çalınan parçalar: {}."
+msgstr "İnternet bağlantısı olmadan yeniden çalınabilmeleri için saklanan, son çaldığınız şarkılar: {}."
 
 msgid "Lily settings"
 msgstr "Lily ayarları"
@@ -1060,13 +1060,13 @@ msgid "Connects through this proxy."
 msgstr "Bu proxy üzerinden bağlanır."
 
 msgid "Connects through this proxy from Lily's next start."
-msgstr "Lily’nin bir sonraki açılışından itibaren bu proxy üzerinden bağlanır."
+msgstr "Lily'nin bir sonraki açılışından itibaren bu proxy üzerinden bağlanır."
 
 msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr "Windows’ta ayarlanan proxy’yi izler. Başka birini kullanmak için http:// ya da socks5:// ile başlayan bir adres girin."
+msgstr "Windows'ta ayarlanan proxy'yi izler. Başka birini kullanmak için http:// veya socks5:// ile başlayan bir adres girin."
 
 msgid "Follows the proxy set in Windows from Lily's next start."
-msgstr "Lily’nin bir sonraki açılışından itibaren Windows’ta ayarlanan proxy’yi izler."
+msgstr "Lily'nin bir sonraki açılışından itibaren Windows'ta ayarlanan proxy'yi izler."
 
 msgid "YouTube offers no way to remove this play"
 msgstr "YouTube bu dinlemeyi kaldırmanın bir yolunu sunmuyor"
@@ -1075,7 +1075,7 @@ msgid "Removed from history"
 msgstr "Geçmişten kaldırıldı"
 
 msgid "Undo"
-msgstr "Geri Al"
+msgstr "Geri al"
 
 msgid "Couldn't remove “{}” from your history: {}"
 msgstr "“{}” geçmişinizden kaldırılamadı: {}"
@@ -1084,10 +1084,10 @@ msgid "something went wrong"
 msgstr "bir şeyler ters gitti"
 
 msgid "Lily {}. Checks GitHub for new versions."
-msgstr "Lily {}. Yeni sürümler için GitHub’ı denetler."
+msgstr "Lily {}. Yeni sürümler için GitHub'ı kontrol eder."
 
 msgid "Lily {}. Automatic checks are off."
-msgstr "Lily {}. Otomatik denetim kapalı."
+msgstr "Lily {}. Otomatik kontrol kapalı."
 
 msgid "Lily {} is available. Installing restarts the app."
 msgstr "Lily {} kullanıma sunuldu. Yükleme, uygulamayı yeniden başlatır."
@@ -1114,46 +1114,46 @@ msgid "Sign-in failed: {}"
 msgstr "Giriş yapılamadı: {}"
 
 msgid "Couldn't sign in with Google: {}. You can paste cookies instead."
-msgstr "Google ile giriş yapılamadı: {}. Bunun yerine çerez yapıştırabilirsiniz."
+msgstr "Google ile giriş yapılamadı: {}. Bunun yerine çerezleri yapıştırabilirsiniz."
 
 msgid "Couldn't sign in to Spotify: {}"
-msgstr "Spotify’a giriş yapılamadı: {}"
+msgstr "Spotify'da oturum açılamadı: {}"
 
 msgid "YouTube signed you out"
 msgstr "YouTube oturumunuzu kapattı"
 
 msgid "Signed out"
-msgstr "Çıkış yapıldı"
+msgstr "Oturum kapatıldı"
 
 msgid "{} no longer allows access. Connect it again in Settings."
-msgstr "{} artık erişime izin vermiyor. Ayarlar’dan yeniden bağlayın."
+msgstr "{} artık erişime izin vermiyor. Ayarlar'dan yeniden bağlayın."
 
 msgid "Scrobbling to {} as {}"
-msgstr "{} hizmetine {} olarak skroplanıyor"
+msgstr "Çaldığınız parçalar {} hizmetine şu adla kaydediliyor: {}"
 
 msgid "{} didn't accept that token."
 msgstr "{} bu belirteci kabul etmedi."
 
 msgid "Couldn't connect to {}. Try again in Settings."
-msgstr "{} bağlantısı kurulamadı. Ayarlar’dan yeniden deneyin."
+msgstr "{} bağlantısı kurulamadı. Ayarlar'dan tekrar deneyin."
 
 msgid "Signed in to Spotify"
-msgstr "Spotify’a giriş yapıldı"
+msgstr "Spotify'da oturum açıldı"
 
 msgid "Signed out of Spotify"
-msgstr "Spotify’dan çıkış yapıldı"
+msgstr "Spotify oturumu kapatıldı"
 
 msgid "Couldn't play that song: {}"
-msgstr "Bu parça çalınamadı: {}"
+msgstr "Bu şarkı çalınamadı: {}"
 
 msgid "Couldn't find that song"
-msgstr "Bu parça bulunamadı"
+msgstr "Bu şarkı bulunamadı"
 
 msgid "Nothing to play here"
 msgstr "Burada çalınacak bir şey yok"
 
 msgid "Every song here is by a blocked artist"
-msgstr "Buradaki tüm parçalar engellenen sanatçılara ait"
+msgstr "Buradaki tüm şarkılar engellenen sanatçılara ait"
 
 msgid "Couldn't start the radio: {}"
 msgstr "Radyo başlatılamadı: {}"
@@ -1168,19 +1168,19 @@ msgid "Couldn't load: {}"
 msgstr "Yüklenemedi: {}"
 
 msgid "Couldn't load the rest of this playlist"
-msgstr "Bu listenin geri kalanı yüklenemedi"
+msgstr "Bu oynatma listesinin geri kalanı yüklenemedi"
 
 msgid "“{}” plays next"
-msgstr "Sonra çalınacak: “{}”"
+msgstr "Sonraki olarak çalınacak: “{}”"
 
 msgid "Added “{}” to the queue"
 msgstr "Sıraya eklendi: “{}”"
 
 msgid "Sign in to see your playlists, albums and artists."
-msgstr "Listelerinizi, albümlerinizi ve sanatçılarınızı görmek için giriş yapın."
+msgstr "Oynatma listelerinizi, albümlerinizi ve sanatçılarınızı görmek için giriş yapın."
 
 msgid "Music you upload to YouTube Music shows up here."
-msgstr "YouTube Music’e yüklediğiniz müzikler burada görünür."
+msgstr "YouTube Music'e yüklediğiniz müzikler burada görünür."
 
 msgid "Pinned"
 msgstr "Sabitlenenler"
@@ -1198,7 +1198,7 @@ msgid "Good night"
 msgstr "İyi geceler"
 
 msgid "Unblock {}"
-msgstr "Engeli Kaldır: {}"
+msgstr "Engeli kaldır: {}"
 
 msgid "Block {}"
 msgstr "Engelle: {}"
@@ -1210,63 +1210,63 @@ msgid "Unblocked {}"
 msgstr "{} sanatçısının engeli kaldırıldı"
 
 msgid "Couldn't get the AI music list. It will be tried again."
-msgstr "Yapay zekâ müziği listesi alınamadı. Yeniden denenecek."
+msgstr "Yapay zekâ müziği listesi alınamadı. Tekrar denenecek."
 
 msgid "Only the first {n} song, as many as a playlist holds, is here."
 msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
-msgstr[0] "Burada yalnızca ilk {n} parça var; bir liste en fazla bu kadar parça alır."
-msgstr[1] "Burada yalnızca ilk {n} parça var; bir liste en fazla bu kadar parça alır."
+msgstr[0] "Burada yalnızca ilk {n} şarkı var; bir oynatma listesi en fazla bu kadar şarkı alır."
+msgstr[1] "Burada yalnızca ilk {n} şarkı var; bir oynatma listesi en fazla bu kadar şarkı alır."
 
 msgid "Matched {} of {}"
 msgstr "{} / {} eşleşti"
 
 msgid "No songs to add"
-msgstr "Eklenecek parça yok"
+msgstr "Eklenecek şarkı yok"
 
 msgid "{n} song will be added"
 msgid_plural "{n} songs will be added"
-msgstr[0] "{n} parça eklenecek"
-msgstr[1] "{n} parça eklenecek"
+msgstr[0] "{n} şarkı eklenecek"
+msgstr[1] "{n} şarkı eklenecek"
 
 msgid "{n} song couldn't be matched."
 msgid_plural "{n} songs couldn't be matched."
-msgstr[0] "{n} parça eşleştirilemedi."
-msgstr[1] "{n} parça eşleştirilemedi."
+msgstr[0] "{n} şarkı eşleştirilemedi."
+msgstr[1] "{n} şarkı eşleştirilemedi."
 
 msgid "Couldn't search for {n} song. YouTube may be busy or you may be offline."
 msgid_plural "Couldn't search for {n} songs. YouTube may be busy or you may be offline."
-msgstr[0] "{n} parça aranamadı. YouTube meşgul olabilir ya da çevrimdışı olabilirsiniz."
-msgstr[1] "{n} parça aranamadı. YouTube meşgul olabilir ya da çevrimdışı olabilirsiniz."
+msgstr[0] "{n} şarkı aranamadı. YouTube meşgul olabilir veya çevrimdışı olabilirsiniz."
+msgstr[1] "{n} şarkı aranamadı. YouTube meşgul olabilir veya çevrimdışı olabilirsiniz."
 
 msgid "No match"
-msgstr "Eşleşme Yok"
+msgstr "Eşleşme yok"
 
 msgid "Couldn't search"
 msgstr "Aranamadı"
 
 msgid "Reading your Spotify playlists…"
-msgstr "Spotify listeleriniz okunuyor…"
+msgstr "Spotify oynatma listeleriniz okunuyor…"
 
 msgid "there are no playlists in your library"
-msgstr "arşivinizde liste yok"
+msgstr "kitaplığınızda oynatma listesi yok"
 
 msgid "Pick a playlist to import"
-msgstr "İçe aktarılacak bir liste seçin"
+msgstr "İçe aktarılacak bir oynatma listesi seçin"
 
 msgid "Reading “{}”…"
 msgstr "“{}” okunuyor…"
 
 msgid "Couldn't import from Spotify: {}"
-msgstr "Spotify’dan içe aktarılamadı: {}"
+msgstr "Spotify'dan içe aktarılamadı: {}"
 
 msgid "Found no songs in “{}”"
-msgstr "“{}” içinde parça bulunamadı"
+msgstr "“{}” içinde şarkı bulunamadı"
 
 msgid "Give the playlist a name"
-msgstr "Listeye bir ad verin"
+msgstr "Oynatma listesine bir ad verin"
 
 msgid "Added to your liked songs"
-msgstr "Beğendiğiniz parçalara eklendi"
+msgstr "Beğenilenlere eklendi"
 
 msgid "Disliked"
 msgstr "Beğenilmedi olarak işaretlendi"
@@ -1278,22 +1278,22 @@ msgid "Rating removed"
 msgstr "Derecelendirme kaldırıldı"
 
 msgid "Removed from your liked songs"
-msgstr "Beğendiğiniz parçalardan kaldırıldı"
+msgstr "Beğenilenlerden kaldırıldı"
 
 msgid "Couldn't rate the song: {}"
-msgstr "Parça derecelendirilemedi: {}"
+msgstr "Şarkı derecelendirilemedi: {}"
 
 msgid "Saved to your library"
-msgstr "Arşivinize eklendi"
+msgstr "Kitaplığınıza kaydedildi"
 
 msgid "Couldn't save it to your library: {}"
-msgstr "Arşivinize eklenemedi: {}"
+msgstr "Kitaplığınıza kaydedilemedi: {}"
 
 msgid "Removed from your library"
-msgstr "Arşivinizden kaldırıldı"
+msgstr "Kitaplığınızdan kaldırıldı"
 
 msgid "Couldn't remove it from your library: {}"
-msgstr "Arşivinizden kaldırılamadı: {}"
+msgstr "Kitaplığınızdan kaldırılamadı: {}"
 
 msgid "Subscribed to {}"
 msgstr "Abone olundu: {}"
@@ -1308,7 +1308,7 @@ msgid "Couldn't unsubscribe: {}"
 msgstr "Abonelikten çıkılamadı: {}"
 
 msgid "Couldn't load your playlists: {}"
-msgstr "Listeleriniz yüklenemedi: {}"
+msgstr "Oynatma listeleriniz yüklenemedi: {}"
 
 msgid "Already in “{}”"
 msgstr "Zaten listede: “{}”"
@@ -1326,12 +1326,12 @@ msgid "Already downloaded"
 msgstr "Zaten indirildi"
 
 msgid "Downloading the song"
-msgstr "Parça indiriliyor"
+msgstr "Şarkı indiriliyor"
 
 msgid "Downloading {n} song"
 msgid_plural "Downloading {n} songs"
-msgstr[0] "{n} parça indiriliyor"
-msgstr[1] "{n} parça indiriliyor"
+msgstr[0] "{n} şarkı indiriliyor"
+msgstr[1] "{n} şarkı indiriliyor"
 
 msgid "Downloads are ready to play offline"
 msgstr "İndirilenler çevrimdışı çalınmaya hazır"
@@ -1343,62 +1343,62 @@ msgid "Offline"
 msgstr "Çevrimdışı"
 
 msgid "Songs you download will show up here."
-msgstr "İndirdiğiniz parçalar burada görünür."
+msgstr "İndirdiğiniz şarkılar burada görünür."
 
 msgid "Add a folder of your music to play it here."
 msgstr "Müziğinizi burada çalmak için bir klasör ekleyin."
 
 msgid "On this PC"
-msgstr "Bu Bilgisayarda"
+msgstr "Bu bilgisayarda"
 
 msgid "No music was found in your folders."
 msgstr "Klasörlerinizde müzik bulunamadı."
 
 msgid "Unpin from library"
-msgstr "Sabitlemeyi Kaldır"
+msgstr "Sabitlemeyi kaldır"
 
 msgid "Pin to library"
-msgstr "Arşive Sabitle"
+msgstr "Kitaplığa sabitle"
 
 msgid "Pinned to your library"
-msgstr "Arşivinize sabitlendi"
+msgstr "Kitaplığınıza sabitlendi"
 
 msgid "Unpinned from your library"
-msgstr "Arşivinizdeki sabitleme kaldırıldı"
+msgstr "Kitaplığınızdaki sabitleme kaldırıldı"
 
 msgid "Saving {n} song as a playlist…"
 msgid_plural "Saving {n} songs as a playlist…"
-msgstr[0] "{n} parça liste olarak kaydediliyor…"
-msgstr[1] "{n} parça liste olarak kaydediliyor…"
+msgstr[0] "{n} şarkı oynatma listesi olarak kaydediliyor…"
+msgstr[1] "{n} şarkı oynatma listesi olarak kaydediliyor…"
 
 msgid "Couldn't save the playlist: {}"
-msgstr "Liste kaydedilemedi: {}"
+msgstr "Oynatma listesi kaydedilemedi: {}"
 
 msgid "Saved as “{}”"
 msgstr "“{}” olarak kaydedildi"
 
 msgid "Saved only the first {n} song to “{}”: {}"
 msgid_plural "Saved only the first {n} songs to “{}”: {}"
-msgstr[0] "“{}” listesine yalnızca ilk {n} parça kaydedildi: {}"
-msgstr[1] "“{}” listesine yalnızca ilk {n} parça kaydedildi: {}"
+msgstr[0] "“{}” listesine yalnızca ilk {n} şarkı kaydedildi: {}"
+msgstr[1] "“{}” listesine yalnızca ilk {n} şarkı kaydedildi: {}"
 
 msgid "Playlist • {}"
-msgstr "Liste • {}"
+msgstr "Oynatma listesi • {}"
 
 msgid "Anyone can find the playlist now"
-msgstr "Liste artık herkese açık"
+msgstr "Oynatma listesi artık herkese açık"
 
 msgid "Anyone with the link can see the playlist now"
-msgstr "Listeyi artık bağlantıya sahip herkes görebilir"
+msgstr "Oynatma listesini artık bağlantıya sahip herkes görebilir"
 
 msgid "Only you can see the playlist now"
-msgstr "Listeyi artık yalnızca siz görebilirsiniz"
+msgstr "Oynatma listesini artık yalnızca siz görebilirsiniz"
 
 msgid "Couldn't change who can see the playlist: {}"
-msgstr "Listeyi kimlerin görebileceği değiştirilemedi: {}"
+msgstr "Oynatma listesini kimlerin görebileceği değiştirilemedi: {}"
 
 msgid "Couldn't rename the playlist: {}"
-msgstr "Liste yeniden adlandırılamadı: {}"
+msgstr "Oynatma listesi yeniden adlandırılamadı: {}"
 
 msgid "Couldn't delete “{}”: {}"
 msgstr "“{}” silinemedi: {}"
@@ -1407,31 +1407,31 @@ msgid "Deleted “{}”"
 msgstr "Silindi: “{}”"
 
 msgid "Can't remove the song"
-msgstr "Parça kaldırılamıyor"
+msgstr "Şarkı kaldırılamıyor"
 
 msgid "Couldn't remove “{}”: {}"
 msgstr "“{}” kaldırılamadı: {}"
 
 msgid "Can't move the song there"
-msgstr "Parça oraya taşınamıyor"
+msgstr "Şarkı oraya taşınamıyor"
 
 msgid "Couldn't move the song: {}"
-msgstr "Parça taşınamadı: {}"
+msgstr "Şarkı taşınamadı: {}"
 
 msgid "No new releases from the artists you follow yet."
 msgstr "Takip ettiğiniz sanatçılardan henüz yeni çıkan yok."
 
 msgid "Release Radar couldn't reach YouTube."
-msgstr "Yeni Müzik Radarı YouTube’a ulaşamadı."
+msgstr "Yeni Müzik Radarı YouTube'a ulaşamadı."
 
 msgid "This month"
-msgstr "Bu Ay"
+msgstr "Bu ay"
 
 msgid "This year"
-msgstr "Bu Yıl"
+msgstr "Bu yıl"
 
 msgid "All time"
-msgstr "Tüm Zamanlar"
+msgstr "Tüm zamanlar"
 
 msgid "Nothing played yet"
 msgstr "Henüz bir şey çalınmadı"
@@ -1442,10 +1442,10 @@ msgstr[0] "{n} dakika dinleme"
 msgstr[1] "{n} dakika dinleme"
 
 msgid "Top songs"
-msgstr "En Çok Dinlenen Parçalar"
+msgstr "En çok dinlenen şarkılar"
 
 msgid "Top albums"
-msgstr "En Çok Dinlenen Albümler"
+msgstr "En çok dinlenen albümler"
 
 msgid "Couldn't read Replay: {}"
 msgstr "Dinlediklerin okunamadı: {}"
@@ -1484,22 +1484,22 @@ msgid "Couldn't load lyrics: {}"
 msgstr "Şarkı sözleri yüklenemedi: {}"
 
 msgid "Lyrics aren't available for this song."
-msgstr "Bu parçanın şarkı sözleri yok."
+msgstr "Bu şarkının sözleri yok."
 
 msgid "Source: {}"
 msgstr "Kaynak: {}"
 
 msgid "Local files can't be saved to a YouTube playlist"
-msgstr "Yerel dosyalar bir YouTube listesine kaydedilemez"
+msgstr "Yerel dosyalar bir YouTube oynatma listesine kaydedilemez"
 
 msgid "Queue {} {}"
 msgstr "Sıra {} {}"
 
 msgid "Lost the connection. Press play to carry on."
-msgstr "Bağlantı kesildi. Devam etmek için çal düğmesine basın."
+msgstr "Bağlantı kesildi. Devam etmek için Oynat düğmesine basın."
 
 msgid "Lost the connection; trying again"
-msgstr "Bağlantı kesildi; yeniden deneniyor"
+msgstr "Bağlantı kesildi; tekrar deneniyor"
 
 msgid "Back online; carrying on"
 msgstr "Yeniden çevrimiçi; devam ediliyor"
@@ -1508,19 +1508,19 @@ msgid "Couldn't play “{}”: {}"
 msgstr "“{}” çalınamadı: {}"
 
 msgid "Paused, as the device playing was unplugged"
-msgstr "Çalan aygıt çıkarıldığı için duraklatıldı"
+msgstr "Çalan ses aygıtı çıkarıldığı için duraklatıldı"
 
 msgid "No audio output device"
 msgstr "Ses çıkış aygıtı yok"
 
 msgid "Active: playing 256 kbps Premium streams."
-msgstr "Etkin: 256 kbps Premium akışlar çalınıyor."
+msgstr "Etkin: 256 kb/sn Premium akışlar çalınıyor."
 
 msgid "This account has no Premium; playing standard streams."
 msgstr "Bu hesapta Premium yok; standart akışlar çalınıyor."
 
 msgid "When signed in with YouTube Premium, plays 256 kbps Opus."
-msgstr "YouTube Premium ile giriş yapıldığında 256 kbps Opus çalar."
+msgstr "YouTube Premium ile giriş yapıldığında 256 kb/sn Opus çalar."
 
 msgid "YouTube refused the stream"
 msgstr "YouTube akışı reddetti"
@@ -1532,10 +1532,10 @@ msgid "Flat"
 msgstr "Düz"
 
 msgid "Bass boost"
-msgstr "Bas Artırıcı"
+msgstr "Bas artırıcı"
 
 msgid "Treble boost"
-msgstr "Tiz Artırıcı"
+msgstr "Tiz artırıcı"
 
 msgid "Vocal"
 msgstr "Vokal"
@@ -1649,16 +1649,16 @@ msgid "Search"
 msgstr "Ara"
 
 msgid "Hide Lily"
-msgstr "Lily’yi Gizle"
+msgstr "Lily'yi gizle"
 
 msgid "Show Lily"
-msgstr "Lily’yi Göster"
+msgstr "Lily'yi göster"
 
 msgid "Close mini player"
-msgstr "Mini Oynatıcıyı Kapat"
+msgstr "Mini oynatıcıyı kapat"
 
 msgid "Mini player"
-msgstr "Mini Oynatıcı"
+msgstr "Mini oynatıcı"
 
 msgid "Pause"
 msgstr "Duraklat"
@@ -1694,7 +1694,7 @@ msgid "Pink"
 msgstr "Pembe"
 
 msgid "From the artwork"
-msgstr "Kapak Görselinden"
+msgstr "Kapak görselinden"
 
 msgid "This file is too large to be a settings backup."
 msgstr "Bu dosya bir ayar yedeği olamayacak kadar büyük."
@@ -1703,32 +1703,32 @@ msgid "This file isn't a Lily settings backup."
 msgstr "Bu dosya bir Lily ayar yedeği değil."
 
 msgid "This backup is from a newer version of Lily."
-msgstr "Bu yedek, Lily’nin daha yeni bir sürümünde oluşturulmuş."
+msgstr "Bu yedek, Lily'nin daha yeni bir sürümünde oluşturulmuş."
 
 #. A month and its year, as "October 2025".
 msgid "{0} {1}"
 msgstr "{0} {1}"
 
 msgid "Listen again"
-msgstr "Tekrar Dinle"
+msgstr "Yeniden dinle"
 
 msgid "Song mixes"
-msgstr "Şarkı Miksleri"
+msgstr "Şarkı miksleri"
 
 msgid "Quick picks"
-msgstr "Hızlı Seçimler"
+msgstr "Hızlı seçimler"
 
 msgid "Forgotten favorites"
-msgstr "Unutulan Favoriler"
+msgstr "Unutulan favoriler"
 
 msgid "Trending songs for you"
-msgstr "Sizin İçin Trend Şarkılar"
+msgstr "Sizin için trend şarkılar"
 
 msgid "Mixed for you"
-msgstr "Sizin İçin Miksler"
+msgstr "Sizin için miksler"
 
 msgid "Fresh finds, old favorites"
-msgstr "Yeni Keşifler, Eski Favoriler"
+msgstr "Yeni keşifler, eski favoriler"
 
 msgid "{} monthly audience"
 msgstr "{} aylık dinleyici"
@@ -1737,10 +1737,10 @@ msgid "YouTube answered in an unexpected shape"
 msgstr "YouTube beklenmedik bir biçimde yanıt verdi"
 
 msgid "YouTube Music has no such page"
-msgstr "YouTube Music’te böyle bir sayfa yok"
+msgstr "YouTube Music'te böyle bir sayfa yok"
 
 msgid "YouTube sent no artist"
 msgstr "YouTube sanatçı göndermedi"
 
 msgid "the account needs a YouTube channel to share playlists"
-msgstr "listeleri paylaşmak için hesabın bir YouTube kanalı olmalı"
+msgstr "oynatma listelerini paylaşmak için hesabın bir YouTube kanalı olmalı"
