@@ -150,7 +150,8 @@ pub(super) fn read_song(path: &Path) -> io::Result<Option<Song>> {
 
 /// A FLAC cut short still lists its whole length, but plays only to its last
 /// whole frame, which is then its length. A whole one's last frame is found
-/// by a seek, so only a cut one is read through.
+/// by a seek, so only a cut one is read through. One that can't be read just
+/// now keeps the length it lists.
 fn played_secs(format: &mut dyn FormatReader) -> Option<f64> {
     let track = format.default_track(TrackType::Audio)?;
     let (track_id, base, frames) = (track.id, track.time_base?, track.num_frames?);
@@ -158,14 +159,25 @@ fn played_secs(format: &mut dyn FormatReader) -> Option<f64> {
     let seek = |format: &mut dyn FormatReader, ts| {
         format.seek(SeekMode::Coarse, SeekTo::Timestamp { ts, track_id })
     };
-    if seek(format, last).is_ok() {
-        return None;
+    // Running out is a cut; any other read error, as a share dropping, isn't.
+    // A seek's search landing inside a whole file's long last frame runs out
+    // too, so that file is read through, once, for its right length.
+    let failed =
+        |e: &Error| matches!(e, Error::IoError(e) if e.kind() != io::ErrorKind::UnexpectedEof);
+    match seek(format, last) {
+        Err(e) if !failed(&e) => {}
+        _ => return None,
     }
     seek(format, Timestamp::new(0)).ok()?;
     let mut end = 0;
-    // The first error is where it was cut.
-    while let Ok(Some(packet)) = format.next_packet() {
-        end = end.max(packet.pts.get().saturating_add_unsigned(packet.dur.get()));
+    loop {
+        match format.next_packet() {
+            Ok(Some(packet)) => {
+                end = end.max(packet.pts.get().saturating_add_unsigned(packet.dur.get()));
+            }
+            Err(e) if failed(&e) => return None,
+            _ => break,
+        }
     }
     Some(base.calc_time(Timestamp::new(end))?.as_secs_f64())
 }
@@ -244,12 +256,20 @@ mod tests {
         use crate::local::tests::{FLAC_BLOCK, FLAC_FRAME, FLAC_HEAD, flac, secs};
         // 20 frames of 0.512 s; a value under 256 never makes a sync code.
         let samples: Vec<i16> = (0..20 * FLAC_BLOCK).map(|i| (i % 200) as i16).collect();
-        let bytes = flac(&samples, &[]);
+        let mut bytes = flac(&samples, &[]);
+        // A seek table, as flac writes, whose last point, at frame 16, the cut loses.
+        bytes[4] &= 0x7F;
+        let mut table = vec![0x83, 0, 0, 18];
+        table.extend((16 * FLAC_BLOCK as u64).to_be_bytes());
+        table.extend((16 * FLAC_FRAME as u64).to_be_bytes());
+        table.extend((FLAC_BLOCK as u16).to_be_bytes());
+        let head = FLAC_HEAD + table.len();
+        bytes.splice(FLAC_HEAD..FLAC_HEAD, table);
         let dir = std::env::temp_dir().join(format!("lily-cut-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (whole, cut) = (dir.join("whole.flac"), dir.join("cut.flac"));
         std::fs::write(&whole, &bytes).unwrap();
-        std::fs::write(&cut, &bytes[..FLAC_HEAD + FLAC_FRAME * 21 / 2]).unwrap();
+        std::fs::write(&cut, &bytes[..head + FLAC_FRAME * 21 / 2]).unwrap();
         let lengths = (secs(&whole), secs(&cut));
         std::fs::remove_dir_all(&dir).unwrap();
         // 10 whole frames of the cut one play.

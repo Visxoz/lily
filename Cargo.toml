@@ -125,6 +125,11 @@ opt-level = 2
 [profile.dev.package.unsafe-libopus]
 overflow-checks = false
 
+# Seeking a FLAC cut before its last seek point subtracts past zero, which
+# wraps, as in release, into running out: read as the cut it is.
+[profile.dev.package.symphonia-bundle-flac]
+overflow-checks = false
+
 # CI's lint and tests: quickest to build, as nothing there needs speed.
 [profile.ci]
 inherits = "dev"
@@ -135,6 +140,9 @@ opt-level = 0
 opt-level = 0
 
 [profile.ci.package.unsafe-libopus]
+overflow-checks = false
+
+[profile.ci.package.symphonia-bundle-flac]
 overflow-checks = false
 
 # Crates with patches/<crate>.patch applied; scripts/vendor-patched.ps1 makes
