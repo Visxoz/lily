@@ -3,7 +3,7 @@
 //! from the player's script, which Spotify rotates, so a refused code has the
 //! page checked for a new script.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ use sha1::{Digest, Sha1};
 use url::Url;
 
 use crate::http::motion_allowed;
-use crate::motion::names::{credits, normalised};
+use crate::motion::names::{Candidate, sure};
 
 const PLAYER: &str = "https://open.spotify.com/";
 const SCRIPT_PREFIX: &str = "https://open.spotifycdn.com/cdn/build/web-player/web-player.";
@@ -50,15 +50,6 @@ struct Token {
 struct Session {
     config: Config,
     token: Token,
-}
-
-/// A song as Spotify's search answers it.
-struct Candidate {
-    uri: String,
-    name: String,
-    artists: Vec<String>,
-    album: Option<String>,
-    seconds: Option<f64>,
 }
 
 #[derive(Default)]
@@ -426,7 +417,7 @@ async fn lookup(
     duration: Option<u32>,
 ) -> Result<Option<Url>, Fail> {
     let found = search(client, &format!("{title} {artist}"), session).await?;
-    let uris = matches(&found, title, artist, album, duration);
+    let uris = sure(&found, title, artist, album, duration);
     if uris.is_empty() {
         return Ok(None);
     }
@@ -489,7 +480,7 @@ fn candidates(answer: &Value) -> Option<Vec<Candidate>> {
                 }
                 let artists = track.pointer("/artists/items").and_then(Value::as_array);
                 Some(Candidate {
-                    uri: text(track, "/uri")?,
+                    id: text(track, "/uri")?,
                     name: text(track, "/name")?,
                     artists: artists
                         .into_iter()
@@ -505,47 +496,6 @@ fn candidates(answer: &Value) -> Option<Vec<Candidate>> {
             })
             .collect(),
     )
-}
-
-/// The tracks that surely are the song, its album's first: a wrong Canvas is
-/// worse than none.
-fn matches(
-    candidates: &[Candidate],
-    title: &str,
-    artist: &str,
-    album: Option<&str>,
-    duration: Option<u32>,
-) -> Vec<String> {
-    let title = normalised(title);
-    let artist = normalised(artist);
-    // A name of only symbols would match every other such name.
-    if title.is_empty() || artist.is_empty() {
-        return Vec::new();
-    }
-    let sure: Vec<&Candidate> = candidates
-        .iter()
-        .filter(|candidate| {
-            normalised(&candidate.name) == title
-                && candidate
-                    .artists
-                    .iter()
-                    .any(|name| credits(name).contains(&artist))
-                && duration.is_none_or(|duration| {
-                    candidate
-                        .seconds
-                        .is_some_and(|seconds| (seconds - f64::from(duration)).abs() <= 3.0)
-                })
-        })
-        .collect();
-    let album = album.map(normalised).filter(|album| !album.is_empty());
-    let mut seen = HashSet::new();
-    // On-album first; `seen` drops their second copy and Spotify's own repeats.
-    sure.iter()
-        .filter(|candidate| candidate.album.as_deref().map(normalised) == album)
-        .chain(&sure)
-        .filter(|candidate| seen.insert(candidate.uri.as_str()))
-        .map(|candidate| candidate.uri.clone())
-        .collect()
 }
 
 /// One request for every match; the first of them, in order, with a looping
@@ -1048,44 +998,12 @@ mod tests {
         let [track] = found.as_slice() else {
             panic!("{} tracks", found.len());
         };
-        assert_eq!(track.uri, "spotify:track:1");
+        assert_eq!(track.id, "spotify:track:1");
         assert_eq!(track.artists, ["The Band"]);
         assert_eq!(track.album.as_deref(), Some("Hits"));
         assert_eq!(track.seconds, Some(201.8));
         // Another shape isn't none.
         assert!(candidates(&serde_json::from_str(r#"{"data":{}}"#).unwrap()).is_none());
-    }
-
-    #[test]
-    fn matches_only_the_song_its_album_first() {
-        let remaster = "Song - Remastered 2009";
-        let candidate = |uri: &str, name: &str, artist: &str, album: &str, seconds| Candidate {
-            uri: uri.into(),
-            name: name.into(),
-            artists: vec!["Guest".into(), artist.into()],
-            album: Some(album.into()),
-            seconds: Some(seconds),
-        };
-        let original = "Original Album";
-        let found = [
-            candidate(
-                "compilation",
-                "Song (Remastered 2009)",
-                "The Band",
-                "Greatest Hits",
-                200.4,
-            ),
-            candidate("wrong-artist", remaster, "Other Band", original, 200.0),
-            candidate("album", remaster, "The Band & Friend", original, 198.0),
-            candidate("long", remaster, "The Band", original, 205.0),
-            candidate("album", remaster, "The Band", original, 198.0),
-            candidate("other-song", "Other Song", "The Band", original, 200.0),
-        ];
-        let on_album = matches(&found, remaster, "The Band", Some(original), Some(200));
-        assert_eq!(on_album, ["album", "compilation"]);
-        let any = matches(&found, remaster, "The Band", None, None);
-        assert_eq!(any, ["compilation", "album", "long"]);
-        assert!(matches(&found, "!!!", "The Band", None, None).is_empty());
     }
 
     #[test]
@@ -1170,10 +1088,10 @@ mod tests {
                 for c in &found {
                     println!(
                         "  {} {:?} {:?} {:?} {:?}",
-                        c.uri, c.name, c.artists, c.album, c.seconds
+                        c.id, c.name, c.artists, c.album, c.seconds
                     );
                 }
-                matches(&found, "Snooze", "SZA", Some("SOS"), Some(202))
+                sure(&found, "Snooze", "SZA", Some("SOS"), Some(202))
             }
             Err(fail) => {
                 println!("search: {}", fail.sentence());

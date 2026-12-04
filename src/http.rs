@@ -226,8 +226,9 @@ pub fn client() -> &'static reqwest::Client {
     })
 }
 
-/// Apple Music's and Spotify's web players, APIs and clips, for animated
-/// artwork. Exact hosts, as nothing else on those domains is needed.
+/// Apple Music's and Spotify's web players, APIs and clips, Deezer's search
+/// and Tidal's API and clips, for animated artwork. Exact hosts, as nothing
+/// else on those domains is needed.
 const MOTION_HOSTS: &[&str] = &[
     "music.apple.com",
     "amp-api.music.apple.com",
@@ -237,6 +238,9 @@ const MOTION_HOSTS: &[&str] = &[
     "api-partner.spotify.com",
     "spclient.wg.spotify.com",
     "canvaz.scdn.co",
+    "api.deezer.com",
+    "api.tidal.com",
+    "resources.tidal.com",
 ];
 
 /// HTTPS on exactly one of `hosts`.
@@ -244,7 +248,7 @@ fn on_host(url: &Url, hosts: &[&str]) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(|host| hosts.contains(&host))
 }
 
-/// Every URL from Apple's and Spotify's answers is checked with this.
+/// Every URL from Apple's, Spotify's and Tidal's answers is checked with this.
 pub fn motion_allowed(url: &Url) -> bool {
     on_host(url, MOTION_HOSTS)
 }

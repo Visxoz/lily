@@ -667,7 +667,7 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: "Animated artwork";
-            detail: "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music motion cover.";
+            detail: "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover.";
             // Two-way, so cancelling turns it off.
             checked <=> root.animated-art;
             toggled(v) => {
@@ -684,7 +684,7 @@ export component SettingsDialog inherits Dialog {
             label: "Spotify Canvas";
             detail: root.spotify-signed-in ? "Signed in: songs with a Canvas show it."
                 : root.spotify-signing-in ? "Sign in on Spotify's page."
-                : "Each song's looping clip, where it has one, ahead of Apple Music's album covers.";
+                : "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers.";
             PillButton {
                 y: (parent.height - self.height) / 2;
                 text: root.spotify-signed-in ? "Sign out" : root.spotify-signing-in ? "Cancel" : "Sign in";

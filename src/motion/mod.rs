@@ -1,11 +1,12 @@
 //! Animated artwork for the full player: a song's Spotify Canvas once signed
-//! in to Spotify, else its album's Apple Music motion cover, kept on disk as
-//! MP4 clips that `video` decodes.
+//! in to Spotify, else its album's Apple Music motion cover, else Tidal's,
+//! kept on disk as MP4 clips that `video` decodes.
 
 mod apple;
 mod hls;
 pub mod names;
 mod spotify;
+mod tidal;
 pub mod video;
 
 use std::{
@@ -30,10 +31,12 @@ pub struct Motion {
     dir: PathBuf,
     apple: apple::Apple,
     spotify: spotify::Spotify,
+    tidal: tidal::Tidal,
     /// The `sp_dc` cookie, while signed in to Spotify.
     cookie: Mutex<Option<String>>,
-    /// By song (a Canvas) or album (Apple), the clip's address or none; one
-    /// that couldn't be asked isn't kept, so the next play asks again.
+    /// By song (a Canvas, or Tidal's unless for the album) or album (Apple,
+    /// Tidal), the clip's address or none; one that couldn't be asked isn't
+    /// kept, so the next play asks again.
     lookups: Mutex<HashMap<String, Option<Url>>>,
     finding: Finding,
 }
@@ -77,8 +80,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Motion {
     pub fn new() -> Self {
         let dir = crate::settings::data_dir().join("motion");
+        let storefront = apple::storefront();
         Self {
-            apple: apple::Apple::new(apple::storefront(), dir.join("apple-token.txt")),
+            tidal: tidal::Tidal::new(storefront.to_ascii_uppercase()),
+            apple: apple::Apple::new(storefront, dir.join("apple-token.txt")),
             spotify: spotify::Spotify::new(dir.join("spotify.json")),
             cookie: Mutex::new(crate::platform::secret::read(&cookie_path())),
             lookups: Mutex::default(),
@@ -164,13 +169,53 @@ impl Motion {
             let search = self
                 .apple
                 .square_cover(client, track.album_name(), &artist.name);
-            let Some(master) = self.lookup(format!("{APPLE}{album}"), search).await? else {
+            if let Some(master) = self.lookup(format!("{APPLE}{album}"), search).await? {
+                let url = apple::clip_url(client, &master).await?;
+                return self.download(&url, &path).await.map(|()| true);
+            }
+            // Tidal's only where Apple surely has none.
+            let Some(sharp) = self.tidal_cover(track, album, &artist.name).await? else {
                 return Ok(false);
             };
-            let url = apple::clip_url(client, &master).await?;
-            self.download(&url, &path).await.map(|()| true)
+            if let Err(e) = self.download(&sharp, &path).await {
+                log::debug!("Tidal's sharper cover couldn't be had: {e}");
+                let small = sharp.join(tidal::SMALL).map_err(|e| e.to_string())?;
+                self.download(&small, &path).await?;
+            }
+            Ok(true)
         };
         Ok(once(&self.finding, &path, find).await?.then_some(path))
+    }
+
+    /// Kept by album once Tidal named an edition of it, else by song, as a
+    /// song it missed says nothing of the next.
+    async fn tidal_cover(
+        &self,
+        track: &Track,
+        album_id: &str,
+        artist: &str,
+    ) -> Result<Option<Url>, String> {
+        let album_key = format!("{TIDAL}{album_id}");
+        let song_key = format!("{TIDAL}{}", track.id);
+        {
+            let lookups = lock(&self.lookups);
+            if let Some(found) = lookups.get(&album_key).or_else(|| lookups.get(&song_key)) {
+                return Ok(found.clone());
+            }
+        }
+        let found = self
+            .tidal
+            .square_cover(
+                crate::http::motion_client(),
+                &track.title,
+                artist,
+                track.album_name(),
+                track.duration,
+            )
+            .await?;
+        let key = if found.for_album { album_key } else { song_key };
+        self.remember(key, found.clip.clone());
+        Ok(found.clip)
     }
 
     async fn canvas(&self, cookie: &str, track: &Track) -> Result<Option<Url>, String> {
@@ -212,13 +257,17 @@ impl Motion {
             return Ok(found.clone());
         }
         let found = ask.await?;
+        self.remember(key, found.clone());
+        Ok(found)
+    }
+
+    fn remember(&self, key: String, found: Option<Url>) {
         let mut lookups = lock(&self.lookups);
         // All at once, as asking again costs only a search.
         if lookups.len() >= LOOKUP_LIMIT {
             lookups.clear();
         }
-        lookups.insert(key, found.clone());
-        Ok(found)
+        lookups.insert(key, found);
     }
 
     /// Streamed to a file of its own and renamed in, so the clip is never
@@ -250,9 +299,11 @@ impl Motion {
 
 const CANVAS: &str = "canvas ";
 const APPLE: &str = "apple ";
+const TIDAL: &str = "tidal ";
 
-/// A Canvas's by song, Apple's by album, so songs sharing their album's cover
-/// play it on; only the ID's safe characters, as YouTube supplied it.
+/// A Canvas's by song, Apple's and Tidal's by album, so songs sharing their
+/// album's cover play it on; only the ID's safe characters, as YouTube
+/// supplied it.
 fn file_name(id: &str, kind: &str) -> Option<String> {
     let id: String = id
         .chars()

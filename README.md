@@ -32,7 +32,7 @@
 <td width="33%" valign="top">
 
 ### Moving covers
-Turn on **Animated artwork** in **Settings ▸ Appearance** and the full-screen player plays the album's Apple Music moving cover, or the song's Spotify Canvas once you sign in to Spotify there too.
+Turn on **Animated artwork** in **Settings ▸ Appearance** and the full-screen player plays the album's Apple Music moving cover, or Tidal's where Apple Music has none, or the song's Spotify Canvas once you sign in to Spotify there too.
 
 </td>
 <td width="33%" valign="top">
@@ -126,7 +126,7 @@ flowchart LR
 
 Most YouTube clients get stream URLs that YouTube's player JavaScript has to unscramble. The visionOS client gets plain ones, so the app asks as that client and needs no JavaScript engine, falling back to Android VR and iOS if YouTube changes it. With Premium, the app unscrambles the web player's URLs itself, in a short-lived QuickJS context with a cut-down copy of the player.
 
-The app talks only to YouTube's hosts, checked against an allowlist, plus GitHub for updates (and, with **Block AI music** on, for the list of AI artists), Apple Music's and Spotify's for moving covers, Better Lyrics' hub, lrc.red, LRCLIB and KuGou (Tencent Music, in China) for lyrics (sent a song's title, artist and length while lyrics are open, and the hub its video ID too; KuGou only when the others have no word timing), and Last.fm and ListenBrainz if you connect them.
+The app talks only to YouTube's hosts, checked against an allowlist, plus GitHub for updates (and, with **Block AI music** on, for the list of AI artists), Apple Music's, Spotify's, Deezer's and Tidal's for moving covers (with the setting on, sent the playing song's title, artist and album; Deezer only where Apple Music has none, Tidal then only the song's ISRC), Better Lyrics' hub, lrc.red, LRCLIB and KuGou (Tencent Music, in China) for lyrics (sent a song's title, artist and length while lyrics are open, and the hub its video ID too; KuGou only when the others have no word timing), and Last.fm and ListenBrainz if you connect them.
 
 It follows a proxy set by hand in Windows' settings, or one of your own in **Settings ▸ About**, used from Lily's next start, and keeps everything in `%APPDATA%\Lily`.
 
