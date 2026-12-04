@@ -88,6 +88,10 @@ fn library_path() -> PathBuf {
     crate::settings::data_dir().join("local.json")
 }
 
+/// Raised as files are read for more, so those read before are read again:
+/// 1, a FLAC's length as it plays.
+const VERSION: u32 = 1;
+
 /// A file as read, with what its track sorts and shares a cover by.
 #[derive(Serialize, Deserialize)]
 struct Song {
@@ -103,6 +107,8 @@ struct Song {
 /// `None`, so it isn't tried again until it changes.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
+    #[serde(default)]
+    version: u32,
     files: HashMap<PathBuf, (Duration, Option<Song>)>,
     /// The online-only files the last scan listed, which `files` leaves out.
     #[serde(skip)]
@@ -117,7 +123,18 @@ pub struct Library {
 
 impl Library {
     pub fn load() -> Self {
-        crate::settings::read_json(&library_path()).unwrap_or_default()
+        crate::settings::read_json::<Self>(&library_path())
+            .unwrap_or_default()
+            .upgraded()
+    }
+
+    /// Without the files an older version read, so they're read again.
+    fn upgraded(mut self) -> Self {
+        if self.version < VERSION {
+            self.files.retain(|path, _| !tags::is_flac(path));
+            self.version = VERSION;
+        }
+        self
     }
 
     pub fn save(&self) {
@@ -269,6 +286,46 @@ pub(crate) mod tests {
         std::fs::write(path, wav).unwrap();
     }
 
+    /// Samples per frame of `flac`.
+    pub(crate) const FLAC_BLOCK: usize = 4096;
+    /// Bytes before `flac`'s first frame, and in each frame.
+    pub(crate) const FLAC_HEAD: usize = 42;
+    pub(crate) const FLAC_FRAME: usize = 6 + 1 + 2 * FLAC_BLOCK + 2;
+
+    /// An 8 kHz, 16-bit mono FLAC of `samples`, a whole number of frames of
+    /// them stored verbatim, with no MD5.
+    pub(crate) fn flac(samples: &[i16]) -> Vec<u8> {
+        fn crc(bytes: &[u8], width: u32, poly: u32) -> u32 {
+            let top = 1 << (width - 1);
+            bytes.iter().fold(0, |mut crc, &b| {
+                crc ^= u32::from(b) << (width - 8);
+                for _ in 0..8 {
+                    crc = crc << 1 ^ if crc & top != 0 { poly } else { 0 };
+                }
+                crc & ((1 << width) - 1)
+            })
+        }
+        let mut out = b"fLaC".to_vec();
+        // The only block, STREAMINFO, 34 bytes: fixed block sizes, frame sizes unknown.
+        out.extend([0x80, 0, 0, 34]);
+        out.extend((FLAC_BLOCK as u16).to_be_bytes().repeat(2));
+        out.extend([0; 6]);
+        let info = 8_000u64 << 44 | 15 << 36 | samples.len() as u64;
+        out.extend(info.to_be_bytes());
+        out.extend([0; 16]);
+        for (n, block) in samples.chunks(FLAC_BLOCK).enumerate() {
+            assert!(block.len() == FLAC_BLOCK && n < 128);
+            let start = out.len();
+            // 4096 samples at 8 kHz, mono, 16-bit, then the frame's number.
+            out.extend([0xFF, 0xF8, 0xC4, 0x08, n as u8]);
+            out.push(crc(&out[start..], 8, 0x07) as u8);
+            out.push(0x02);
+            out.extend(block.iter().flat_map(|s| s.to_be_bytes()));
+            out.extend((crc(&out[start..], 16, 0x8005) as u16).to_be_bytes());
+        }
+        out
+    }
+
     /// The file's length to the second, as its tags are read.
     pub(crate) fn secs(path: &Path) -> Option<u32> {
         read_song(path).ok()??.track.duration
@@ -376,6 +433,26 @@ pub(crate) mod tests {
         };
         assert!(!youtube.is_local());
         assert!(crate::api::is_video_id(&youtube.id));
+    }
+
+    #[test]
+    fn an_older_versions_flacs_are_read_again() {
+        let file = |name: &str| (PathBuf::from(name), (Duration::ZERO, None));
+        let old = Library {
+            files: HashMap::from([file(r"C:\M\a.FLAC"), file(r"C:\M\b.mp3")]),
+            ..Default::default()
+        };
+        let library = old.upgraded();
+        assert_eq!(library.version, VERSION);
+        assert_eq!(
+            library.files.keys().collect::<Vec<_>>(),
+            [Path::new(r"C:\M\b.mp3")]
+        );
+        let again = Library {
+            files: HashMap::from([file(r"C:\M\a.flac")]),
+            ..library
+        };
+        assert_eq!(again.upgraded().files.len(), 1, "read once");
     }
 
     #[test]

@@ -4,9 +4,10 @@ use std::{fs::File, io, path::Path};
 
 use symphonia::core::{
     errors::Error,
-    formats::{FormatOptions, FormatReader, TrackType, probe::Hint},
+    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
     io::MediaSourceStream,
     meta::{MetadataRevision, StandardTag, StandardVisualKey, Tag, Visual},
+    units::Timestamp,
 };
 
 use super::Song;
@@ -21,6 +22,11 @@ pub(super) fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+pub(super) fn is_flac(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
 }
 
 /// The file's reader, or `None` should it not be audio. A file that can't be
@@ -118,14 +124,43 @@ pub(super) fn read_song(path: &Path) -> io::Result<Option<Song>> {
         .default_track(TrackType::Audio)
         .and_then(|t| t.time_base?.calc_duration(t.duration?));
     let media = format.media_info();
-    let time = track_time.or_else(|| media.time_base?.calc_duration(media.duration?));
+    let mut time = track_time
+        .or_else(|| media.time_base?.calc_duration(media.duration?))
+        .map(|t| t.as_secs_f64());
+    if is_flac(path)
+        && let Some(played) = played_secs(format.as_mut())
+    {
+        time = Some(played);
+    }
     let mut found = Tags::default();
     let mut cover = false;
     revisions(format.as_mut(), |revision| {
         tags(revision).for_each(|t| found.add(t));
         cover |= visuals(revision).next().is_some();
     });
-    Ok(song(path, found, cover, time.map(|t| t.as_secs_f64())))
+    Ok(song(path, found, cover, time))
+}
+
+/// A FLAC cut short still lists its whole length, but plays only to its last
+/// whole frame, which is then its length. A whole one's last frame is found
+/// by a seek, so only a cut one is read through.
+fn played_secs(format: &mut dyn FormatReader) -> Option<f64> {
+    let track = format.default_track(TrackType::Audio)?;
+    let (track_id, base, frames) = (track.id, track.time_base?, track.num_frames?);
+    let last = Timestamp::new(i64::try_from(frames.checked_sub(1)?).ok()?);
+    let seek = |format: &mut dyn FormatReader, ts| {
+        format.seek(SeekMode::Coarse, SeekTo::Timestamp { ts, track_id })
+    };
+    if seek(format, last).is_ok() {
+        return None;
+    }
+    seek(format, Timestamp::new(0)).ok()?;
+    let mut end = 0;
+    // The first error is where it was cut.
+    while let Ok(Some(packet)) = format.next_packet() {
+        end = end.max(packet.pts.get().saturating_add_unsigned(packet.dur.get()));
+    }
+    Some(base.calc_time(Timestamp::new(end))?.as_secs_f64())
 }
 
 /// The song `found` tells of: its path is its ID, and an untagged file goes
@@ -194,5 +229,22 @@ mod tests {
         assert!(is_audio(Path::new(r"C:\Music\b.mp3")));
         assert!(!is_audio(Path::new(r"C:\Music\cover.jpg")));
         assert!(!is_audio(Path::new(r"C:\Music\notes")));
+    }
+
+    #[test]
+    fn a_cut_flac_is_as_long_as_it_plays() {
+        use crate::local::tests::{FLAC_BLOCK, FLAC_FRAME, FLAC_HEAD, flac, secs};
+        // 20 frames of 0.512 s; a value under 256 never makes a sync code.
+        let samples: Vec<i16> = (0..20 * FLAC_BLOCK).map(|i| (i % 200) as i16).collect();
+        let bytes = flac(&samples);
+        let dir = std::env::temp_dir().join(format!("lily-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (whole, cut) = (dir.join("whole.flac"), dir.join("cut.flac"));
+        std::fs::write(&whole, &bytes).unwrap();
+        std::fs::write(&cut, &bytes[..FLAC_HEAD + FLAC_FRAME * 21 / 2]).unwrap();
+        let lengths = (secs(&whole), secs(&cut));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // 10 whole frames of the cut one play.
+        assert_eq!(lengths, (Some(10), Some(5)));
     }
 }

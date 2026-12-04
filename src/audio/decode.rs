@@ -247,6 +247,22 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_flac_frame_loses_only_itself() {
+        use crate::local::tests::{FLAC_BLOCK, FLAC_FRAME, FLAC_HEAD, flac};
+        let samples: Vec<i16> = (0..4 * FLAC_BLOCK).map(|i| (i % 200) as i16).collect();
+        let mut bytes = flac(&samples);
+        // A sample in the second frame's body.
+        bytes[FLAC_HEAD + FLAC_FRAME + 100] ^= 0x01;
+        let mut decoder = Decoder::open(std::io::Cursor::new(bytes), "audio/flac").unwrap();
+        let mut out = Vec::new();
+        while let Decoded::Samples = decoder.decode_next(&mut out).unwrap() {}
+        let heard: Vec<i16> = out.iter().map(|s| (s * 32_768.0).round() as i16).collect();
+        // Only the damaged frame is lost, and those either side play as they were.
+        let (before, after) = samples.split_at(2 * FLAC_BLOCK);
+        assert_eq!(heard, [&before[..FLAC_BLOCK], after].concat());
+    }
+
+    #[test]
     fn remaps_channels() {
         let mut out = Vec::new();
         push_channels(&mut out, &[0.5, 1.0], 1, 2);
