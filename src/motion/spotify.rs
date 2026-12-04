@@ -53,12 +53,10 @@ struct Config {
     playlist: Option<String>,
     #[serde(default)]
     liked: Option<String>,
-}
-
-impl Config {
-    fn imports(&self) -> bool {
-        self.library.is_some() && self.playlist.is_some() && self.liked.is_some()
-    }
+    /// Import's were looked for, so a script without them needn't be read
+    /// again.
+    #[serde(default)]
+    imports_sought: bool,
 }
 
 /// A playlist in the Spotify library, Liked Songs among them.
@@ -427,9 +425,11 @@ impl Spotify {
                 "Spotify's player script is on a host Lily doesn't use.".into(),
             ));
         }
-        // Read again should the held one lack import's queries.
+        // Read again should the held one be from before import.
         let held = self.state().config.clone();
-        if let Some(held) = held.filter(|held| held.script == script.as_str() && held.imports()) {
+        if let Some(held) =
+            held.filter(|held| held.script == script.as_str() && held.imports_sought)
+        {
             return Ok(held);
         }
         let body = fetch(
@@ -848,6 +848,7 @@ fn config_in_script(script: &[u8]) -> Option<Config> {
         library: query_hash(script, "libraryV3"),
         playlist: query_hash(script, "fetchPlaylistContents"),
         liked: query_hash(script, "fetchLibraryTracks"),
+        imports_sought: true,
     })
 }
 
@@ -1072,6 +1073,7 @@ mod tests {
             version: 15,
             secret: r#"a\b"c"#.into(),
             search: hash.clone(),
+            imports_sought: true,
             ..Config::default()
         };
         assert_eq!(config_in_script(script.as_bytes()), Some(expected));
@@ -1292,11 +1294,12 @@ mod tests {
         assert_eq!(config.library.as_deref(), Some(other.as_str()));
         assert_eq!(config.playlist.as_deref(), Some(other.as_str()));
         assert_eq!(config.liked, None, "one missing costs Canvas nothing");
-        assert!(!config.imports());
+        assert!(config.imports_sought);
 
         let kept = format!(r#"{{"version":3,"secret":"k","search":"{search}"}}"#);
         let kept: Config = serde_json::from_str(&kept).unwrap();
         assert_eq!(kept.library, None, "a config kept from before import reads");
+        assert!(!kept.imports_sought, "so its script is read again");
     }
 
     fn json(text: &str) -> Value {
