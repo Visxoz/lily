@@ -92,6 +92,11 @@ component HeaderActions inherits HorizontalLayout {
         text: "Shuffle";
         clicked => { Api.header-action("shuffle"); }
     }
+    if root.data.can-story: ActionPill {
+        icon: Icons.sparkle;
+        text: "Your story";
+        clicked => { Api.header-action("story"); }
+    }
     if root.data.can-radio: HeaderIcon {
         icon: Icons.radio;
         clicked => { Api.header-action("radio"); }

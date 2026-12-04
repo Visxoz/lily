@@ -1,0 +1,513 @@
+import { Theme } from "../theme.slint";
+import { Api } from "../types.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { Dialog } from "dialog.slint";
+import { ShareCard } from "lyric-card.slint";
+
+/// A song, artist or album in the story.
+export struct StoryRow {
+    title: string,
+    subtitle: string,
+    art: image,
+}
+
+/// A year of Replay told a page at a time, ending on a card to share; set
+/// as it opens and let go once it has gone.
+export global ReplayStory {
+    in-out property <bool> open;
+    in property <int> year;
+    /// Those with something to show, of "minutes", "top-song", "songs",
+    /// "artist", "artists", "albums", "month" and "summary", in that order.
+    in property <[string]> pages;
+    in property <string> minutes;
+    in property <string> plays;
+    /// The top song's plays.
+    in property <string> top-plays;
+    /// The top song's cover, larger than its row's.
+    in property <image> cover;
+    in property <[StoryRow]> songs;
+    in property <[StoryRow]> artists;
+    in property <[StoryRow]> albums;
+    /// Each month's minutes against the best one's, January first.
+    in property <[float]> months;
+    in property <int> best-month;
+    in property <string> best-name;
+    in property <string> best-minutes;
+    in property <image> backdrop;
+    callback save();
+    callback copy();
+    /// Gone from the screen, so what it held can go.
+    callback closed();
+}
+
+component Label inherits Text {
+    in property <length> unit: 1px;
+    font-size: 13 * root.unit;
+    font-weight: 700;
+    letter-spacing: 1.2 * root.unit;
+    color: Theme.on-colour.with-alpha(0.7);
+}
+
+/// The year on the card to share, as `ShareCard` draws it.
+export component ReplayCard inherits ShareCard {
+    in property <int> year;
+    in property <string> minutes;
+    in property <string> plays;
+    in property <StoryRow> song;
+    in property <image> cover;
+    in property <string> artist;
+    VerticalLayout {
+        padding: root.pad;
+        spacing: 16 * root.unit;
+        alignment: start;
+        VerticalLayout {
+            Label {
+                unit: root.unit;
+                text: "REPLAY";
+            }
+
+            Text {
+                text: root.year;
+                font-size: 44 * root.unit;
+                font-weight: 800;
+                font-family: Theme.display-font;
+                color: Theme.on-colour;
+            }
+        }
+
+        VerticalLayout {
+            Text {
+                text: root.minutes;
+                font-size: 40 * root.unit;
+                font-weight: 800;
+                font-family: Theme.display-font;
+                color: Theme.on-colour;
+            }
+
+            Text {
+                text: (root.minutes == "1" ? "minute listened, " : "minutes listened, ") + root.plays;
+                font-size: 13 * root.unit;
+                font-weight: 600;
+                color: root.secondary;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 8 * root.unit;
+            Label {
+                unit: root.unit;
+                text: "TOP SONG";
+            }
+
+            HorizontalLayout {
+                height: 56 * root.unit;
+                spacing: 12 * root.unit;
+                if root.cover.width > 0: Rectangle {
+                    width: 56 * root.unit;
+                    border-radius: 4 * root.unit;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.cover;
+                        // Not `cover`, which names the property here.
+                        image-fit: ImageFit.cover;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2 * root.unit;
+                    Text {
+                        text: root.song.title;
+                        overflow: elide;
+                        font-size: 17 * root.unit;
+                        font-weight: 700;
+                        color: Theme.on-colour;
+                    }
+
+                    Text {
+                        text: root.song.subtitle;
+                        overflow: elide;
+                        font-size: 13 * root.unit;
+                        font-weight: 600;
+                        color: root.secondary;
+                    }
+                }
+            }
+        }
+
+        if root.artist != "": VerticalLayout {
+            spacing: 4 * root.unit;
+            Label {
+                unit: root.unit;
+                text: "TOP ARTIST";
+            }
+
+            Text {
+                text: root.artist;
+                overflow: elide;
+                font-size: 22 * root.unit;
+                font-weight: 700;
+                color: Theme.on-colour;
+            }
+        }
+    }
+
+    Text {
+        x: root.pad;
+        y: root.height - root.pad - self.height;
+        text: "Lily";
+        font-size: 13 * root.unit;
+        font-weight: 700;
+        color: root.secondary;
+    }
+}
+
+/// The card drawn off screen to save or copy, never shown; Rust sets its
+/// size and scale.
+export component ReplayCardWindow inherits Window {
+    in property <int> year;
+    in property <string> minutes;
+    in property <string> plays;
+    in property <StoryRow> song;
+    in property <image> cover;
+    in property <string> artist;
+    in property <image> backdrop;
+    default-font-family: "Segoe UI Variable Text";
+    ReplayCard {
+        year: root.year;
+        minutes: root.minutes;
+        plays: root.plays;
+        song: root.song;
+        cover: root.cover;
+        artist: root.artist;
+        backdrop: root.backdrop;
+    }
+}
+
+/// A page's heading and its big line.
+component Headline inherits VerticalLayout {
+    in property <string> label;
+    in property <string> text;
+    in property <length> size: 44px;
+    spacing: 6px;
+    if root.label != "": Label {
+        text: root.label;
+    }
+
+    Text {
+        text: root.text;
+        wrap: word-wrap;
+        font-size: root.size;
+        font-weight: 800;
+        font-family: Theme.display-font;
+        color: Theme.on-colour;
+    }
+}
+
+/// The first five of a top list.
+component TopList inherits VerticalLayout {
+    in property <string> label;
+    in property <[StoryRow]> rows;
+    in property <bool> round;
+    spacing: 14px;
+    Label {
+        text: root.label;
+    }
+
+    for row[i] in root.rows: HorizontalLayout {
+        height: 52px;
+        spacing: 14px;
+        Text {
+            width: 22px;
+            text: i + 1;
+            vertical-alignment: center;
+            font-size: 18px;
+            font-weight: 800;
+            color: Theme.on-colour;
+        }
+
+        if row.art.width > 0: Rectangle {
+            width: 52px;
+            border-radius: root.round ? 26px : 4px;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: row.art;
+                image-fit: cover;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: row.title;
+                overflow: elide;
+                font-size: 16px;
+                font-weight: 700;
+                color: Theme.on-colour;
+            }
+
+            Text {
+                text: row.subtitle;
+                overflow: elide;
+                font-size: 13px;
+                color: Theme.on-colour.with-alpha(0.7);
+            }
+        }
+    }
+}
+
+/// Steps on by itself, holds while pressed, and a tap goes back on the
+/// left third and on elsewhere.
+export component ReplayStoryDialog inherits Dialog {
+    property <int> page;
+    property <string> kind: ReplayStory.pages[root.page];
+    property <int> last: ReplayStory.pages.length - 1;
+    property <duration> page-time: 6s;
+    property <duration> elapsed;
+    property <bool> held;
+    property <duration> held-for;
+
+    function step(by: int) {
+        root.page = clamp(root.page + by, 0, root.last);
+        root.elapsed = 0;
+    }
+
+    title: "Replay " + ReplayStory.year;
+    dialog-width: 480px;
+    open: ReplayStory.open;
+    close => { ReplayStory.open = false; }
+    Timer {
+        interval: 50ms;
+        running: ReplayStory.open && !Api.minimised && (root.held || root.page < root.last);
+        triggered => {
+            if root.held {
+                root.held-for += 50ms;
+            } else {
+                root.elapsed += 50ms;
+                if root.elapsed >= root.page-time {
+                    root.step(1);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        height: 3px;
+        spacing: 4px;
+        for name[i] in ReplayStory.pages: Rectangle {
+            border-radius: 1.5px;
+            background: Theme.ink.with-alpha(0.15);
+            clip: true;
+            Rectangle {
+                x: 0;
+                width: parent.width * (i < root.page ? 1 : i > root.page ? 0 : root.elapsed / root.page-time);
+                background: Theme.accent;
+            }
+        }
+    }
+
+    area := Rectangle {
+        height: min(560px, root.height - 200px);
+        border-radius: Theme.panel-radius;
+        clip: true;
+        background: Theme.accent-gradient;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: ReplayStory.backdrop;
+            image-fit: fill;
+        }
+
+        touch := TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.cancel {
+                    root.held = false;
+                }
+                if event.button != PointerEventButton.left {
+                    return;
+                }
+                if event.kind == PointerEventKind.down {
+                    root.held = true;
+                    root.held-for = 0;
+                } else if event.kind == PointerEventKind.up && root.held {
+                    root.held = false;
+                    // Not `clicked`, which a hold would end in too.
+                    if root.held-for < 300ms {
+                        root.step(self.mouse-x < self.width / 3 ? -1 : 1);
+                    }
+                }
+            }
+        }
+
+        if root.kind == "minutes": VerticalLayout {
+            padding: 32px;
+            spacing: 12px;
+            alignment: center;
+            Headline {
+                label: "IN " + ReplayStory.year + " YOU LISTENED FOR";
+                text: ReplayStory.minutes + (ReplayStory.minutes == "1" ? " minute" : " minutes");
+                size: 52px;
+            }
+
+            Label {
+                text: "ACROSS " + ReplayStory.plays.to-uppercase();
+            }
+        }
+
+        if root.kind == "top-song": VerticalLayout {
+            padding: 32px;
+            spacing: 16px;
+            alignment: center;
+            Label {
+                text: "YOUR TOP SONG";
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 240px;
+                    height: 240px;
+                    border-radius: 8px;
+                    clip: true;
+                    background: Theme.on-colour.with-alpha(0.15);
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: ReplayStory.cover;
+                        image-fit: cover;
+                    }
+                }
+            }
+
+            Headline {
+                text: ReplayStory.songs[0].title;
+                size: 30px;
+            }
+
+            Text {
+                text: ReplayStory.songs[0].subtitle + ", " + ReplayStory.top-plays;
+                wrap: word-wrap;
+                font-size: 15px;
+                color: Theme.on-colour.with-alpha(0.7);
+            }
+        }
+
+        if root.kind == "songs": TopList {
+            padding: 32px;
+            alignment: center;
+            label: "YOUR TOP SONGS";
+            rows: ReplayStory.songs;
+        }
+
+        if root.kind == "artist": VerticalLayout {
+            padding: 32px;
+            alignment: center;
+            Headline {
+                label: "YOUR TOP ARTIST";
+                text: ReplayStory.artists[0].title;
+                size: 52px;
+            }
+
+            Text {
+                text: ReplayStory.artists[0].subtitle;
+                font-size: 15px;
+                color: Theme.on-colour.with-alpha(0.7);
+            }
+        }
+
+        if root.kind == "artists": TopList {
+            padding: 32px;
+            alignment: center;
+            label: "YOUR TOP ARTISTS";
+            rows: ReplayStory.artists;
+            round: true;
+        }
+
+        if root.kind == "albums": TopList {
+            padding: 32px;
+            alignment: center;
+            label: "YOUR TOP ALBUMS";
+            rows: ReplayStory.albums;
+        }
+
+        if root.kind == "month": VerticalLayout {
+            padding: 32px;
+            spacing: 24px;
+            alignment: center;
+            Headline {
+                label: "YOUR BIGGEST MONTH";
+                text: ReplayStory.best-name;
+            }
+
+            Label {
+                text: ReplayStory.best-minutes.to-uppercase();
+            }
+
+            HorizontalLayout {
+                height: 160px;
+                spacing: 6px;
+                for share[i] in ReplayStory.months: VerticalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    Rectangle {
+                        height: max(2px, 130px * share);
+                        border-radius: 3px;
+                        background: Theme.on-colour.with-alpha(i == ReplayStory.best-month ? 1 : 0.35);
+                    }
+
+                    Text {
+                        text: ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"][i];
+                        horizontal-alignment: center;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Theme.on-colour.with-alpha(0.7);
+                    }
+                }
+            }
+        }
+
+        if root.kind == "summary": VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: card.width;
+                    height: card.height;
+                    border-radius: Theme.panel-radius;
+                    clip: true;
+                    card := ReplayCard {
+                        // Room for the buttons in a short window.
+                        unit: clamp((area.height - 112px) / 450, 0.3px, 0.8px);
+                        year: ReplayStory.year;
+                        minutes: ReplayStory.minutes;
+                        plays: ReplayStory.plays;
+                        song: ReplayStory.songs[0];
+                        cover: ReplayStory.cover;
+                        artist: ReplayStory.artists[0].title;
+                        backdrop: ReplayStory.backdrop;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 12px;
+                PillButton {
+                    text: "Copy";
+                    clicked => { ReplayStory.copy(); }
+                }
+
+                PillButton {
+                    text: "Save";
+                    primary: true;
+                    clicked => { ReplayStory.save(); }
+                }
+            }
+        }
+    }
+}

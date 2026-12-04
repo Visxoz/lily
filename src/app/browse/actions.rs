@@ -244,6 +244,9 @@ impl App {
         if action == "pin" {
             return self.toggle_pin("header", "");
         }
+        if action == "story" {
+            return self.open_replay_story();
+        }
         let (tracks, shuffle_playlist, unloaded, radio_id, led_by) = {
             let state = self.state.borrow();
             let Some(header) = &state.page.header else {

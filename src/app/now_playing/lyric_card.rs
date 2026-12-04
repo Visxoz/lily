@@ -1,5 +1,6 @@
 //! A few lines of the lyrics shown as a picture over the artwork's colours,
-//! saved or copied. Lily sends it nowhere.
+//! saved or copied, and the drawing and sending every share card takes.
+//! Lily sends them nowhere.
 
 use std::{
     io::{self, BufWriter, Write},
@@ -24,7 +25,7 @@ const MOST_LINES: usize = 5;
 const SCALE: f32 = 3.0;
 const PICTURE: PhysicalSize = PhysicalSize::new(1080, 1350);
 
-type Picture = SharedPixelBuffer<Rgba8Pixel>;
+pub(in crate::app) type Picture = SharedPixelBuffer<Rgba8Pixel>;
 
 impl App {
     /// Opens the card on the line being sung, with the artwork in hand.
@@ -93,13 +94,26 @@ impl App {
         set_run(&share, picking(index, (first, last)));
     }
 
-    /// Drawn once a place is picked, so a cancel costs nothing.
     pub(in crate::app) fn save_lyric_card(self: &Rc<Self>) {
         let name = file_name(&self.ui().global::<LyricShare>().get_title());
+        self.save_card(name, Self::lyric_card);
+    }
+
+    pub(in crate::app) fn copy_lyric_card(self: &Rc<Self>) {
+        self.copy_card(self.lyric_card());
+    }
+
+    /// Saves the picture `card` draws once a place is picked, so a cancel
+    /// costs nothing.
+    pub(in crate::app) fn save_card(
+        self: &Rc<Self>,
+        name: String,
+        card: fn(&Rc<Self>) -> Option<Picture>,
+    ) {
         self.pick(
             Pick::Save(name),
             |path| path,
-            |app, path| {
+            move |app, path| {
                 let save = move |picture: &Picture| {
                     settings::write_atomic_parts(&path, |file| {
                         let mut out = BufWriter::new(file);
@@ -108,23 +122,29 @@ impl App {
                     })
                     .map_err(|e| e.to_string())
                 };
-                app.share_lyric_card(save, "Picture saved", "Couldn't save the picture");
+                app.send_card(
+                    card(app),
+                    save,
+                    "Picture saved",
+                    "Couldn't save the picture",
+                );
             },
         );
     }
 
-    pub(in crate::app) fn copy_lyric_card(self: &Rc<Self>) {
-        self.share_lyric_card(copy, "Picture copied", "Couldn't copy the picture");
+    pub(in crate::app) fn copy_card(self: &Rc<Self>, picture: Option<Picture>) {
+        self.send_card(picture, copy, "Picture copied", "Couldn't copy the picture");
     }
 
-    /// Draws the card, then hands it to `send` off the UI thread.
-    fn share_lyric_card(
+    /// Hands the picture to `send` off the UI thread.
+    fn send_card(
         self: &Rc<Self>,
+        picture: Option<Picture>,
         send: impl FnOnce(&Picture) -> Result<(), String> + Send + 'static,
         done: &'static str,
         failed: &'static str,
     ) {
-        let Some(picture) = self.lyric_card() else {
+        let Some(picture) = picture else {
             return;
         };
         let sending = async move {
@@ -147,8 +167,7 @@ impl App {
         share.set_backdrop(Image::default());
     }
 
-    /// The card as picked, drawn off screen at the picture's size in a
-    /// window never shown, which goes with its drawing once read.
+    /// The card as picked.
     fn lyric_card(self: &Rc<Self>) -> Option<Picture> {
         let ui = self.ui();
         let share = ui.global::<LyricShare>();
@@ -156,21 +175,35 @@ impl App {
         if !share.get_open() || share.get_picked().row_count() == 0 {
             return None;
         }
-        let drawn = LyricCardWindow::new()
-            .map_err(|e| e.to_string())
-            .and_then(|card| {
-                card.global::<Theme>()
-                    .set_accent(ui.global::<Theme>().get_accent());
-                card.set_song(share.get_title());
-                card.set_artists(share.get_artists());
-                card.set_lines(share.get_picked());
-                card.set_cover(share.get_cover());
-                card.set_backdrop(share.get_backdrop());
-                draw(&card)
-            });
+        self.draw_card(LyricCardWindow::new(), |card| {
+            card.set_song(share.get_title());
+            card.set_artists(share.get_artists());
+            card.set_lines(share.get_picked());
+            card.set_cover(share.get_cover());
+            card.set_backdrop(share.get_backdrop());
+        })
+    }
+
+    /// A card window `fill`ed and drawn off screen at the picture's size,
+    /// never shown, and gone with its drawing once read.
+    pub(in crate::app) fn draw_card<W>(
+        self: &Rc<Self>,
+        card: Result<W, slint::PlatformError>,
+        fill: impl FnOnce(&W),
+    ) -> Option<Picture>
+    where
+        W: ComponentHandle,
+        for<'a> Theme<'a>: slint::Global<'a, W>,
+    {
+        let drawn = card.map_err(|e| e.to_string()).and_then(|card| {
+            card.global::<Theme>()
+                .set_accent(self.ui().global::<Theme>().get_accent());
+            fill(&card);
+            draw(&card)
+        });
         drawn
             .inspect_err(|e| {
-                log::warn!("couldn't draw the lyric card: {e}");
+                log::warn!("couldn't draw a card: {e}");
                 self.toast("Couldn't draw the picture");
             })
             .ok()
@@ -178,7 +211,7 @@ impl App {
 }
 
 /// Never shown, so drawn by the CPU rather than the GPU.
-fn draw(card: &LyricCardWindow) -> Result<Picture, String> {
+fn draw(card: &impl ComponentHandle) -> Result<Picture, String> {
     let window = card.window();
     window.dispatch_event(WindowEvent::ScaleFactorChanged {
         scale_factor: SCALE,
@@ -345,9 +378,35 @@ mod tests {
         );
         card.set_backdrop(image([red, green, blue, grey]));
         card.set_cover(image([grey, red, green, blue]));
-        let picture = draw(&card).unwrap();
+        draw_to_temp(&card, "lily lyric card.png");
+    }
+
+    /// `cargo test --locked draws_a_replay_card -- --ignored --test-threads=1`
+    /// writes it to the temp folder to look at.
+    #[test]
+    #[ignore = "draws through the window system"]
+    fn draws_a_replay_card() {
+        let card = crate::ReplayCardWindow::new().unwrap();
+        card.set_year(2026);
+        card.set_minutes("12345".into());
+        card.set_plays(crate::api::plays(2345).into());
+        card.set_song(crate::StoryRow {
+            title: "A song with a long title that runs past the card's edge".into(),
+            subtitle: "Its artist".into(),
+            art: Image::default(),
+        });
+        card.set_artist("The artist played most".into());
+        let mut cover = Picture::new(2, 2);
+        let grey = Rgba8Pixel::new(60, 60, 60, 255);
+        cover.make_mut_slice().fill(grey);
+        card.set_cover(Image::from_rgba8(cover));
+        draw_to_temp(&card, "lily replay card.png");
+    }
+
+    fn draw_to_temp(card: &impl ComponentHandle, name: &str) {
+        let picture = draw(card).unwrap();
         assert_eq!((picture.width(), picture.height()), (1080, 1350));
-        let path = std::env::temp_dir().join("lily lyric card.png");
+        let path = std::env::temp_dir().join(name);
         png(&picture, std::fs::File::create(&path).unwrap()).unwrap();
         println!("{}", path.display());
     }

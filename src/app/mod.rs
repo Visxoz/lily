@@ -281,6 +281,7 @@ impl App {
                 radar_reading: false,
                 replay: Default::default(),
                 replay_periods: Vec::new(),
+                replay_story: None,
             }),
             rows: RefCell::default(),
             rows_route: RefCell::default(),

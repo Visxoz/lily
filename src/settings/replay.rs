@@ -64,11 +64,13 @@ pub struct Plays {
 }
 
 /// Most played first, ties going to the longer heard.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Summary {
     pub minutes: u64,
     pub plays: u64,
     pub songs: Vec<Track>,
+    /// Plays of the first of `songs`.
+    pub top_song_plays: u32,
     /// Without art, as none is kept for artists.
     pub artists: Vec<Card>,
     pub albums: Vec<Card>,
@@ -295,6 +297,7 @@ impl Replay {
         Summary {
             minutes: minutes(total.ms),
             plays: total.plays.into(),
+            top_song_plays: songs.first().map_or(0, |(_, tally)| tally.plays),
             songs: songs.into_iter().map(|(t, _)| t.clone()).collect(),
             artists: (artists.into_iter())
                 .map(|(artist, tally)| Card {
@@ -319,6 +322,18 @@ impl Replay {
                 })
                 .collect(),
         }
+    }
+
+    /// Twelve, January first, with the time of songs since dropped.
+    pub fn minutes_by_month(&self, year: i32) -> [u64; 12] {
+        let mut ms = [0; 12];
+        for month in self.months.iter().filter(|m| m.month.year == year) {
+            // A file can hold a thirteenth.
+            if let Some(kept) = ms.get_mut(usize::from(month.month.month).wrapping_sub(1)) {
+                *kept += month.total.ms;
+            }
+        }
+        ms.map(minutes)
     }
 }
 
@@ -428,6 +443,7 @@ mod tests {
         assert_eq!(ids(&summary.songs), ["b", "d", "a"], "by time, then name");
         assert_eq!(summary.plays, 10);
         assert_eq!(summary.minutes, (180 + 300 + 600 + 300) / 60);
+        assert_eq!(summary.top_song_plays, 3);
     }
 
     #[test]
@@ -477,6 +493,27 @@ mod tests {
     }
 
     #[test]
+    fn minutes_by_month_keep_to_the_year_and_dropped_songs_time() {
+        let mut replay = Replay::default();
+        play(&mut replay, &song("a", &[], None), 1, 600, month(2026, 3));
+        play(&mut replay, &song("b", &[], None), 2, 50, NOVEMBER);
+        play(&mut replay, &song("c", &[], None), 1, 6000, month(2025, 3));
+        // Time alone for a song the month doesn't hold, as once dropped.
+        time(&mut replay, "d", 60, month(2026, 3));
+        let mut expected = [0; 12];
+        expected[2] = 11;
+        expected[10] = 2;
+        assert_eq!(replay.minutes_by_month(2026), expected);
+        assert_eq!(replay.minutes_by_month(2024), [0; 12]);
+        let march = replay.summary(ReplayPeriod::Month(month(2026, 3)), 5);
+        assert_eq!(ids(&march.songs), ["a"], "d isn't held");
+
+        let json = r#"{"months":[{"month":{"year":2026,"month":13},"songs":{},"total":{"plays":1,"ms":600000}}]}"#;
+        let thirteenth: Replay = serde_json::from_str(json).unwrap();
+        assert_eq!(thirteenth.minutes_by_month(2026), [0; 12]);
+    }
+
+    #[test]
     fn artists_and_albums_come_from_the_songs() {
         let mut replay = Replay::default();
         let a = song("a", &[(Some("UCx"), "X")], Some("A"));
@@ -487,6 +524,7 @@ mod tests {
             play(&mut replay, track, times, 0, NOVEMBER);
         }
         let summary = replay.summary(ReplayPeriod::AllTime, 5);
+        assert_eq!(summary.top_song_plays, 5, "d's, played the most");
         let card_ids = |cards: &[Card]| cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
         assert_eq!(
             card_ids(&summary.artists),

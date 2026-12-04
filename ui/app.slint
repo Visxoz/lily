@@ -3,6 +3,7 @@ import { LyricCardWindow, LyricShare, ShareLyricsDialog } from "dialogs/lyric-ca
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
 import { ImportDialog, ImportItem, PlaylistImport } from "dialogs/playlist-import.slint";
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
+import { ReplayCardWindow, ReplayStory, ReplayStoryDialog, StoryRow } from "dialogs/replay-story.slint";
 import { AnimatedArtDialog, BlockAiDialog, SettingsDialog } from "dialogs/settings.slint";
 import { SignInDialog } from "dialogs/sign-in.slint";
 import { LyricLine, LyricsClock, LyricsExtras, LyricWord } from "panel/lyrics.slint";
@@ -31,6 +32,9 @@ export {
     LyricWord,
     LyricCardWindow,
     LyricShare,
+    ReplayCardWindow,
+    ReplayStory,
+    StoryRow,
     Theme,
     TrackItem,
     CardItem,
@@ -432,7 +436,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open || LyricShare.open || PlaylistImport.open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open || LyricShare.open || PlaylistImport.open || ReplayStory.open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -475,6 +479,15 @@ export component AppWindow inherits Window {
     changed import-open => {
         if !root.import-open {
             keys.focus();
+        }
+    }
+    story-linger := Linger {
+        open: ReplayStory.open;
+    }
+    property <bool> story-shown: story-linger.shown;
+    changed story-shown => {
+        if !root.story-shown {
+            ReplayStory.closed();
         }
     }
 
@@ -532,6 +545,7 @@ export component AppWindow inherits Window {
                 if PlaylistImport.open && PlaylistImport.choosing {
                     PlaylistImport.close();
                 }
+                ReplayStory.open = false;
                 return accept;
             }
             if ev.text == Key.Escape && root.queue-selected > 0 && root.queue-shown {
@@ -949,6 +963,8 @@ export component AppWindow inherits Window {
         if share-linger.shown: ShareLyricsDialog { }
 
         if import-linger.shown: ImportDialog { }
+
+        if story-linger.shown: ReplayStoryDialog { }
 
         if sign-in-linger.shown: SignInDialog {
             signing-in: root.signing-in;

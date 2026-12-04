@@ -55,22 +55,11 @@ component Fit inherits Lines {
 
 /// Four by five, as phones show whole, white over the artwork's colours in
 /// every look; `unit` to a point, so preview and picture are one design.
-export component LyricCard inherits Rectangle {
+export component ShareCard inherits Rectangle {
     in property <length> unit: 1px;
-    in property <string> title;
-    in property <string> artists;
-    in property <[string]> lines;
-    in property <image> cover;
     in property <image> backdrop;
-    property <length> pad: 28 * root.unit;
-    property <length> gap: 20 * root.unit;
-    property <length> cover-size: 48 * root.unit;
-    property <color> secondary: Theme.on-colour.with-alpha(0.7);
-    // What the lines have, once the header and the name are in.
-    property <length> room: root.height - 2 * root.pad - root.cover-size - 2 * root.gap - name.preferred-height;
-    property <length> inner: root.width - 2 * root.pad;
-    // Smaller type only where five long lines won't fit, clipped past 8.
-    property <length> size: at-26.fit;
+    out property <length> pad: 28 * root.unit;
+    out property <color> secondary: Theme.on-colour.with-alpha(0.7);
     width: 360 * root.unit;
     height: 450 * root.unit;
     clip: true;
@@ -82,6 +71,22 @@ export component LyricCard inherits Rectangle {
         source: root.backdrop;
         image-fit: fill;
     }
+
+    @children
+}
+
+export component LyricCard inherits ShareCard {
+    in property <string> title;
+    in property <string> artists;
+    in property <[string]> lines;
+    in property <image> cover;
+    property <length> gap: 20 * root.unit;
+    property <length> cover-size: 48 * root.unit;
+    // What the lines have, once the header and the name are in.
+    property <length> room: root.height - 2 * root.pad - root.cover-size - 2 * root.gap - name.preferred-height;
+    property <length> inner: root.width - 2 * root.pad;
+    // Smaller type only where five long lines won't fit, clipped past 8.
+    property <length> size: at-26.fit;
 
     at-26 := Fit {
         width: root.inner;

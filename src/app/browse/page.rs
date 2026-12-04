@@ -10,7 +10,7 @@ use crate::app::{
 };
 use crate::{
     Api as ApiGlobal, CardItem, RowItem, RowKind, Rows, TrackItem,
-    api::{self, CardLayout, Header, Page, QueueMode, Route, Section, Track},
+    api::{self, CardLayout, Header, Page, QueueMode, ReplayPeriod, Route, Section, Track},
     downloads::Downloads,
     images,
 };
@@ -334,6 +334,7 @@ impl App {
                 can_play: has_tracks || led,
                 can_shuffle: has_tracks || led || header.shuffle_playlist.is_some(),
                 can_radio: header.radio_id.is_some(),
+                can_story: has_tracks && matches!(route, Route::Replay(ReplayPeriod::Year(_))),
                 can_download: has_tracks && matches!(route, Route::Album(_) | Route::Playlist(_)),
                 can_share: header.link(&route).is_some(),
                 opens_artist: led,

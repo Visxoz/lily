@@ -9,7 +9,9 @@ use std::{
 
 use tokio::task::AbortHandle;
 
-use super::{account, now_playing, playback, playback::song_version::SongVersion, session};
+use super::{
+    account, library, now_playing, playback, playback::song_version::SongVersion, session,
+};
 use crate::{
     api::{self, Card, Page, Route, Track},
     downloads::Downloads,
@@ -299,6 +301,8 @@ pub(super) struct State {
     pub(super) replay: settings::Plays,
     /// Replay's periods as last read, which its pills offer.
     pub(super) replay_periods: Vec<api::ReplayPeriod>,
+    /// The year Replay last showed, which its story tells.
+    pub(super) replay_story: Option<library::replay::Story>,
 }
 
 impl State {

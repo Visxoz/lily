@@ -4,7 +4,7 @@ use slint::ComponentHandle;
 
 use super::{App, library::replay::this_month};
 use crate::{
-    Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras, PlaylistImport,
+    Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras, PlaylistImport, ReplayStory,
     api::{Rating, ReplayPeriod, Route, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -299,6 +299,10 @@ impl App {
         on!(import.on_create, |app, name| app.create_import(&name));
         on!(import.on_close, |app| app.close_import());
         on!(import.on_closed, |app| app.import_closed());
+        let story = ui.global::<ReplayStory>();
+        on!(story.on_save, |app| app.save_replay_card());
+        on!(story.on_copy, |app| app.copy_replay_card());
+        on!(story.on_closed, |app| app.replay_story_closed());
         on!(on_set_speed, |app, index| app.set_speed(index as usize));
         on!(on_set_close_to_tray, |app, value| app
             .set_close_to_tray(value));
