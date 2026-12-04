@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{
-    ArtistRef, Card, CardKind, Track,
+    ArtistRef, Card, CardKind, Track, UPLOADED_ALBUM, UPLOADED_ARTIST,
     convert::{CARD_THUMB, ROW_THUMB, fit_thumb},
     format::songs,
 };
@@ -192,7 +192,8 @@ impl Runs {
     /// The album a run links to, as (ID, name).
     pub fn album(&self) -> Option<(String, String)> {
         self.runs.iter().find_map(|run| {
-            let id = run.browse_id().filter(|id| id.starts_with("MPRE"))?;
+            let album = |id: &&str| id.starts_with("MPRE") || id.starts_with(UPLOADED_ALBUM);
+            let id = run.browse_id().filter(album)?;
             Some((id.to_owned(), run.text.clone()))
         })
     }
@@ -250,19 +251,26 @@ pub struct Watch {
 }
 
 impl Watch {
+    fn video_type(&self) -> &str {
+        let config = &self.watch_endpoint_music_supported_configs;
+        &config.watch_endpoint_music_config.music_video_type
+    }
+
     /// A video, which may have a song version; not a song, episode or own upload.
     pub fn is_video(&self) -> bool {
         !matches!(
-            self.watch_endpoint_music_supported_configs
-                .watch_endpoint_music_config
-                .music_video_type
-                .as_str(),
-            "" | "MUSIC_VIDEO_TYPE_ATV"
-                | "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
-                | "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
+            self.video_type(),
+            "" | "MUSIC_VIDEO_TYPE_ATV" | "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" | UPLOAD
         )
     }
+
+    pub fn is_upload(&self) -> bool {
+        self.video_type() == UPLOAD
+    }
 }
+
+/// A file the account uploaded.
+const UPLOAD: &str = "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK";
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -296,6 +304,10 @@ impl Browse {
     /// The kind and ID of a card opening this page, if one can.
     pub fn card(&self) -> Option<(CardKind, String)> {
         let id = &self.browse_id;
+        // Whatever its page type, which YouTube leaves unknown at times.
+        if id.starts_with(UPLOADED_ARTIST) {
+            return Some((CardKind::Artist, id.clone()));
+        }
         Some(match self.page_type() {
             "MUSIC_PAGE_TYPE_ALBUM" => (CardKind::Album, id.clone()),
             "MUSIC_PAGE_TYPE_ARTIST" => (CardKind::Artist, id.clone()),
@@ -389,6 +401,7 @@ impl TwoRow {
             artists: artists(&self.subtitle.runs),
             thumb: self.thumbnail_renderer.pick(ROW_THUMB),
             video: watch.is_video(),
+            upload: watch.is_upload(),
             ..Default::default()
         })
     }
@@ -480,6 +493,7 @@ impl ListItem {
             thumb: self.thumbnail.pick(ROW_THUMB),
             track_nr: self.index.text().trim().parse().ok(),
             video: watch.is_some_and(Watch::is_video),
+            upload: watch.is_some_and(Watch::is_upload),
             set_video_id: Some(self.playlist_item_data.playlist_set_video_id.clone())
                 .filter(|id| !id.is_empty()),
         })
@@ -623,7 +637,7 @@ impl Browsed {
     }
 }
 
-/// A page's tabs; the first holds it.
+/// A page's tabs; the selected one holds it, else the first.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Tabs {
@@ -632,7 +646,8 @@ pub struct Tabs {
 
 impl Tabs {
     pub fn sections(&self) -> Option<&Sections> {
-        let content = &self.tabs.first()?.tab_renderer.content;
+        let selected = self.tabs.iter().find(|t| t.tab_renderer.selected);
+        let content = &selected.or(self.tabs.first())?.tab_renderer.content;
         content.section_list_renderer.as_ref()
     }
 }
@@ -647,6 +662,8 @@ pub struct Tab {
 #[serde(default)]
 pub struct TabRenderer {
     pub content: TabContent,
+    /// The tab the page opens on, where it has several.
+    pub selected: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -670,7 +687,8 @@ impl Sections {
     }
 }
 
-/// A section, in whichever renderer holds its items.
+/// A section, in whichever renderer holds its items, at times inside an
+/// item section.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Shelf {
@@ -678,6 +696,7 @@ pub struct Shelf {
     pub music_shelf_renderer: Option<List>,
     pub music_carousel_shelf_renderer: Option<List>,
     pub grid_renderer: Option<List>,
+    pub item_section_renderer: Option<Sections>,
 }
 
 impl Shelf {
@@ -686,6 +705,7 @@ impl Shelf {
             .or(self.music_shelf_renderer)
             .or(self.music_carousel_shelf_renderer)
             .or(self.grid_renderer)
+            .or_else(|| self.item_section_renderer?.lists().next())
     }
 }
 

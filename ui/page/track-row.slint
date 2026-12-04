@@ -149,6 +149,12 @@ export component TrackRow inherits Rectangle {
             activated => { Api.track-action("remove-from-history", root.section, root.index); }
         }
 
+        if Api.uploads-shown && root.section == 0: MenuEntry {
+            text: "Delete from uploads";
+            icon: Icons.delete;
+            activated => { Api.track-action("delete-upload", root.section, root.index); }
+        }
+
         MenuDivider { }
 
         MenuEntry {

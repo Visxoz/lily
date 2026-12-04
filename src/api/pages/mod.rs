@@ -5,6 +5,7 @@ mod next;
 mod playlist;
 mod replays;
 mod search;
+mod uploads;
 
 use std::ops::Range;
 
@@ -18,7 +19,7 @@ use super::{
     format::playlist_meta,
     home_feed,
     innertube::Query,
-    is_video_id, lyrics,
+    is_upload_page, is_video_id, lyrics,
 };
 use crate::http::FetchError;
 
@@ -37,6 +38,27 @@ fn sections_page(sections: Vec<Section>) -> Page {
     Page {
         sections,
         ..Default::default()
+    }
+}
+
+/// Adds the cards after `token` to `cards`, answering the next token while
+/// the list goes on; `Err` should the step fail, add nothing or point at
+/// itself, as asking on would loop.
+async fn more_cards(
+    q: &Query,
+    token: &str,
+    kind: CardKind,
+    cards: Option<&mut Vec<Card>>,
+) -> std::result::Result<Option<String>, ()> {
+    let (added, next) = (library::library_cards(q, token, kind).await)
+        .map_err(|e| log::warn!("could not load more cards: {e}"))?;
+    let stuck = added.is_empty() || next.as_deref() == Some(token);
+    if let Some(cards) = cards {
+        cards.extend(added);
+    }
+    match next {
+        Some(_) if stuck => Err(()),
+        next => Ok(next),
     }
 }
 
@@ -59,6 +81,7 @@ impl Api {
                     ..page
                 })
             }
+            Route::Uploads(list) => uploads::page(q, *list).await,
             Route::Album(id) => playlist::album(q, id).await,
             Route::Playlist(id) => {
                 let (page, more) = playlist::playlist(q, id).await?;
@@ -67,6 +90,7 @@ impl Api {
                     ..page
                 })
             }
+            Route::Artist(id) if is_upload_page(id) => uploads::artist(q, id).await,
             Route::Artist(id) => artist::artist(q, id).await,
             Route::Genre(id) => explore::genre(q, id).await,
         }
@@ -269,21 +293,23 @@ impl Api {
                     page.more = Some(More::Shelves(feed));
                 }
             }
-            // A page a step, so leaving Library stops it.
+            // A page a step, so leaving the page stops it.
             Some(More::Albums(token)) => {
-                let (added, next) = library::more_albums(q, &token).await.unwrap_or_else(|e| {
-                    log::warn!("could not load more of the saved albums: {e}");
-                    (Vec::new(), Some(token.clone()))
-                });
-                let goes_on = !added.is_empty() && next.as_ref().is_some_and(|n| *n != token);
-                if let Some(cards) = saved_albums(&mut page.sections) {
-                    cards.extend(added);
+                let cards = saved_albums(&mut page.sections);
+                match more_cards(q, &token, CardKind::Album, cards).await {
+                    Ok(Some(next)) => page.more = Some(More::Albums(next)),
+                    Ok(None) => page.albums_cut_short = false,
+                    Err(()) => whole = false,
                 }
-                match next {
-                    None => page.albums_cut_short = false,
-                    Some(next) if goes_on => page.more = Some(More::Albums(next)),
-                    // Failed, added nothing, or points at itself: asking on would loop.
-                    Some(_) => whole = false,
+            }
+            Some(More::Cards(token, kind)) => {
+                let cards = match page.sections.first_mut() {
+                    Some(Section::Cards { cards, .. }) => Some(cards),
+                    _ => None,
+                };
+                match more_cards(q, &token, kind, cards).await {
+                    Ok(next) => page.more = next.map(|next| More::Cards(next, kind)),
+                    Err(()) => whole = false,
                 }
             }
         }
@@ -298,6 +324,11 @@ impl Api {
                 .await?
                 .into_header_tracks()),
             CardKind::Playlist => self.playlist_tracks(id).await,
+            // shortcut: an uploaded artist's first page of songs alone; load
+            // the rest as its page does should people miss them.
+            CardKind::Artist if is_upload_page(id) => Ok(uploads::artist(&self.query(), id)
+                .await?
+                .into_header_tracks()),
             // Top songs only, skipping the page's discography request.
             CardKind::Artist => artist::top_songs(&self.query(), id).await,
             CardKind::Genre | CardKind::Song => Ok(Vec::new()),
@@ -339,8 +370,8 @@ impl Api {
     /// YouTube's lyrics, or another site's better ones that agree with them,
     /// first, then the rest that agree, one per source.
     pub async fn lyrics(&self, track: &Track) -> Result<lyrics::Found> {
-        // A local file's name never leaves the PC.
-        if !is_video_id(&track.id) {
+        // A local file's name never leaves the PC, nor an upload's YouTube.
+        if !is_video_id(&track.id) || track.upload {
             return Ok(lyrics::Found::default());
         }
         let q = &self.query();

@@ -46,10 +46,11 @@ export component RenameDialog inherits Dialog {
     }
 }
 
-/// Asks before deleting one of the account's own playlists.
+/// Asks before deleting one of the account's own playlists, or uploads.
 export component DeleteDialog inherits ConfirmDialog {
     in property <string> name;
-    title: "Delete playlist";
+    in property <string> heading: "Delete playlist";
+    title: root.heading;
     message: "Delete “" + root.name + "”? This can't be undone.";
     action: "Delete";
 }

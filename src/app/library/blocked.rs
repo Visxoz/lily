@@ -35,6 +35,8 @@ impl App {
                     name: h.title.clone(),
                 })
             }),
+            // An uploaded artist is the account's own tags: no one to block.
+            "artist" if crate::api::is_upload_page(id) => None,
             "artist" => find_card(&state, CardKind::Artist, id).map(|c| ArtistRef {
                 id: Some(c.id.clone()),
                 name: c.title.clone(),

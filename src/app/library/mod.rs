@@ -7,6 +7,7 @@ pub(super) mod offline;
 pub(super) mod pins;
 pub(super) mod playlist_edit;
 mod radar;
+mod uploads;
 
 use std::rc::Rc;
 

@@ -5,7 +5,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use super::App;
 use crate::{
     Api as ApiGlobal, AppWindow, LyricsExtras,
-    api::{Rating, Route, SearchKind},
+    api::{Rating, Route, SearchKind, UploadList},
     audio::eq,
     audio_cache::AudioCache,
     platform::network,
@@ -37,6 +37,9 @@ impl App {
             "downloads" => app.navigate(Route::Downloads, true),
             "local" => app.navigate(Route::LocalFiles, true),
             "release-radar" => app.navigate(Route::ReleaseRadar, true),
+            "uploads" => app.navigate(Route::Uploads(UploadList::Songs), true),
+            "uploaded-albums" => app.navigate(Route::Uploads(UploadList::Albums), true),
+            "uploaded-artists" => app.navigate(Route::Uploads(UploadList::Artists), true),
             "add-folder" => app.add_folder(),
             _ => app.reload(),
         });
@@ -400,6 +403,8 @@ impl App {
             .rename_playlist(id.to_string(), &name));
         on!(on_delete_playlist, |app, id| app
             .delete_playlist(id.to_string()));
+        on!(on_delete_upload, |app, entity| app
+            .delete_upload(entity.to_string()));
         on!(api.on_move_track, |app, from, to, id| app.move_in_playlist(
             from as usize,
             to as usize,

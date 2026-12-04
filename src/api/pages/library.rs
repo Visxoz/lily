@@ -15,11 +15,7 @@ const ARTISTS: &str =
 const PLAYLISTS: &str = "4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
 
 pub(super) async fn saved_albums(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
-    more_albums(q, ALBUMS).await
-}
-
-pub(super) async fn more_albums(q: &Query, token: &str) -> Result<(Vec<Card>, Option<String>)> {
-    library_cards(q, token, CardKind::Album).await
+    library_cards(q, ALBUMS, CardKind::Album).await
 }
 
 /// The first page only.
@@ -32,7 +28,7 @@ pub(super) async fn saved_playlists(q: &Query) -> Result<Vec<Card>> {
     Ok(library_cards(q, PLAYLISTS, CardKind::Playlist).await?.0)
 }
 
-async fn library_cards(
+pub(super) async fn library_cards(
     q: &Query,
     token: &str,
     kind: CardKind,
@@ -70,10 +66,10 @@ fn read_history(page: &Browsed) -> Result<Vec<Track>> {
     Ok(tracks)
 }
 
-/// A History row's menu alone, the rest skipped unread.
+/// A list row's menu alone, the rest skipped unread.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HistoryRow {
+struct MenuRow {
     music_responsive_list_item_renderer: RowMenu,
 }
 
@@ -82,13 +78,34 @@ struct RowMenu {
     menu: serde_json::Value,
 }
 
+/// A list row's menu entries.
+fn menu_items(row: &str) -> Option<Vec<serde_json::Value>> {
+    let mut row: MenuRow = serde_json::from_str(row).ok()?;
+    let menu = &mut row.music_responsive_list_item_renderer.menu;
+    match menu.pointer_mut("/menuRenderer/items")?.take() {
+        serde_json::Value::Array(items) => Some(items),
+        _ => None,
+    }
+}
+
+/// What deleting an uploaded song's row takes, from its Delete entry's
+/// confirmation; a song's alone, as an album's would delete the whole album.
+pub(super) fn row_upload_entity(row: &str) -> Option<String> {
+    const COMMAND: &str = "/menuNavigationItemRenderer/navigationEndpoint/confirmDialogEndpoint/content/confirmDialogRenderer/confirmButton/buttonRenderer/command/musicDeletePrivatelyOwnedEntityCommand/entityId";
+    let items = menu_items(row)?;
+    let entity = (items.iter())
+        .filter_map(|item| item.pointer(COMMAND)?.as_str())
+        .find(|id| id.starts_with(crate::api::UPLOADED_SONG))?;
+    crate::api::library::checked_entity(entity)
+        .ok()
+        .map(str::to_owned)
+}
+
 /// The row's Remove from history token, found by its icon as the entries
 /// vary; only sane base64, as it goes into an edit.
 fn removal_token(row: &str) -> Option<String> {
-    let row: HistoryRow = serde_json::from_str(row).ok()?;
-    let menu = row.music_responsive_list_item_renderer.menu;
-    let items = menu.pointer("/menuRenderer/items")?;
-    let token = (items.as_array()?.iter())
+    let items = menu_items(row)?;
+    let token = (items.iter())
         .map(|item| &item["menuServiceItemRenderer"])
         .find(|item| item["icon"]["iconType"] == "REMOVE_FROM_HISTORY")?
         .pointer("/serviceEndpoint/feedbackEndpoint/feedbackToken")?

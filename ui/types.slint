@@ -169,6 +169,10 @@ export global Api {
     in property <int> own-privacy;
     /// The page is History, whose songs' menus take a play off it.
     in property <bool> history-shown;
+    /// The page lists uploads, whose songs' menus delete them; an uploaded
+    /// album's, whose header menu does.
+    in property <bool> uploads-shown;
+    in property <bool> upload-album;
 
     /// The rating known for `id`: only the playing song's is.
     public pure function rating-of(id: string) -> int {

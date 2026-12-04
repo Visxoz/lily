@@ -235,6 +235,9 @@ impl App {
         if let "rename" | "delete" | "public" | "unlisted" | "private" = action {
             return self.edit_playlist(action);
         }
+        if action == "delete-upload" {
+            return self.ask_delete_upload(None);
+        }
         if action == "block" {
             return self.toggle_block(self.artist_of("header", ""));
         }
@@ -571,6 +574,7 @@ impl App {
             "copy-link" if !track.is_local() => self.copy_link(api::link("song", &track.id)),
             "remove-from-playlist" => self.remove_from_playlist(section, track),
             "remove-from-history" if section == 0 => self.remove_from_history(index, track),
+            "delete-upload" if section == 0 => self.ask_delete_upload(Some(track)),
             "block" => self.toggle_block(track.artists.into_iter().next()),
             _ => {}
         }

@@ -4,7 +4,7 @@ import { PageRow } from "../page/page-row.slint";
 import { PageDrag } from "../page/track-row.slint";
 import { IconButton, PillButton, PillGroup, PlayButton } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
-import { MenuEntry, PopupMenu } from "../widgets/menu.slint";
+import { MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
 import { PagePlaceholder } from "../widgets/skeleton.slint";
 
 /// A round glow of `colour`, fading out from its centre.
@@ -179,6 +179,26 @@ export component PageView inherits Rectangle {
             text: "Release Radar";
             icon: Icons.sparkle;
             activated => { root.go("release-radar"); }
+        }
+
+        MenuDivider { }
+
+        MenuEntry {
+            text: "Uploads";
+            icon: Icons.note;
+            activated => { root.go("uploads"); }
+        }
+
+        MenuEntry {
+            text: "Uploaded albums";
+            icon: Icons.album;
+            activated => { root.go("uploaded-albums"); }
+        }
+
+        MenuEntry {
+            text: "Uploaded artists";
+            icon: Icons.account;
+            activated => { root.go("uploaded-artists"); }
         }
     }
 

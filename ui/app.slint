@@ -228,12 +228,13 @@ export component AppWindow inherits Window {
     in-out property <bool> picker-open;
     in property <bool> picker-loading;
     in property <[PlaylistChoice]> playlist-choices;
-    /// The account's own playlist the rename or delete dialog is for, and
-    /// its name as it was when that opened.
+    /// The account's own playlist the rename or delete dialog is for, or the
+    /// upload the upload one is, and its name as it was when that opened.
     in property <string> edit-playlist;
     in property <string> edit-title;
     in-out property <bool> rename-open;
     in-out property <bool> delete-open;
+    in-out property <bool> delete-upload-open;
     // A newer version to install, or empty, and the Updates row's text.
     in property <string> update-version;
     in property <string> update-status;
@@ -312,6 +313,7 @@ export component AppWindow inherits Window {
     callback pick-playlist(index: int);
     callback rename-playlist(id: string, name: string);
     callback delete-playlist(id: string);
+    callback delete-upload(entity: string);
     callback set-autoplay(value: bool);
     callback set-radio-length(index: int);
     callback set-radio-songs-only(value: bool);
@@ -422,7 +424,7 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.block-ai-open || root.animated-art-open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.block-ai-open || root.animated-art-open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -489,6 +491,7 @@ export component AppWindow inherits Window {
                 root.eq-open = false;
                 root.rename-open = false;
                 root.delete-open = false;
+                root.delete-upload-open = false;
                 return accept;
             }
             if ev.text == Key.Escape && root.queue-selected > 0 && root.queue-shown {
@@ -891,6 +894,13 @@ export component AppWindow inherits Window {
             asking <=> root.delete-open;
             name: root.edit-title;
             confirm => { root.delete-playlist(root.edit-playlist); }
+        }
+
+        DeleteDialog {
+            asking <=> root.delete-upload-open;
+            heading: "Delete from uploads";
+            name: root.edit-title;
+            confirm => { root.delete-upload(root.edit-playlist); }
         }
 
         if sign-in-linger.shown: SignInDialog {

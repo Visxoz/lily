@@ -195,6 +195,12 @@ export component PageHeader {
             icon: Icons.delete;
             activated => { Api.header-action("delete"); }
         }
+        if Api.upload-album: MenuDivider { }
+        if Api.upload-album: MenuEntry {
+            text: "Delete from uploads";
+            icon: Icons.delete;
+            activated => { Api.header-action("delete-upload"); }
+        }
     }
 
     if root.data.banner: Rectangle {

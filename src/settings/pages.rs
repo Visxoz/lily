@@ -89,6 +89,8 @@ fn is_page(path: &Path) -> bool {
 /// Other pages aren't kept.
 fn key(route: &Route) -> Option<(&str, &str)> {
     match route {
+        // Uploads can be deleted from elsewhere, so they never outlive the run.
+        route if route.is_upload() => None,
         Route::Album(id) => Some(("album", id)),
         Route::Playlist(id) => Some(("playlist", id)),
         Route::Artist(id) => Some(("artist", id)),

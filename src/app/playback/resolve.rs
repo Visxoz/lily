@@ -87,6 +87,8 @@ struct Resolver {
     /// A song the pointer rests on, which may never play, so its answer says
     /// nothing of the account; a run of hovered uploads would read as no Premium.
     guess: bool,
+    /// The account's own upload, which only its signed-in web client plays.
+    upload: bool,
 }
 
 impl Resolver {
@@ -107,6 +109,10 @@ impl Resolver {
         let video_id = video_id.as_str();
         if !api::is_video_id(video_id) {
             return Err("not a YouTube song".into());
+        }
+        if self.upload {
+            // Settled by the Premium path, so a copy kept counts as its.
+            return Ok((self.uploaded().await?, true));
         }
         let counts = !guess;
         let epoch = streams::refusal(video_id)?;
@@ -231,6 +237,9 @@ impl Resolver {
         if !api::is_video_id(video_id) {
             return Err("not a YouTube song".into());
         }
+        if self.upload {
+            return self.uploaded().await.map_err(Into::into);
+        }
         let visitor = self.api.visitor_data(false).await?;
         let cookie = self
             .api
@@ -254,6 +263,11 @@ impl Resolver {
         premium::diag(format!(
             "{video_id}: stream refused partway; asking for a fresh URL"
         ));
+        if self.upload {
+            // Its URLs are solved by the Premium path's player too.
+            self.premium.suspect_player();
+            return self.uploaded().await.map_err(Into::into);
+        }
         let visitor = self.api.visitor_data(false).await?;
         if !was_premium {
             return self
@@ -266,6 +280,20 @@ impl Resolver {
         solved_stream(&self.premium, video_id, &cookie, &visitor, false, None)
             .await
             .map_err(Into::into)
+    }
+
+    /// An upload's best stream at the quality asked, from the signed-in web
+    /// client, as no other plays it; counted nowhere, as it says nothing
+    /// about Premium or the song.
+    async fn uploaded(&self) -> Result<ResolvedStream, FetchError> {
+        let cookie = self.api.cookie().ok_or("Sign in to play your uploads")?;
+        let visitor = self.api.visitor_data(false).await?;
+        let (id, max_kbps) = (self.video_id.as_str(), self.quality.max_kbps());
+        let stream = solved_stream(&self.premium, id, &cookie, &visitor, true, max_kbps).await?;
+        Ok(ResolvedStream {
+            premium: false,
+            ..stream
+        })
     }
 
     /// The first plain-URL client to answer (at `itag`, if given), then,
@@ -339,11 +367,15 @@ impl App {
         let want_premium = state.signed_in
             && quality == Quality::High
             && state.playback.force_free.as_deref() != Some(video_id.as_str());
+        // Known by the queue's track, or the download's.
+        let upload = (state.queue.items().chain(&state.download_queue))
+            .any(|t| t.upload && t.id == video_id);
         Resolver {
             api: self.api.clone(),
             premium: Arc::clone(&self.premium),
             reopening: state.playback.reopening(&video_id),
             reports_play: state.reports_plays(),
+            upload,
             video_id,
             want_premium,
             quality,

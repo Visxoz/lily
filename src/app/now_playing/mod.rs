@@ -233,9 +233,13 @@ impl App {
         // Discord counts the time left on the clock.
         let speed = f64::from(state.settings.speed);
         let track = match state.queue.current() {
-            // A local file has no YouTube page to show; the last song's goes too.
+            // A local file has no YouTube page to show, nor one others can see
+            // an upload's; the last song's goes too.
             Some(track)
-                if state.settings.discord && self.ui().get_has_track() && !track.is_local() =>
+                if state.settings.discord
+                    && self.ui().get_has_track()
+                    && !track.is_local()
+                    && !track.upload =>
             {
                 Some(presence::Track {
                     video_id: track.id.clone(),

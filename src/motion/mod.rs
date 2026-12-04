@@ -135,7 +135,8 @@ impl Motion {
     /// The track's clip on disk, downloaded first should it need to be:
     /// `Ok(None)` when it has none.
     pub async fn clip(&self, track: &Track) -> Result<Option<PathBuf>, String> {
-        if track.is_local() {
+        // Their names stay off other sites.
+        if track.is_local() || track.upload {
             return Ok(None);
         }
         let cookie = lock(&self.cookie).clone();

@@ -8,13 +8,13 @@ use serde_json::value::RawValue;
 use super::library;
 use crate::api::{
     ArtistRef, Card, CardKind, CardLayout, Header, MoreTracks, PLAYLIST_LIMIT, Page,
-    PlaylistPrivacy, QueueMode, Result, Section, Track,
+    PlaylistPrivacy, QueueMode, Result, Section, Track, UPLOADED_ALBUM,
     convert::{CARD_THUMB, HEADER_THUMB, ROW_THUMB, card_section, join_artists, track_section},
     err,
     format::{playlist_meta, songs},
     innertube::{Query, logged_in},
     parse::{
-        Button, DOT, Item, List, MoreButton, Navigation, Runs, Shelf, Tab, TabContent, Tabs,
+        self, Button, DOT, Item, List, MoreButton, Navigation, Runs, Shelf, Tab, TabContent, Tabs,
         ThumbnailRenderer, UNEXPECTED, artists, continued, each, release_type, song_count,
     },
     signed_in,
@@ -262,9 +262,17 @@ impl DetailHeader {
     }
 }
 
-/// A list's songs and the next page's token.
-fn rows(list: &List) -> (Vec<Track>, Option<String>) {
-    (list.items().filter_map(Item::track).collect(), list.next())
+/// A list's songs and the next page's token; an upload's row carries what
+/// deleting it takes, unless it is a playlist's entry.
+pub(super) fn rows(list: &List) -> (Vec<Track>, Option<String>) {
+    let tracks = list.contents.iter().filter_map(|raw| {
+        let mut track = each::<Item>([raw]).next()?.track()?;
+        if track.upload && track.set_video_id.is_none() {
+            track.set_video_id = library::row_upload_entity(raw.get());
+        }
+        Some(track)
+    });
+    (tracks.collect(), list.next())
 }
 
 /// An album's or playlist's page as YouTube answered it.
@@ -352,10 +360,11 @@ impl Detail {
     }
 }
 
-/// Only own playlists keep entry IDs, which their edits take.
-fn keep_entries(mut tracks: Vec<Track>, own: bool) -> Vec<Track> {
+/// Only own playlists keep entry IDs, which their edits take, and uploads
+/// what deleting them takes.
+pub(super) fn keep_entries(mut tracks: Vec<Track>, own: bool) -> Vec<Track> {
     if !own {
-        for track in &mut tracks {
+        for track in tracks.iter_mut().filter(|t| t.upload_entity().is_none()) {
             track.set_video_id = None;
         }
     }
@@ -364,7 +373,7 @@ fn keep_entries(mut tracks: Vec<Track>, own: bool) -> Vec<Track> {
 
 /// Drops entries already listed, as a next page may restart; by entry, so a
 /// song listed twice keeps both.
-fn unseen(seen: &mut HashSet<String>, tracks: Vec<Track>) -> Vec<Track> {
+pub(super) fn unseen(seen: &mut HashSet<String>, tracks: Vec<Track>) -> Vec<Track> {
     let new = |t: &Track| {
         t.set_video_id
             .as_ref()
@@ -522,7 +531,14 @@ fn read_album(body: &str, id: &str) -> Result<Album> {
     let mut parts = subtitle.split(DOT);
     let label = release_type(parts.next().unwrap_or_default()).unwrap_or("Album");
     let year = parts.find(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    let artists = artists(&header.strapline_text_one.runs);
+    let upload = id.starts_with(UPLOADED_ALBUM);
+    // An upload names its artists in the subtitle, "Album • Artist • 2015".
+    let artists = match upload {
+        true => (parse::parts(&header.subtitle.runs).nth(1))
+            .filter(|p| !matches!(p, [run] if parse::is_year(&run.text)))
+            .map_or_else(Vec::new, parse::named),
+        false => artists(&header.strapline_text_one.runs),
+    };
     let album = (id.to_owned(), header.title.text());
     let mut number = 0;
     for track in &mut tracks {
@@ -534,7 +550,9 @@ fn read_album(body: &str, id: &str) -> Result<Album> {
         // A few albums number some tracks 0; those follow on.
         number = track.track_nr.filter(|&n| n > 0).unwrap_or(number + 1);
         track.track_nr = Some(number);
-        track.set_video_id = None;
+        if track.upload_entity().is_none() {
+            track.set_video_id = None;
+        }
     }
     let versions = (detail.carousels.iter())
         .filter(|c| c.title() == "Other versions")
@@ -548,7 +566,9 @@ fn read_album(body: &str, id: &str) -> Result<Album> {
         year: year.map(str::to_owned),
         cover: header.thumbnail.pick(HEADER_THUMB),
         row_cover: header.thumbnail.pick(ROW_THUMB),
-        playlist_id,
+        // An upload's is the account's alone: no radio, nothing to save,
+        // and nothing a signed-out read could fill in.
+        playlist_id: playlist_id.filter(|_| !upload),
         saved,
         count: header.count().map_or(tracks.len(), |n| n as usize),
         tracks,
@@ -940,6 +960,54 @@ mod tests {
 
         let signed_out = read_album(&album_answer(false), "MPREb_debut").unwrap();
         assert_eq!(signed_out.saved, None);
+    }
+
+    #[test]
+    fn opens_an_uploaded_album_without_a_radio() {
+        let id = "FEmusic_library_privately_owned_release_detailb_po_y";
+        let artist = json!({"text": "The Lanterns", "navigationEndpoint": {"browseEndpoint": {
+            "browseId": "FEmusic_library_privately_owned_artist_detaila_po_x",
+            "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_UNKNOWN"}}}}});
+        let delete = json!({"menuNavigationItemRenderer": {"navigationEndpoint": {"confirmDialogEndpoint": {"content": {
+            "confirmDialogRenderer": {"confirmButton": {"buttonRenderer": {"command": {
+                "musicDeletePrivatelyOwnedEntityCommand": {"entityId": "t_po_two"}}}}}}}}}});
+        let mut row = album_row(
+            "uuuuuuuuuuu",
+            "Low Tide",
+            "1",
+            "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK",
+            json!({}),
+        );
+        let item = &mut row["musicResponsiveListItemRenderer"];
+        item["playlistItemData"] = json!({"videoId": "uuuuuuuuuuu"});
+        item["menu"] = json!({"menuRenderer": {"items": [delete]}});
+        let body = json!({
+            "header": {"musicDetailHeaderRenderer": {
+                "title": runs(&["Harbour Lights"]),
+                "subtitle": {"runs": [{"text": "Album"}, {"text": DOT}, artist, {"text": DOT}, {"text": "2015"}]},
+                "secondSubtitle": runs(&["9 songs", DOT, "40 minutes"]),
+                "menu": {"menuRenderer": {"topLevelButtons": [{"buttonRenderer": {"navigationEndpoint": {
+                    "watchPlaylistEndpoint": {"playlistId": "MLPRb_po_y"}}}}]}}}},
+            "contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {
+                "sectionListRenderer": {"contents": [{"musicShelfRenderer": {"contents": [row]}}]}}}}]}}
+        });
+        let album = read_album(&body.to_string(), id).unwrap();
+        assert_eq!(album.playlist_id, None, "the account's alone");
+        let page = album.page();
+        let header = page.header.as_ref().unwrap();
+        assert!(header.radio_id.is_none() && header.save_id.is_none());
+        assert_eq!(header.subtitle, "The Lanterns");
+        assert!(header.meta.starts_with("2015"));
+        let track = &page.header_tracks()[0];
+        assert!(track.upload && track.track_nr == Some(1));
+        assert_eq!(track.artist_names(), "The Lanterns");
+        assert_eq!(track.upload_entity(), Some("t_po_two"), "kept to delete by");
+
+        let mut unnamed = body;
+        let subtitle = runs(&["Album", DOT, "2015"]);
+        unnamed["header"]["musicDetailHeaderRenderer"]["subtitle"] = subtitle;
+        let album = read_album(&unnamed.to_string(), id).unwrap();
+        assert!(album.artists.is_empty(), "never the year");
     }
 
     #[test]

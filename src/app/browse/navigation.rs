@@ -9,13 +9,14 @@ use super::page::drop_albums_rest_unless;
 use crate::app::{App, HistoryEntry, s};
 use crate::{
     Api as ApiGlobal, AppWindow,
-    api::{self, Page, Route},
+    api::{self, Page, Route, UploadList},
     settings,
 };
 
 const PAGE_FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const PAGE_CACHE_SIZE: usize = 12;
 const SUGGEST_DELAY: Duration = Duration::from_millis(150);
+const NO_UPLOADS: &str = "Music you upload to YouTube Music shows up here.";
 
 /// Whether an expired copy shows while it reloads: not one half-loaded, whose
 /// continuation expired too, nor one paging on scroll, as refreshing fetches all.
@@ -57,15 +58,18 @@ impl App {
             match route {
                 Route::Album(_) => "album",
                 // Song lists with a header, as a playlist's.
-                Route::Playlist(_) | Route::History | Route::LocalFiles | Route::Downloads => {
-                    "playlist"
-                }
+                Route::Playlist(_)
+                | Route::History
+                | Route::LocalFiles
+                | Route::Downloads
+                | Route::Uploads(UploadList::Songs) => "playlist",
+                Route::Artist(ref id) if api::is_upload_page(id) => "playlist",
                 Route::Artist(_) => "artist",
                 Route::Genre(_) => "genre",
                 Route::Home if signed_in => "home",
                 Route::Home => "trending",
                 Route::Explore => "chips",
-                Route::Library | Route::ReleaseRadar => "grid",
+                Route::Library | Route::ReleaseRadar | Route::Uploads(_) => "grid",
                 Route::Search(_, None) => "search",
                 Route::Search(_, Some(kind)) if kind.songs() => "songs",
                 Route::Search(..) => "cards",
@@ -76,6 +80,8 @@ impl App {
         let global = ui.global::<ApiGlobal>();
         global.set_history_shown(route == Route::History);
         // Until the page loads and says whether it is one.
+        global.set_uploads_shown(false);
+        global.set_upload_album(false);
         global.set_own_playlist(false);
         global.set_more_paused(false);
         ui.set_page_error(SharedString::new());
@@ -121,8 +127,7 @@ impl App {
 
         // An expired copy shows while a fresh one loads behind it.
         if let Some((page, fresh, cached_at)) = self.cached_page(&route) {
-            ui.set_page_loading(false);
-            self.show_page(page);
+            self.show_loaded(page);
             if !fresh {
                 self.refresh_page(route, signed_in, generation, cached_at);
             }
@@ -226,7 +231,7 @@ impl App {
                 if let Some(route) = cache_as {
                     self.cache_page(route, page.clone());
                 }
-                self.show_page(page);
+                self.show_loaded(page);
             }
             Err(e) => {
                 log::warn!("page failed: {e}");
@@ -348,7 +353,7 @@ impl App {
                         page.sections = sections;
                         app.show_arranged(page);
                     }
-                    None => app.show_page(page),
+                    None => app.show_loaded(page),
                 }
             },
         );
@@ -491,6 +496,13 @@ impl App {
                 ui.set_page_empty(true);
             }
         }
+    }
+
+    /// A page from YouTube, or for uploads, should there be none, the
+    /// message in its place.
+    fn show_loaded(self: &Rc<Self>, page: Page) {
+        let none = page.sections.is_empty() && self.state.borrow().route.is_upload();
+        self.show_or_empty((!none).then_some(page), NO_UPLOADS);
     }
 
     /// A message in place of the page, dropping the last page's scroll and tint.

@@ -27,7 +27,7 @@ pub(in crate::app) fn songs(page: &mut Page) -> Option<&mut Vec<Track>> {
 
 /// Counts `change` more songs in the header, whose count takes in those past
 /// the ones loaded.
-fn recount(page: &mut Page, change: i64) {
+pub(super) fn recount(page: &mut Page, change: i64) {
     let count = song_count(page).map(|n| n.saturating_add_signed(change));
     let meta = api::playlist_meta(count, page.header_tracks(), page.more.is_none());
     if let Some(header) = &mut page.header {
@@ -143,15 +143,18 @@ impl App {
     }
 
     /// Offers the page's edits should it be one of the account's own
-    /// playlists loaded whole, so every entry's place is known.
+    /// playlists, or uploads, loaded whole, so every entry's place is known.
     pub(in crate::app) fn offer_edits(&self) {
         let state = self.state.borrow();
-        let header = (state.signed_in && state.page.more.is_none())
+        let whole = (state.signed_in && state.page.more.is_none())
             .then_some(state.page.header.as_ref())
-            .flatten()
-            .filter(|h| h.editable);
+            .flatten();
+        let header = whole.filter(|h| h.editable);
         let ui = self.ui();
         let api = ui.global::<ApiGlobal>();
+        let uploads = whole.is_some() && state.route.is_upload();
+        api.set_uploads_shown(uploads);
+        api.set_upload_album(uploads && state.route.upload_entity().is_some());
         api.set_own_playlist(header.is_some());
         api.set_own_songs(state.page.header_tracks().len() as i32);
         api.set_own_privacy(match header.and_then(|h| h.privacy) {
@@ -209,7 +212,7 @@ impl App {
         }
     }
 
-    fn take_row(&self, at: usize) {
+    pub(super) fn take_row(&self, at: usize) {
         if let Some(first) = self.first_song_row()
             && first + at < self.rows().row_count()
         {
@@ -376,35 +379,49 @@ impl App {
                 if app.state.borrow().account != account {
                     return;
                 }
-                let route = Route::Playlist(id.clone());
-                app.forget_page(&route);
-                let (shown, back) = {
-                    let mut state = app.state.borrow_mut();
-                    let state = &mut *state;
-                    state.page_cache.remove(&Route::Library);
-                    // Neither Back nor Forward is to land on it.
-                    let back = forget(&mut state.back, &mut state.forward, &route, &state.route);
-                    (state.route == route, back)
-                };
-                if (app.state.borrow().settings.pinned).has(CardKind::Playlist, &id) {
-                    app.update_settings(|s| {
-                        s.pinned.remove(CardKind::Playlist, &id);
-                    });
-                }
+                app.state.borrow_mut().page_cache.remove(&Route::Library);
                 app.edit_library(|cards| cards.retain(|c| c.id != id));
-                if !shown {
-                    app.update_nav(&app.ui());
-                    return;
-                }
-                match back {
-                    Some(entry) => {
-                        app.state.borrow_mut().restore_scroll = Some(entry.scroll);
-                        app.navigate(entry.route, false);
-                    }
-                    None => app.navigate(Route::Library, false),
-                }
+                app.leave_deleted(Route::Playlist(id));
             },
         );
+    }
+
+    /// Unpins something deleted, should it be pinned.
+    pub(super) fn unpin(self: &Rc<Self>, kind: CardKind, id: &str) {
+        if (self.state.borrow().settings.pinned).has(kind, id) {
+            self.update_settings(|s| {
+                s.pinned.remove(kind, id);
+            });
+        }
+    }
+
+    /// Forgets the page of a deleted playlist or album, and its pin; should
+    /// it be on screen, leaves it for the page before, or the library.
+    pub(in crate::app) fn leave_deleted(self: &Rc<Self>, route: Route) {
+        self.forget_page(&route);
+        let (shown, back) = {
+            let mut state = self.state.borrow_mut();
+            let state = &mut *state;
+            // Neither Back nor Forward is to land on it.
+            let back = forget(&mut state.back, &mut state.forward, &route, &state.route);
+            (state.route == route, back)
+        };
+        match &route {
+            Route::Album(id) => self.unpin(CardKind::Album, id),
+            Route::Playlist(id) => self.unpin(CardKind::Playlist, id),
+            _ => {}
+        }
+        if !shown {
+            self.update_nav(&self.ui());
+            return;
+        }
+        match back {
+            Some(entry) => {
+                self.state.borrow_mut().restore_scroll = Some(entry.scroll);
+                self.navigate(entry.route, false);
+            }
+            None => self.navigate(Route::Library, false),
+        }
     }
 
     pub(in crate::app) fn remove_from_playlist(self: &Rc<Self>, section: usize, track: Track) {

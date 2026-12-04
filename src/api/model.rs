@@ -24,8 +24,13 @@ pub struct Track {
     /// Premium formats.
     #[serde(default)]
     pub video: bool,
-    /// The row's own ID on its page: an own playlist's entry, or a History
-    /// play's removal token. Never saved, as it means nothing elsewhere.
+    /// A file the account uploaded, which only it can play. Saved only when
+    /// set, so files stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upload: bool,
+    /// The row's own ID on its page: an own playlist's entry, a History
+    /// play's removal token, or what deleting an upload takes. Never saved,
+    /// as it means nothing elsewhere.
     #[serde(skip)]
     pub set_video_id: Option<String>,
 }
@@ -61,6 +66,11 @@ impl Track {
             .as_ref()
             .filter(|_| !self.is_local())
             .map(|(id, _)| id.as_str())
+    }
+
+    /// What deleting the uploaded song takes, as its uploads row carries it.
+    pub fn upload_entity(&self) -> Option<&str> {
+        (self.set_video_id.as_deref()).filter(|e| self.upload && e.starts_with(UPLOADED_SONG))
     }
 
     pub fn album_name(&self) -> &str {
@@ -322,6 +332,8 @@ pub enum More {
     Search(String),
     /// Library's further saved albums, from this token.
     Albums(String),
+    /// The rest of a page's one grid, of this kind, from this token.
+    Cards(String, CardKind),
 }
 
 #[derive(Debug, Clone)]
@@ -346,12 +358,51 @@ pub enum Route {
     /// New releases from the artists the account follows and plays, made on
     /// this PC.
     ReleaseRadar,
+    /// One of the account's lists of uploads.
+    Uploads(UploadList),
     /// Every kind's top results, or one kind's full list.
     Search(String, Option<SearchKind>),
     Album(String),
     Playlist(String),
     Artist(String),
     Genre(String),
+}
+
+/// The account's uploads, listed by song, album or artist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UploadList {
+    Songs,
+    Albums,
+    Artists,
+}
+
+impl UploadList {
+    pub fn browse_id(self) -> &'static str {
+        match self {
+            Self::Songs => "FEmusic_library_privately_owned_tracks",
+            Self::Albums => "FEmusic_library_privately_owned_releases",
+            Self::Artists => "FEmusic_library_privately_owned_artists",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Songs => "Uploads",
+            Self::Albums => "Uploaded albums",
+            Self::Artists => "Uploaded artists",
+        }
+    }
+}
+
+/// Uploaded albums' and artists' pages, whose IDs follow these.
+pub const UPLOADED_ALBUM: &str = "FEmusic_library_privately_owned_release_detail";
+pub const UPLOADED_ARTIST: &str = "FEmusic_library_privately_owned_artist_detail";
+/// What deleting an uploaded song takes starts so; an album's differs.
+pub const UPLOADED_SONG: &str = "t_po_";
+
+/// An uploads list's or an uploaded album's or artist's page.
+pub fn is_upload_page(id: &str) -> bool {
+    id.starts_with("FEmusic_library_privately_owned_")
 }
 
 /// One kind of search result, in the order of the search page's filters
@@ -405,6 +456,8 @@ pub fn link(kind: &str, id: &str) -> Option<String> {
         // Albums go by their MPREb_ browse ID.
         "album" => "browse/",
         "playlist" => "playlist?list=",
+        // An uploaded artist has no channel.
+        "artist" if is_upload_page(id) => "browse/",
         "artist" => "channel/",
         _ => return None,
     };
@@ -418,6 +471,23 @@ impl Route {
             Route::Album(id) => link("album", id),
             Route::Playlist(id) => link("playlist", id),
             Route::Artist(id) => link("artist", id),
+            _ => None,
+        }
+    }
+
+    /// One of the account's uploads lists, or an uploaded album's or artist's page.
+    pub fn is_upload(&self) -> bool {
+        match self {
+            Route::Uploads(_) => true,
+            Route::Album(id) | Route::Artist(id) => is_upload_page(id),
+            _ => false,
+        }
+    }
+
+    /// What deleting the uploaded album on this page takes: its ID less the prefix.
+    pub fn upload_entity(&self) -> Option<&str> {
+        match self {
+            Route::Album(id) => id.strip_prefix(UPLOADED_ALBUM),
             _ => None,
         }
     }
@@ -462,6 +532,12 @@ mod tests {
         assert_eq!(
             Route::Artist("UCx".into()).link().as_deref(),
             Some("https://music.youtube.com/channel/UCx")
+        );
+        let uploaded = format!("{UPLOADED_ARTIST}a_po_x");
+        assert_eq!(
+            Route::Artist(uploaded.clone()).link(),
+            Some(format!("https://music.youtube.com/browse/{uploaded}")),
+            "an uploaded artist has no channel"
         );
         assert_eq!(link("genre", "x"), None);
         assert_eq!(Route::Home.link(), None);
@@ -524,6 +600,30 @@ mod tests {
             }
         );
         assert!(serde_json::from_str::<Track>("{}").is_err());
+    }
+
+    #[test]
+    fn uploads_are_known_by_route_and_saved_only_when_set() {
+        let album = Route::Album(format!("{UPLOADED_ALBUM}b_po_y"));
+        assert!(album.is_upload() && Route::Uploads(UploadList::Songs).is_upload());
+        assert_eq!(album.upload_entity(), Some("b_po_y"));
+        assert!(!Route::Album("MPREb_x".into()).is_upload());
+        assert_eq!(Route::Album("MPREb_x".into()).upload_entity(), None);
+
+        let mut track = Track {
+            id: "v1".into(),
+            upload: true,
+            set_video_id: Some("t_po_one".into()),
+            ..Default::default()
+        };
+        assert_eq!(track.upload_entity(), Some("t_po_one"));
+        let saved = serde_json::to_string(&track).unwrap();
+        assert!(serde_json::from_str::<Track>(&saved).unwrap().upload);
+        track.set_video_id = Some("playlist entry".into());
+        assert_eq!(track.upload_entity(), None, "an own playlist's entry");
+        track.upload = false;
+        let saved = serde_json::to_string(&track).unwrap();
+        assert!(!saved.contains("upload"), "files stay as they were");
     }
 
     #[test]

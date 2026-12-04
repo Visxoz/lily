@@ -153,6 +153,7 @@ pub(super) fn song(path: &Path, found: Tags, cover: bool, seconds: Option<f64>) 
         track_nr: found.track_nr,
         id,
         video: false,
+        upload: false,
         set_video_id: None,
     };
     Some(Song {

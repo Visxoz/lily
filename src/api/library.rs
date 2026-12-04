@@ -55,6 +55,16 @@ fn youtube_id(id: &str) -> Result<&str> {
     }
 }
 
+/// `id`, should it be in the shape of an upload's, which grows with an
+/// album's names.
+pub(super) fn checked_entity(id: &str) -> Result<&str> {
+    if (1..=1024).contains(&id.len()) && super::id_chars(id) {
+        Ok(id)
+    } else {
+        Err("not an upload's ID".into())
+    }
+}
+
 impl Api {
     async fn edit(&self, endpoint: &str, body: Value) -> Result<String> {
         let q = super::signed_in(&self.query())?;
@@ -212,6 +222,14 @@ impl Api {
     pub async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
         let body = json!({ "playlistId": youtube_id(playlist_id)? });
         performed(&self.edit("playlist/delete", body).await?)
+    }
+
+    /// Deletes an uploaded song or album by what its row or page carries;
+    /// YouTube keeps no copy.
+    pub async fn delete_upload(&self, entity: &str) -> Result<()> {
+        let body = json!({ "entityId": checked_entity(entity)? });
+        let endpoint = "music/delete_privately_owned_entity";
+        performed(&self.edit(endpoint, body).await?)
     }
 
     /// Saves an album or playlist to the library, by the playlist ID its
@@ -545,6 +563,56 @@ mod tests {
             failures
         });
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    /// On a copy of the app's sign-in, lists the account's uploads and opens
+    /// one album's or artist's page; reads only, and passes with none.
+    #[test]
+    #[ignore = "reads the signed-in account's uploads"]
+    fn live_lists_uploads() {
+        use crate::api::{CardKind, Route, UploadList};
+        let dir = Scratch::new("uploads");
+        let Some(api) = dir.signed_in() else {
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().expect("runtime starts");
+        rt.block_on(async {
+            let mut opened = None;
+            for list in [UploadList::Songs, UploadList::Albums, UploadList::Artists] {
+                let page = api.page(&Route::Uploads(list), true).await;
+                let mut page = page.unwrap_or_else(|e| panic!("{}: {e}", list.title()));
+                while page.more.is_some() {
+                    let whole;
+                    (page, whole) = api.complete(page).await;
+                    assert!(whole, "{}: the rest loads", list.title());
+                }
+                let songs = page.header_tracks();
+                let cards: Vec<_> = page.sections.iter().flat_map(|s| s.cards()).collect();
+                let deletable = songs.iter().filter(|t| t.upload_entity().is_some()).count();
+                eprintln!(
+                    "{}: {} songs, {deletable} with what deleting takes, {} cards",
+                    list.title(),
+                    songs.len(),
+                    cards.len()
+                );
+                assert!(songs.iter().all(|t| t.upload && !t.video));
+                opened = opened.or_else(|| {
+                    let card = cards.first()?;
+                    Some(match card.kind {
+                        CardKind::Artist => Route::Artist(card.id.clone()),
+                        _ => Route::Album(card.id.clone()),
+                    })
+                });
+            }
+            let Some(route) = opened else {
+                return eprintln!("no uploaded albums or artists to open");
+            };
+            let page = api.page(&route, true).await;
+            let page = page.expect("an upload's page opens");
+            let songs = page.header_tracks();
+            eprintln!("an uploaded album or artist: {} songs", songs.len());
+            assert!(!songs.is_empty() && songs.iter().all(|t| t.upload));
+        });
     }
 
     /// Removes the folder, which holds a copy of the sign-in, however the
