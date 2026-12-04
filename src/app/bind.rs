@@ -327,7 +327,7 @@ impl App {
                 "next" => app.skip(),
                 "previous" => app.previous(),
                 // The overlay works in clock time.
-                "seek-by" => app.seek_to(app.player.position() + value as f64 * app.speed()),
+                "seek-by" => app.seek_to(app.position() + value as f64 * app.speed()),
                 "seek-to" => app.seek_to(value as f64 * app.speed()),
                 _ => {}
             }

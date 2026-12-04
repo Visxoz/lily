@@ -576,16 +576,21 @@ impl App {
         }
     }
 
+    /// Where the current song is: the player's place once it sounds, else
+    /// where it is to start, as the player holds nothing of it yet.
+    pub(super) fn position(&self) -> f64 {
+        if self.state.borrow().playback.started {
+            self.player.position()
+        } else {
+            self.resume_position()
+        }
+    }
+
     /// A long queue is cut to the part around the current track before copying.
     fn session(&self) -> Option<settings::Session> {
         let state = self.state.borrow();
         let index = state.queue.current_index()?;
-        let current = state.queue.current().map(|t| t.id.as_str());
-        let position = match &state.playback.resume {
-            Some((id, position)) if Some(id.as_str()) == current => *position,
-            _ if state.playback.started => self.player.position(),
-            _ => 0.0,
-        };
+        let position = self.position();
         let window = settings::Session::window(state.queue.len(), index);
         Some(settings::Session {
             queue: state

@@ -74,7 +74,7 @@ pub(super) struct Playback {
     /// A track whose Premium stream failed and plays the free one instead.
     pub(super) force_free: Option<String>,
     /// Where a track is to start: restored from the last run, sought to
-    /// while stopped, or where a Premium retry or dropped connection left
+    /// before it sounds, or where a Premium retry or dropped connection left
     /// off. Kept until it sounds, so a load that fails starts there again.
     pub(super) resume: Option<(String, f64)>,
     /// The generation whose play is already recorded: a free-stream retry
@@ -288,10 +288,9 @@ impl State {
 
     /// Replaces the queue, dropping Smart Shuffle's batch for the old one.
     pub(super) fn set_queue(&mut self, tracks: Vec<Track>, start: usize, shuffle: bool) {
-        // Chosen afresh, a song that dropped starts over.
-        if self.playback.reopen.take().is_some() {
-            self.playback.resume = None;
-        }
+        // Chosen afresh, a song restored or dropped starts over.
+        self.playback.reopen = None;
+        self.playback.resume = None;
         self.queue.set(tracks, start, shuffle);
         self.current_chosen();
         self.queue_generation += 1;

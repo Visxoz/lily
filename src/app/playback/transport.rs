@@ -102,7 +102,7 @@ impl App {
     }
 
     pub(in crate::app) fn previous(self: &Rc<Self>) {
-        if self.player.position() > RESTART_AFTER_SECS {
+        if self.position() > RESTART_AFTER_SECS {
             self.seek_to(0.0);
             // Starting over is a new play, as a replay through repeat-one is.
             if self.state.borrow().playback.started {
@@ -172,11 +172,11 @@ impl App {
         };
         let stopped = self.stopped();
         {
-            // With nothing to seek in, or a song being opened again, the
-            // track starts here.
+            // Until the song sounds, the player may hold nothing to seek in
+            // (the engine drops a seek before the load), so it starts here.
             let mut state = self.state.borrow_mut();
-            if let Some(id) = state.queue.current().map(|t| t.id.clone())
-                && (stopped || state.playback.reopening(&id))
+            if !state.playback.started
+                && let Some(id) = state.queue.current().map(|t| t.id.clone())
             {
                 state.playback.resume = Some((id, secs));
             }

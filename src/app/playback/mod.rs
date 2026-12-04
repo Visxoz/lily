@@ -102,11 +102,7 @@ impl App {
         }
         self.player.set_paused(false);
 
-        let resume = match &self.state.borrow().playback.resume {
-            Some((id, position)) if *id == track.id => *position,
-            _ => 0.0,
-        };
-        self.present(&track, resume);
+        self.present(&track, self.resume_position());
         let ui = self.ui();
         ui.set_np_loading(true);
         ui.set_np_quality(SharedString::new());
