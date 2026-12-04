@@ -261,8 +261,8 @@ msgstr "与平时相同"
 msgid "Speed"
 msgstr "播放速度"
 
-msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr "加快或放慢播放，音高随之变化，就像黑胶唱片一样。"
+msgid "Faster or slower, keeping the pitch."
+msgstr "加快或放慢播放，音高保持不变。"
 
 msgid "Custom"
 msgstr "自定"

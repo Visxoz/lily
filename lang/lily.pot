@@ -348,7 +348,7 @@ msgid "Speed"
 msgstr ""
 
 #: ui/dialogs/settings.slint
-msgid "Faster or slower, the pitch moving with it as on a record."
+msgid "Faster or slower, keeping the pitch."
 msgstr ""
 
 #: ui/dialogs/settings.slint src/app/preferences.rs

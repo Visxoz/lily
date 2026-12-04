@@ -263,8 +263,8 @@ msgstr "Wie sonst"
 msgid "Speed"
 msgstr "Geschwindigkeit"
 
-msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr "Schneller oder langsamer, die Tonhöhe ändert sich mit, wie bei einer Schallplatte."
+msgid "Faster or slower, keeping the pitch."
+msgstr "Schneller oder langsamer, bei gleicher Tonhöhe."
 
 msgid "Custom"
 msgstr "Angepasst"

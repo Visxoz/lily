@@ -265,8 +265,8 @@ msgstr "Как обычно"
 msgid "Speed"
 msgstr "Скорость"
 
-msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr "Быстрее или медленнее; высота тона меняется вместе со скоростью, как на пластинке."
+msgid "Faster or slower, keeping the pitch."
+msgstr "Быстрее или медленнее, без изменения высоты тона."
 
 msgid "Custom"
 msgstr "Свои настройки"

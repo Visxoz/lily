@@ -263,8 +263,8 @@ msgstr "Como siempre"
 msgid "Speed"
 msgstr "Velocidad"
 
-msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr "Más rápido o más lento, con el tono cambiando a la par, como en un disco."
+msgid "Faster or slower, keeping the pitch."
+msgstr "Más rápido o más lento, sin cambiar el tono."
 
 msgid "Custom"
 msgstr "Personalizado"

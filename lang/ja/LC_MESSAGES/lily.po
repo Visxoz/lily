@@ -261,8 +261,8 @@ msgstr "通常と同じ"
 msgid "Speed"
 msgstr "再生速度"
 
-msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr "速くしたり遅くしたりします。レコードのように、音の高さも一緒に変わります。"
+msgid "Faster or slower, keeping the pitch."
+msgstr "速くしたり遅くしたりします。音の高さは変わりません。"
 
 msgid "Custom"
 msgstr "カスタム"

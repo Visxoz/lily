@@ -263,8 +263,8 @@ msgstr "Her Zamanki Gibi"
 msgid "Speed"
 msgstr "Hız"
 
-msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr "Daha hızlı ya da daha yavaş; ses perdesi de plaktaki gibi onunla birlikte değişir."
+msgid "Faster or slower, keeping the pitch."
+msgstr "Daha hızlı ya da daha yavaş; ses perdesi değişmez."
 
 msgid "Custom"
 msgstr "Özel"

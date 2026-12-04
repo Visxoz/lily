@@ -261,8 +261,8 @@ msgstr "평소와 같음"
 msgid "Speed"
 msgstr "재생 속도"
 
-msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr "더 빠르게 또는 느리게 재생하며, 레코드처럼 음높이도 함께 바뀝니다."
+msgid "Faster or slower, keeping the pitch."
+msgstr "음높이는 그대로 두고 더 빠르게 또는 느리게 재생합니다."
 
 msgid "Custom"
 msgstr "사용자 설정"
