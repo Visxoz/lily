@@ -26,9 +26,12 @@ export component NavRow inherits Rectangle {
         }
     }
 
+    // Elided, as some languages' names run long.
     if root.wide: Text {
         x: 54px;
+        width: parent.width - self.x - 10px;
         height: 100%;
+        overflow: elide;
         vertical-alignment: center;
         text: root.label;
         font-size: 15px;
@@ -157,7 +160,9 @@ export component Sidebar inherits Rectangle {
 
             if root.wide: Text {
                 x: 54px;
+                width: parent.width - self.x - 10px;
                 height: 100%;
+                overflow: elide;
                 vertical-alignment: center;
                 text: @tr("Your Library");
                 font-size: 16px;
@@ -216,6 +221,7 @@ export component Sidebar inherits Rectangle {
                     spacing: 10px;
                     Text {
                         text: @tr("Bring your library");
+                        wrap: word-wrap;
                         font-size: 16px;
                         font-weight: 700;
                         color: Theme.text;

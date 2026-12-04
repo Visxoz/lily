@@ -110,7 +110,8 @@ export component ActionPill {
     property <color> fg: root.primary ? Theme.text-inverse : Theme.text;
     callback clicked();
     height: 48px;
-    width: content.preferred-width;
+    // Capped, eliding the label, as some languages' run long; English's fit.
+    width: min(content.preferred-width, 280px);
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
@@ -144,6 +145,7 @@ export component ActionPill {
             }
             Text {
                 text: root.text;
+                overflow: elide;
                 vertical-alignment: center;
                 font-size: 15px;
                 font-weight: 700;

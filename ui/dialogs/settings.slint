@@ -140,7 +140,10 @@ component SectionTabs inherits Rectangle {
         spacing: 12px;
         for label[i] in root.labels: TouchArea {
             property <bool> active: root.current == i;
-            width: title.preferred-width;
+            // Should a language's names outgrow the card, each tab gives up
+            // width in step with its own and elides.
+            preferred-width: title.preferred-width;
+            horizontal-stretch: title.preferred-width / 1px;
             mouse-cursor: pointer;
             accessible-role: tab;
             accessible-label: label;
@@ -151,7 +154,9 @@ component SectionTabs inherits Rectangle {
             clicked => { root.picked(i); }
             // Same weight either way, so the tabs never shift.
             title := Text {
+                width: parent.width;
                 text: label;
+                overflow: elide;
                 font-size: 13px;
                 font-weight: 600;
                 accessible-role: none;
