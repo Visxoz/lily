@@ -272,10 +272,14 @@ impl App {
         on!(on_set_rating_buttons, |app, value| app
             .update_settings(|s| s.rating_buttons = value));
         let extras = ui.global::<LyricsExtras>();
-        on!(extras.on_set_translate, |app, on| app
-            .update_settings(|s| s.lyrics_translation = on));
-        on!(extras.on_set_romanise, |app, on| app
-            .update_settings(|s| s.lyrics_romanisation = on));
+        on!(extras.on_set_translate, |app, on| {
+            app.update_settings(|s| s.lyrics_translation = on);
+            app.make_lyrics_extras();
+        });
+        on!(extras.on_set_romanise, |app, on| {
+            app.update_settings(|s| s.lyrics_romanisation = on);
+            app.make_lyrics_extras();
+        });
         on!(extras.on_pick_source, |app, index| app
             .pick_lyrics_source(index));
         on!(extras.on_set_offset, |app, tenths| app

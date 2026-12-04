@@ -2,7 +2,7 @@
 //! whether the connection is metered.
 
 use std::{
-    ffi::{CStr, c_void},
+    ffi::c_void,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -21,7 +21,6 @@ use windows_sys::{
             NL_NETWORK_CONNECTIVITY_LEVEL_HINT, NetworkConnectivityCostHintFixed,
             NetworkConnectivityCostHintVariable, NetworkConnectivityLevelHintInternetAccess,
         },
-        System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     },
     w,
 };
@@ -130,39 +129,18 @@ fn came_back(offline: &AtomicBool, level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) ->
 
 fn notify_hint_change() -> Option<NotifyHintChange> {
     static FOUND: OnceLock<Option<NotifyHintChange>> = OnceLock::new();
-    *FOUND.get_or_init(|| {
-        let found = look_up(c"NotifyNetworkConnectivityHintChange")?;
-        // SAFETY: Windows' own signature for it; both are function pointers.
-        Some(unsafe { std::mem::transmute::<RawFn, NotifyHintChange>(found) })
+    // SAFETY: a null-terminated literal, and Windows' own signature for it.
+    *FOUND.get_or_init(|| unsafe {
+        super::system_function(w!("iphlpapi.dll"), c"NotifyNetworkConnectivityHintChange")
     })
 }
 
 fn get_hint() -> Option<GetHint> {
     static FOUND: OnceLock<Option<GetHint>> = OnceLock::new();
-    *FOUND.get_or_init(|| {
-        let found = look_up(c"GetNetworkConnectivityHint")?;
-        // SAFETY: Windows' own signature for it; both are function pointers.
-        Some(unsafe { std::mem::transmute::<RawFn, GetHint>(found) })
+    // SAFETY: a null-terminated literal, and Windows' own signature for it.
+    *FOUND.get_or_init(|| unsafe {
+        super::system_function(w!("iphlpapi.dll"), c"GetNetworkConnectivityHint")
     })
-}
-
-type RawFn = unsafe extern "system" fn() -> isize;
-
-/// `name` from iphlpapi.dll.
-fn look_up(name: &CStr) -> Option<RawFn> {
-    // SAFETY: a null-terminated literal, from System32 only; never freed.
-    let module = unsafe {
-        LoadLibraryExW(
-            w!("iphlpapi.dll"),
-            std::ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if module.is_null() {
-        return None;
-    }
-    // SAFETY: `name` is null-terminated, and `module` is loaded.
-    unsafe { GetProcAddress(module, name.as_ptr().cast()) }
 }
 
 #[cfg(test)]

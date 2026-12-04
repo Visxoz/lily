@@ -3,8 +3,9 @@
 //! Media Foundation is loaded at run time: Windows N comes without it, and
 //! linking it would stop Lily starting there rather than just going without.
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
@@ -22,10 +23,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Variant::VT_I8;
-use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, Result, s, w};
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
+use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Result, w};
 
 /// Past any clip Apple or Spotify sends, so only an absurd size is refused.
 const MAX_EDGE: u32 = 4096;
@@ -62,7 +60,7 @@ fn run(path: &Path, frames: &SyncSender<Frame>) -> std::result::Result<(), Strin
     // Dropped in reverse: the reader, then Media Foundation, then COM.
     let _com = Com::init()?;
     let _started = mf.start()?;
-    decode(&mf, path, frames).map_err(|e| e.to_string())
+    decode(mf, path, frames).map_err(|e| e.to_string())
 }
 
 // Software only: the GPU decoder cuts the CPU by about two thirds but
@@ -309,20 +307,21 @@ struct Mf {
 }
 
 impl Mf {
-    fn load() -> std::result::Result<Self, String> {
-        let plat = library(w!("mfplat.dll"))?;
-        let readwrite = library(w!("mfreadwrite.dll"))?;
-        // SAFETY: each type is the function's documented signature, and the
-        // libraries are never freed, so the pointers stay valid.
-        unsafe {
+    /// Looked up once a run, as every clip uses them.
+    fn load() -> std::result::Result<&'static Self, String> {
+        static FOUND: OnceLock<std::result::Result<Mf, String>> = OnceLock::new();
+        let (plat, readwrite) = (w!("mfplat.dll"), w!("mfreadwrite.dll"));
+        // SAFETY: each type is the function's documented signature.
+        let found = FOUND.get_or_init(|| unsafe {
             Ok(Self {
-                startup: function(plat, s!("MFStartup"))?,
-                shutdown: function(plat, s!("MFShutdown"))?,
-                create_attributes: function(plat, s!("MFCreateAttributes"))?,
-                create_media_type: function(plat, s!("MFCreateMediaType"))?,
-                create_reader: function(readwrite, s!("MFCreateSourceReaderFromURL"))?,
+                startup: function(plat, c"MFStartup")?,
+                shutdown: function(plat, c"MFShutdown")?,
+                create_attributes: function(plat, c"MFCreateAttributes")?,
+                create_media_type: function(plat, c"MFCreateMediaType")?,
+                create_reader: function(readwrite, c"MFCreateSourceReaderFromURL")?,
             })
-        }
+        });
+        found.as_ref().map_err(Clone::clone)
     }
 
     fn start(&self) -> std::result::Result<Started, String> {
@@ -358,30 +357,12 @@ impl Mf {
     }
 }
 
-fn library(name: PCWSTR) -> std::result::Result<*mut c_void, String> {
-    // SAFETY: `name` is a null-terminated literal; only System32 is searched,
-    // so nothing beside the exe can stand in.
-    let module = unsafe {
-        LoadLibraryExW(
-            name.as_ptr(),
-            std::ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if module.is_null() {
-        return Err("Media Foundation isn't installed".into());
-    }
-    Ok(module)
-}
-
 /// # Safety
 /// `F` must be the function's own signature.
-unsafe fn function<F: Copy>(module: *mut c_void, name: PCSTR) -> std::result::Result<F, String> {
-    // SAFETY: `name` is a null-terminated literal and `module` is loaded.
-    let found = unsafe { GetProcAddress(module, name.as_ptr()) }
-        .ok_or("Media Foundation lacks a function this needs")?;
-    // SAFETY: the caller vouches for the signature; both are function pointers.
-    Ok(unsafe { std::mem::transmute_copy(&found) })
+unsafe fn function<F: Copy>(library: PCWSTR, name: &CStr) -> std::result::Result<F, String> {
+    // SAFETY: `library` is a null-terminated literal; the caller vouches for `F`.
+    unsafe { crate::platform::system_function(library.as_ptr(), name) }
+        .ok_or_else(|| "Media Foundation isn't installed".into())
 }
 
 /// Shuts Media Foundation down once the reader is gone.

@@ -308,6 +308,27 @@ pub fn lyrics_client() -> &'static reqwest::Client {
     })
 }
 
+/// Better Lyrics' translation service, and Google's keyless one after it.
+/// Exact hosts, as nothing else on those domains is needed.
+const TRANSLATE_HOSTS: &[&str] = &[
+    "unison.betterlyrics.org",
+    "translate.googleapis.com",
+    "clients5.google.com",
+];
+
+/// For translating lyrics, asked only once the user turns it on.
+pub fn translate_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        site_client(
+            concat!("Lily/", env!("CARGO_PKG_VERSION")),
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            TRANSLATE_HOSTS,
+        )
+    })
+}
+
 /// A busy answer without `Retry-After` seconds holds its host this long.
 const BUSY_HOLD: Duration = Duration::from_secs(60);
 /// So a wrong `Retry-After` can't silence a site for long.
@@ -565,6 +586,19 @@ mod tests {
         assert!(!allowed("http://lrclib.net/"), "plain HTTP");
         assert!(!allowed("https://kugou.com/"));
         assert!(!allowed("https://lrc.red.evil.com/"));
+    }
+
+    #[test]
+    fn translations_keep_to_their_services() {
+        let allowed = |url: &str| on_host(&Url::parse(url).unwrap(), TRANSLATE_HOSTS);
+        assert!(allowed("https://unison.betterlyrics.org/translate"));
+        assert!(allowed(
+            "https://translate.googleapis.com/translate_a/single"
+        ));
+        assert!(allowed("https://clients5.google.com/translate_a/t"));
+        assert!(!allowed("http://translate.googleapis.com/"), "plain HTTP");
+        assert!(!allowed("https://translate.google.com/"));
+        assert!(!allowed("https://betterlyrics.org/"));
     }
 
     #[test]

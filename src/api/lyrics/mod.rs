@@ -5,6 +5,7 @@ mod formats;
 pub mod hub;
 mod matching;
 mod sites;
+pub mod translate;
 mod youtube;
 
 use std::{borrow::Borrow, cell::Cell, ops::Range, time::Duration};
@@ -48,6 +49,11 @@ pub struct Word {
     pub text: String,
     pub start: f64,
     pub end: f64,
+}
+
+/// A blank or "♪" line, a break between sung ones.
+pub fn is_break(line: &str) -> bool {
+    !line.chars().any(char::is_alphanumeric)
 }
 
 impl Lyrics {
@@ -99,7 +105,7 @@ impl Lyrics {
             match self.words.get(i).filter(|w| !w.is_empty()) {
                 Some(words) => spans.extend(words.iter().map(|w| w.start..w.end)),
                 // A blank or "♪" line is a break, which still ends the one before.
-                None if line.chars().any(char::is_alphanumeric) => {
+                None if !is_break(line) => {
                     let next = self.starts.get(i + 1).copied().unwrap_or(f64::INFINITY);
                     // YouTube's ends often run on to the next line, across a break.
                     let end = ends

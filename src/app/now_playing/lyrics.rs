@@ -21,6 +21,7 @@ use crate::{
         lyrics::{Source, hub, picked},
     },
     downloads, lyrics_pass,
+    platform::romanise,
     settings::{self, Pick},
 };
 
@@ -48,6 +49,8 @@ pub(in crate::app) struct Lyrics {
     /// playlist's don't crowd the hub.
     keep_queue: VecDeque<Track>,
     keeping: Option<(String, AbortHandle)>,
+    /// The shown lyrics' translation and romanisation, where they lack them.
+    pub(in crate::app) made: super::lyric_extras::Made,
 }
 
 impl Lyrics {
@@ -72,6 +75,11 @@ impl Lyrics {
 
     pub(in crate::app) fn is_fetching(&self, id: &str) -> bool {
         self.fetching.contains_key(id)
+    }
+
+    /// The song whose lyrics are shown; none for a message.
+    pub(in crate::app) fn shown_song(&self) -> Option<&str> {
+        self.shown_for.as_deref().filter(|_| !self.found.is_empty())
     }
 }
 
@@ -178,6 +186,7 @@ impl App {
             handle.abort();
         }
         lyrics.shown = Rc::default();
+        lyrics.made.forget();
     }
 
     /// Fetches the next song's lyrics while lyrics are on screen, so they show
@@ -511,14 +520,24 @@ impl App {
             trailing: lyrics.trailing.binary_search(&i).is_ok(),
         });
         ui.set_lyrics(ModelRc::new(VecModel::from_iter(lines)));
+        // A message is no lyrics, so offers neither.
+        let found = self.state.borrow().lyrics.shown_song().is_some();
         let extras = ui.global::<LyricsExtras>();
-        extras.set_has_translation(!lyrics.translations.is_empty());
-        extras.set_has_romanisation(!lyrics.romanised.is_empty());
+        extras.set_has_translation(!lyrics.translations.is_empty() || found);
+        extras.set_has_romanisation(
+            !lyrics.romanised.is_empty() || found && romanise::wanted(&lyrics.lines),
+        );
+        extras.set_machine_translated(false);
         ui.set_lyrics_synced(lyrics.is_synced());
         ui.set_lyrics_source(lyrics.source.as_str().into());
         ui.set_lyrics_current(-1);
         ui.set_lyrics_loading(false);
-        self.state.borrow_mut().lyrics.shown = lyrics;
+        {
+            let panel = &mut self.state.borrow_mut().lyrics;
+            panel.shown = lyrics;
+            panel.made.forget();
+        }
+        self.make_lyrics_extras();
         // The bar's position, which is the restored one before playing.
         self.show_lyric_line(f64::from(ui.get_np_position()));
     }

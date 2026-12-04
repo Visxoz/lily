@@ -5,16 +5,25 @@ pub mod file_dialog;
 pub mod jump_list;
 pub mod media_controls;
 pub mod network;
+pub mod romanise;
 pub mod secret;
 pub mod single_instance;
 pub mod tray;
 
-use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, ptr::null};
+use std::{
+    ffi::{CStr, OsStr},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::{null, null_mut},
+};
 
 use windows_sys::{
     Win32::{
-        System::Com::{
-            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        System::{
+            Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            },
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
         },
         UI::{
             Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
@@ -59,6 +68,25 @@ pub fn shell_open(target: &OsStr) {
             log::warn!("the shell could not open it: {e}");
         }
     });
+}
+
+/// `name` from a System32 library, looked up at run time so a Windows or
+/// edition without it still starts; the library is never freed.
+///
+/// # Safety
+/// `library` must be null-terminated, and `F` the function's own signature.
+pub unsafe fn system_function<F: Copy>(library: *const u16, name: &CStr) -> Option<F> {
+    const { assert!(size_of::<F>() == size_of::<usize>()) };
+    // SAFETY: the caller vouches for `library`; only System32 is searched, so
+    // nothing beside the exe can stand in.
+    let module = unsafe { LoadLibraryExW(library, null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: `name` is null-terminated and `module` is loaded.
+    let found = unsafe { GetProcAddress(module, name.as_ptr().cast()) }?;
+    // SAFETY: the caller vouches for the signature; both are function pointers.
+    Some(unsafe { std::mem::transmute_copy(&found) })
 }
 
 /// Whether Windows' apps are in light mode, light where it isn't set, as
