@@ -10,6 +10,7 @@ pub(in crate::app) fn card_kind(kind: &str) -> Option<CardKind> {
         "playlist" => Some(CardKind::Playlist),
         "artist" => Some(CardKind::Artist),
         "song" => Some(CardKind::Song),
+        "podcast" => Some(CardKind::Podcast),
         _ => None,
     }
 }
@@ -70,7 +71,11 @@ impl App {
         }
     }
 
+    /// Alone for a local file, upload or episode, which have no radio.
     fn play_with_radio(self: &Rc<Self>, track: Track) {
+        if !track.seeds_radio() {
+            return self.play_queue(vec![track], Some(0));
+        }
         let seed = track.id.clone();
         let (queue_generation, radio_generation) = {
             let mut state = self.state.borrow_mut();
@@ -257,7 +262,7 @@ impl App {
             };
             // A long playlist whose rest is still loading.
             let unloaded = match (&state.route, &state.page.more) {
-                (Route::Playlist(id), Some(_)) => Some(id.clone()),
+                (Route::Playlist(id) | Route::Podcast(id), Some(_)) => Some(id.clone()),
                 _ => None,
             };
             // A search led by an artist, whose Play and Shuffle take their top songs.
@@ -365,13 +370,16 @@ impl App {
         let Some(kind) = card_kind(kind) else {
             return;
         };
-        if radio && kind == CardKind::Playlist {
-            self.play_radio(format!("RDAMPL{id}"));
-            return;
+        match kind {
+            CardKind::Playlist if radio => return self.play_radio(format!("RDAMPL{id}")),
+            // A show starts no radio.
+            CardKind::Podcast if radio => return,
+            _ => {}
         }
         let route = match kind {
             CardKind::Album => Route::Album(id),
             CardKind::Playlist => Route::Playlist(id),
+            CardKind::Podcast => Route::Podcast(id),
             _ => {
                 let api = self.api.clone();
                 self.spawn(
@@ -567,9 +575,16 @@ impl App {
             "radio" => self.play_with_radio(track),
             "download" => self.download(vec![track]),
             "remove-download" => self.remove_download(&track.id),
+            // An episode's show, in place of an artist.
             "artist" => {
-                if let Some(id) = track.first_artist_id() {
-                    self.navigate(Route::Artist(id.to_owned()), true);
+                let route = match track.show() {
+                    Some(show) => Some(Route::Podcast(show.to_owned())),
+                    None => track
+                        .first_artist_id()
+                        .map(|id| Route::Artist(id.to_owned())),
+                };
+                if let Some(route) = route {
+                    self.navigate(route, true);
                 }
             }
             "album" => {
@@ -587,15 +602,16 @@ impl App {
     }
 }
 
-/// Leaves out songs over the length set (unknown lengths stay), videos if
-/// asked and songs heard this run, falling back to heard songs, then all.
+/// Leaves out songs over the length set (unknown lengths stay), videos and
+/// episodes if asked and songs heard this run, falling back to heard songs,
+/// then all.
 fn radio_tracks(mut tracks: Vec<Track>, played: &Played, settings: &Settings) -> Vec<Track> {
     let longest = match settings.radio_max_minutes {
         0 => u32::MAX,
         minutes => minutes * 60,
     };
-    let wanted =
-        |t: &Track| t.duration.unwrap_or(0) <= longest && !(settings.radio_songs_only && t.video);
+    let songs_only = |t: &Track| !(settings.radio_songs_only && (t.video || t.is_episode()));
+    let wanted = |t: &Track| t.duration.unwrap_or(0) <= longest && songs_only(t);
     let fresh = |t: &Track| wanted(t) && !played.contains(&t.id);
     if tracks.iter().any(fresh) {
         tracks.retain(fresh);
@@ -683,6 +699,29 @@ mod tests {
         assert_eq!(
             ids(radio_tracks(radio, &played, &settings)),
             vec!["long", "video", "unknown", "ten"]
+        );
+    }
+
+    #[test]
+    fn radio_leaves_out_episodes_with_songs_only() {
+        let episode = Track {
+            episode: Some(Default::default()),
+            ..track("episode")
+        };
+        let radio = vec![episode, track("song")];
+        let mut settings = Settings {
+            radio_songs_only: true,
+            ..Default::default()
+        };
+        let played = Played::default();
+        assert_eq!(
+            ids(radio_tracks(radio.clone(), &played, &settings)),
+            ["song"]
+        );
+        settings.radio_songs_only = false;
+        assert_eq!(
+            ids(radio_tracks(radio, &played, &settings)),
+            ["episode", "song"]
         );
     }
 }

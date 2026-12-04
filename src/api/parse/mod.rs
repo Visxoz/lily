@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{
-    ArtistRef, Card, CardKind, Track, UPLOADED_ALBUM, UPLOADED_ARTIST,
+    ArtistRef, Card, CardKind, Episode, Track, UPLOADED_ALBUM, UPLOADED_ARTIST,
     convert::{CARD_THUMB, ROW_THUMB, fit_thumb},
     format::songs,
 };
@@ -106,6 +106,37 @@ pub fn named(part: &[Run]) -> Vec<ArtistRef> {
         .collect()
 }
 
+/// An episode's show and date from the columns after its title. The show
+/// links its page, else comes last, and is no artist page; the date is what
+/// no link leads from, less the type label, a length or views.
+pub fn episode<'a>(columns: impl IntoIterator<Item = &'a Runs>) -> (Vec<ArtistRef>, Box<Episode>) {
+    let parts: Vec<&[Run]> = columns.into_iter().flat_map(|c| parts(&c.runs)).collect();
+    let mut runs = parts.iter().copied().flatten();
+    let linked = runs.find_map(|r| Some((r, r.show()?)));
+    let (artists, show, rest) = match (linked, parts.split_last()) {
+        (Some((run, id)), _) => {
+            let show = ArtistRef {
+                id: None,
+                name: run.text.clone(),
+            };
+            (vec![show], Some(id.to_owned()), &parts[..])
+        }
+        (None, Some((last, rest))) => (named(last), None, rest),
+        (None, None) => (Vec::new(), None, &parts[..]),
+    };
+    let linked = |r: &Run| r.navigation_endpoint.browse_endpoint.is_some();
+    let dated = |p: &&&[Run]| {
+        let t = text(p);
+        !p.iter().any(linked)
+            && !matches!(t.as_str(), "Episode" | "Podcast")
+            && seconds(&t).is_none()
+            && !t.ends_with(" views")
+    };
+    let date: Vec<String> = rest.iter().filter(dated).map(|p| text(p)).collect();
+    let date = date.join(DOT);
+    (artists, Box::new(Episode { date, show }))
+}
+
 /// The artists leading a song's subtitle, past any type label; none for a
 /// video's lone views.
 pub fn artists(runs: &[Run]) -> Vec<ArtistRef> {
@@ -156,6 +187,15 @@ pub fn describe(kind: CardKind, runs: &[Run]) -> String {
             // Others' playlists count views instead, which aren't songs.
             if let Some(n) = parts(runs).filter_map(lone).find_map(song_count) {
                 add(&mut words, &songs(n));
+            }
+            words
+        }
+        // The type first, whatever order YouTube gives, then who makes it.
+        CardKind::Podcast => {
+            let mut words = "Podcast".to_owned();
+            let author = parts(runs).map(text).find(|t| t != "Podcast");
+            if let Some(author) = author {
+                add(&mut words, &author);
             }
             words
         }
@@ -219,6 +259,11 @@ impl Run {
             .map(|b| b.browse_id.as_str())
     }
 
+    /// The show it links, by its playlist ID.
+    pub fn show(&self) -> Option<&str> {
+        self.navigation_endpoint.browse_endpoint.as_ref()?.show()
+    }
+
     /// Links an artist's or channel's page, as "YouTube Charts" links `FEmusic_charts`.
     pub fn is_artist(&self) -> bool {
         self.navigation_endpoint
@@ -267,6 +312,10 @@ impl Watch {
     pub fn is_upload(&self) -> bool {
         self.video_type() == UPLOAD
     }
+
+    pub fn is_episode(&self) -> bool {
+        self.video_type() == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    }
 }
 
 /// A file the account uploaded.
@@ -301,12 +350,20 @@ impl Browse {
             .page_type
     }
 
+    /// A show's playlist ID, which its browse ID holds after `MPSP`.
+    pub fn show(&self) -> Option<&str> {
+        (self.browse_id.strip_prefix("MPSP")).filter(|id| !id.is_empty())
+    }
+
     /// The kind and ID of a card opening this page, if one can.
     pub fn card(&self) -> Option<(CardKind, String)> {
         let id = &self.browse_id;
         // Whatever its page type, which YouTube leaves unknown at times.
         if id.starts_with(UPLOADED_ARTIST) {
             return Some((CardKind::Artist, id.clone()));
+        }
+        if let Some(show) = self.show() {
+            return Some((CardKind::Podcast, show.to_owned()));
         }
         Some(match self.page_type() {
             "MUSIC_PAGE_TYPE_ALBUM" => (CardKind::Album, id.clone()),
@@ -395,7 +452,7 @@ impl TwoRow {
     pub fn track(&self) -> Option<Track> {
         let watch = (self.navigation_endpoint.watch_endpoint.as_ref())
             .filter(|w| !w.video_id.is_empty())?;
-        Some(Track {
+        let mut track = Track {
             id: watch.video_id.clone(),
             title: self.title.text(),
             artists: artists(&self.subtitle.runs),
@@ -403,7 +460,12 @@ impl TwoRow {
             video: watch.is_video(),
             upload: watch.is_upload(),
             ..Default::default()
-        })
+        };
+        if watch.is_episode() {
+            let (shows, episode) = episode([&self.subtitle]);
+            (track.artists, track.episode) = (shows, Some(episode));
+        }
+        Some(track)
     }
 
     pub fn card(self) -> Option<Card> {
@@ -478,10 +540,19 @@ impl ListItem {
             .fixed_columns
             .first()
             .map(|c| &c.music_responsive_list_item_fixed_column_renderer.text);
+        let (artists, episode) = if watch.is_some_and(Watch::is_episode) {
+            let columns = self.flex_columns.iter().skip(1);
+            let (shows, episode) =
+                episode(columns.map(|c| &c.music_responsive_list_item_flex_column_renderer.text));
+            (shows, Some(episode))
+        } else {
+            (subtitle.map(|s| artists(&s.runs)).unwrap_or_default(), None)
+        };
         Some(Track {
             id: id.clone(),
             title: self.column(0).map(Runs::text).unwrap_or_default(),
-            artists: subtitle.map(|s| artists(&s.runs)).unwrap_or_default(),
+            artists,
+            episode,
             album: self.flex_columns.iter().find_map(|c| {
                 c.music_responsive_list_item_flex_column_renderer
                     .text
@@ -898,6 +969,8 @@ pub fn next_token(continuations: &[Continuation]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
     #[test]
@@ -1084,5 +1157,86 @@ mod tests {
             "3.8M monthly audience"
         );
         assert_eq!(describe(CardKind::Artist, &[]), "Artist");
+        let show = [("Podcast", None), d, ("Harbour Radio", Some("UCh"))];
+        assert_eq!(
+            describe(CardKind::Podcast, &runs(&show)),
+            "Podcast • Harbour Radio"
+        );
+        assert_eq!(describe(CardKind::Podcast, &[]), "Podcast");
+    }
+
+    fn episode_row(columns: &[Value], fixed: Value) -> ListItem {
+        let column = |runs: &Value| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}});
+        let mut flex = vec![column(&json!([{"text": "The Lighthouse Keepers"}]))];
+        flex.extend(columns.iter().map(column));
+        let watch = json!({"watchEndpoint": {"videoId": "ep1", "watchEndpointMusicSupportedConfigs":
+            {"watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"}}}});
+        serde_json::from_value(json!({
+            "playlistItemData": {"videoId": "ep1"},
+            "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": {"playNavigationEndpoint": watch}}}},
+            "flexColumns": flex,
+            "fixedColumns": fixed,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn reads_episodes_with_their_show_and_date() {
+        let show = json!({"text": "Quiet Hours", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPSPPLquiet",
+            "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"}}}}});
+        let dot = json!({"text": DOT});
+        let date = |t: &Track| t.episode.as_ref().map(|e| e.date.clone());
+        // As a search lists them: the date, then the show.
+        let searched = [json!([{"text": "Nov 17"}, dot, show])];
+        let episode = episode_row(&searched, json!([])).track().unwrap();
+        assert_eq!(episode.title, "The Lighthouse Keepers");
+        let quiet = ArtistRef {
+            id: None,
+            name: "Quiet Hours".into(),
+        };
+        assert_eq!(
+            episode.artists,
+            [quiet],
+            "the show, which is no artist page"
+        );
+        assert_eq!(episode.show(), Some("PLquiet"));
+        assert_eq!(date(&episode).as_deref(), Some("Nov 17"));
+        assert!(!episode.video && episode.duration.is_none());
+
+        // As a show's playlist lists them, with their exact length.
+        let listed = [json!([show]), json!([{"text": "Nov 26, 2026"}])];
+        let fixed = json!([{"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "1:13:30"}]}}}]);
+        let episode = episode_row(&listed, fixed).track().unwrap();
+        assert_eq!(episode.duration, Some(4410));
+        assert_eq!(date(&episode).as_deref(), Some("Nov 26, 2026"));
+        assert_eq!(episode.show(), Some("PLquiet"));
+
+        let labelled = [
+            json!([{"text": "Episode"}, dot, {"text": "Nov 22"}, dot, show, dot, {"text": "58:20"}]),
+        ];
+        let episode = episode_row(&labelled, json!([])).track().unwrap();
+        assert_eq!(
+            date(&episode).as_deref(),
+            Some("Nov 22"),
+            "no type or length"
+        );
+        assert_eq!(episode.duration, Some(3500));
+    }
+
+    #[test]
+    fn shows_open_as_podcasts_by_their_playlist() {
+        let row: ListItem = serde_json::from_str(r#"{
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"MPSPPLquiet",
+                "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"}}}},
+            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Quiet Hours"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Harbour Radio",
+                    "navigationEndpoint":{"browseEndpoint":{"browseId":"UCharbour"}}}]}}}]}"#)
+        .unwrap();
+        let card = row.card().unwrap();
+        assert_eq!(
+            (card.kind, card.id.as_str()),
+            (CardKind::Podcast, "PLquiet")
+        );
+        assert_eq!(card.subtitle, "Podcast • Harbour Radio");
     }
 }

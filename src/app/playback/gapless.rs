@@ -85,8 +85,9 @@ impl App {
             }
             let mut ids = Vec::new();
             for track in playing.into_iter().flatten() {
-                // Not videos or local files; the panel's fetch calls back.
+                // Not videos, episodes or local files; the panel's fetch calls back.
                 if track.video
+                    || track.is_episode()
                     || !api::is_video_id(&track.id)
                     || state.sung_spans.contains_key(&track.id)
                     || state.lyrics.is_fetching(&track.id)

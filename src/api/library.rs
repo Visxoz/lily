@@ -370,7 +370,7 @@ fn parse_playlists(json: &str) -> Option<Vec<PlaylistOption>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -637,15 +637,20 @@ mod tests {
         });
     }
 
-    /// Removes the folder, which holds a copy of the sign-in, however the
+    /// Removes the folder, which may hold a copy of the sign-in, however the
     /// test ends.
-    struct Scratch(std::path::PathBuf);
+    pub(in crate::api) struct Scratch(std::path::PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Self {
+        pub(in crate::api) fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("lily-live-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("temporary folder made");
             Self(dir)
+        }
+
+        /// A client keeping its files in the folder.
+        pub(in crate::api) fn api(&self) -> Api {
+            Api::in_dir(&self.0, None)
         }
 
         /// A client on a copy of the app's sign-in, under either file name; `None` without one.
@@ -654,7 +659,7 @@ mod tests {
             let copied = ["sign-in.bin", "rustypipe_cache.bin"]
                 .iter()
                 .any(|file| std::fs::copy(data.join(file), self.0.join(file)).is_ok());
-            let api = Api::in_dir(&self.0, None);
+            let api = self.api();
             if copied && api.has_cookie() {
                 Some(api)
             } else {

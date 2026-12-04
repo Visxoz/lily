@@ -483,6 +483,45 @@ pub(super) async fn playlist(q: &Query, id: &str) -> Result<(Page, Option<MoreTr
         .await
 }
 
+/// A show: its own page's header over its playlist's episodes, as the
+/// playlist's rows carry exact lengths, dates and the show, which the show
+/// page's rows round or leave out.
+pub(super) async fn podcast(q: &Query, id: &str) -> Result<(Page, Option<MoreTracks>)> {
+    let browse_id = &format!("MPSP{id}");
+    let (show, episodes) = tokio::join!(
+        q.as_user(|q| async move { q.browse(browse_id, None).await.map_err(err) }),
+        playlist(q, id),
+    );
+    let (mut page, more) = episodes?;
+    let show = show.map_err(|e| log::warn!("could not load a show's page: {e}"));
+    head_podcast(&mut page, show.ok().as_deref(), id);
+    Ok((page, more))
+}
+
+/// The show's title, author, art and saved state over the playlist's
+/// header, which stands in should the show's page fail; never a radio.
+fn head_podcast(page: &mut Page, show: Option<&str>, id: &str) {
+    let Some(header) = page.header.as_mut() else {
+        return;
+    };
+    header.label = "Podcast".to_owned();
+    header.radio_id = None;
+    let Some(detail) = show.and_then(|body| Detail::read(body).ok()) else {
+        return;
+    };
+    let saved = detail.saved();
+    let Some(show) = detail.header.filter(|h| !h.title.runs.is_empty()) else {
+        return;
+    };
+    header.title = show.title.text();
+    header.subtitle = show.strapline_text_one.text();
+    header.thumb = show.thumbnail.pick(HEADER_THUMB).or(header.thumb.take());
+    if saved.is_some() {
+        header.saved = saved;
+        header.save_id = Some(id.to_owned());
+    }
+}
+
 /// Up to `PLAYLIST_LIMIT`, signed in for private playlists; and whether all came.
 pub(super) async fn playlist_rest(
     q: &Query,
@@ -1034,6 +1073,74 @@ mod tests {
         assert_eq!(album.tracks[1].duration, Some(250));
         assert_eq!(album.tracks[3].track_nr, Some(4));
         assert_eq!(album.tracks[3].album_name(), "Debut");
+    }
+
+    #[test]
+    fn heads_a_show_with_its_own_page_and_never_a_radio() {
+        // A show's playlist answers with no header of its own.
+        let episodes = answer(false, json!({}), shelf("", rows()));
+        let show = json!({"musicResponsiveHeaderRenderer": {
+            "title": runs(&["Quiet Hours"]),
+            "straplineTextOne": runs(&["Harbour Radio"]),
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://i.ytimg.com/podcasts_artwork/PLquiet/a.jpg", "width": 544}]}}},
+            "buttons": save_button(true)
+        }});
+        let show = answer(true, show, json!([]));
+        let (mut page, _) = playlist_page(&episodes, "PLquiet").unwrap();
+        head_podcast(&mut page, Some(&show), "PLquiet");
+        let header = page.header.as_ref().unwrap();
+        assert_eq!(header.label, "Podcast");
+        assert_eq!(header.title, "Quiet Hours");
+        assert_eq!(header.subtitle, "Harbour Radio");
+        assert!(header.thumb.is_some() && header.radio_id.is_none());
+        assert_eq!(header.saved, Some(true));
+        assert_eq!(header.save_id.as_deref(), Some("PLquiet"));
+
+        let (mut page, _) = playlist_page(&episodes, "PLquiet").unwrap();
+        head_podcast(&mut page, None, "PLquiet");
+        let header = page.header.unwrap();
+        assert_eq!(header.label, "Podcast", "the playlist's header stands in");
+        assert!(header.radio_id.is_none() && header.saved.is_none());
+    }
+
+    /// Signed out and read-only, a long-running public show:
+    /// `cargo test --locked live_opens_a_podcast -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "asks YouTube Music"]
+    async fn live_opens_a_podcast() {
+        use crate::api::{Route, SearchKind, library::tests::Scratch};
+        const SHOW: &str = "PLdMrbgYfVl-s16D_iT2BJCJ90pWtTO1A4";
+        let dir = Scratch::new("podcast");
+        let api = dir.api();
+
+        let page = api.page(&Route::Podcast(SHOW.into()), false).await;
+        let page = page.expect("the show opens");
+        let header = page.header.as_ref().expect("a header");
+        eprintln!("{} by {}: {}", header.title, header.subtitle, header.meta);
+        assert!(header.label == "Podcast" && !header.title.is_empty() && header.thumb.is_some());
+        assert!(header.radio_id.is_none());
+        assert!(page.more.is_some(), "a long show loads on");
+        let episodes = page.header_tracks();
+        assert!(!episodes.is_empty());
+        let episode = &episodes[0];
+        let (title, details) = (&episode.title, &episode.episode);
+        eprintln!("{title}: {details:?}, {:?} s", episode.duration);
+        assert!(episodes.iter().all(Track::is_episode));
+        assert!(episodes.iter().all(|e| e.show() == Some(SHOW)));
+        assert!(episode.duration.is_some() && !episode.artists.is_empty());
+        assert!(episode.episode.as_ref().is_some_and(|e| !e.date.is_empty()));
+
+        let shows = Route::Search("The Daily".into(), Some(SearchKind::Podcasts));
+        let shows = api.page(&shows, false).await.expect("shows found");
+        let mut cards = shows.sections.iter().flat_map(Section::cards);
+        assert!(cards.any(|c| c.kind == CardKind::Podcast && c.id == SHOW));
+        let found = Route::Search("The Daily".into(), Some(SearchKind::Episodes));
+        let found = api.page(&found, false).await.expect("episodes found");
+        let Some(Section::Tracks { tracks, .. }) = found.sections.first() else {
+            panic!("episodes listed as rows")
+        };
+        assert!(tracks.iter().all(|t| t.show().is_some()));
     }
 
     #[test]

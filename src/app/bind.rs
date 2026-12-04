@@ -372,6 +372,7 @@ impl App {
                 "playlist" => Route::Playlist(id),
                 "artist" => Route::Artist(id),
                 "genre" => Route::Genre(id),
+                "podcast" => Route::Podcast(id),
                 _ => return,
             };
             app.navigate(route, true);

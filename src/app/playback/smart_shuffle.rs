@@ -62,10 +62,10 @@ impl Smart {
     }
 }
 
-/// One of the user's own tracks from YouTube, as local files have no radio,
-/// and never a blocked artist's, whose radio would be mostly theirs.
+/// One of the user's own tracks with a radio, so no local file, upload or
+/// episode, and never a blocked artist's, whose radio would be mostly theirs.
 fn seed(queue: &mut Queue<Track>, blocked: &Blocked) -> Option<String> {
-    let seeds = |(t, r): &(&Track, bool)| !r && !t.is_local() && !blocked.has(t);
+    let seeds = |(t, r): &(&Track, bool)| !r && t.seeds_radio() && !blocked.has(t);
     let own = queue.entries().filter(seeds).count();
     let pick = queue.random_below(own);
     queue

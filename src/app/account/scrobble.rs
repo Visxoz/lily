@@ -126,7 +126,8 @@ impl App {
             if sends.is_empty() {
                 return;
             }
-            let Some(track) = state.queue.current() else {
+            // An episode is no music to log.
+            let Some(track) = state.queue.current().filter(|t| !t.is_episode()) else {
                 return;
             };
             let play = Play {

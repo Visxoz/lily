@@ -117,7 +117,7 @@ export component TrackRow inherits Rectangle {
             activated => { Api.track-action("queue", root.section, root.index); }
         }
 
-        if !root.track.local: MenuEntry {
+        if root.track.radio: MenuEntry {
             text: "Start radio";
             icon: Icons.radio;
             activated => { Api.track-action("radio", root.section, root.index); }
@@ -158,13 +158,13 @@ export component TrackRow inherits Rectangle {
         MenuDivider { }
 
         MenuEntry {
-            text: "Go to artist";
+            text: root.track.episode ? "Go to podcast" : "Go to artist";
             icon: Icons.account;
             enabled: root.track.has-artist;
             activated => { Api.track-action("artist", root.section, root.index); }
         }
 
-        MenuEntry {
+        if !root.track.episode: MenuEntry {
             text: "Go to album";
             icon: Icons.album;
             enabled: root.track.has-album;

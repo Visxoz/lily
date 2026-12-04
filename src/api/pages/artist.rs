@@ -143,25 +143,17 @@ impl Artist {
         {
             return self.add_tile(tile, shelf_type, &by.name);
         }
-        self.songs.extend(item.track().map(|mut t| {
-            if t.artists.is_empty() {
-                t.artists.push(by.clone());
-            }
-            t
-        }));
+        // Episodes aren't top songs.
+        self.songs
+            .extend(item.track().filter(|t| !t.is_episode()).map(|mut t| {
+                if t.artists.is_empty() {
+                    t.artists.push(by.clone());
+                }
+                t
+            }));
     }
 
-    fn add_tile(&mut self, mut tile: TwoRow, shelf_type: &'static str, artist: &str) {
-        // A podcast opens as its episodes' playlist.
-        if let Some(b) = &mut tile.navigation_endpoint.browse_endpoint
-            && b.page_type() == "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
-            && b.browse_id.starts_with("MPSP")
-        {
-            b.browse_id.replace_range(..4, "");
-            let config = &mut b.browse_endpoint_context_supported_configs;
-            config.browse_endpoint_context_music_config.page_type =
-                "MUSIC_PAGE_TYPE_PLAYLIST".into();
-        }
+    fn add_tile(&mut self, tile: TwoRow, shelf_type: &'static str, artist: &str) {
         let Some((mut card, runs)) = tile_card(tile) else {
             return;
         };
@@ -171,7 +163,7 @@ impl Artist {
                 card.subtitle = describe(card.kind, &runs);
                 self.similar.push(card);
             }
-            CardKind::Playlist => {
+            CardKind::Playlist | CardKind::Podcast => {
                 card.subtitle = describe(card.kind, &runs);
                 self.playlists.push(card);
             }
@@ -589,10 +581,13 @@ mod tests {
             [
                 ("RDCLAK5uy_hits", "Playlist"),
                 ("PLmine", "Playlist • Ed Sheeran"),
-                ("PLtalks", "Playlist")
+                ("PLtalks", "Podcast • Ed")
             ],
-            "a podcast as its episodes' playlist"
+            "a podcast by its episodes' playlist"
         );
+        let shows = page.sections.iter().flat_map(Section::cards);
+        let show = shows.filter(|c| c.id == "PLtalks").map(|c| c.kind);
+        assert_eq!(show.collect::<Vec<_>>(), [CardKind::Podcast]);
         assert_eq!(
             cards(&page, "Fans might also like"),
             [("UClewis", "3.83M monthly audience"), ("UCnew", "Artist")],

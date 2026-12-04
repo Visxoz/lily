@@ -5,19 +5,23 @@ use crate::{
     images,
 };
 
+/// An episode shows its show as the artist, leading to it, and its date as the album.
 pub(in crate::app) fn track_item(track: &Track, number: usize, downloaded: bool) -> TrackItem {
+    let episode = track.episode.as_deref();
     TrackItem {
         id: s(&track.id),
         title: s(&track.title),
         artists: s(track.artist_names()),
-        album: s(track.album_name()),
+        album: s(episode.map_or(track.album_name(), |e| e.date.as_str())),
         duration: s(track.duration.map(api::format_duration).unwrap_or_default()),
         art: images::cached_or_empty(track.thumb.as_deref(), images::ROW),
         number: s(number.to_string()),
-        has_artist: track.first_artist_id().is_some(),
+        has_artist: track.show().or(track.first_artist_id()).is_some(),
         has_album: track.album_id().is_some(),
         downloaded,
         local: track.is_local(),
+        episode: episode.is_some(),
+        radio: track.seeds_radio(),
     }
 }
 

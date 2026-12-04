@@ -30,13 +30,14 @@ export component Card {
             activated => { Api.play-card(root.card.kind, root.card.id); }
         }
 
-        MenuEntry {
+        // A show starts no radio.
+        if root.card.kind != "podcast": MenuEntry {
             text: "Start radio";
             icon: Icons.radio;
             activated => { Api.card-radio(root.card.kind, root.card.id); }
         }
 
-        if root.card.kind == "song" || root.card.kind == "album" || root.card.kind == "playlist": MenuEntry {
+        if root.card.kind == "song" || root.card.kind == "album" || root.card.kind == "playlist" || root.card.kind == "podcast": MenuEntry {
             text: "Download";
             icon: Icons.download;
             activated => { Api.card-download(root.card.kind, root.card.id); }

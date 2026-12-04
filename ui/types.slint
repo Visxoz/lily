@@ -11,6 +11,10 @@ export struct TrackItem {
     downloaded: bool,
     /// A file on this PC, which YouTube's actions don't apply to.
     local: bool,
+    /// A podcast episode: its show in place of an artist, its date of an album.
+    episode: bool,
+    /// Has a radio: no local file, upload or episode.
+    radio: bool,
 }
 
 export struct CardItem {

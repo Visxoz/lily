@@ -60,6 +60,7 @@ impl App {
                 Route::Album(_) => "album",
                 // Song lists with a header, as a playlist's.
                 Route::Playlist(_)
+                | Route::Podcast(_)
                 | Route::History
                 | Route::LocalFiles
                 | Route::Downloads

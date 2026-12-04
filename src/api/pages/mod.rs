@@ -91,6 +91,13 @@ impl Api {
                     ..page
                 })
             }
+            Route::Podcast(id) => {
+                let (page, more) = playlist::podcast(q, id).await?;
+                Ok(Page {
+                    more: more.map(More::Tracks),
+                    ..page
+                })
+            }
             Route::Artist(id) if is_upload_page(id) => uploads::artist(q, id).await,
             Route::Artist(id) => artist::artist(q, id).await,
             Route::Genre(id) => explore::genre(q, id).await,
@@ -216,10 +223,11 @@ impl Api {
 
     async fn library(&self) -> Result<Page> {
         let q = &self.query();
-        let (playlist_cards, albums, artists) = tokio::join!(
+        let (playlist_cards, albums, artists, podcasts) = tokio::join!(
             playlist::library_playlists(q),
             library::saved_albums(q),
             library::saved_artists(q),
+            library::saved_podcasts(q),
         );
         let playlist_cards = playlist_cards?;
         // The app asks for the rest or drops it, as only ordering needs it.
@@ -231,6 +239,7 @@ impl Api {
             card_section("Playlists", playlist_cards, CardLayout::Grid),
             card_section(ALBUMS, albums, CardLayout::Grid),
             card_section("Artists", artists.unwrap_or_default(), CardLayout::Grid),
+            card_section("Podcasts", podcasts.unwrap_or_default(), CardLayout::Grid),
         ];
         Ok(Page {
             sections: sections.into_iter().flatten().collect(),
@@ -324,7 +333,7 @@ impl Api {
             CardKind::Album => Ok(playlist::album(&self.query(), id)
                 .await?
                 .into_header_tracks()),
-            CardKind::Playlist => self.playlist_tracks(id).await,
+            CardKind::Playlist | CardKind::Podcast => self.playlist_tracks(id).await,
             // shortcut: an uploaded artist's first page of songs alone; load
             // the rest as its page does should people miss them.
             CardKind::Artist if is_upload_page(id) => Ok(uploads::artist(&self.query(), id)
@@ -381,8 +390,9 @@ impl Api {
     /// YouTube's lyrics, or another site's better ones that agree with them,
     /// first, then the rest that agree, one per source.
     pub async fn lyrics(&self, track: &Track) -> Result<lyrics::Found> {
-        // A local file's name never leaves the PC, nor an upload's YouTube.
-        if !is_video_id(&track.id) || track.upload {
+        // A local file's name never leaves the PC, nor an upload's YouTube,
+        // and an episode has no lyrics to find.
+        if !is_video_id(&track.id) || track.upload || track.is_episode() {
             return Ok(lyrics::Found::default());
         }
         let q = &self.query();

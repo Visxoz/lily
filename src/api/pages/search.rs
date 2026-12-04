@@ -12,7 +12,7 @@ use crate::api::{
     is_song_version,
     parse::{
         ContinuationContents, Item, List, ListItem, Navigation, Runs, Tabs, ThumbnailRenderer,
-        browse_card, each, named, parts,
+        browse_card, each,
     },
 };
 
@@ -32,6 +32,9 @@ fn params(kind: SearchKind) -> &'static str {
         SearchKind::Albums => "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
         // YouTube Music's playlists, not the community's.
         SearchKind::Playlists => "EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D",
+        // With their own suffix, as the others' drops these filters.
+        SearchKind::Podcasts => "EgWKAQJQAWoMEA4QChADEAQQCRAF",
+        SearchKind::Episodes => "EgWKAQJIAWoMEA4QChADEAQQCRAF",
     }
 }
 
@@ -258,20 +261,7 @@ fn rows(list: &List) -> impl Iterator<Item = ListItem> + '_ {
 }
 
 fn tracks(list: &List) -> impl Iterator<Item = Track> + '_ {
-    rows(list).filter_map(|row| {
-        let mut track = row.track()?;
-        let title = row.column(0).and_then(|t| t.runs.first());
-        let episode = (title.and_then(|r| r.navigation_endpoint.browse_endpoint.as_ref()))
-            .is_some_and(|b| b.page_type() == "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE");
-        // An episode's show comes last, after its date.
-        if episode && let Some(subtitle) = row.column(1) {
-            track.artists = parts(&subtitle.runs)
-                .next_back()
-                .map(named)
-                .unwrap_or_default();
-        }
-        Some(track)
-    })
+    rows(list).filter_map(|row| row.track())
 }
 
 fn cards(list: &List) -> impl Iterator<Item = Card> + '_ {
@@ -361,6 +351,9 @@ mod tests {
         let shows = tracks[2].artist_names();
         assert_eq!(shows, "aespa", "an episode's show, not its date");
         assert!(!tracks[2].video);
+        let date = tracks[2].episode.as_ref().map(|e| e.date.as_str());
+        assert_eq!(date, Some("Dec 20, 2021"));
+        assert!(tracks[..2].iter().all(|t| !t.is_episode()));
         assert_eq!(tracks[0].id, "w0t18LgzTSA");
         let names = tracks[0].artist_names();
         assert_eq!(names, "aespa, Anderson .Paak, Becky G", "unlinked too");

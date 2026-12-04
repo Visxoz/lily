@@ -204,6 +204,7 @@ impl App {
                 .peek_next()
                 .filter(|t| {
                     !t.video
+                        && !t.is_episode()
                         && !lyrics.cache.contains_key(&t.id)
                         && !lyrics.fetching.contains_key(&t.id)
                 })
@@ -258,9 +259,10 @@ impl App {
             if lyrics.keeping.is_some() {
                 return;
             }
-            // Those the panel has whole were kept from there.
+            // Those the panel has whole were kept from there; episodes have none.
             let skipped = |t: &Track| {
-                !state.downloads.contains(&t.id)
+                t.is_episode()
+                    || !state.downloads.contains(&t.id)
                     || lyrics.cache.get(&t.id).is_some_and(|(_, whole)| *whole)
             };
             while lyrics.keep_queue.front().is_some_and(skipped) {

@@ -13,6 +13,9 @@ const ALBUMS: &str = "4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0
 const ARTISTS: &str =
     "4qmFsgIyEh5GRW11c2ljX2xpYnJhcnlfY29ycHVzX2FydGlzdHMaEGdnTUdLZ1FJQUJBQm9BWUI%3D";
 const PLAYLISTS: &str = "4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
+/// `FEmusic_library_non_music_audio_list`, recently added first.
+const PODCASTS: &str =
+    "4qmFsgI0EiRGRW11c2ljX2xpYnJhcnlfbm9uX211c2ljX2F1ZGlvX2xpc3QaDGdnTUdLZ1FJQUJBQg%3D%3D";
 
 pub(super) async fn saved_albums(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
     library_cards(q, ALBUMS, CardKind::Album).await
@@ -21,6 +24,11 @@ pub(super) async fn saved_albums(q: &Query) -> Result<(Vec<Card>, Option<String>
 /// The first page only.
 pub(super) async fn saved_artists(q: &Query) -> Result<Vec<Card>> {
     Ok(library_cards(q, ARTISTS, CardKind::Artist).await?.0)
+}
+
+/// The first page only, shows alone: the episode lists beside them aren't.
+pub(super) async fn saved_podcasts(q: &Query) -> Result<Vec<Card>> {
+    Ok(library_cards(q, PODCASTS, CardKind::Podcast).await?.0)
 }
 
 /// The first page only.
@@ -159,6 +167,28 @@ mod tests {
             shown(&page),
             (vec![("MPREb_1", "Album • Beck • 2019")], Some("NEXT")),
             "albums alone, and the next page rather than a reload"
+        );
+    }
+
+    #[test]
+    fn reads_saved_shows_but_not_the_episode_lists_beside_them() {
+        let tile = |id: &str, page: &str, subtitle: &str| {
+            format!(
+                r#"{{"musicTwoRowItemRenderer":{{"title":{{"runs":[{{"text":"{id}"}}]}},
+                "subtitle":{{"runs":[{{"text":"{subtitle}"}}]}},
+                "navigationEndpoint":{{"browseEndpoint":{{"browseId":"{id}",
+                "browseEndpointContextSupportedConfigs":{{"browseEndpointContextMusicConfig":{{"pageType":"MUSIC_PAGE_TYPE_{page}"}}}}}}}}}}}}"#
+            )
+        };
+        let json = format!(
+            r#"{{"continuationContents":{{"gridContinuation":{{"items":[{},{}]}}}}}}"#,
+            tile("VLSE", "PLAYLIST", "Auto playlist"),
+            tile("MPSPPLquiet", "PODCAST_SHOW_DETAIL_PAGE", "Harbour Radio")
+        );
+        let page = read_cards(&json, CardKind::Podcast).unwrap();
+        assert_eq!(
+            shown(&page),
+            (vec![("PLquiet", "Podcast • Harbour Radio")], None)
         );
     }
 

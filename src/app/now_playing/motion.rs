@@ -46,7 +46,7 @@ impl App {
             }
             state.queue.current().cloned()
         };
-        let Some(track) = track.filter(|t| !t.is_local() && !t.upload) else {
+        let Some(track) = track.filter(|t| !t.is_local() && !t.upload && !t.is_episode()) else {
             return;
         };
         let generation = self.motion_generation.get();

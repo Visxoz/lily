@@ -63,12 +63,15 @@ pub fn total_time(tracks: &[Track]) -> Option<String> {
     })
 }
 
+/// A list of episodes alone counts episodes; one song makes it songs.
 pub fn playlist_meta(count: Option<u64>, tracks: &[Track], whole: bool) -> String {
-    let Some(songs) = count
-        .or_else(|| whole.then_some(tracks.len() as u64))
-        .map(songs)
-    else {
+    let Some(n) = count.or_else(|| whole.then_some(tracks.len() as u64)) else {
         return String::new();
+    };
+    let songs = match n {
+        _ if tracks.is_empty() || !tracks.iter().all(Track::is_episode) => songs(n),
+        1 => "1 episode".to_owned(),
+        n => format!("{n} episodes"),
     };
     match total_time(tracks) {
         Some(time) => format!("{songs} • {time}"),
@@ -120,5 +123,17 @@ mod tests {
         assert_eq!(playlist_meta(None, &untimed, true), "2 songs");
         assert_eq!(playlist_meta(None, &timed, false), "");
         assert_eq!(playlist_meta(None, &untimed, false), "");
+
+        let episode = Track {
+            duration: Some(4410),
+            episode: Some(Default::default()),
+            ..Default::default()
+        };
+        let episodes = [episode.clone()];
+        let meta = |count, tracks: &[Track]| playlist_meta(count, tracks, true);
+        assert_eq!(meta(Some(120), &episodes), "120 episodes • 1 hr 14 min");
+        assert_eq!(meta(None, &episodes), "1 episode • 1 hr 14 min");
+        let mixed = [episode, t(Some(180))];
+        assert_eq!(meta(Some(30), &mixed), "30 songs • 1 hr 17 min");
     }
 }

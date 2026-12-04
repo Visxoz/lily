@@ -60,7 +60,7 @@ impl App {
                     state
                         .queue
                         .current()
-                        .filter(|t| !t.is_local())
+                        .filter(|t| t.seeds_radio())
                         .map(|t| t.id.clone()),
                     state.playback.generation,
                 )

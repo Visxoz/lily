@@ -28,11 +28,26 @@ pub struct Track {
     /// set, so files stay as they were.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upload: bool,
+    /// A podcast episode's own; none for a song. Saved only when set, so
+    /// files stay as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode: Option<Box<Episode>>,
     /// The row's own ID on its page: an own playlist's entry, a History
     /// play's removal token, or what deleting an upload takes. Never saved,
     /// as it means nothing elsewhere.
     #[serde(skip)]
     pub set_video_id: Option<String>,
+}
+
+/// What only an episode has; boxed, as songs far outnumber episodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Episode {
+    /// As YouTube words it, maybe empty.
+    #[serde(default)]
+    pub date: String,
+    /// Its show, by its playlist ID, where the row links it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<String>,
 }
 
 impl crate::queue::Spread for Track {
@@ -58,6 +73,20 @@ impl Track {
     /// A file on this PC, whose ID is its path; it plays only from there.
     pub fn is_local(&self) -> bool {
         std::path::Path::new(&self.id).is_absolute()
+    }
+
+    pub fn is_episode(&self) -> bool {
+        self.episode.is_some()
+    }
+
+    /// An episode's show, by its playlist ID.
+    pub fn show(&self) -> Option<&str> {
+        self.episode.as_ref()?.show.as_deref()
+    }
+
+    /// Music YouTube makes a radio of: not a local file, upload or episode.
+    pub fn seeds_radio(&self) -> bool {
+        !self.is_local() && !self.upload && !self.is_episode()
     }
 
     /// The album's page on YouTube; a local file's album has none.
@@ -98,6 +127,8 @@ pub enum CardKind {
     Genre,
     /// A single song, played with a radio after it.
     Song,
+    /// A podcast's show, by its episodes' playlist ID.
+    Podcast,
 }
 
 impl CardKind {
@@ -108,6 +139,7 @@ impl CardKind {
             CardKind::Artist => "artist",
             CardKind::Genre => "genre",
             CardKind::Song => "song",
+            CardKind::Podcast => "podcast",
         }
     }
 }
@@ -163,6 +195,7 @@ impl Card {
         let (kind, id) = match route {
             Route::Album(id) => (CardKind::Album, id),
             Route::Playlist(id) => (CardKind::Playlist, id),
+            Route::Podcast(id) => (CardKind::Podcast, id),
             // The artist's own ID, as Library's card names it, should the
             // route be an alias.
             Route::Artist(id) => (CardKind::Artist, header.artist_id.as_ref().unwrap_or(id)),
@@ -368,6 +401,8 @@ pub enum Route {
     Playlist(String),
     Artist(String),
     Genre(String),
+    /// A podcast's show, by its episodes' playlist ID.
+    Podcast(String),
 }
 
 /// The account's uploads, listed by song, album or artist.
@@ -442,16 +477,20 @@ pub enum SearchKind {
     Artists,
     Albums,
     Playlists,
+    Podcasts,
+    Episodes,
 }
 
 impl SearchKind {
     /// Each kind in its declared order, as `filter` numbers them, by its label.
-    const ALL: [(Self, &'static str); 5] = [
+    const ALL: [(Self, &'static str); 7] = [
         (Self::Songs, "Songs"),
         (Self::Videos, "Videos"),
         (Self::Artists, "Artists"),
         (Self::Albums, "Albums"),
         (Self::Playlists, "Playlists"),
+        (Self::Podcasts, "Podcasts"),
+        (Self::Episodes, "Episodes"),
     ];
 
     /// The search page's filters: All, then each kind.
@@ -470,9 +509,9 @@ impl SearchKind {
         kind.map_or(0, |k| k as i32 + 1)
     }
 
-    /// Songs and videos list as songs; the rest as cards.
+    /// Songs, videos and episodes list as songs; the rest as cards.
     pub fn songs(self) -> bool {
-        matches!(self, Self::Songs | Self::Videos)
+        matches!(self, Self::Songs | Self::Videos | Self::Episodes)
     }
 }
 
@@ -483,7 +522,8 @@ pub fn link(kind: &str, id: &str) -> Option<String> {
         "song" => "watch?v=",
         // Albums go by their MPREb_ browse ID.
         "album" => "browse/",
-        "playlist" => "playlist?list=",
+        // A show shares as its episodes' playlist, as YouTube Music does.
+        "playlist" | "podcast" => "playlist?list=",
         // An uploaded artist has no channel.
         "artist" if is_upload_page(id) => "browse/",
         "artist" => "channel/",
@@ -499,6 +539,7 @@ impl Route {
             Route::Album(id) => link("album", id),
             Route::Playlist(id) => link("playlist", id),
             Route::Artist(id) => link("artist", id),
+            Route::Podcast(id) => link("podcast", id),
             _ => None,
         }
     }
@@ -567,6 +608,11 @@ mod tests {
             Some(format!("https://music.youtube.com/browse/{uploaded}")),
             "an uploaded artist has no channel"
         );
+        assert_eq!(
+            Route::Podcast("PLshow".into()).link().as_deref(),
+            Some("https://music.youtube.com/playlist?list=PLshow"),
+            "a show as its episodes' playlist"
+        );
         assert_eq!(link("genre", "x"), None);
         assert_eq!(Route::Home.link(), None);
         assert_eq!(Route::Search("x".into(), None).link(), None);
@@ -591,6 +637,8 @@ mod tests {
             Some("https://lh3.googleusercontent.com/a=w240-h240-l90-rj"),
             "square, at the card's size"
         );
+        let show = Card::pinning(&Route::Podcast("PLshow".into()), &header).unwrap();
+        assert_eq!((show.kind, show.id.as_str()), (CardKind::Podcast, "PLshow"));
         let artist = Route::Artist("UC1".into());
         assert_eq!(Card::pinning(&artist, &header).unwrap().id, "UC1");
         header.artist_id = Some("UC2".into());
@@ -652,6 +700,34 @@ mod tests {
         track.upload = false;
         let saved = serde_json::to_string(&track).unwrap();
         assert!(!saved.contains("upload"), "files stay as they were");
+        assert!(!saved.contains("episode"));
+    }
+
+    #[test]
+    fn episodes_keep_their_mark_and_show_and_seed_no_radio() {
+        let episode = Track {
+            id: "e".into(),
+            episode: Some(Box::new(Episode {
+                date: String::new(),
+                show: Some("PLshow".into()),
+            })),
+            ..Default::default()
+        };
+        let again: Track = serde_json::from_str(&serde_json::to_string(&episode).unwrap()).unwrap();
+        assert!(again.is_episode() && again.show() == Some("PLshow"));
+        let older: Track = serde_json::from_str(r#"{"id": "e", "episode": {}}"#).unwrap();
+        assert!(older.is_episode() && older.show().is_none(), "no show");
+        assert!(!episode.seeds_radio());
+        let song = Track {
+            id: "s".into(),
+            ..Default::default()
+        };
+        assert!(song.seeds_radio() && !song.is_episode());
+        let upload = Track {
+            upload: true,
+            ..song
+        };
+        assert!(!upload.seeds_radio(), "YouTube makes no radio of an upload");
     }
 
     #[test]
@@ -663,7 +739,7 @@ mod tests {
             assert_eq!(SearchKind::from_filter(index), Some(kind));
             assert_eq!(SearchKind::filter(Some(kind)), index);
         }
-        assert_eq!(SearchKind::from_filter(6), None);
+        assert_eq!(SearchKind::from_filter(8), None);
         assert_eq!(SearchKind::from_filter(-1), None);
     }
 

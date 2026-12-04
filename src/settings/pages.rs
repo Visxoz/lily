@@ -94,6 +94,7 @@ fn key(route: &Route) -> Option<(&str, &str)> {
         Route::Album(id) => Some(("album", id)),
         Route::Playlist(id) => Some(("playlist", id)),
         Route::Artist(id) => Some(("artist", id)),
+        Route::Podcast(id) => Some(("podcast", id)),
         _ => None,
     }
 }

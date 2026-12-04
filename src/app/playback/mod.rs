@@ -548,8 +548,8 @@ impl App {
             {
                 return;
             }
-            // A local file has no radio to carry on with.
-            let Some(current) = state.queue.current().filter(|t| !t.is_local()) else {
+            // A local file, upload or episode has no radio to carry on with.
+            let Some(current) = state.queue.current().filter(|t| t.seeds_radio()) else {
                 return;
             };
             (
