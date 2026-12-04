@@ -208,14 +208,19 @@ component RemovableList {
 
 /// One tab's rows, every tab as tall so the dialog keeps its size between
 /// them, scrolling should the window be too short for its rows.
-component Tab inherits ScrollView {
-    content-width: self.visible-width;
-    content-height: rows.preferred-height;
-    rows := VerticalLayout {
-        width: root.visible-width;
-        spacing: 18px;
-        alignment: start;
-        @children
+component Tab {
+    ScrollView {
+        // Into the card's margin, so the scroll bar clears the rows.
+        width: root.width + 14px;
+        height: root.height;
+        content-width: self.visible-width;
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            width: root.width;
+            spacing: 18px;
+            alignment: start;
+            @children
+        }
     }
 }
 
