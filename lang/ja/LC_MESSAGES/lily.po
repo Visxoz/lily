@@ -8,7 +8,7 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 msgid "Next: {}  •  {}"
-msgstr ""
+msgstr "次の曲:{}  •  {}"
 
 msgid "Save preset"
 msgstr "プリセットを保存"
@@ -20,16 +20,16 @@ msgid "Clear Replay"
 msgstr "Replayを消去"
 
 msgid "Clear every play Replay has counted on this PC? This can't be undone."
-msgstr ""
+msgstr "このPCでReplayが集計したすべての再生を消去しますか？この操作は取り消せません。"
 
 msgid "Clear"
 msgstr "消去"
 
 msgid "Sign in to {}"
-msgstr ""
+msgstr "{}にサインイン"
 
 msgid "Nothing playing"
-msgstr ""
+msgstr "再生していません"
 
 msgid "Cancel"
 msgstr "キャンセル"
@@ -47,13 +47,13 @@ msgid "Save as preset"
 msgstr "プリセットとして保存"
 
 msgid "Delete {}"
-msgstr ""
+msgstr "「{}」を削除"
 
 msgid "Headphone correction"
 msgstr "ヘッドフォン補正"
 
 msgid "AutoEq's correction for the headphones playing, on top of the bands below."
-msgstr ""
+msgstr "再生中のヘッドフォンに対するAutoEqの補正です。下のバンドに加えて適用されます。"
 
 msgid "Off"
 msgstr "オフ"
@@ -62,10 +62,10 @@ msgid "Choose"
 msgstr "選択"
 
 msgid "System default"
-msgstr ""
+msgstr "システムの既定"
 
 msgid "No output device was found."
-msgstr ""
+msgstr "出力デバイスが見つかりませんでした。"
 
 msgid "Find your headphones below to correct their sound."
 msgstr "下でヘッドフォンを探すと、サウンドを補正できます。"
@@ -86,7 +86,7 @@ msgid "Pick up to five lines"
 msgstr "最大5行を選択"
 
 msgid "Copy"
-msgstr ""
+msgstr "コピー"
 
 msgid "Save"
 msgstr "保存"
@@ -122,96 +122,96 @@ msgid "You have no playlists of your own yet."
 msgstr "自分で作成したプレイリストはまだありません。"
 
 msgid "REPLAY"
-msgstr ""
+msgstr "REPLAY"
 
 msgid "minute listened, {}"
 msgid_plural "minutes listened, {}"
-msgstr[0] ""
+msgstr[0] "分間再生、{}"
 
 msgid "TOP SONG"
-msgstr ""
+msgstr "トップソング"
 
 msgid "TOP ARTIST"
-msgstr ""
+msgstr "トップアーティスト"
 
 msgid "Replay {}"
 msgstr "Replay {}"
 
 msgid "IN {} YOU LISTENED FOR"
-msgstr ""
+msgstr "{}年の再生時間"
 
 msgid "{n} minute"
 msgid_plural "{n} minutes"
 msgstr[0] "{n}分"
 
 msgid "ACROSS {}"
-msgstr ""
+msgstr "合計{}"
 
 msgid "YOUR TOP SONG"
-msgstr ""
+msgstr "あなたのトップソング"
 
 msgid "YOUR TOP SONGS"
-msgstr ""
+msgstr "あなたのトップソング"
 
 msgid "YOUR TOP ARTIST"
-msgstr ""
+msgstr "あなたのトップアーティスト"
 
 msgid "YOUR TOP ARTISTS"
-msgstr ""
+msgstr "あなたのトップアーティスト"
 
 msgid "YOUR TOP ALBUMS"
-msgstr ""
+msgstr "あなたのトップアルバム"
 
 msgid "YOUR BIGGEST MONTH"
-msgstr ""
+msgstr "いちばん聴いた月"
 
 msgctxt "January"
 msgid "J"
-msgstr ""
+msgstr "1"
 
 msgctxt "February"
 msgid "F"
-msgstr ""
+msgstr "2"
 
 msgctxt "March"
 msgid "M"
-msgstr ""
+msgstr "3"
 
 msgctxt "April"
 msgid "A"
-msgstr ""
+msgstr "4"
 
 msgctxt "May"
 msgid "M"
-msgstr ""
+msgstr "5"
 
 msgctxt "June"
 msgid "J"
-msgstr ""
+msgstr "6"
 
 msgctxt "July"
 msgid "J"
-msgstr ""
+msgstr "7"
 
 msgctxt "August"
 msgid "A"
-msgstr ""
+msgstr "8"
 
 msgctxt "September"
 msgid "S"
-msgstr ""
+msgstr "9"
 
 msgctxt "October"
 msgid "O"
-msgstr ""
+msgstr "10"
 
 msgctxt "November"
 msgid "N"
-msgstr ""
+msgstr "11"
 
 msgctxt "December"
 msgid "D"
-msgstr ""
+msgstr "12"
 
 msgid "Settings"
 msgstr "設定"
@@ -232,13 +232,13 @@ msgid "Account"
 msgstr "アカウント"
 
 msgid "About"
-msgstr ""
+msgstr "バージョン情報"
 
 msgid "Audio quality"
-msgstr ""
+msgstr "音質"
 
 msgid "About 50 kbps, a third of the data of Normal."
-msgstr ""
+msgstr "約50 kbps。「標準」の3分の1のデータ量です。"
 
 msgid "About 130 kbps, as YouTube Music plays without Premium."
 msgstr "約130 kbps。PremiumなしのYouTube Musicと同じです。"
@@ -253,16 +253,16 @@ msgid "High"
 msgstr "高"
 
 msgid "Metered"
-msgstr ""
+msgstr "従量制"
 
 msgid "Same as usual"
-msgstr ""
+msgstr "通常と同じ"
 
 msgid "Speed"
 msgstr "再生速度"
 
 msgid "Faster or slower, the pitch moving with it as on a record."
-msgstr ""
+msgstr "速くしたり遅くしたりします。レコードのように、音の高さも一緒に変わります。"
 
 msgid "Custom"
 msgstr "カスタム"
@@ -283,7 +283,7 @@ msgid "Fade on skip"
 msgstr "スキップ時にフェード"
 
 msgid "Blends briefly into the next or previous song, rather than cutting."
-msgstr ""
+msgstr "次または前の曲へ、途切れさせずに短くフェードでつなぎます。"
 
 msgid "Autoplay"
 msgstr "自動再生"
@@ -292,28 +292,28 @@ msgid "Keeps playing similar music when the queue ends."
 msgstr "キューが終わったら、似た音楽を再生し続けます。"
 
 msgid "Radios"
-msgstr ""
+msgstr "ラジオ"
 
 msgid "What radios and autoplay add to the queue."
-msgstr ""
+msgstr "ラジオと自動再生でキューに追加するもの。"
 
 msgid "Songs and videos"
-msgstr ""
+msgstr "曲とビデオ"
 
 msgid "Songs only"
-msgstr ""
+msgstr "曲のみ"
 
 msgid "Output device"
-msgstr ""
+msgstr "出力デバイス"
 
 msgid "Change"
-msgstr ""
+msgstr "変更"
 
 msgid "Pause when unplugged"
 msgstr "取り外し時に一時停止"
 
 msgid "Pauses when the device playing is unplugged."
-msgstr ""
+msgstr "再生中のデバイスが取り外されると一時停止します。"
 
 msgid "Normalise volume"
 msgstr "音量を自動調整"
@@ -331,7 +331,7 @@ msgid "Quiet"
 msgstr "控えめ"
 
 msgid "{} correction"
-msgstr ""
+msgstr "{}の補正"
 
 msgid "Adjust"
 msgstr "調整"
@@ -355,10 +355,10 @@ msgid "Centre"
 msgstr "中央"
 
 msgid "Left {}%"
-msgstr ""
+msgstr "左 {}%"
 
 msgid "Right {}%"
-msgstr ""
+msgstr "右 {}%"
 
 msgid "Reverb"
 msgstr "リバーブ"
@@ -379,22 +379,22 @@ msgid "Audio cache"
 msgstr "オーディオキャッシュ"
 
 msgid "Local files"
-msgstr ""
+msgstr "ローカルファイル"
 
 msgid "Plays your own music from folders on this PC, under Local files."
-msgstr ""
+msgstr "このPCのフォルダにある自分の音楽を「ローカルファイル」で再生します。"
 
 msgid "Plays your own music from these folders, under Local files."
-msgstr ""
+msgstr "これらのフォルダにある自分の音楽を「ローカルファイル」で再生します。"
 
 msgid "Add folder"
-msgstr ""
+msgstr "フォルダを追加"
 
 msgid "Play your FLAC files"
-msgstr ""
+msgstr "FLACファイルを再生"
 
 msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr ""
+msgstr "これらのフォルダにFLACファイルとしてある曲は、YouTubeの代わりにそのファイルから再生します。"
 
 msgid "Block AI music"
 msgstr "AI音楽をブロック"
@@ -409,7 +409,7 @@ msgid "Their songs are left out of what plays unless you pick one yourself. Bloc
 msgstr "自分で選ばない限り、これらのアーティストの曲は再生されません。アーティストは曲やアーティストのメニューからブロックできます。"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr ""
+msgstr "自分で選ばない限り、これらのアーティストの曲は再生されません。ここで削除するとブロックを解除できます。"
 
 msgid "Theme"
 msgstr "テーマ"
@@ -433,40 +433,40 @@ msgid "Follows the artwork of the song playing."
 msgstr "再生中の曲のアートワークに合わせます。"
 
 msgid "Language"
-msgstr ""
+msgstr "言語"
 
 msgid "Lily's own words. Songs, artists and albums keep the names YouTube gives them."
-msgstr ""
+msgstr "Lily自体の表示言語です。曲、アーティスト、アルバムの名前はYouTubeでの表記のままです。"
 
 msgid "Applies from Lily's next start."
-msgstr ""
+msgstr "次回Lilyを起動したときから適用されます。"
 
 msgid "Close to the system tray"
-msgstr ""
+msgstr "閉じるとシステム トレイに格納"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
-msgstr ""
+msgstr "ウィンドウを閉じても音楽は再生を続けます。システム トレイのLilyのアイコンから、ウィンドウを戻したり終了したりできます。"
 
 msgid "Albums by artist"
 msgstr "アルバムをアーティスト順に表示"
 
 msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr ""
+msgstr "保存したすべてのアルバムをライブラリに読み込み、YouTube Musicの並び順ではなく、アーティスト順、次にタイトル順に並べます。"
 
 msgid "Animated artwork"
-msgstr ""
+msgstr "アニメーションアートワーク"
 
 msgid "The full player plays the song's Spotify Canvas once signed in below, or else its album's Apple Music or Tidal motion cover."
-msgstr ""
+msgstr "下でサインインすると、フルプレーヤーで曲のSpotify Canvasを再生します。それ以外の場合は、アルバムのApple MusicまたはTidalのモーションカバーを再生します。"
 
 msgid "Signed in: songs with a Canvas show it."
 msgstr "サインイン済み:Canvasがある曲ではそれを表示します。"
 
 msgid "Sign in on Spotify's page."
-msgstr ""
+msgstr "Spotifyのページでサインインしてください。"
 
 msgid "Each song's looping clip, where it has one, ahead of Apple Music's and Tidal's album covers."
-msgstr ""
+msgstr "曲にループクリップがある場合は、Apple MusicやTidalのアルバムカバーより優先して表示します。"
 
 msgid "Sign out"
 msgstr "サインアウト"
@@ -490,13 +490,13 @@ msgid "History"
 msgstr "履歴"
 
 msgid "Paused: songs you play aren't kept, here or on YouTube. Last.fm and ListenBrainz still get them."
-msgstr ""
+msgstr "一時停止中:再生した曲は、ここにもYouTubeにも記録されません。Last.fmとListenBrainzには引き続き送信されます。"
 
 msgid "A play reaches Listen again once heard this long, or half a shorter song."
-msgstr ""
+msgstr "この時間だけ再生すると「もう一度聴く」に入ります。これより短い曲は半分で入ります。"
 
 msgid "Keeps the songs you play on this PC, under History."
-msgstr ""
+msgstr "再生した曲をこのPCの「履歴」に記録します。"
 
 msgid "{} s"
 msgstr "{}秒"
@@ -544,10 +544,10 @@ msgid "ListenBrainz user token"
 msgstr "ListenBrainzユーザトークン"
 
 msgid "Discord Rich Presence"
-msgstr ""
+msgstr "Discord Rich Presence"
 
 msgid "Shows what you are listening to on Discord."
-msgstr ""
+msgstr "聴いている曲をDiscordに表示します。"
 
 msgid "Proxy"
 msgstr "プロキシ"
@@ -556,16 +556,16 @@ msgid "Proxy address"
 msgstr "プロキシアドレス"
 
 msgid "Updates"
-msgstr ""
+msgstr "アップデート"
 
 msgid "Update to {}"
-msgstr ""
+msgstr "{}にアップデート"
 
 msgid "Settings backup"
-msgstr ""
+msgstr "設定のバックアップ"
 
 msgid "Saves your settings to a file, or restores them from one. Sign-ins and the proxy stay out of it."
-msgstr ""
+msgstr "設定をファイルに保存したり、ファイルから復元したりします。サインイン情報とプロキシは含まれません。"
 
 msgid "Back up"
 msgstr "バックアップ"
@@ -574,16 +574,16 @@ msgid "Restore"
 msgstr "復元"
 
 msgid "Log"
-msgstr ""
+msgstr "ログ"
 
 msgid "Lily's log is in its data folder, to send with a problem report."
-msgstr ""
+msgstr "Lilyのログはデータフォルダにあります。問題を報告するときに添付してください。"
 
 msgid "Open folder"
-msgstr ""
+msgstr "フォルダを開く"
 
 msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr ""
+msgstr "ショートカット:Space 再生/一時停止 • Ctrl+K 検索 • Ctrl+B サイドバー • Ctrl+←/→ 前/次の曲"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "これは試験的な機能です。AI生成音楽のコミュニティリストに載っているアーティストの曲を、名前で照合してキュー、ラジオ、シャッフルから除外します。リストはLilyではなく第三者が提供しているもので、Lilyでは内容を確認できません。実在のアーティストが含まれている可能性があり、リストのアーティストと同じ名前のアーティストも除外されます。自分で選んだ曲は再生されます。"
@@ -592,25 +592,25 @@ msgid "Turn on"
 msgstr "オンにする"
 
 msgid "Playing a clip in the full player uses significantly more memory: around 50 to 80 MB while one shows, as every frame is decoded video. Most of it is given back once the clip stops or the full player closes."
-msgstr ""
+msgstr "フルプレーヤーでクリップを再生すると、メモリの使用量が大幅に増えます。すべてのフレームがデコードされた動画であるため、表示中は約50～80 MBを使用します。クリップが停止するか、フルプレーヤーを閉じると、ほとんどが解放されます。"
 
 msgid "Finish signing in in the Google window. It closes by itself once you're signed in."
-msgstr ""
+msgstr "Googleのウィンドウでサインインを完了してください。サインインすると自動的に閉じます。"
 
 msgid "Sign in with your Google account on Google's own page. Your password goes to Google only."
-msgstr ""
+msgstr "Google自身のページでGoogleアカウントにサインインします。パスワードはGoogleにのみ送信されます。"
 
 msgid "Or paste the cookies of a signed-in music.youtube.com session: either a cookies.txt export or the Cookie request header from the browser's developer tools (Network tab). Use a private window and close it afterwards, as YouTube rotates cookies of open sessions."
-msgstr ""
+msgstr "または、サインイン済みのmusic.youtube.comセッションのCookieを貼り付けます。cookies.txtのエクスポート、またはブラウザの開発者ツール（ネットワーク タブ）にあるCookieリクエストヘッダーのどちらかを使用できます。YouTubeは開いているセッションのCookieを更新するため、プライベートウィンドウを使い、終わったら閉じてください。"
 
 msgid "Paste cookies instead"
-msgstr ""
+msgstr "代わりにCookieを貼り付け"
 
 msgid "Sign in with cookies"
-msgstr ""
+msgstr "Cookieでサインイン"
 
 msgid "Sign in with Google"
-msgstr ""
+msgstr "Googleでサインイン"
 
 msgid "Play"
 msgstr "再生"
@@ -628,7 +628,7 @@ msgid "Shuffle"
 msgstr "シャッフル"
 
 msgid "Your story"
-msgstr ""
+msgstr "あなたのストーリー"
 
 msgid "Remove from library"
 msgstr "ライブラリから削除"
@@ -696,12 +696,14 @@ msgstr "歌詞のオプション"
 msgid "Source"
 msgstr "提供元"
 
+msgctxt "Lyrics timing"
 msgid "Earlier"
 msgstr "早く"
 
 msgid "Reset timing"
 msgstr "タイミングをリセット"
 
+msgctxt "Lyrics timing"
 msgid "Later"
 msgstr "遅く"
 
@@ -712,13 +714,13 @@ msgid "Automatic"
 msgstr "自動"
 
 msgid "Machine translation"
-msgstr ""
+msgstr "機械翻訳"
 
 msgid "Play {} next"
-msgstr ""
+msgstr "{}曲を次に再生"
 
 msgid "Remove {} from queue"
-msgstr ""
+msgstr "{}曲をキューから削除"
 
 msgid "Remove from queue"
 msgstr "キューから削除"
@@ -737,10 +739,10 @@ msgid_plural "Queue  •  {n} songs"
 msgstr[0] "キュー  •  {n}曲"
 
 msgid "Your queue is empty"
-msgstr ""
+msgstr "キューは空です"
 
 msgid "Play something and it shows up here."
-msgstr ""
+msgstr "何か再生すると、ここに表示されます。"
 
 msgid "Release Radar"
 msgstr "Release Radar"
@@ -758,10 +760,10 @@ msgid "Uploaded artists"
 msgstr "アップロードしたアーティスト"
 
 msgid "Import playlist from a file"
-msgstr ""
+msgstr "ファイルからプレイリストを読み込む"
 
 msgid "Import playlist from Spotify"
-msgstr ""
+msgstr "Spotifyからプレイリストを読み込む"
 
 msgid "Try again"
 msgstr "再試行"
@@ -773,27 +775,27 @@ msgid "Speed for this podcast"
 msgstr "このポッドキャストの再生速度"
 
 msgid "Turn off (end of song)"
-msgstr ""
+msgstr "オフにする（曲の終了時）"
 
 msgid "Turn off ({n} song left)"
 msgid_plural "Turn off ({n} songs left)"
-msgstr[0] ""
+msgstr[0] "オフにする（残り{n}曲）"
 
 msgid "Turn off ({} min left)"
-msgstr ""
+msgstr "オフにする（残り{}分）"
 
 msgid "End of song"
 msgstr "曲の終了時"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
-msgstr[0] ""
+msgstr[0] "{n}曲後"
 
 msgid "PREMIUM"
-msgstr ""
+msgstr "PREMIUM"
 
 msgid "Your Library"
-msgstr ""
+msgstr "マイライブラリ"
 
 msgid "Home"
 msgstr "ホーム"
@@ -817,7 +819,10 @@ msgid "Update available"
 msgstr "アップデートがあります"
 
 msgid "Update now"
-msgstr ""
+msgstr "今すぐアップデート"
+
+msgid "Later"
+msgstr "後で"
 
 msgid "Remove from liked songs"
 msgstr "「高く評価した音楽」から削除"
@@ -855,6 +860,9 @@ msgstr "アドレスにはホストが必要です。"
 msgid "The address needs a port, like :1080."
 msgstr "アドレスにはポート（:1080など）が必要です。"
 
+msgid "No internet connection"
+msgstr "インターネットに接続されていません"
+
 msgid "Albums"
 msgstr "アルバム"
 
@@ -867,7 +875,7 @@ msgid_plural "{n} plays"
 msgstr[0] "{n}回再生"
 
 msgid "{} hr {} min"
-msgstr ""
+msgstr "{}時間{}分"
 
 msgid "{} min"
 msgstr "{}分"
@@ -877,7 +885,7 @@ msgid_plural "{n} episodes"
 msgstr[0] "{n}エピソード"
 
 msgid "Couldn't read the file: {}"
-msgstr ""
+msgstr "ファイルを読み込めませんでした:{}"
 
 msgid "The file is too big to be a playlist."
 msgstr "ファイルが大きすぎるため、プレイリストとして読み込めません。"
@@ -963,6 +971,9 @@ msgstr "自動プレイリスト"
 msgid "Liked music"
 msgstr "高く評価した音楽"
 
+msgid "Other versions"
+msgstr "他のバージョン"
+
 msgid "No results for “{}”"
 msgstr "「{}」の検索結果はありません"
 
@@ -979,62 +990,62 @@ msgid "Audiobook"
 msgstr "オーディオブック"
 
 msgid "This device"
-msgstr ""
+msgstr "このデバイス"
 
 msgid "No headphones match “{}”."
 msgstr "「{}」に一致するヘッドフォンはありません。"
 
 msgid "Couldn't load AutoEq's list: {}"
-msgstr ""
+msgstr "AutoEqのリストを読み込めませんでした:{}"
 
 msgid "Loading the correction…"
-msgstr ""
+msgstr "補正を読み込み中…"
 
 msgid "Couldn't load the correction: {}"
-msgstr ""
+msgstr "補正を読み込めませんでした:{}"
 
 msgid "Any length"
-msgstr ""
+msgstr "長さ制限なし"
 
 msgid "Up to {} min"
-msgstr ""
+msgstr "{}分以内"
 
 msgid "Songs played lately, kept so they play again without the network."
 msgstr "最近再生した曲を保存して、ネットワークなしでも再生できるようにしています。"
 
 msgid "A preset needs a name"
-msgstr ""
+msgstr "プリセットには名前が必要です"
 
 msgid "You can keep {n} preset. Delete one to save another."
 msgid_plural "You can keep {n} presets. Delete one to save another."
 msgstr[0] "保存できるプリセットは{n}個までです。別のプリセットを保存するには1つ削除してください。"
 
 msgid "Follows the default in Windows."
-msgstr ""
+msgstr "Windowsの既定に従います。"
 
 msgid "{} isn't plugged in, so the default plays until it is."
-msgstr ""
+msgstr "{}が接続されていないため、接続されるまで既定のデバイスで再生します。"
 
 msgid "{} of songs played lately, kept so they play again without the network."
 msgstr "最近再生した曲（{}）を保存して、ネットワークなしでも再生できるようにしています。"
 
 msgid "Lily settings"
-msgstr ""
+msgstr "Lilyの設定"
 
 msgid "Settings backed up"
 msgstr "設定をバックアップしました"
 
 msgid "Couldn't back up the settings: {}"
-msgstr ""
+msgstr "設定をバックアップできませんでした:{}"
 
 msgid "Settings restored"
 msgstr "設定を復元しました"
 
 msgid "{} GB"
-msgstr ""
+msgstr "{} GB"
 
 msgid "{} MB"
-msgstr ""
+msgstr "{} MB"
 
 msgid "Connects through this proxy."
 msgstr "このプロキシ経由で接続します。"
@@ -1043,13 +1054,13 @@ msgid "Connects through this proxy from Lily's next start."
 msgstr "次回Lilyを起動したときから、このプロキシ経由で接続します。"
 
 msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr ""
+msgstr "Windowsで設定されたプロキシに従います。別のプロキシを使うには、http://またはsocks5://のアドレスを入力してください。"
 
 msgid "Follows the proxy set in Windows from Lily's next start."
-msgstr ""
+msgstr "次回Lilyを起動したときから、Windowsで設定されたプロキシに従います。"
 
 msgid "YouTube offers no way to remove this play"
-msgstr ""
+msgstr "YouTubeではこの再生を削除できません"
 
 msgid "Removed from history"
 msgstr "履歴から削除しました"
@@ -1058,43 +1069,43 @@ msgid "Undo"
 msgstr "取り消す"
 
 msgid "Couldn't remove “{}” from your history: {}"
-msgstr ""
+msgstr "「{}」を履歴から削除できませんでした:{}"
 
 msgid "something went wrong"
-msgstr ""
+msgstr "問題が発生しました"
 
 msgid "Lily {}. Checks GitHub for new versions."
-msgstr ""
+msgstr "Lily {}。GitHubで新しいバージョンを確認します。"
 
 msgid "Lily {}. Automatic checks are off."
-msgstr ""
+msgstr "Lily {}。自動確認はオフです。"
 
 msgid "Lily {} is available. Installing restarts the app."
-msgstr ""
+msgstr "Lily {}を利用できます。インストールするとアプリが再起動します。"
 
 msgid "Downloading version {}…"
-msgstr ""
+msgstr "バージョン{}をダウンロード中…"
 
 msgid "Downloading… {}%"
-msgstr ""
+msgstr "ダウンロード中… {}%"
 
 msgid "Restarting to finish the update…"
-msgstr ""
+msgstr "アップデートを完了するために再起動しています…"
 
 msgid "The update failed: {}"
-msgstr ""
+msgstr "アップデートに失敗しました:{}"
 
 msgid "Nothing is queued"
-msgstr ""
+msgstr "キューに何もありません"
 
 msgid "Paste your cookies first."
-msgstr ""
+msgstr "先にCookieを貼り付けてください。"
 
 msgid "Sign-in failed: {}"
-msgstr ""
+msgstr "サインインに失敗しました:{}"
 
 msgid "Couldn't sign in with Google: {}. You can paste cookies instead."
-msgstr ""
+msgstr "Googleでサインインできませんでした:{}。代わりにCookieを貼り付けることもできます。"
 
 msgid "Couldn't sign in to Spotify: {}"
 msgstr "Spotifyにサインインできませんでした:{}"
@@ -1109,25 +1120,25 @@ msgid "{} no longer allows access. Connect it again in Settings."
 msgstr "アクセスが許可されなくなりました（{}）。「設定」でもう一度接続してください。"
 
 msgid "Scrobbling to {} as {}"
-msgstr ""
+msgstr "{}にScrobbleしています（{}）"
 
 msgid "{} didn't accept that token."
 msgstr "トークンが受け付けられませんでした（{}）。"
 
 msgid "Couldn't connect to {}. Try again in Settings."
-msgstr ""
+msgstr "{}に接続できませんでした。「設定」でもう一度お試しください。"
 
 msgid "Signed in to Spotify"
-msgstr ""
+msgstr "Spotifyにサインインしました"
 
 msgid "Signed out of Spotify"
-msgstr ""
+msgstr "Spotifyからサインアウトしました"
 
 msgid "Couldn't play that song: {}"
-msgstr ""
+msgstr "その曲を再生できませんでした:{}"
 
 msgid "Couldn't find that song"
-msgstr ""
+msgstr "その曲が見つかりませんでした"
 
 msgid "Nothing to play here"
 msgstr "再生できるものがありません"
@@ -1142,7 +1153,7 @@ msgid "Link copied"
 msgstr "リンクをコピーしました"
 
 msgid "Couldn't copy the link: {}"
-msgstr ""
+msgstr "リンクをコピーできませんでした:{}"
 
 msgid "Couldn't load: {}"
 msgstr "読み込めませんでした:{}"
@@ -1160,7 +1171,7 @@ msgid "Sign in to see your playlists, albums and artists."
 msgstr "プレイリスト、アルバム、アーティストを表示するにはサインインしてください。"
 
 msgid "Music you upload to YouTube Music shows up here."
-msgstr ""
+msgstr "YouTube Musicにアップロードした音楽がここに表示されます。"
 
 msgid "Pinned"
 msgstr "ピン留めした項目"
@@ -1194,10 +1205,10 @@ msgstr "AI音楽のリストを取得できませんでした。あとで再試�
 
 msgid "Only the first {n} song, as many as a playlist holds, is here."
 msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
-msgstr[0] ""
+msgstr[0] "プレイリストの上限である最初の{n}曲のみがここにあります。"
 
 msgid "Matched {} of {}"
-msgstr ""
+msgstr "照合済み:{}/{}"
 
 msgid "No songs to add"
 msgstr "追加する曲がありません"
@@ -1208,7 +1219,7 @@ msgstr[0] "{n}曲が追加されます"
 
 msgid "{n} song couldn't be matched."
 msgid_plural "{n} songs couldn't be matched."
-msgstr[0] ""
+msgstr[0] "{n}曲を照合できませんでした。"
 
 msgid "Couldn't search for {n} song. YouTube may be busy or you may be offline."
 msgid_plural "Couldn't search for {n} songs. YouTube may be busy or you may be offline."
@@ -1221,25 +1232,25 @@ msgid "Couldn't search"
 msgstr "検索できませんでした"
 
 msgid "Reading your Spotify playlists…"
-msgstr ""
+msgstr "Spotifyのプレイリストを読み込み中…"
 
 msgid "there are no playlists in your library"
-msgstr ""
+msgstr "ライブラリにプレイリストがありません"
 
 msgid "Pick a playlist to import"
-msgstr ""
+msgstr "読み込むプレイリストを選択"
 
 msgid "Reading “{}”…"
-msgstr ""
+msgstr "「{}」を読み込み中…"
 
 msgid "Couldn't import from Spotify: {}"
-msgstr ""
+msgstr "Spotifyから読み込めませんでした:{}"
 
 msgid "Found no songs in “{}”"
 msgstr "「{}」に曲が見つかりませんでした"
 
 msgid "Give the playlist a name"
-msgstr ""
+msgstr "プレイリストに名前を付けてください"
 
 msgid "Added to your liked songs"
 msgstr "「高く評価した音楽」に追加しました"
@@ -1293,7 +1304,7 @@ msgid "Saved to “{}”"
 msgstr "「{}」に保存しました"
 
 msgid "Couldn't save to “{}”: {}"
-msgstr ""
+msgstr "「{}」に保存できませんでした:{}"
 
 msgid "Already downloading"
 msgstr "すでにダウンロード中です"
@@ -1302,35 +1313,32 @@ msgid "Already downloaded"
 msgstr "すでにダウンロード済みです"
 
 msgid "Downloading the song"
-msgstr ""
+msgstr "曲をダウンロード中"
 
 msgid "Downloading {n} song"
 msgid_plural "Downloading {n} songs"
 msgstr[0] "{n}曲をダウンロード中"
 
-msgid "the download stopped"
-msgstr ""
-
 msgid "Downloads are ready to play offline"
-msgstr ""
+msgstr "ダウンロードした曲をオフラインで再生できます"
 
 msgid "Couldn't download “{}”: {}"
-msgstr ""
+msgstr "「{}」をダウンロードできませんでした:{}"
 
 msgid "Offline"
-msgstr ""
+msgstr "オフライン"
 
 msgid "Songs you download will show up here."
-msgstr ""
+msgstr "ダウンロードした曲がここに表示されます。"
 
 msgid "Add a folder of your music to play it here."
-msgstr ""
+msgstr "音楽のフォルダを追加すると、ここで再生できます。"
 
 msgid "On this PC"
-msgstr ""
+msgstr "このPC"
 
 msgid "No music was found in your folders."
-msgstr ""
+msgstr "フォルダに音楽が見つかりませんでした。"
 
 msgid "Unpin from library"
 msgstr "ライブラリへのピン留めを解除"
@@ -1356,10 +1364,10 @@ msgstr "「{}」として保存しました"
 
 msgid "Saved only the first {n} song to “{}”: {}"
 msgid_plural "Saved only the first {n} songs to “{}”: {}"
-msgstr[0] ""
+msgstr[0] "「{}」には最初の{n}曲のみ保存されました:{}"
 
 msgid "Playlist • {}"
-msgstr ""
+msgstr "プレイリスト • {}"
 
 msgid "Anyone can find the playlist now"
 msgstr "プレイリストを誰でも見つけられるようになりました"
@@ -1377,7 +1385,7 @@ msgid "Couldn't rename the playlist: {}"
 msgstr "プレイリストの名前を変更できませんでした:{}"
 
 msgid "Couldn't delete “{}”: {}"
-msgstr ""
+msgstr "「{}」を削除できませんでした:{}"
 
 msgid "Deleted “{}”"
 msgstr "「{}」を削除しました"
@@ -1386,7 +1394,7 @@ msgid "Can't remove the song"
 msgstr "曲を削除できません"
 
 msgid "Couldn't remove “{}”: {}"
-msgstr ""
+msgstr "「{}」をプレイリストから削除できませんでした:{}"
 
 msgid "Can't move the song there"
 msgstr "曲をそこへ移動できません"
@@ -1423,34 +1431,34 @@ msgid "Top albums"
 msgstr "トップアルバム"
 
 msgid "Couldn't read Replay: {}"
-msgstr ""
+msgstr "Replayを読み込めませんでした:{}"
 
 msgid "Play some music and your Replay builds here."
 msgstr "音楽を再生すると、ここにReplayが作成されます。"
 
 msgid "Couldn't clear Replay"
-msgstr ""
+msgstr "Replayを消去できませんでした"
 
 msgid "Can't delete this upload"
-msgstr ""
+msgstr "このアップロードは削除できません"
 
 msgid "Picture saved"
-msgstr ""
+msgstr "画像を保存しました"
 
 msgid "Couldn't save the picture: {}"
-msgstr ""
+msgstr "画像を保存できませんでした:{}"
 
 msgid "Picture copied"
-msgstr ""
+msgstr "画像をコピーしました"
 
 msgid "Couldn't copy the picture: {}"
-msgstr ""
+msgstr "画像をコピーできませんでした:{}"
 
 msgid "Couldn't draw the picture"
-msgstr ""
+msgstr "画像を作成できませんでした"
 
 msgid "{} lyrics"
-msgstr ""
+msgstr "{}の歌詞"
 
 msgid "Play something to see its lyrics."
 msgstr "曲を再生すると歌詞が表示されます。"
@@ -1465,10 +1473,10 @@ msgid "Source: {}"
 msgstr "提供元:{}"
 
 msgid "Local files can't be saved to a YouTube playlist"
-msgstr ""
+msgstr "ローカルファイルはYouTubeのプレイリストに保存できません"
 
-msgid "Queue {} {} {}"
-msgstr ""
+msgid "Queue {} {}"
+msgstr "キュー {1}年{0}"
 
 msgid "Lost the connection. Press play to carry on."
 msgstr "接続が切れました。再生ボタンを押すと続きを再生します。"
@@ -1480,13 +1488,13 @@ msgid "Back online; carrying on"
 msgstr "オンラインに戻りました。再生を続けます"
 
 msgid "Couldn't play “{}”: {}"
-msgstr ""
+msgstr "「{}」を再生できませんでした:{}"
 
 msgid "Paused, as the device playing was unplugged"
 msgstr "再生中のデバイスが取り外されたため、一時停止しました"
 
 msgid "No audio output device"
-msgstr ""
+msgstr "オーディオ出力デバイスがありません"
 
 msgid "Active: playing 256 kbps Premium streams."
 msgstr "有効:256 kbpsのPremiumストリームを再生しています。"
@@ -1498,13 +1506,10 @@ msgid "When signed in with YouTube Premium, plays 256 kbps Opus."
 msgstr "YouTube Premiumでサインインしている場合は、256 kbpsのOpusで再生します。"
 
 msgid "YouTube refused the stream"
-msgstr ""
-
-msgid "Sign in to play your uploads"
-msgstr ""
+msgstr "YouTubeがストリームを拒否しました"
 
 msgid "Paused by the sleep timer"
-msgstr ""
+msgstr "スリープタイマーで一時停止しました"
 
 msgid "Flat"
 msgstr "フラット"
@@ -1528,79 +1533,115 @@ msgid "Acoustic"
 msgstr "アコースティック"
 
 msgid "January"
-msgstr ""
+msgstr "1月"
 
 msgid "February"
-msgstr ""
+msgstr "2月"
 
 msgid "March"
-msgstr ""
+msgstr "3月"
 
 msgid "April"
-msgstr ""
+msgstr "4月"
 
 msgid "May"
-msgstr ""
+msgstr "5月"
 
 msgid "June"
-msgstr ""
+msgstr "6月"
 
 msgid "July"
-msgstr ""
+msgstr "7月"
 
 msgid "August"
-msgstr ""
+msgstr "8月"
 
 msgid "September"
-msgstr ""
+msgstr "9月"
 
 msgid "October"
-msgstr ""
+msgstr "10月"
 
 msgid "November"
-msgstr ""
+msgstr "11月"
 
 msgid "December"
-msgstr ""
+msgstr "12月"
 
-msgid "Monday"
-msgstr ""
+msgid "{} January"
+msgstr "1月{}日"
 
-msgid "Tuesday"
-msgstr ""
+msgid "{} February"
+msgstr "2月{}日"
 
-msgid "Wednesday"
-msgstr ""
+msgid "{} March"
+msgstr "3月{}日"
 
-msgid "Thursday"
-msgstr ""
+msgid "{} April"
+msgstr "4月{}日"
 
-msgid "Friday"
-msgstr ""
+msgid "{} May"
+msgstr "5月{}日"
 
-msgid "Saturday"
-msgstr ""
+msgid "{} June"
+msgstr "6月{}日"
 
-msgid "Sunday"
-msgstr ""
+msgid "{} July"
+msgstr "7月{}日"
+
+msgid "{} August"
+msgstr "8月{}日"
+
+msgid "{} September"
+msgstr "9月{}日"
+
+msgid "{} October"
+msgstr "10月{}日"
+
+msgid "{} November"
+msgstr "11月{}日"
+
+msgid "{} December"
+msgstr "12月{}日"
+
+msgid "Monday {}"
+msgstr "{} 月曜日"
+
+msgid "Tuesday {}"
+msgstr "{} 火曜日"
+
+msgid "Wednesday {}"
+msgstr "{} 水曜日"
+
+msgid "Thursday {}"
+msgstr "{} 木曜日"
+
+msgid "Friday {}"
+msgstr "{} 金曜日"
+
+msgid "Saturday {}"
+msgstr "{} 土曜日"
+
+msgid "Sunday {}"
+msgstr "{} 日曜日"
 
 msgid "PNG picture"
-msgstr ""
+msgstr "PNG画像"
 
 msgid "Search"
 msgstr "検索"
 
 msgid "Hide Lily"
-msgstr ""
+msgstr "Lilyを隠す"
 
 msgid "Show Lily"
-msgstr ""
+msgstr "Lilyを表示"
 
 msgid "Close mini player"
-msgstr ""
+msgstr "ミニプレーヤーを閉じる"
 
 msgid "Mini player"
-msgstr ""
+msgstr "ミニプレーヤー"
 
 msgid "Pause"
 msgstr "一時停止"
@@ -1612,7 +1653,7 @@ msgid "Previous"
 msgstr "前の曲"
 
 msgid "Quit"
-msgstr ""
+msgstr "終了"
 
 msgid "Red"
 msgstr "レッド"
@@ -1639,10 +1680,50 @@ msgid "From the artwork"
 msgstr "アートワークから"
 
 msgid "This file is too large to be a settings backup."
-msgstr ""
+msgstr "このファイルは設定のバックアップとしては大きすぎます。"
 
 msgid "This file isn't a Lily settings backup."
 msgstr "このファイルはLilyの設定のバックアップではありません。"
 
 msgid "This backup is from a newer version of Lily."
 msgstr "このバックアップは新しいバージョンのLilyで作成されています。"
+
+#. A month and its year, as "October 2025".
+msgid "{0} {1}"
+msgstr "{1}年{0}"
+
+msgid "Listen again"
+msgstr "もう一度聴く"
+
+msgid "Song mixes"
+msgstr "ソングミックス"
+
+msgid "Quick picks"
+msgstr "クイックピック"
+
+msgid "Forgotten favorites"
+msgstr "忘れていたお気に入り"
+
+msgid "Trending songs for you"
+msgstr "あなたへのトレンド曲"
+
+msgid "Mixed for you"
+msgstr "あなたへのミックス"
+
+msgid "Fresh finds, old favorites"
+msgstr "新しい発見と懐かしのお気に入り"
+
+msgid "{} monthly audience"
+msgstr "月間リスナー {}"
+
+msgid "YouTube answered in an unexpected shape"
+msgstr "YouTubeから予期しない形式の応答がありました"
+
+msgid "YouTube Music has no such page"
+msgstr "YouTube Musicにそのページはありません"
+
+msgid "YouTube sent no artist"
+msgstr "YouTubeからアーティストが返されませんでした"
+
+msgid "the account needs a YouTube channel to share playlists"
+msgstr "プレイリストを共有するにはアカウントにYouTubeチャンネルが必要です"
