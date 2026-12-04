@@ -260,7 +260,8 @@ pub(super) struct Analysis {
     bass: bool,
 }
 
-pub(super) fn analyse(samples: &[f32], rate: u32, channels: usize) -> Analysis {
+/// From `samples` stretched to `speed`.
+pub(super) fn analyse(samples: &[f32], rate: u32, channels: usize, speed: f64) -> Analysis {
     let hop = (rate / HOPS_PER_SEC).max(1) as usize;
     let hops = samples.len() / (hop * channels);
     let (mut lows, mut under_highs) = (Lows::new(BASS_HZ, rate), Lows::new(HIGH_HZ, rate));
@@ -295,7 +296,7 @@ pub(super) fn analyse(samples: &[f32], rate: u32, channels: usize) -> Analysis {
         hits.push(hit);
         last = r;
     }
-    let beats = beats(&onsets, &hits, f64::from(rate) / hop as f64).map(|b| Beats {
+    let beats = beats(&onsets, &hits, f64::from(rate) / hop as f64, speed).map(|b| Beats {
         period: b.0 * hop as f64,
         first: b.1 * hop as f64,
         downbeat: downbeat(&hits, b).map(|d| d * hop as f64),
@@ -379,11 +380,13 @@ fn smooth(sums: &[f64]) -> Vec<f32> {
 /// The beat in `onsets` as `(period, first)`, in hops: the comb grid near the
 /// likeliest lag, fitted through its onsets, and narrowed (else none) should it
 /// hold one and a half beats or two. None unless the pulse is regular and the
-/// stretches keep to it.
-fn beats(onsets: &[f32], hits: &[f32], hops_per_sec: f64) -> Option<(f64, f64)> {
+/// stretches keep to it. Tempos are the song's own, played at `speed`.
+fn beats(onsets: &[f32], hits: &[f32], hops_per_sec: f64, speed: f64) -> Option<(f64, f64)> {
     let n = onsets.len();
-    let min_lag = (60.0 * hops_per_sec / MAX_BPM).floor() as usize;
-    let max_lag = (60.0 * hops_per_sec / MIN_BPM).ceil() as usize;
+    // A lag of one hop in the song's beats a minute.
+    let per_lag = 60.0 * hops_per_sec / speed;
+    let min_lag = (per_lag / MAX_BPM).floor() as usize;
+    let max_lag = (per_lag / MIN_BPM).ceil() as usize;
     // Four of the slowest beats at least.
     if min_lag < 2 || n < 4 * max_lag {
         return None;
@@ -401,7 +404,7 @@ fn beats(onsets: &[f32], hits: &[f32], hops_per_sec: f64) -> Option<(f64, f64)> 
         sum / power * n as f64 / (n - lag) as f64
     };
     let prior = |lag: usize| {
-        let octaves = (60.0 * hops_per_sec / lag as f64 / LIKELY_BPM).log2();
+        let octaves = (per_lag / lag as f64 / LIKELY_BPM).log2();
         (-0.5 * octaves * octaves).exp()
     };
     let (lag, pulse, _) = (min_lag..=max_lag)
@@ -719,9 +722,8 @@ pub(super) struct Voices {
 
 impl Voices {
     /// From `sung`, for a tail ending at `tail_end` and an intro starting at
-    /// `intro_start`, in song seconds.
-    pub(super) fn new(sung: &Sung, tail_end: f64, intro_start: f64, rate: u32) -> Self {
-        let rate = f64::from(rate);
+    /// `intro_start`, in song seconds, a song second being `rate` frames.
+    pub(super) fn new(sung: &Sung, tail_end: f64, intro_start: f64, rate: f64) -> Self {
         // No spans, or none past the intro's start, is as good as unknown.
         let last = sung.current.as_ref().and_then(|spans| {
             let end = spans.iter().map(|s| s.end).reduce(f64::max)?;
@@ -850,9 +852,9 @@ impl Sync {
 }
 
 /// Blends over the outgoing's fade-out or the incoming's build, on the bar or
-/// beat where both have one, else echoed out, swept or blended as they are.
-pub(super) fn plan(tail: &Analysis, intro: &Analysis, rate: u32, voices: Voices) -> Mix {
-    let rate = f64::from(rate);
+/// beat where both have one, else echoed out, swept or blended as they are;
+/// lengths are in song seconds, a song second being `rate` frames.
+pub(super) fn plan(tail: &Analysis, intro: &Analysis, rate: f64, voices: Voices) -> Mix {
     let end = tail.frames as f64;
     let mut max = (MAX_SECS * rate).min(end);
     if (intro.frames as f64) < INTRO_SECS * rate {
@@ -1300,11 +1302,11 @@ pub(super) mod tests {
     }
 
     fn analysed(samples: &[f32]) -> Analysis {
-        analyse(samples, RATE, 2)
+        analyse(samples, RATE, 2, 1.0)
     }
 
     fn plan(tail: &Analysis, intro: &Analysis) -> Mix {
-        super::plan(tail, intro, RATE, Voices::default())
+        super::plan(tail, intro, f64::from(RATE), Voices::default())
     }
 
     /// The blend, in seconds, from `tail` into a steady loud intro.
@@ -1353,6 +1355,15 @@ pub(super) mod tests {
             let off = off_grid(secs(beats.first), 0.13, 60.0 / bpm);
             assert!(off < 0.003, "{bpm}: {beats:?}");
         }
+    }
+
+    #[test]
+    fn judges_the_tempo_in_song_time() {
+        // 60 a minute is too slow a song, but a 120 BPM one played at half speed.
+        let samples = clicks(60.0, 0.13, 20.0);
+        assert!(analyse(&samples, RATE, 2, 1.0).beats.is_none());
+        let found = tempo(analyse(&samples, RATE, 2, 0.5).beats.unwrap());
+        assert!((found - 60.0).abs() < 0.2, "{found}");
     }
 
     #[test]
@@ -1959,7 +1970,10 @@ pub(super) mod tests {
         let intro = analysed(&clicks(121.5, 0.05, 12.0));
         assert!(plan(&tail, &intro).warp.is_none(), "as is where it can");
         let warped = (0..50)
-            .map(|i| super::plan(&tail, &intro, RATE, voices(0.0, 1.5 + 0.01 * f64::from(i))))
+            .map(|i| {
+                let voices = voices(0.0, 1.5 + 0.01 * f64::from(i));
+                super::plan(&tail, &intro, f64::from(RATE), voices)
+            })
             .filter(|mix| mix.warp.is_some())
             .count();
         assert!(warped > 0, "never sped up");
@@ -1972,16 +1986,16 @@ pub(super) mod tests {
             current: Some(vec![10.0..12.0, 170.0..176.0]),
             next: Some(vec![0.2..0.5, 2.0..3.0]),
         };
-        let voices = Voices::new(&sung, 180.0, 0.8, RATE);
+        let voices = Voices::new(&sung, 180.0, 0.8, rate);
         assert_eq!(voices.last, Some(4.0 * rate));
         assert_eq!(voices.first, Some(1.2 * rate), "past the cut silence");
-        let unknown = Voices::new(&Sung::default(), 180.0, 0.0, RATE);
+        let unknown = Voices::new(&Sung::default(), 180.0, 0.0, rate);
         assert_eq!(unknown.longest(1.0, rate), None);
         let unsung = Sung {
             current: Some(Vec::new()),
             next: Some(vec![0.2..0.5]),
         };
-        let voices = Voices::new(&unsung, 180.0, 0.8, RATE);
+        let voices = Voices::new(&unsung, 180.0, 0.8, rate);
         assert_eq!((voices.last, voices.first), (None, None), "no words left");
     }
 
@@ -1997,7 +2011,7 @@ pub(super) mod tests {
     fn shortens_a_blend_so_the_incoming_sings_after_the_outgoing() {
         let tail = analysed(&noise(20.0, fade_out));
         let intro = analysed(&noise(12.0, |_| 1.0));
-        let blend = |voices| super::plan(&tail, &intro, RATE, voices);
+        let blend = |voices| super::plan(&tail, &intro, f64::from(RATE), voices);
         assert_eq!(blend(voices(9.0, 1.0)).frames, plan(&tail, &intro).frames);
         let mix = blend(voices(4.0, 1.0));
         assert_eq!(secs(mix.frames as f64), 4.0 + 1.0 + SUNG_SLACK_SECS);
@@ -2012,7 +2026,7 @@ pub(super) mod tests {
     fn shortens_a_blend_on_the_beat() {
         let tail = analysed(&faded_clicks(124.0));
         let intro = analysed(&clicks(124.0, 0.05, 12.0));
-        let mix = super::plan(&tail, &intro, RATE, voices(5.0, 1.0));
+        let mix = super::plan(&tail, &intro, f64::from(RATE), voices(5.0, 1.0));
         let len = secs(mix.frames as f64);
         assert!((7.0..=7.5).contains(&len), "{mix:?}");
         let start = secs(tail.frames as f64) - len;
@@ -2165,7 +2179,7 @@ pub(super) mod tests {
                 let found: Vec<Option<Beats>> = (0..)
                     .map(|i| i * half * channels)
                     .take_while(|&at| at + len <= samples.len())
-                    .map(|at| analyse(&samples[at..at + len], decoder.rate, channels).beats)
+                    .map(|at| analyse(&samples[at..at + len], decoder.rate, channels, 1.0).beats)
                     .collect();
                 if found.is_empty() {
                     continue;

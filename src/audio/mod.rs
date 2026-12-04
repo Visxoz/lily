@@ -11,6 +11,7 @@ mod output;
 mod reverb;
 mod source;
 mod stereo;
+mod stretch;
 
 use std::{
     fs::File,
@@ -166,8 +167,10 @@ enum Command {
     Skip,
     /// Pauses or resumes the device to match `Shared::paused`.
     Pause,
-    /// Opens the device again, as another or a new speed was chosen.
+    /// Opens the device again, as another was chosen.
     Reopen,
+    /// Plays at this speed, keeping the pitch.
+    Speed(f64),
     /// Frees the reverb's lines once rung out, as it was turned off ringing.
     Retire,
 }
@@ -250,8 +253,6 @@ struct Shared {
     ahead: Mutex<Weak<Download>>,
     /// The chosen output device's cpal ID, or `None` for the default.
     device: Mutex<Option<String>>,
-    /// The playback speed, as f32 bits.
-    speed: AtomicU32,
 }
 
 impl Default for Shared {
@@ -260,6 +261,7 @@ impl Default for Shared {
             output: Mutex::new(Output {
                 channels: 2,
                 next_loudness: 1.0,
+                speed: 1.0,
                 ..Default::default()
             }),
             paused: AtomicBool::new(false),
@@ -272,7 +274,6 @@ impl Default for Shared {
             next_download: Mutex::new(None),
             ahead: Mutex::new(Weak::new()),
             device: Mutex::new(None),
-            speed: AtomicU32::new(1f32.to_bits()),
         }
     }
 }
@@ -520,17 +521,11 @@ impl Player {
         let _ = self.tx.send(Command::Reopen);
     }
 
-    /// Record-style: the device opens at the track's rate times the speed and
-    /// Windows resamples, so the engine stays in song time.
+    /// Changes the tempo and keeps the pitch: the engine stretches what it
+    /// decodes, and the position stays in song time.
     pub fn set_speed(&self, speed: f32) {
         let speed = speed.clamp(MIN_SPEED, MAX_SPEED);
-        if self.shared.speed.swap(speed.to_bits(), Ordering::Relaxed) != speed.to_bits() {
-            let _ = self.tx.send(Command::Reopen);
-        }
-    }
-
-    pub fn speed(&self) -> f32 {
-        f32::from_bits(self.shared.speed.load(Ordering::Relaxed))
+        let _ = self.tx.send(Command::Speed(f64::from(speed)));
     }
 
     pub fn set_normalise(&self, normalise: Normalise) {

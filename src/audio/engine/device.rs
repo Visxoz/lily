@@ -116,22 +116,19 @@ impl Engine {
         self.start(&device, stream, rate, channels)
     }
 
-    /// An unstarted stream on `device`, its rate scaled by the speed.
+    /// An unstarted stream on `device`.
     fn build(
         &self,
         device: &cpal::Device,
         rate: u32,
         channels: usize,
     ) -> Result<cpal::Stream, String> {
-        let speed = f32::from_bits(self.shared.speed.load(Ordering::Relaxed));
-        // Windows' resampler takes 8 to 384 kHz.
-        let device_rate = ((rate as f32 * speed).round() as u32).clamp(8_000, 384_000);
         // Before its callback runs; a stream built beside one still playing
         // is at the same rate, which leaves the reverb as it is.
-        (self.shared.output.lock().unwrap().reverb).prepare(device_rate, channels);
+        (self.shared.output.lock().unwrap().reverb).prepare(rate, channels);
         let config = cpal::StreamConfig {
             channels: channels as u16,
-            sample_rate: device_rate,
+            sample_rate: rate,
             buffer_size: cpal::BufferSize::Default,
         };
         let shared = Arc::clone(&self.shared);
@@ -139,7 +136,7 @@ impl Engine {
         device
             .build_output_stream::<f32, _, _>(
                 config,
-                move |data, _| fill(&shared, data, device_rate),
+                move |data, _| fill(&shared, data, rate),
                 move |e| {
                     log::warn!("audio output error: {e}");
                     // The device went or another became the default. Other

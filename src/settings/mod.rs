@@ -295,7 +295,7 @@ pub struct Settings {
     /// Pauses as the device playing is unplugged, rather than carrying on
     /// through the default.
     pub pause_on_unplug: bool,
-    /// Playback speed, the pitch moving with it.
+    /// Playback speed, keeping the pitch.
     pub speed: f32,
     /// How much of the songs played lately is kept to play again offline.
     #[serde(deserialize_with = "audio_cache_size")]

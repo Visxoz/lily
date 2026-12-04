@@ -54,12 +54,9 @@ impl App {
         let (generation, fades) = {
             let mut state = self.state.borrow_mut();
             let fade_on_skip = state.settings.fade_on_skip;
-            // Never between speeds, which the fading sound would take.
-            let same_speed = state.speed() == self.player.speed();
             let playback = &mut state.playback;
             // Another song chosen as one plays, not a failure or retry moving on.
             let fades = fade_on_skip
-                && same_speed
                 && playback.started
                 && playback.failures == 0
                 && (playback.playing.as_ref()).is_some_and(|(id, ..)| *id != track.id)
@@ -106,7 +103,8 @@ impl App {
             self.player.stop();
         }
         self.player.set_paused(false);
-        // Only once the last sound is stopped, or fading at the same speed.
+        // Once the last sound is stopped or fading, so none is decoded again
+        // at the new speed.
         self.apply_speed();
 
         self.present(&track, self.resume_position());

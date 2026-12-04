@@ -25,6 +25,7 @@ use super::{
     Command, Opening, PlayerEvent, Shared,
     decode::{Decoded, Decoder},
     loudness_gain,
+    opus::MAX_FRAME,
     source::Download,
 };
 
@@ -65,6 +66,9 @@ pub(super) struct Engine {
     /// queued one may fade in over them.
     held: VecDeque<f32>,
     fade: Option<Fade>,
+    /// Frames into the track switched to that its blend lasts, which a new
+    /// speed waits out, as its seek would cut the outgoing song.
+    blend: u64,
     skip: Option<Skip>,
     scratch: Vec<f32>,
     /// When to stop the device after a pause.
@@ -87,6 +91,10 @@ pub(super) struct Engine {
     started_at: Option<Instant>,
     /// Set while the reverb's lines, turned off, wait to ring out and be freed.
     retiring: bool,
+    /// The speed chosen, which loads take; the track playing keeps the one
+    /// it was decoded at (`Output::speed`) through a blend heard, or should a
+    /// seek to change it fail.
+    speed: f64,
 }
 
 impl Engine {
@@ -106,6 +114,7 @@ impl Engine {
             previous: None,
             held: VecDeque::new(),
             fade: None,
+            blend: 0,
             skip: None,
             scratch: Vec::new(),
             pause_at: None,
@@ -117,6 +126,7 @@ impl Engine {
             paused: false,
             started_at: None,
             retiring: false,
+            speed: 1.0,
         }
     }
 
@@ -170,6 +180,7 @@ impl Engine {
                         self.shared.device_lost.store(false, Ordering::Relaxed);
                     }
                 }
+                Some(Command::Speed(speed)) => self.set_speed(speed),
                 Some(Command::Retire) => self.retiring = true,
                 None => {
                     self.recheck_device();
@@ -240,6 +251,7 @@ impl Engine {
         // Freed rather than emptied, as a crossfade's hold is megabytes.
         self.held = VecDeque::new();
         self.fade = None;
+        self.blend = 0;
         self.skip = None;
         self.retry_at = None;
         self.no_device_reported = false;
@@ -289,11 +301,14 @@ impl Engine {
     }
 
     /// Makes `decoder` the track, from `start`: under what is left of a
-    /// skip's fade, should one play at its format, otherwise afresh.
-    fn begin(&mut self, decoder: Decoder, download: Arc<Download>, start: f64, loudness: f32) {
+    /// skip's fade, should one play at its format, otherwise afresh, at the
+    /// speed chosen.
+    fn begin(&mut self, mut decoder: Decoder, download: Arc<Download>, start: f64, loudness: f32) {
         let under = matches!(self.skip, Some(Skip::Fading))
             && gapless::same_format(&decoder, &self.shared.output.lock().unwrap());
         self.drop_tracks();
+        decoder.set_speed(self.speed);
+        self.shared.output.lock().unwrap().speed = self.speed;
         if under {
             self.skip = Some(Skip::Into(start, loudness));
         } else {
@@ -331,13 +346,63 @@ impl Engine {
                 track.finished = false;
                 self.held.clear();
                 self.fade = None;
+                self.blend = 0;
                 // Cuts a skip's fade still waiting for the track's first samples.
                 if let Some(Skip::Into(_, loudness)) = self.skip.take() {
                     self.shared.set_loudness(loudness);
                 }
-                self.shared.output.lock().unwrap().reset(reached);
+                let mut output = self.shared.output.lock().unwrap();
+                // Decoded afresh, so at the speed chosen, should a failed seek
+                // have left it waiting.
+                let respeed = output.speed != self.speed;
+                if respeed {
+                    output.speed = self.speed;
+                    track.decoder.set_speed(self.speed);
+                }
+                output.reset(reached);
+                drop(output);
+                // One queued meanwhile was stretched to the old speed.
+                if respeed && self.next.take().is_some() {
+                    (self.on_event)(PlayerEvent::NextDropped);
+                }
             }
             Err(e) => log::warn!("{e}"),
+        }
+    }
+
+    /// Decodes afresh from where it is heard at `speed`, and drops the queued
+    /// track for the app to queue again, as both were stretched to the old one.
+    /// A failed seek plays on at the old speed until one lands or a load.
+    fn set_speed(&mut self, speed: f64) {
+        self.speed = speed;
+        {
+            let output = self.shared.output.lock().unwrap();
+            // A blend heard plays out first (`check_advanced`).
+            let blending = output.switch_at.is_none() && output.frames_played < self.blend;
+            if output.speed == speed || blending {
+                return;
+            }
+        }
+        // A switch already heard stands, so only what goes is reported.
+        let undone = self.undo_switch();
+        if self.next.take().is_some() || undone {
+            (self.on_event)(PlayerEvent::NextDropped);
+        }
+        // Read once nothing can cross, so it is the track's that stays.
+        let position = self.shared.output.lock().unwrap().position();
+        match (&mut self.track, &mut self.skip) {
+            // Nothing heard of it yet, so it starts where it was to, still
+            // under the skip's fade.
+            (Some(track), Some(Skip::Into(start, _))) => match track.decoder.seek(*start) {
+                Ok(reached) => {
+                    (*start, track.finished) = (reached, false);
+                    track.decoder.set_speed(speed);
+                    self.shared.output.lock().unwrap().speed = speed;
+                }
+                Err(e) => log::warn!("{e}"),
+            },
+            (Some(_), _) => self.seek(position),
+            (None, _) => self.shared.output.lock().unwrap().speed = speed,
         }
     }
 
@@ -347,22 +412,29 @@ impl Engine {
         };
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
+        let channels = track.decoder.channels;
         match track.decoder.decode_next(&mut scratch) {
-            Ok(Decoded::Samples) => {
-                // A seek's pre-roll decodes to nothing, which is not a sound.
-                let first = !scratch.is_empty() && !std::mem::replace(&mut track.started, true);
-                self.push(&mut scratch);
-                if first {
-                    (self.on_event)(PlayerEvent::Started);
+            Ok(decoded) => {
+                if let Decoded::EndOfStream = decoded {
+                    track.finished = true;
+                    // A track shorter than the fade ends inside it, and the
+                    // rest of the tail fades out over silence.
+                    if let Some(remaining) = self.fade.as_ref().map(Fade::remaining) {
+                        scratch.resize(scratch.len().max(remaining), 0.0);
+                    }
                 }
-            }
-            Ok(Decoded::EndOfStream) => {
-                track.finished = true;
-                // A track shorter than the fade ends inside it, and the
-                // rest of the tail fades out over silence.
-                if let Some(remaining) = self.fade.as_ref().map(Fade::remaining) {
-                    scratch.resize(remaining, 0.0);
+                // A seek's pre-roll, or what the stretch holds, decodes to
+                // nothing, which is not a sound.
+                if !scratch.is_empty() {
+                    let first = !std::mem::replace(&mut track.started, true);
                     self.push(&mut scratch);
+                    if first {
+                        (self.on_event)(PlayerEvent::Started);
+                    }
+                }
+                // Back to a packet's room after a stretch's flush or a fade's end.
+                if let Decoded::EndOfStream = decoded {
+                    scratch.shrink_to(MAX_FRAME * channels);
                 }
             }
             Err(e) => {

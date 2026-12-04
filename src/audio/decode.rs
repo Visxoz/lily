@@ -1,7 +1,10 @@
 //! Demuxes WebM or MP4 audio with Symphonia and decodes it to interleaved
 //! f32 samples: AAC through Symphonia, Opus through libopus.
 
-use super::opus::{self, OpusDecoder};
+use super::{
+    opus::{self, OpusDecoder},
+    stretch::Stretch,
+};
 use symphonia::core::{
     codecs::audio::{AudioDecoder, AudioDecoderOptions, well_known::CODEC_ID_OPUS},
     errors::Error as SymphoniaError,
@@ -38,6 +41,8 @@ pub struct Decoder {
     track_id: u32,
     pub rate: u32,
     pub channels: usize,
+    /// At a speed other than 1, what the decoded sound is stretched by.
+    stretch: Option<Stretch>,
 }
 
 pub enum Decoded {
@@ -112,10 +117,32 @@ impl Decoder {
             track_id,
             rate,
             channels,
+            stretch: None,
         })
     }
 
+    /// Plays at `speed` keeping the pitch, from what is decoded next.
+    pub fn set_speed(&mut self, speed: f64) {
+        self.stretch = (speed != 1.0).then(|| Stretch::new(speed, self.rate, self.channels));
+    }
+
+    /// Appends the next packet's sound to `out`, stretched to the speed, so
+    /// there may be none yet; the stretch's last comes with `EndOfStream`.
     pub fn decode_next(&mut self, out: &mut Vec<f32>) -> Result<Decoded, String> {
+        let Some(mut stretch) = self.stretch.take() else {
+            return self.decode_packet(out);
+        };
+        let decoded = self.decode_packet(stretch.input());
+        match decoded {
+            Ok(Decoded::Samples) => stretch.run(out),
+            Ok(Decoded::EndOfStream) => stretch.flush(out),
+            Err(_) => {}
+        }
+        self.stretch = Some(stretch);
+        decoded
+    }
+
+    fn decode_packet(&mut self, out: &mut Vec<f32>) -> Result<Decoded, String> {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(Some(packet)) => packet,
@@ -191,6 +218,9 @@ impl Decoder {
             .and_then(|t| t.time_base)
             .and_then(|tb| tb.calc_time(seeked.actual_ts))
             .map_or(target, |t| t.as_secs_f64());
+        if let Some(stretch) = &mut self.stretch {
+            stretch.reset();
+        }
         match &mut self.codec {
             Codec::Symphonia { decoder, .. } => {
                 decoder.reset();

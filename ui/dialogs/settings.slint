@@ -390,7 +390,7 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: "Speed";
-            detail: "Faster or slower, the pitch moving with it as on a record.";
+            detail: "Faster or slower, keeping the pitch.";
             ChoiceButton {
                 text: root.speed >= 0 ? root.speeds[root.speed] : "Custom";
                 choices: root.speeds;

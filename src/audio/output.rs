@@ -36,6 +36,8 @@ pub(super) struct Output {
     /// The current track's frames played faster or slower, Automix's
     /// varispeed, so the position stays in song time.
     pub(super) warp: Option<Warp>,
+    /// Song seconds a second of the queue holds, the speed it was stretched to.
+    pub(super) speed: f64,
 }
 
 /// A speed ramping linearly from 1 to `speed` over `ramp` frames played,
@@ -105,7 +107,7 @@ impl Output {
         }
         let played = self.frames_played;
         let song = self.warp.map_or(played as f64, |w| w.song_frames(played));
-        self.base_secs + song / self.rate as f64
+        self.base_secs + self.speed * song / self.rate as f64
     }
 
     pub(super) fn reset(&mut self, base_secs: f64) {
@@ -128,7 +130,8 @@ impl Output {
         self.frames_played += frames;
         // Folded in once heard, as an undone switch leaves one behind.
         if self.warp.is_some_and(|w| self.frames_played >= w.until) {
-            self.base_secs = self.position() - self.frames_played as f64 / self.rate as f64;
+            self.base_secs =
+                self.position() - self.speed * self.frames_played as f64 / self.rate as f64;
             self.warp = None;
         }
         let at = self.switch_at?;
@@ -144,7 +147,6 @@ impl Output {
 }
 
 /// Device callback: drains the queue, fading out into silence while paused.
-/// The equaliser runs at `device_rate`, the track's rate times the speed.
 pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
     let paused = shared.paused.load(Ordering::Relaxed);
     let mut output = shared.output.lock().unwrap();
@@ -223,6 +225,7 @@ mod tests {
             channels: 2,
             base_secs: 30.0,
             next_loudness: 0.5,
+            speed: 1.0,
             ..Default::default()
         }
     }
@@ -268,7 +271,6 @@ mod tests {
             next_download: Mutex::new(None),
             ahead: Mutex::default(),
             device: Mutex::new(None),
-            speed: AtomicU32::new(1f32.to_bits()),
         }
     }
 
