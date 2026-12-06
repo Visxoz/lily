@@ -15,13 +15,13 @@
 
 <br>
 
-<img src="docs/hero.png" width="100%" alt="Lily in the dark look on Tame Impala's Currents, the page tinted purple from its cover, with the playing song's synced lyrics beside it">
+<img src="docs/hero.svg" width="100%" alt="Lily in the dark look on NewJeans' artist page, playing Ditto, with the lyrics panel beside it showing the sung line in Korean with its romanisation and English translation beneath">
 
-<img src="docs/stats.svg" width="100%" alt="34 MB, one exe. 0.1% CPU while a song plays. 0 MB of GPU memory once minimised. 256 kbps Opus with YouTube Premium.">
+<img src="docs/hero-captions.svg" width="100%" alt="Lyrics word by word, translated and romanised; moving covers, from Spotify Canvas and Apple Music covers; and native, one 39 MB exe drawn by the GPU">
 
 <br>
 
-**[Why Lily](#why-lily)** · **[Looks](#make-it-yours)** · **[Install](#install)** · **[Your account](#your-account)** · **[Under the hood](#under-the-hood)**
+**[Why Lily](#why-lily)** · **[And more](#and-more)** · **[Looks](#make-it-yours)** · **[Install](#install)** · **[Your account](#your-account)** · **[Under the hood](#under-the-hood)**
 
 </div>
 
@@ -32,19 +32,19 @@
 <td width="33%" valign="top">
 
 ### Moving covers
-Turn on **Animated artwork** in **Settings ▸ Appearance** and the full-screen player plays the album's Apple Music moving cover, or Tidal's where Apple Music has none, or the song's Spotify Canvas once you sign in to Spotify there too.
+Turn on **Animated artwork** in **Settings ▸ Appearance** and the full-screen player plays the song's Spotify Canvas once you sign in to Spotify there, or else the album's moving cover from Apple Music, or Tidal's where Apple Music has none.
 
 </td>
 <td width="33%" valign="top">
 
 ### Lyrics, word by word
-Synced lyrics beside the page or full screen, lit up word by word where Apple Music, QQ Music or KuGou time them so. Click a line to jump to it. Any lyrics can be translated, those in other scripts romanised, and a few lines saved or copied as a picture over the artwork's colours.
+Synced lyrics beside the page or full screen, lit up word by word where Apple Music, QQ Music or KuGou time them so, with duets' second voice and backing vocals set apart. Click a line to jump to it, or pick another source and nudge the timing. Any lyrics can be translated, those in other scripts romanised, and a few lines shared as a picture.
 
 </td>
 <td width="33%" valign="top">
 
 ### Automix
-Blends each song into the next like a DJ, over a fade-out or a quiet intro, on the beat when the tempos match. Turn it on, or a plain crossfade, in **Settings ▸ Playback**; otherwise songs follow on gaplessly.
+Blends each song into the next like a DJ: over a fade-out or a quiet intro, on the beat and the bar when the tempos match, trading the bass so only one plays, and, where lyrics are timed, keeping the singers apart. Turn it on, or a plain crossfade, in **Settings ▸ Playback**; otherwise songs follow on gaplessly.
 
 </td>
 </tr>
@@ -52,13 +52,33 @@ Blends each song into the next like a DJ, over a fade-out or a quiet intro, on t
 <td width="33%" valign="top">
 
 ### Sound
-256 kbps Opus with Premium, volume levelling, a ten-band equaliser, and crossfeed, mono and balance for headphones.
+256 kbps Opus with Premium, volume levelling, a ten-band equaliser with AutoEq's correction for your headphones, room, hall and cathedral reverb, crossfeed, mono and balance, and a speed control that keeps the pitch.
 
 </td>
 <td width="33%" valign="top">
 
-### Takes it offline
-Download songs, albums and playlists to play without a connection, and play your own music folders (FLAC, MP3, Opus and more) beside them.
+### Keeps playing offline
+Download songs, albums and playlists, and play your own music folders beside them. With **Play your FLAC files** on, songs you own as FLAC play from the file in place of the stream. While a song plays, the next ones are read ahead in full, so a dropped connection needn't stop the music.
+
+</td>
+<td width="33%" valign="top">
+
+### Smart Shuffle
+Click shuffle until it sparkles and Lily slips a recommended song, marked with a sparkle, in after every three or four of yours. Plain shuffle spreads each artist's songs apart, so the same voice rarely comes twice in a row.
+
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+
+### Replay and Release Radar
+**Replay** counts what you play on your PC: your top songs, artists and albums for a month, a year or all time, and a year's story to flick through and share. **Release Radar** gathers the new releases of the artists you follow and play.
+
+</td>
+<td width="33%" valign="top">
+
+### Bring your playlists
+Import a playlist straight from Spotify once you've signed in to it for moving covers, or from a CSV file from Google Takeout or Exportify. Each song is matched to the same recording on YouTube Music, leaving out karaoke and sped-up versions.
 
 </td>
 <td width="33%" valign="top">
@@ -70,14 +90,24 @@ A single exe in Rust, drawn by the GPU, with a mini player that stays on top. It
 </tr>
 </table>
 
-<img src="docs/fullscreen.png" width="100%" alt="The full-screen player: the artwork, its title and the next song beside large synced lyrics, over the artwork's colours">
+<img src="docs/fullscreen.png" width="100%" alt="The full-screen player on Kanye West's Flashing Lights: Graduation's moving cover fills the window behind the album cover, its title and the next song, beside large synced lyrics">
 
 <table>
 <tr>
-<td width="50%"><img src="docs/queue.png" alt="The queue beside an album page, with two Smart Shuffle picks marked with a sparkle among the user's own songs"></td>
+<td width="50%"><img src="docs/queue.png" alt="The queue beside Tame Impala's Currents, shuffled, with two Smart Shuffle picks marked with a sparkle among the album's songs"></td>
 <td width="50%"><img src="docs/downloads.png" alt="The Downloads page, listing downloaded songs from several albums"></td>
 </tr>
 </table>
+
+## And more
+
+- **Podcasts**: search and save shows, each episode picks up where you left it, and any show can keep its own speed.
+- **Block artists**: an artist's songs stay out of every queue unless you pick one yourself, and **Block AI music** keeps out the artists a community list names as AI.
+- **Most replayed**: YouTube's heat map sits faintly under the seek bar, and **Best part** jumps to the song's peak.
+- **Sleep timer**: stop after a set time, at the end of the song, or after a few more songs.
+- **History**: remove a play, with Undo, or pause history altogether.
+- **Fade on skip**: turn it on in Settings and Next and Previous fade the song out rather than cut it.
+- **Backup**: save your settings to a file and restore them on another PC.
 
 ## Make it yours
 
@@ -102,7 +132,7 @@ Both keep themselves up to date, checking each download against the release's SH
 
 ## Your account
 
-Lily works signed out. Choose **Sign in** in the sidebar, then **Sign in with Google**, and sign in on Google's own page. Home, Library and history become yours, and you can save albums and playlists, subscribe to artists, edit your own playlists, and pin any of them to the top of the sidebar. What you play counts towards your YouTube history unless you turn off **YouTube history** in **Settings ▸ Account**. The sign-in is kept encrypted for your Windows account only. Signing in uses Microsoft Edge WebView2, which comes with Windows 11 and most Windows 10 PCs.
+Lily works signed out. Choose **Sign in** in the sidebar, then **Sign in with Google**, and sign in on Google's own page. Home, Library and history become yours, and you can save albums and playlists, subscribe to artists, edit your own playlists, and pin songs, albums, playlists, shows and artists to the top of Library; pinned playlists also lead the sidebar. Library's **More** menu opens Replay, Release Radar, your uploads and playlist import. What you play counts towards your YouTube history unless you turn off **YouTube history** in **Settings ▸ Account**. The sign-in is kept encrypted for your Windows account only. Signing in uses Microsoft Edge WebView2, which comes with Windows 11 and most Windows 10 PCs.
 
 Discord's status and Last.fm and ListenBrainz scrobbling are in **Settings ▸ Account** too.
 

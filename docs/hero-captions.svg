@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="190" viewBox="0 0 1280 190">
+  <title>Lyrics word by word, translated and romanised; moving covers, from Spotify Canvas and Apple Music covers; and native, one 39 MB exe drawn by the GPU</title>
+  <defs>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f472d0"/>
+      <stop offset="1" stop-color="#9b5cff"/>
+    </linearGradient>
+    <clipPath id="sung"><rect x="32" y="30" width="96" height="16"/></clipPath>
+    <style>
+      text { font-family: -apple-system, 'SF Pro Display', system-ui, 'Segoe UI Variable Display', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif; }
+      .title { font-size: 26px; font-weight: 700; fill: #ffffff; }
+      .cap { font-size: 17px; fill: #98989d; }
+    </style>
+  </defs>
+  <linearGradient id="bg0" gradientUnits="userSpaceOnUse" x1="-0.0" y1="0" x2="1280.0" y2="380"><stop offset="0" stop-color="#2e1f3a"/><stop offset="1" stop-color="#120e16"/></linearGradient>
+  <g transform="translate(0.0 0)">
+    <rect x="0.5" y="0.5" width="413.7" height="189" rx="24" fill="url(#bg0)"/>
+    <rect x="32" y="30" width="170" height="16" rx="8" fill="#ffffff" fill-opacity="0.25"/><rect x="32" y="30" width="170" height="16" rx="8" fill="url(#ink)" clip-path="url(#sung)"/><rect x="32" y="54" width="118" height="8" rx="4" fill="#ffffff" fill-opacity="0.35"/><rect x="32" y="68" width="142" height="8" rx="4" fill="#ffffff" fill-opacity="0.2"/>
+    <text class="title" x="32" y="134">Lyrics, word by word</text>
+    <text class="cap" x="32" y="164">translated and romanised as they play</text>
+  </g>
+  <linearGradient id="bg1" gradientUnits="userSpaceOnUse" x1="-432.7" y1="0" x2="847.3" y2="380"><stop offset="0" stop-color="#2e1f3a"/><stop offset="1" stop-color="#120e16"/></linearGradient>
+  <g transform="translate(432.7 0)">
+    <rect x="0.5" y="0.5" width="413.7" height="189" rx="24" fill="url(#bg1)"/>
+    <rect x="32" y="38" width="46" height="46" rx="7" fill="url(#ink)"/><rect x="90" y="22" width="40" height="66" rx="8" fill="url(#ink)"/><path d="M43 56 q4 -4 8 0 t8 0 t8 0" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="2" stroke-linecap="round"/><path d="M43 66 q4 -4 8 0 t8 0 t8 0" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="2" stroke-linecap="round"/><path d="M98 40 q4 -4 8 0 t8 0 t8 0" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="2" stroke-linecap="round"/><path d="M98 52 q4 -4 8 0 t8 0 t8 0" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="2" stroke-linecap="round"/><path d="M98 64 q4 -4 8 0 t8 0 t8 0" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="2" stroke-linecap="round"/>
+    <text class="title" x="32" y="134">Moving covers</text>
+    <text class="cap" x="32" y="164">Spotify Canvas and Apple Music covers</text>
+  </g>
+  <linearGradient id="bg2" gradientUnits="userSpaceOnUse" x1="-865.3" y1="0" x2="414.7" y2="380"><stop offset="0" stop-color="#2e1f3a"/><stop offset="1" stop-color="#120e16"/></linearGradient>
+  <g transform="translate(865.3 0)">
+    <rect x="0.5" y="0.5" width="413.7" height="189" rx="24" fill="url(#bg2)"/>
+    <rect x="32" y="24" width="138" height="64" rx="9" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.3"/><path d="M32.5 38 H169.5" stroke="#ffffff" stroke-opacity="0.3"/><circle cx="42" cy="31" r="2.5" fill="#ffffff" fill-opacity="0.6"/><circle cx="51" cy="31" r="2.5" fill="#ffffff" fill-opacity="0.6"/><circle cx="60" cy="31" r="2.5" fill="#ffffff" fill-opacity="0.6"/><rect x="42" y="48" width="34" height="30" rx="5" fill="url(#ink)"/><rect x="86" y="50" width="70" height="8" rx="4" fill="#ffffff" fill-opacity="0.35"/><rect x="86" y="66" width="48" height="8" rx="4" fill="#ffffff" fill-opacity="0.2"/>
+    <text class="title" x="32" y="134">Native</text>
+    <text class="cap" x="32" y="164">one 39 MB exe, drawn by the GPU</text>
+  </g>
+</svg>
