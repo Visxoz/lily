@@ -450,8 +450,8 @@ msgstr "ウィンドウを閉じても音楽は再生を続けます。システ
 msgid "Albums by artist"
 msgstr "アルバムをアーティスト順に表示"
 
-msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr "保存したすべてのアルバムをライブラリに読み込み、YouTube Musicの並び順ではなく、アーティスト順、次にタイトル順に並べます。"
+msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
+msgstr "ライブラリのアルバムを、YouTube Musicの並び順ではなく、アーティスト順、次にタイトル順に並べます。"
 
 msgid "Animated artwork"
 msgstr "アニメーションアートワーク"

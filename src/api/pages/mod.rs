@@ -15,7 +15,7 @@ pub use replays::Replays;
 use super::{
     Api, Card, CardKind, CardLayout, Header, Lyrics, More, Page, QueueMode, Result, Route,
     SHELF_SONGS, Section, Track,
-    convert::{albums_title, card_section, saved_albums, track_section},
+    convert::{card_section, library_list, track_section},
     format::playlist_meta,
     home_feed,
     import::ImportRow,
@@ -230,30 +230,28 @@ impl Api {
             library::saved_artists(q),
             library::saved_podcasts(q),
         );
-        let playlist_cards = playlist_cards?;
-        // The app asks for the rest or drops it, as only ordering needs it.
-        let (albums, rest) = albums.unwrap_or_default();
-        let albums_cut_short = rest.is_some();
-        // The rest needs a shown section to join.
-        let more = rest.filter(|_| !albums.is_empty()).map(More::Albums);
-        let sections = [
-            card_section(tr!("Playlists"), playlist_cards, CardLayout::Grid),
-            card_section(albums_title(), albums, CardLayout::Grid),
-            card_section(
-                tr!("Artists"),
-                artists.unwrap_or_default(),
-                CardLayout::Grid,
-            ),
-            card_section(
-                tr!("Podcasts"),
-                podcasts.unwrap_or_default(),
-                CardLayout::Grid,
-            ),
+        let mut sections: Vec<Section> =
+            card_section(tr!("Playlists"), playlist_cards?, CardLayout::Grid)
+                .into_iter()
+                .collect();
+        let lists = [
+            (CardKind::Album, tr!("Albums"), albums),
+            (CardKind::Artist, tr!("Artists"), artists),
+            (CardKind::Podcast, tr!("Podcasts"), podcasts),
         ];
+        let mut rest = Vec::new();
+        for (kind, title, list) in lists {
+            let (cards, next) = list.unwrap_or_default();
+            // The rest needs a shown section to join.
+            if let Some(next) = next.filter(|_| !cards.is_empty()) {
+                rest.push((kind, next));
+            }
+            sections.extend(card_section(title, cards, CardLayout::Grid));
+        }
         Ok(Page {
-            sections: sections.into_iter().flatten().collect(),
-            more,
-            albums_cut_short,
+            sections,
+            albums_cut_short: rest.first().is_some_and(|(k, _)| *k == CardKind::Album),
+            more: (!rest.is_empty()).then_some(More::Library(rest)),
             ..Default::default()
         })
     }
@@ -312,14 +310,23 @@ impl Api {
                     page.more = Some(More::Shelves(feed));
                 }
             }
-            // A page a step, so leaving the page stops it.
-            Some(More::Albums(token)) => {
-                let cards = saved_albums(&mut page.sections);
-                match more_cards(q, &token, CardKind::Album, cards).await {
-                    Ok(Some(next)) => page.more = Some(More::Albums(next)),
-                    Ok(None) => page.albums_cut_short = false,
-                    Err(()) => whole = false,
+            // A page of the first list a step, so leaving the page stops it.
+            Some(More::Library(mut rest)) => {
+                if let Some((kind, token)) = rest.first_mut() {
+                    let cards = library_list(&mut page.sections, *kind);
+                    match more_cards(q, token, *kind, cards).await {
+                        Ok(Some(next)) => *token = next,
+                        Ok(None) => {
+                            page.albums_cut_short &= *kind != CardKind::Album;
+                            rest.remove(0);
+                        }
+                        Err(()) => {
+                            whole = false;
+                            rest.clear();
+                        }
+                    }
                 }
+                page.more = (!rest.is_empty()).then_some(More::Library(rest));
             }
             Some(More::Cards(token, kind)) => {
                 let cards = match page.sections.first_mut() {

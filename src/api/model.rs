@@ -351,8 +351,8 @@ pub struct Page {
     /// What the page still has to fetch after it shows; `Api::complete`
     /// fetches a step of it at a time.
     pub more: Option<More>,
-    /// Library's albums are only part of the list (the rest still coming,
-    /// unasked or failed), so ordering them would mislead.
+    /// Library's albums are only part of the list (the rest still coming or
+    /// failed), so ordering them would mislead.
     pub albums_cut_short: bool,
 }
 
@@ -383,8 +383,9 @@ pub enum More {
     Shelves(super::home_feed::Feed),
     /// One kind of search result's rest, from this token.
     Search(String),
-    /// Library's further saved albums, from this token.
-    Albums(String),
+    /// Library's further saved albums, artists and shows: each list's kind
+    /// and next token, in the order they load.
+    Library(Vec<(CardKind, String)>),
     /// The rest of a page's one grid, of this kind, from this token.
     Cards(String, CardKind),
 }

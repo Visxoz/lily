@@ -452,8 +452,8 @@ msgstr "Chiudendo la finestra la musica continua, con l’icona di Lily nell’a
 msgid "Albums by artist"
 msgstr "Album per artista"
 
-msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr "Carica tutti gli album salvati in Libreria e li ordina per artista, poi per titolo, invece che come li elenca YouTube Music."
+msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
+msgstr "Ordina gli album della Libreria per artista, poi per titolo, invece che come li elenca YouTube Music."
 
 msgid "Animated artwork"
 msgstr "Copertina animata"

@@ -452,8 +452,8 @@ msgstr "Pencereyi kapattığınızda müzik çalmaya devam eder. Lily'yi yeniden
 msgid "Albums by artist"
 msgstr "Albümleri sanatçıya göre sırala"
 
-msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr "Kaydettiğiniz tüm albümleri Kitaplık bölümüne yükler ve YouTube Music'teki sıralama yerine önce sanatçıya, ardından albüm adına göre sıralar."
+msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
+msgstr "Kitaplık'taki albümleri YouTube Music'teki sıralama yerine önce sanatçıya, ardından albüm adına göre sıralar."
 
 msgid "Animated artwork"
 msgstr "Hareketli kapak görseli"

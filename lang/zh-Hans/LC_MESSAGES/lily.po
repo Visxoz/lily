@@ -450,8 +450,8 @@ msgstr "关闭窗口后音乐会继续播放，可通过系统托盘中的 Lily 
 msgid "Albums by artist"
 msgstr "专辑按艺人排序"
 
-msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr "将你保存的所有专辑载入资料库，并按艺人、再按标题排序，而不是按 YouTube Music 列出的顺序。"
+msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
+msgstr "将资料库中的专辑按艺人、再按标题排序，而不是按 YouTube Music 列出的顺序。"
 
 msgid "Animated artwork"
 msgstr "动态插图"

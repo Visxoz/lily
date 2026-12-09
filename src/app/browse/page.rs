@@ -32,13 +32,6 @@ pub(in crate::app) fn orders_albums(state: &State, page: &Page) -> bool {
     state.route == Route::Library && state.settings.albums_by_artist && !page.albums_cut_short
 }
 
-/// Library's albums past YouTube's first page load only to be put in order.
-pub(in crate::app) fn drop_albums_rest_unless(page: &mut Page, by_artist: bool) {
-    if !by_artist && matches!(page.more, Some(api::More::Albums(_))) {
-        page.more = None;
-    }
-}
-
 /// A page of `tracks` built on this PC, or `None` without any.
 pub(in crate::app) fn track_list_page(
     label: &str,
@@ -737,7 +730,12 @@ impl App {
         let (page, account, edits) = {
             let state = self.state.borrow();
             let edits = state.page_edits.get(&route).copied();
-            (state.page.clone(), state.account, edits)
+            // Library's cached copy, as the one shown may be in order.
+            let cached = (route == Route::Library)
+                .then(|| state.page_cache.get(&route))
+                .flatten();
+            let page = cached.map_or(&state.page, |(page, _)| page).clone();
+            (page, state.account, edits)
         };
         let shown = page.sections.len();
         let api = self.api.clone();
@@ -760,7 +758,6 @@ impl App {
                 let current = app.state.borrow().page_generation == generation;
                 {
                     let state = app.state.borrow();
-                    drop_albums_rest_unless(&mut page, state.settings.albums_by_artist);
                     let live = if current {
                         Some(&state.page)
                     } else {
@@ -839,7 +836,7 @@ impl App {
                 _ => 0,
             };
             // Each card list that changed, with how many it showed, or none once
-            // put in order, as every card moves.
+            // its cards moved, as when put in order.
             let grown: Vec<(usize, Option<usize>)> = state
                 .page
                 .sections
@@ -850,7 +847,7 @@ impl App {
                     (Section::Cards { cards: old, .. }, Section::Cards { cards: new, .. })
                         if old.len() != new.len() || ordered && old != new =>
                     {
-                        Some((i, (!ordered).then_some(old.len())))
+                        Some((i, new.starts_with(old).then_some(old.len())))
                     }
                     _ => None,
                 })

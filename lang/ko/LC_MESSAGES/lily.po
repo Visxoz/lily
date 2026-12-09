@@ -450,8 +450,8 @@ msgstr "창을 닫아도 음악이 계속 재생되며, 시스템 트레이의 L
 msgid "Albums by artist"
 msgstr "아티스트순 앨범 정렬"
 
-msgid "Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them."
-msgstr "저장한 모든 앨범을 보관함에 불러와 YouTube Music의 순서 대신 아티스트순, 그다음 제목순으로 정렬합니다."
+msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
+msgstr "보관함의 앨범을 YouTube Music의 순서 대신 아티스트순, 그다음 제목순으로 정렬합니다."
 
 msgid "Animated artwork"
 msgstr "움직이는 아트워크"

@@ -696,7 +696,7 @@ export component SettingsDialog inherits Dialog {
 
         ToggleRow {
             label: @tr("Albums by artist");
-            detail: @tr("Loads all your saved albums into Library and orders them by artist, then title, rather than as YouTube Music lists them.");
+            detail: @tr("Orders Library's albums by artist, then title, rather than as YouTube Music lists them.");
             checked: root.albums-by-artist;
             toggled(v) => { root.set-albums-by-artist(v); }
         }

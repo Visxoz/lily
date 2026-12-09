@@ -5,7 +5,6 @@ use std::{
 
 use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
 
-use super::page::drop_albums_rest_unless;
 use crate::app::{App, HistoryEntry, s};
 use crate::{
     Api as ApiGlobal, AppWindow,
@@ -244,8 +243,7 @@ impl App {
         let ui = self.ui();
         ui.set_page_loading(false);
         match result {
-            Ok(mut page) => {
-                drop_albums_rest_unless(&mut page, self.state.borrow().settings.albums_by_artist);
+            Ok(page) => {
                 if let Some(route) = cache_as {
                     self.cache_page(route, page.clone());
                 }
@@ -277,11 +275,9 @@ impl App {
         let api = self.api.clone();
         let asked = route.clone();
         let edits = self.state.borrow().page_edits.get(&route).copied();
-        let by_artist = self.state.borrow().settings.albums_by_artist;
         self.spawn(
             async move {
                 let mut page = api.page(&asked, signed_in).await?;
-                drop_albums_rest_unless(&mut page, by_artist);
                 while page.more.is_some() {
                     let whole;
                     (page, whole) = api.complete(page).await;
@@ -299,10 +295,6 @@ impl App {
                         return;
                     }
                 };
-                // Asked without the rest of the albums, which are now wanted.
-                if page.albums_cut_short && app.state.borrow().settings.albums_by_artist {
-                    return;
-                }
                 // Put in order for the comparison, so shown without sorting again.
                 let mut sorted = None;
                 let (ours, swap, adopt) = {
@@ -559,26 +551,16 @@ impl App {
         ui.set_page_empty(false);
     }
 
-    /// A cached Library with part of its albums loads the rest once they go by
-    /// artist, and asks no more once not; one on screen shows again in place.
+    /// Library on screen shows again in place in its new order. While it
+    /// still loads, the next step orders it, though none undoes an order.
     pub(in crate::app) fn set_albums_by_artist(self: &Rc<Self>, on: bool) {
         self.update_settings(|s| s.albums_by_artist = on);
         let ui = self.ui();
         let cached = {
-            let mut state = self.state.borrow_mut();
+            let state = self.state.borrow();
             let shown = state.route == Route::Library && state.signed_in && !ui.get_page_loading();
-            let cache = &mut state.page_cache;
-            let cut_short = cache
-                .get(&Route::Library)
-                .is_some_and(|(page, _)| page.albums_cut_short);
-            if on && cut_short {
-                cache.remove(&Route::Library);
-            } else if let Some((page, _)) = cache.get_mut(&Route::Library) {
-                drop_albums_rest_unless(page, on);
-            }
-            // Shown in YouTube's order already, as only part came; a step on
-            // its way asks for no more once in.
-            if !shown || (!on && state.page.albums_cut_short) {
+            // Shown again, it would ask for the step already on its way.
+            if !shown || state.page.more.is_some() {
                 return;
             }
             state

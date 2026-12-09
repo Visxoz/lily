@@ -21,14 +21,13 @@ pub(super) async fn saved_albums(q: &Query) -> Result<(Vec<Card>, Option<String>
     library_cards(q, ALBUMS, CardKind::Album).await
 }
 
-/// The first page only.
-pub(super) async fn saved_artists(q: &Query) -> Result<Vec<Card>> {
-    Ok(library_cards(q, ARTISTS, CardKind::Artist).await?.0)
+pub(super) async fn saved_artists(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
+    library_cards(q, ARTISTS, CardKind::Artist).await
 }
 
-/// The first page only, shows alone: the episode lists beside them aren't.
-pub(super) async fn saved_podcasts(q: &Query) -> Result<Vec<Card>> {
-    Ok(library_cards(q, PODCASTS, CardKind::Podcast).await?.0)
+/// Shows alone: the episode lists beside them aren't.
+pub(super) async fn saved_podcasts(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
+    library_cards(q, PODCASTS, CardKind::Podcast).await
 }
 
 /// The first page only.

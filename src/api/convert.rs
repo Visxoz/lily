@@ -6,7 +6,7 @@ use windows_sys::Win32::Globalization::{
 };
 
 use super::{
-    ArtistRef, Card, CardLayout, QueueMode, Section, Track,
+    ArtistRef, Card, CardKind, CardLayout, QueueMode, Section, Track,
     parse::{DOT, is_year},
 };
 
@@ -59,16 +59,12 @@ fn sized(url: &str, size: &str) -> String {
     url.to_owned()
 }
 
-/// Library's section of saved albums, found by its title, which a run never
-/// changes, as Library is kept only in memory.
-pub(super) fn albums_title() -> &'static str {
-    crate::i18n::tr!("Albums")
-}
-
-/// Library's saved albums, should `sections` hold them.
-pub(super) fn saved_albums(sections: &mut [Section]) -> Option<&mut Vec<Card>> {
+/// Library's cards of `kind`, which only one of its sections holds.
+pub(super) fn library_list(sections: &mut [Section], kind: CardKind) -> Option<&mut Vec<Card>> {
     sections.iter_mut().find_map(|s| match s {
-        Section::Cards { title, cards, .. } if title == albums_title() => Some(cards),
+        Section::Cards { cards, .. } if cards.first().is_some_and(|c| c.kind == kind) => {
+            Some(cards)
+        }
         _ => None,
     })
 }
@@ -76,7 +72,7 @@ pub(super) fn saved_albums(sections: &mut [Section]) -> Option<&mut Vec<Card>> {
 /// Library's albums by artist, then title, as Windows sorts the user's
 /// language; those by no one named last, ties as they came.
 pub fn sort_by_artist(sections: &mut [Section]) {
-    if let Some(cards) = saved_albums(sections) {
+    if let Some(cards) = library_list(sections, CardKind::Album) {
         cards.sort_by_cached_key(|c| {
             let artist = album_artist(&c.subtitle);
             (artist.is_empty(), sort_key(artist), sort_key(&c.title))
@@ -180,7 +176,6 @@ pub fn card_section(title: &str, cards: Vec<Card>, layout: CardLayout) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::CardKind;
 
     #[test]
     fn picks_smallest_sufficient_thumbnail() {
@@ -220,7 +215,7 @@ mod tests {
             CardLayout::Grid,
         );
         let albums = card_section(
-            albums_title(),
+            "Albums",
             vec![
                 album("c", "Album • 2015"),
                 album("d", "EP • Tame Impala • 2019"),
@@ -236,11 +231,15 @@ mod tests {
             ],
             CardLayout::Grid,
         );
-        let mut sections: Vec<Section> = others.into_iter().chain(albums).collect();
+        let mut sections: Vec<Section> = albums.into_iter().chain(others).collect();
         sort_by_artist(&mut sections);
-        assert_eq!(ids(&sections[0]), ["z", "y"], "only Library's own albums");
         assert_eq!(
             ids(&sections[1]),
+            ["z", "y"],
+            "only the first list of albums"
+        );
+        assert_eq!(
+            ids(&sections[0]),
             ["e", "a", "i", "j", "g", "f", "b", "d", "h", "p", "c"],
             "by artist whatever the case or accents, then title with numbers by value, ties as \
              they came, a stray card too, and no artist last"
