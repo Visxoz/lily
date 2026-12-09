@@ -551,15 +551,15 @@ impl App {
         ui.set_page_empty(false);
     }
 
-    /// Library on screen shows again in place in its new order. While it
-    /// still loads, the next step orders it, though none undoes an order.
+    /// Redraws Library in place in the new order. If it's still loading,
+    /// the next step does that instead.
     pub(in crate::app) fn set_albums_by_artist(self: &Rc<Self>, on: bool) {
         self.update_settings(|s| s.albums_by_artist = on);
         let ui = self.ui();
         let cached = {
             let state = self.state.borrow();
             let shown = state.route == Route::Library && state.signed_in && !ui.get_page_loading();
-            // Shown again, it would ask for the step already on its way.
+            // Redrawing now would ask again for the step that's already on its way.
             if !shown || state.page.more.is_some() {
                 return;
             }

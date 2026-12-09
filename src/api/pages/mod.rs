@@ -226,9 +226,9 @@ impl Api {
         let q = &self.query();
         let (playlist_cards, albums, artists, podcasts) = tokio::join!(
             playlist::library_playlists(q),
-            library::saved_albums(q),
-            library::saved_artists(q),
-            library::saved_podcasts(q),
+            library::library_cards(q, library::ALBUMS, CardKind::Album),
+            library::library_cards(q, library::ARTISTS, CardKind::Artist),
+            library::library_cards(q, library::PODCASTS, CardKind::Podcast),
         );
         let mut sections: Vec<Section> =
             card_section(tr!("Playlists"), playlist_cards?, CardLayout::Grid)
@@ -242,7 +242,7 @@ impl Api {
         let mut rest = Vec::new();
         for (kind, title, list) in lists {
             let (cards, next) = list.unwrap_or_default();
-            // The rest needs a shown section to join.
+            // No point fetching more of a list that isn't on the page.
             if let Some(next) = next.filter(|_| !cards.is_empty()) {
                 rest.push((kind, next));
             }
@@ -310,14 +310,16 @@ impl Api {
                     page.more = Some(More::Shelves(feed));
                 }
             }
-            // A page of the first list a step, so leaving the page stops it.
+            // One page of the first list per step, so leaving Library stops it.
             Some(More::Library(mut rest)) => {
                 if let Some((kind, token)) = rest.first_mut() {
                     let cards = library_list(&mut page.sections, *kind);
                     match more_cards(q, token, *kind, cards).await {
                         Ok(Some(next)) => *token = next,
                         Ok(None) => {
-                            page.albums_cut_short &= *kind != CardKind::Album;
+                            if *kind == CardKind::Album {
+                                page.albums_cut_short = false;
+                            }
                             rest.remove(0);
                         }
                         Err(()) => {

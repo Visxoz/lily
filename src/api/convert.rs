@@ -59,7 +59,7 @@ fn sized(url: &str, size: &str) -> String {
     url.to_owned()
 }
 
-/// Library's cards of `kind`, which only one of its sections holds.
+/// Library's cards of `kind`. Each kind only ever has one section there.
 pub(super) fn library_list(sections: &mut [Section], kind: CardKind) -> Option<&mut Vec<Card>> {
     sections.iter_mut().find_map(|s| match s {
         Section::Cards { cards, .. } if cards.first().is_some_and(|c| c.kind == kind) => {

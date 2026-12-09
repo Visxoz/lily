@@ -9,26 +9,15 @@ use crate::api::{
 };
 
 // Continuations of the library page, sorted as YouTube Music sorts them.
-const ALBUMS: &str = "4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
-const ARTISTS: &str =
+pub(super) const ALBUMS: &str =
+    "4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
+pub(super) const ARTISTS: &str =
     "4qmFsgIyEh5GRW11c2ljX2xpYnJhcnlfY29ycHVzX2FydGlzdHMaEGdnTUdLZ1FJQUJBQm9BWUI%3D";
 const PLAYLISTS: &str = "4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
-/// `FEmusic_library_non_music_audio_list`, recently added first.
-const PODCASTS: &str =
+/// `FEmusic_library_non_music_audio_list`, recently added first. Read as
+/// `CardKind::Podcast`, it keeps the shows and drops the episode lists.
+pub(super) const PODCASTS: &str =
     "4qmFsgI0EiRGRW11c2ljX2xpYnJhcnlfbm9uX211c2ljX2F1ZGlvX2xpc3QaDGdnTUdLZ1FJQUJBQg%3D%3D";
-
-pub(super) async fn saved_albums(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
-    library_cards(q, ALBUMS, CardKind::Album).await
-}
-
-pub(super) async fn saved_artists(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
-    library_cards(q, ARTISTS, CardKind::Artist).await
-}
-
-/// Shows alone: the episode lists beside them aren't.
-pub(super) async fn saved_podcasts(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
-    library_cards(q, PODCASTS, CardKind::Podcast).await
-}
 
 /// The first page only.
 pub(super) async fn saved_playlists(q: &Query) -> Result<Vec<Card>> {

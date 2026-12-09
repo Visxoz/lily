@@ -727,15 +727,17 @@ impl App {
 
     /// Fetches one step of `Page.more`; the next follows once it is on screen.
     fn complete_page(self: &Rc<Self>, route: Route, generation: u64) {
-        let (page, account, edits) = {
+        let (page, account, edits, taken_at) = {
             let state = self.state.borrow();
             let edits = state.page_edits.get(&route).copied();
-            // Library's cached copy, as the one shown may be in order.
-            let cached = (route == Route::Library)
-                .then(|| state.page_cache.get(&route))
-                .flatten();
-            let page = cached.map_or(&state.page, |(page, _)| page).clone();
-            (page, state.account, edits)
+            let cached = state.page_cache.get(&route);
+            // Library steps from the cache, since the shown copy may be sorted.
+            let page = match cached {
+                Some((page, _)) if route == Route::Library => page,
+                _ => &state.page,
+            }
+            .clone();
+            (page, state.account, edits, cached.map(|(_, at)| *at))
         };
         let shown = page.sections.len();
         let api = self.api.clone();
@@ -773,10 +775,13 @@ impl App {
                     // Cut short, it would play and show as whole; the next visit asks again.
                     app.forget_page(&route);
                 } else {
-                    // Edited since it was asked, the cached copy is newer.
+                    // Edited or cached afresh since we asked? Then the cache is newer.
                     let mut state = app.state.borrow_mut();
                     let edited = state.page_edits.get(&route).copied() != edits;
-                    if !edited && let Some((cached, at)) = state.page_cache.get_mut(&route) {
+                    if !edited
+                        && let Some((cached, at)) = state.page_cache.get_mut(&route)
+                        && Some(*at) == taken_at
+                    {
                         // Not on screen, it is needed only here.
                         *cached = if current {
                             page.clone()
@@ -835,8 +840,8 @@ impl App {
                 Some(Section::Tracks { tracks, .. }) => tracks.len(),
                 _ => 0,
             };
-            // Each card list that changed, with how many it showed, or none once
-            // its cards moved, as when put in order.
+            // Each card list that changed, with how many it showed, or none if
+            // its cards moved (sorted, or unsorted again).
             let grown: Vec<(usize, Option<usize>)> = state
                 .page
                 .sections
@@ -845,7 +850,7 @@ impl App {
                 .enumerate()
                 .filter_map(|(i, sections)| match sections {
                     (Section::Cards { cards: old, .. }, Section::Cards { cards: new, .. })
-                        if old.len() != new.len() || ordered && old != new =>
+                        if old != new =>
                     {
                         Some((i, new.starts_with(old).then_some(old.len())))
                     }
