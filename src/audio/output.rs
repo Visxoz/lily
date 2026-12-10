@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, sync::atomic::Ordering};
 
-use super::{Shared, eq::Equaliser, reverb, stereo::Stereo};
+use super::{Shared, engine::Stretch, eq::Equaliser, reverb, stereo::Stereo};
 
 /// State shared with the device callback.
 #[derive(Default)]
@@ -15,6 +15,8 @@ pub(super) struct Output {
     pub(super) frames_played: u64,
     /// Set by the device callback when the queue ran dry.
     pub(super) underrun: bool,
+    /// True while a track is loaded, so a prepared silent stream never flags underrun.
+    pub(super) loaded: bool,
     /// The frame count at which the queued track's samples start, once its
     /// samples follow the current track's in the queue.
     pub(super) switch_at: Option<u64>,
@@ -33,39 +35,24 @@ pub(super) struct Output {
     pub(super) gain: f32,
     /// How far the limiter has the gain down from 1, at 0 while idle.
     pub(super) limiting: f32,
-    /// The current track's frames played faster or slower, Automix's
-    /// varispeed, so the position stays in song time.
+    /// Current track's stretched frames, keeping reported position in song time.
     pub(super) warp: Option<Warp>,
+    /// Incoming track's stretch curve, installed when playback crosses `switch_at`.
+    pub(super) next_warp: Option<Warp>,
     /// Song seconds a second of the queue holds, the speed it was stretched to.
     pub(super) speed: f64,
 }
 
-/// A speed ramping linearly from 1 to `speed` over `ramp` frames played,
-/// then held: pitch follows tempo, as on a record.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Varispeed {
-    pub(super) ramp: f64,
-    pub(super) speed: f64,
-}
-
-impl Varispeed {
-    /// The song frames heard over the first `t` frames played.
-    pub(super) fn song_frames(self, t: f64) -> f64 {
-        let r = t.min(self.ramp);
-        r + (self.speed - 1.0) * r * r / (2.0 * self.ramp) + self.speed * (t - r)
-    }
-}
-
-/// The current track's frames `from..until` played at `curve`'s speeds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The current track's frames `from..until` played along `curve`.
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Warp {
     pub(super) from: u64,
     pub(super) until: u64,
-    pub(super) curve: Varispeed,
+    pub(super) curve: Stretch,
 }
 
 impl Warp {
-    fn song_frames(self, played: u64) -> f64 {
+    pub(super) fn song_frames(&self, played: u64) -> f64 {
         // Never panics, unlike a clamp, as this runs in the device callback.
         let warped = played.min(self.until).saturating_sub(self.from);
         (played - warped) as f64 + self.curve.song_frames(warped as f64)
@@ -102,11 +89,17 @@ fn limit(samples: &mut [f32], limiting: &mut f32, rate: u32, channels: usize) {
 
 impl Output {
     pub(super) fn position(&self) -> f64 {
+        self.position_at(self.frames_played)
+    }
+
+    pub(super) fn position_at(&self, played: u64) -> f64 {
         if self.rate == 0 {
             return self.base_secs;
         }
-        let played = self.frames_played;
-        let song = self.warp.map_or(played as f64, |w| w.song_frames(played));
+        let song = self
+            .warp
+            .as_ref()
+            .map_or(played as f64, |w| w.song_frames(played));
         self.base_secs + self.speed * song / self.rate as f64
     }
 
@@ -116,6 +109,7 @@ impl Output {
         self.frames_played = 0;
         self.switch_at = None;
         self.warp = None;
+        self.next_warp = None;
         // What follows a seek or load fades in, from no limiting.
         self.gain = 0.0;
         self.limiting = 0.0;
@@ -128,12 +122,7 @@ impl Output {
     /// correction when they cross into it, which then counts from its start.
     fn played(&mut self, frames: u64) -> Option<f32> {
         self.frames_played += frames;
-        // Folded in once heard, as an undone switch leaves one behind.
-        if self.warp.is_some_and(|w| self.frames_played >= w.until) {
-            self.base_secs =
-                self.position() - self.speed * self.frames_played as f64 / self.rate as f64;
-            self.warp = None;
-        }
+        self.fold_warp();
         let at = self.switch_at?;
         if self.frames_played < at {
             return None;
@@ -141,8 +130,22 @@ impl Output {
         self.frames_played -= at;
         self.base_secs = self.next_base_secs;
         self.switch_at = None;
+        self.warp = self.next_warp.take();
+        self.fold_warp();
         self.advanced = true;
         Some(self.next_loudness)
+    }
+
+    fn fold_warp(&mut self) {
+        if self
+            .warp
+            .as_ref()
+            .is_some_and(|w| self.frames_played >= w.until)
+        {
+            self.base_secs =
+                self.position() - self.speed * self.frames_played as f64 / self.rate as f64;
+            self.warp = None;
+        }
     }
 }
 
@@ -212,7 +215,7 @@ pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
     } else {
         target
     };
-    output.underrun = n < data.len() && output.rate > 0 && !silenced;
+    output.underrun = n < data.len() && output.loaded && output.rate > 0 && !silenced;
 }
 
 #[cfg(test)]
@@ -269,7 +272,6 @@ mod tests {
             loudness_gain: AtomicU32::new(loudness.to_bits()),
             download: Mutex::new(None),
             next_download: Mutex::new(None),
-            ahead: Mutex::default(),
             device: Mutex::new(None),
         }
     }
@@ -434,16 +436,13 @@ mod tests {
     }
 
     #[test]
-    fn keeps_song_time_through_a_varispeed_ramp_and_after() {
+    fn keeps_song_time_through_a_stretch_ramp_and_after() {
         let mut out = output();
-        let curve = Varispeed {
-            ramp: 48_000.0,
-            speed: 1.04,
-        };
+        let curve = Stretch::new(&[(0.0, 1.0), (48_000.0, 1.04)]).unwrap();
         out.warp = Some(Warp {
             from: 48_000,
             until: 96_000,
-            curve,
+            curve: curve.clone(),
         });
         out.played(48_000);
         assert_eq!(out.position(), 31.0, "at speed before it");
@@ -460,28 +459,33 @@ mod tests {
     }
 
     #[test]
-    fn clears_the_varispeed_on_a_reset_or_the_switch() {
+    fn installs_next_warp_on_switch_and_clears_on_reset() {
         let mut out = output();
+        let curve = Stretch::new(&[(0.0, 1.05), (48_000.0, 1.0)]).unwrap();
         let warp = Warp {
             from: 0,
-            until: 1_000,
-            curve: Varispeed {
-                ramp: 1_000.0,
-                speed: 0.95,
-            },
+            until: 48_000,
+            curve: curve.clone(),
         };
-        out.warp = Some(warp);
+        out.warp = Some(warp.clone());
         out.reset(5.0);
-        assert_eq!((out.warp, out.position()), (None, 5.0));
-        out.warp = Some(warp);
-        out.switch_at = Some(1_000);
-        assert_eq!(out.played(1_200), Some(0.5));
-        assert_eq!(out.warp, None);
         assert_eq!(
-            out.position(),
-            200.0 / 48_000.0,
-            "the next track's own time"
+            (out.warp.clone(), out.next_warp.clone(), out.position()),
+            (None, None, 5.0)
         );
+
+        out.switch_at = Some(1_000);
+        out.next_base_secs = 2.0;
+        out.next_warp = Some(warp);
+        assert_eq!(out.played(1_000 + 24_000), Some(0.5));
+        assert_eq!(out.next_warp, None);
+        assert!(out.warp.is_some());
+        let expected = 2.0 + curve.song_frames(24_000.0) / 48_000.0;
+        assert!((out.position() - expected).abs() < 1e-9);
+        out.played(24_000);
+        assert_eq!(out.warp, None, "folded into base_secs once past blend");
+        let after = 2.0 + curve.song_frames(48_000.0) / 48_000.0;
+        assert!((out.position() - after).abs() < 1e-9);
     }
 
     #[test]
@@ -491,5 +495,23 @@ mod tests {
         out.next_base_secs = 1.5;
         assert_eq!(out.played(24_000), Some(0.5));
         assert_eq!(out.position(), 2.0);
+    }
+
+    #[test]
+    fn suppresses_underrun_while_no_track_is_loaded() {
+        let shared = shared(1.0);
+        shared.output.lock().unwrap().samples.clear();
+        let mut data = [0.0; 12];
+        fill(&shared, &mut data, 48_000);
+        assert!(
+            !shared.output.lock().unwrap().underrun,
+            "idle or prepared stream should not flag underrun"
+        );
+        shared.output.lock().unwrap().loaded = true;
+        fill(&shared, &mut data, 48_000);
+        assert!(
+            shared.output.lock().unwrap().underrun,
+            "loaded track running dry still flags underrun"
+        );
     }
 }
