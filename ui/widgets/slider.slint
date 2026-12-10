@@ -1,10 +1,13 @@
 import { Theme } from "../theme.slint";
+import { SeekBand } from "../types.slint";
 
 /// `changed` fires while dragging, `seek` on release.
 export component Slider {
     in property <float> value;
     in property <float> buffered;
     in property <bool> enabled: true;
+    in property <[SeekBand]> skip-bands;
+    in property <[float]> marks;
     callback changed(float);
     callback seek(float);
     property <bool> dragging;
@@ -34,6 +37,20 @@ export component Slider {
             border-radius: 2px;
             background: root.hot ? Theme.accent : Theme.text;
             animate background { duration: Theme.fast; }
+        }
+
+        // Subtle SponsorBlock bands stay visible both ahead and behind the playhead.
+        for band in root.skip-bands: Rectangle {
+            x: parent.width * clamp(band.start, 0, 1);
+            width: max(2px, parent.width * max(0, clamp(band.end, 0, 1) - clamp(band.start, 0, 1)));
+            background: band.colour;
+        }
+
+        // Hairline chapter boundary ticks cut into the scrubber track.
+        for mark in root.marks: Rectangle {
+            x: parent.width * clamp(mark, 0, 1) - 1px;
+            width: 2px;
+            background: Theme.panel;
         }
     }
 

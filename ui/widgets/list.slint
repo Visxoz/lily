@@ -7,10 +7,13 @@ export component ListView {
     in-out property <length> content-y;
     in-out property <length> content-height;
     in-out property <length> content-width;
+    in property <bool> letter-scroller;
+    callback scroll-letter(fraction: float) -> string;
     out property <length> visible-width: flick.width;
     out property <length> visible-height: flick.height;
 
     property <length> max-scroll: max(0px, root.content-height - root.visible-height);
+    property <string> hud-letter;
 
     // A wheel notch glides from `glide-from` to `glide-to` with a cubic
     // ease-out. Further notches extend the target and restart from where the
@@ -83,6 +86,22 @@ export component ListView {
         true
     }
 
+    /// Cancels any active glide and scrolls smoothly to `y`.
+    public function scroll-to(y: length) {
+        if root.max-scroll <= 0 {
+            root.gliding = false;
+            return;
+        }
+        root.glide-from = root.content-y;
+        root.glide-to = clamp(y, -root.max-scroll, 0px);
+        if root.glide-to == root.glide-from {
+            root.gliding = false;
+            return;
+        }
+        root.glide-start = animation-tick();
+        root.gliding = true;
+    }
+
     // Rows ignore the wheel (a dragged one hands it to `glide-by`) and the
     // Flickable has nothing of its own to scroll, so wheel events reach this TouchArea.
     TouchArea {
@@ -99,6 +118,7 @@ export component ListView {
 
     bar := TouchArea {
         property <length> thumb-height: max(32px, root.height * root.visible-height / max(root.content-height, 1px));
+        property <length> thumb-y: (self.height - self.thumb-height) * clamp(-root.content-y / max(root.max-scroll, 1px), 0, 1);
         property <length> pressed-scroll;
         x: root.width - self.width;
         width: 14px;
@@ -108,12 +128,18 @@ export component ListView {
             if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
                 self.pressed-scroll = -root.content-y;
                 root.gliding = false;
+                if root.letter-scroller {
+                    root.hud-letter = root.scroll-letter(clamp(-root.content-y / max(root.max-scroll, 1px), 0, 1));
+                }
             }
         }
         moved => {
             if self.pressed {
                 root.content-y = -round(max(0px, min(root.max-scroll,
                     self.pressed-scroll + (self.mouse-y - self.pressed-y) * root.max-scroll / max(1px, self.height - self.thumb-height))) / 1phx) * 1phx;
+                if root.letter-scroller {
+                    root.hud-letter = root.scroll-letter(clamp(-root.content-y / max(root.max-scroll, 1px), 0, 1));
+                }
             }
         }
 
@@ -121,13 +147,40 @@ export component ListView {
             width: bar.has-hover || bar.pressed ? 6px : 2px;
             height: bar.thumb-height;
             x: parent.width - 4px - self.width;
-            y: (parent.height - self.height) * (-root.content-y / max(root.max-scroll, 1px));
+            y: bar.thumb-y;
             border-radius: self.width / 2;
             background: Theme.ink.with-alpha(bar.has-hover || bar.pressed ? 0.55 : 0.32);
             animate width, background {
                 duration: 150ms;
                 easing: ease-out;
             }
+        }
+    }
+
+    // Floating letter badge beside the thumb while scrubbing long sorted lists.
+    if bar.pressed && root.letter-scroller && root.hud-letter != "": Rectangle {
+        x: bar.x - self.width - 10px;
+        y: clamp(bar.thumb-y + (bar.thumb-height - self.height) / 2, 8px, max(8px, root.height - self.height - 8px));
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+        background: Theme.elevated;
+        border-width: 1px;
+        border-color: Theme.divider;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000080;
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.hud-letter;
+            font-size: 22px;
+            font-weight: 700;
+            font-family: Theme.display-font;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
