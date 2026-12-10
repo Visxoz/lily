@@ -1727,3 +1727,922 @@ msgstr "YouTubeからアーティストが返されませんでした"
 
 msgid "the account needs a YouTube channel to share playlists"
 msgstr "プレイリストを共有するにはアカウントにYouTubeチャンネルが必要です"
+
+msgid "Covers and remixes"
+msgstr "カバーとリミックス"
+
+msgid "Featured playlists for you"
+msgstr "あなたへのおすすめプレイリスト"
+
+msgid "Live performances"
+msgstr "ライブ"
+
+msgid "YouTube Music takes MP3, M4A, WMA, FLAC and OGG files."
+msgstr "YouTube MusicではMP3、M4A、WMA、FLAC、OGGファイルを使用できます。"
+
+msgid "YouTube Music takes files under 300 MB."
+msgstr "YouTube Musicでは300 MB未満のファイルを使用できます。"
+
+msgid "{n} day ago"
+msgid_plural "{n} days ago"
+msgstr[0] "{n}日前"
+
+msgid "{n} hr ago"
+msgid_plural "{n} hrs ago"
+msgstr[0] "{n}時間前"
+
+msgid "{n} mo ago"
+msgid_plural "{n} mos ago"
+msgstr[0] "{n}か月前"
+
+msgid "{n} wk ago"
+msgid_plural "{n} wks ago"
+msgstr[0] "{n}週間前"
+
+msgid "{n} yr ago"
+msgid_plural "{n} yrs ago"
+msgstr[0] "{n}年前"
+
+msgid "{} hr"
+msgstr "{}時間"
+
+msgid "Card"
+msgstr "カード"
+
+msgid "Couldn't save the video: {}"
+msgstr "ビデオを保存できませんでした:{}"
+
+msgid "Frost"
+msgstr "すりガラス"
+
+msgid "Glow"
+msgstr "グロー"
+
+msgid "Image"
+msgstr "画像"
+
+msgid "MP4 video"
+msgstr "MP4ビデオ"
+
+msgid "Saving…"
+msgstr "保存中…"
+
+msgid "Share"
+msgstr "共有"
+
+msgid "Show Lily name"
+msgstr "Lilyの名前を表示"
+
+msgid "Solid"
+msgstr "単色"
+
+msgid "Story"
+msgstr "ストーリーズ"
+
+msgid "The video couldn't be made."
+msgstr "ビデオを作成できませんでした。"
+
+msgid "Video"
+msgstr "ビデオ"
+
+msgid "Video saved"
+msgstr "ビデオを保存しました"
+
+msgid "{} of {}"
+msgstr "{1}中{0}"
+
+msgid "Chapters"
+msgstr "チャプター"
+
+msgid "Every song here is blocked or filtered out"
+msgstr "ここにあるすべての曲がブロックまたはフィルタで除外されています"
+
+msgid "From your file"
+msgstr "ファイルから"
+
+msgid "Next in queue"
+msgstr "キューの次の曲"
+
+msgid "No chapters"
+msgstr "チャプターはありません"
+
+msgid "Skipped interaction reminder"
+msgstr "行動喚起をスキップしました"
+
+msgid "Skipped intro"
+msgstr "イントロをスキップしました"
+
+msgid "Skipped non-music part"
+msgstr "音楽以外の部分をスキップしました"
+
+msgid "Skipped outro"
+msgstr "アウトロをスキップしました"
+
+msgid "Skipped self-promotion"
+msgstr "自己宣伝をスキップしました"
+
+msgid "Skipped sponsor"
+msgstr "スポンサーをスキップしました"
+
+msgid "Translation only"
+msgstr "翻訳のみ"
+
+msgid "Wrong lyrics"
+msgstr "歌詞の誤り"
+
+msgid "+{} dB"
+msgstr "+{} dB"
+
+msgid "A playlist needs a name"
+msgstr "プレイリストには名前が必要です"
+
+msgid "Add"
+msgstr "追加"
+
+msgid "Adding…"
+msgstr "追加中…"
+
+msgid "Albums first on artist pages"
+msgstr "アーティストのページでアルバムを先に表示"
+
+msgid "App"
+msgstr "アプリ"
+
+msgid "Apr"
+msgstr "4月"
+
+msgid "Artist pages show albums before songs."
+msgstr "アーティストのページでは、曲よりも先にアルバムを表示します。"
+
+msgid "Asks to like, subscribe or follow in episodes."
+msgstr "エピソード内で、高く評価、チャンネル登録、フォローを呼びかける部分です。"
+
+msgid "Audio files"
+msgstr "オーディオファイル"
+
+msgid "Aug"
+msgstr "8月"
+
+msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
+msgstr "ビート検出をもう一度ダウンロードするまで、Automixは内蔵のテンポ解析を使用します。"
+
+msgid "Beat detection"
+msgstr "ビート検出"
+
+msgid "Blocked songs"
+msgstr "ブロックした曲"
+
+msgid "Blocking"
+msgstr "ブロック"
+
+msgid "Browsing"
+msgstr "ブラウズ"
+
+msgid "Calendar"
+msgstr "カレンダー"
+
+msgid "Can't save this on this PC"
+msgstr "このPCには保存できません"
+
+msgid "Charts, new releases and regional search results."
+msgstr "チャート、ニューリリース、地域別の検索結果です。"
+
+msgid "Choose files"
+msgstr "ファイルを選択"
+
+msgid "Close"
+msgstr "閉じる"
+
+msgid "Compact"
+msgstr "コンパクト"
+
+msgid "Compact and List show the first rows of each list, with More for the rest."
+msgstr "「コンパクト」と「リスト」では各リストの最初の数行を表示し、残りは「もっと見る」で表示します。"
+
+msgid "Copied"
+msgstr "コピーしました"
+
+msgid "Couldn't copy the report: {}"
+msgstr "レポートをコピーできませんでした:{}"
+
+msgid "Couldn't create the playlist: {}"
+msgstr "プレイリストを作成できませんでした:{}"
+
+msgid "Couldn't read Last.fm: {}"
+msgstr "Last.fmを読み込めませんでした:{}"
+
+msgid "Couldn't remove the duplicates: {}"
+msgstr "重複を削除できませんでした:{}"
+
+msgid "Couldn't save Replay"
+msgstr "Replayを保存できませんでした"
+
+msgid "Couldn't save Replay: {}"
+msgstr "Replayを保存できませんでした:{}"
+
+msgid "Couldn't save to {}: {}"
+msgstr "{}に保存できませんでした:{}"
+
+msgid "Couldn't upload “{}”: {}"
+msgstr "「{}」をアップロードできませんでした:{}"
+
+msgid "Created “{}”"
+msgstr "「{}」を作成しました"
+
+msgid "Cuts the silence before a song starts and after it ends, never within it."
+msgstr "曲の始まる前と終わった後の無音部分をカットします。曲の途中の無音はカットしません。"
+
+msgid "Dec"
+msgstr "12月"
+
+msgid "Downloading"
+msgstr "ダウンロード中"
+
+msgid "End cards and credits in episodes."
+msgstr "エピソードの終了画面やクレジットです。"
+
+msgid "Enter a Last.fm username"
+msgstr "Last.fmのユーザ名を入力してください"
+
+msgid "Explicit songs"
+msgstr "不適切な表現を含む曲"
+
+msgid "Feb"
+msgstr "2月"
+
+msgid "Fetch"
+msgstr "取得"
+
+msgid "Finds beats and bars with a neural network on this PC, for tighter blends. A one-time {} download."
+msgstr "このPC上のニューラルネットワークでビートと小節を検出し、より正確につなぎます。{}の1回限りのダウンロードです。"
+
+msgid "Follow Windows"
+msgstr "Windowsに従う"
+
+msgid "Follow app language"
+msgstr "アプリの言語に従う"
+
+msgid "Found no listening history in those files"
+msgstr "これらのファイルに再生履歴が見つかりませんでした"
+
+msgid "Friday"
+msgstr "金曜日"
+
+msgid "From Spotify, Google Takeout or Last.fm."
+msgstr "Spotify、Google Takeout、Last.fmから読み込みます。"
+
+msgid "Grid"
+msgstr "グリッド"
+
+msgid "Hide"
+msgstr "非表示"
+
+msgid "Hide podcasts"
+msgstr "ポッドキャストを非表示"
+
+msgid "Import"
+msgstr "読み込む"
+
+msgid "Import listening history"
+msgstr "再生履歴を読み込む"
+
+msgid "Imported {n} play into Replay"
+msgid_plural "Imported {n} plays into Replay"
+msgstr[0] "{n}件の再生をReplayに読み込みました"
+
+msgid "In a row so far"
+msgstr "現在の連続記録"
+
+msgid "Interaction reminders"
+msgstr "行動喚起"
+
+msgid "Intros"
+msgstr "イントロ"
+
+msgid "Is playback working?"
+msgstr "再生の動作確認"
+
+msgid "Its volunteers mark them, shared under CC BY-NC-SA 4.0. Only the start of a scrambled form of the video's ID is sent."
+msgstr "区間はボランティアが登録しており、CC BY-NC-SA 4.0で共有されています。送信されるのは、ビデオIDをハッシュ化したものの先頭部分だけです。"
+
+msgid "Jan"
+msgstr "1月"
+
+msgid "Jul"
+msgstr "7月"
+
+msgid "Jun"
+msgstr "6月"
+
+msgid "Last.fm username"
+msgstr "Last.fmユーザ名"
+
+msgid "Library layout"
+msgstr "ライブラリのレイアウト"
+
+msgid "Lily asks YouTube and the lyrics hub as a song would. Copy the results into a bug report."
+msgstr "曲を再生するときと同じように、LilyがYouTubeと歌詞ハブに問い合わせます。結果をバグ報告にコピーしてください。"
+
+msgid "List"
+msgstr "リスト"
+
+msgid "Listened"
+msgstr "再生済み"
+
+msgid "Listening clock"
+msgstr "時間帯別の再生"
+
+msgid "Look"
+msgstr "見た目"
+
+msgid "Mar"
+msgstr "3月"
+
+msgid "Milestones"
+msgstr "達成記録"
+
+msgid "Monday"
+msgstr "月曜日"
+
+msgid "Most around {}"
+msgstr "最も多い時間帯:{}"
+
+msgid "Music language"
+msgstr "音楽の言語"
+
+msgid "Music region"
+msgstr "音楽の地域"
+
+msgid "Network"
+msgstr "ネットワーク"
+
+msgid "No YouTube songs in this playlist"
+msgstr "このプレイリストにYouTubeの曲はありません"
+
+msgid "No duplicates found"
+msgstr "重複は見つかりませんでした"
+
+msgid "No languages match “{}”."
+msgstr "「{}」に一致する言語はありません。"
+
+msgid "No regions match “{}”."
+msgstr "「{}」に一致する地域はありません。"
+
+msgid "Non-music parts"
+msgstr "音楽以外の部分"
+
+msgid "Nothing new to add"
+msgstr "追加する新しい項目はありません"
+
+msgid "Nothing new to add. Replay has these plays already, or they're older than it keeps."
+msgstr "追加する新しい項目はありません。これらの再生はすでにReplayにあるか、Replayの保存期間より古いものです。"
+
+msgid "Nov"
+msgstr "11月"
+
+msgid "Oct"
+msgstr "10月"
+
+msgid "Opening animations and title cards in episodes."
+msgstr "エピソードのオープニングアニメーションやタイトルカードです。"
+
+msgid "Output"
+msgstr "出力"
+
+msgid "Outros"
+msgstr "アウトロ"
+
+msgid "Paid promotions in podcast episodes."
+msgstr "ポッドキャストのエピソード内の有料プロモーションです。"
+
+msgid "Parts from SponsorBlock"
+msgstr "SponsorBlockの区間"
+
+msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
+msgstr "Spotifyの拡張ストリーミング履歴のファイル、またはJSON形式で保存したGoogle Takeoutのwatch-history.jsonを選択してください。"
+
+msgid "Playlists on this PC"
+msgstr "このPCのプレイリスト"
+
+msgid "Plugs for the host's own merchandise, channels or memberships in episodes."
+msgstr "エピソード内での、ホスト自身のグッズ、チャンネル、メンバーシップの宣伝です。"
+
+msgid "Premium, {}"
+msgstr "Premium、{}"
+
+msgid "Radio and autoplay"
+msgstr "ラジオと自動再生"
+
+msgid "Read {} of {} pages from Last.fm"
+msgstr "Last.fmから{1}ページ中{0}ページを読み込みました"
+
+msgid "Reading from Last.fm…"
+msgstr "Last.fmから読み込み中…"
+
+msgid "Reading listening history…"
+msgstr "再生履歴を読み込み中…"
+
+msgid "Reads recent scrobbles for a public Last.fm username, up to the oldest month Replay keeps."
+msgstr "公開されているLast.fmユーザ名の最近のScrobbleを、Replayが保存する最も古い月まで読み込みます。"
+
+msgid "Remove beat detection?"
+msgstr "ビート検出を削除しますか？"
+
+msgid "Remove {}"
+msgstr "「{}」を削除"
+
+msgid "Removed from “{}”"
+msgstr "「{}」から削除しました"
+
+msgid "Removed {n} duplicate"
+msgid_plural "Removed {n} duplicates"
+msgstr[0] "重複した{n}曲を削除しました"
+
+msgid "Run again"
+msgstr "再実行"
+
+msgid "Saturday"
+msgstr "土曜日"
+
+msgid "Saved on this PC"
+msgstr "このPCに保存済み"
+
+msgid "Saved to {n} playlist"
+msgid_plural "Saved to {n} playlists"
+msgstr[0] "{n}個のプレイリストに保存しました"
+
+msgid "Saved while playing"
+msgstr "再生中に保存"
+
+msgid "Scrobbling"
+msgstr "Scrobble"
+
+msgid "Search languages"
+msgstr "言語を検索"
+
+msgid "Search regions"
+msgstr "地域を検索"
+
+msgid "Self-promotion"
+msgstr "自己宣伝"
+
+msgid "Sep"
+msgstr "9月"
+
+msgid "Sign in to save to YouTube"
+msgstr "YouTubeに保存するにはサインインしてください"
+
+msgid "Skip"
+msgstr "スキップ"
+
+msgid "Skip leaves songs YouTube marks explicit out of what plays unless you pick one yourself. Hide takes them off pages too."
+msgstr "「スキップ」では、YouTubeで不適切な表現を含むとされた曲を、自分で選ばない限り再生しません。「非表示」ではページからも取り除きます。"
+
+msgid "Skip silence"
+msgstr "無音部分をスキップ"
+
+msgid "Skips talking, skits and other parts of music videos that aren't the song."
+msgstr "ミュージックビデオのトークや寸劇など、曲以外の部分をスキップします。"
+
+msgid "Song titles, artist names and descriptions from YouTube Music."
+msgstr "YouTube Musicの曲名、アーティスト名、説明です。"
+
+msgid "Sponsors"
+msgstr "スポンサー"
+
+msgid "Spotify or Google Takeout"
+msgstr "SpotifyまたはGoogle Takeout"
+
+msgid "Stereo"
+msgstr "ステレオ"
+
+msgid "Storage"
+msgstr "ストレージ"
+
+msgid "Streaming"
+msgstr "ストリーミング"
+
+msgid "Sunday"
+msgstr "日曜日"
+
+msgid "T"
+msgstr "火"
+
+msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
+msgstr "ホーム、ライブラリ、検索から番組とエピソードを取り除きます。「履歴」と「Replay」には再生したものが残ります。"
+
+msgid "Test"
+msgstr "テスト"
+
+msgid "Testing…"
+msgstr "テスト中…"
+
+msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
+msgstr "YouTubeのストリーム、Premiumプレーヤー、歌詞ハブをこのPCからテストし、結果をバグ報告と一緒に共有できます。"
+
+msgid "That isn't a song file."
+msgstr "音楽ファイルではありません。"
+
+msgid "The file is empty."
+msgstr "ファイルが空です。"
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "自分で選ばない限り、これらのアーティストの曲は再生されません。ここでブロックを解除すると再び再生されるようになります。"
+
+msgid "These don't say how long you listened, so each play counts the whole song."
+msgstr "これらのファイルには再生した長さの情報がないため、各再生は曲全体を聴いたものとして数えます。"
+
+msgid "They are left out of what plays unless you pick one yourself. Block a song from its menu."
+msgstr "自分で選ばない限り、これらの曲は再生されません。曲のメニューからブロックできます。"
+
+msgid "They are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "自分で選ばない限り、これらの曲は再生されません。ここでブロックを解除すると再び再生されるようになります。"
+
+msgid "This playlist isn't on this PC."
+msgstr "このプレイリストはこのPCにありません。"
+
+msgid "Thursday"
+msgstr "木曜日"
+
+msgid "Tone"
+msgstr "トーン"
+
+msgid "Top artist of {}"
+msgstr "トップアーティスト（{}）"
+
+msgid "Transitions"
+msgstr "曲のつなぎ"
+
+msgid "Troubleshooting"
+msgstr "トラブルシューティング"
+
+msgid "Tuesday"
+msgstr "火曜日"
+
+msgid "Unblock"
+msgstr "ブロックを解除"
+
+msgid "Updated {n} playlist"
+msgid_plural "Updated {n} playlists"
+msgstr[0] "{n}個のプレイリストを更新しました"
+
+msgid "Updates and backup"
+msgstr "アップデートとバックアップ"
+
+msgid "Uploaded. Songs show up once YouTube has processed them."
+msgstr "アップロードしました。YouTubeでの処理が終わると曲が表示されます。"
+
+msgid "Visit"
+msgstr "サイトを開く"
+
+msgid "W"
+msgstr "水"
+
+msgid "Wednesday"
+msgstr "水曜日"
+
+msgid "Your longest run"
+msgstr "最長連続記録"
+
+msgid "{n} day"
+msgid_plural "{n} days"
+msgstr[0] "{n}日"
+
+msgid "{n} hour"
+msgid_plural "{n} hours"
+msgstr[0] "{n}時間"
+
+msgid "{n} play ready to add"
+msgid_plural "{n} plays ready to add"
+msgstr[0] "{n}件の再生を追加できます"
+
+msgid "{} Hz"
+msgstr "{} Hz"
+
+msgid "{} dB"
+msgstr "{} dB"
+
+msgid "{} kHz"
+msgstr "{} kHz"
+
+msgid "{} ms"
+msgstr "{} ms"
+
+msgid "{}: Failed. {}"
+msgstr "{}:失敗。{}"
+
+msgid "{}: Passed. {}"
+msgstr "{}:成功。{}"
+
+msgid "A folder needs a name"
+msgstr "フォルダには名前が必要です"
+
+msgid "Add playlists"
+msgstr "プレイリストを追加"
+
+msgid "Add playlists to “{}”"
+msgstr "「{}」にプレイリストを追加"
+
+msgid "Added {n} song to the queue"
+msgid_plural "Added {n} songs to the queue"
+msgstr[0] "{n}曲をキューに追加しました"
+
+msgid "All episodes listened."
+msgstr "すべてのエピソードを再生済みです。"
+
+msgid "Automatic match"
+msgstr "自動照合"
+
+msgid "Block song"
+msgstr "曲をブロック"
+
+msgid "Continue listening"
+msgstr "続きを聴く"
+
+msgid "Couldn't copy: {}"
+msgstr "コピーできませんでした:{}"
+
+msgid "Couldn't find other versions: {}"
+msgstr "他のバージョンが見つかりませんでした:{}"
+
+msgid "Couldn't load song credits: {}"
+msgstr "曲のクレジットを読み込めませんでした:{}"
+
+msgid "Couldn't remove the songs: {}"
+msgstr "曲を削除できませんでした:{}"
+
+msgid "Created folder “{}”"
+msgstr "フォルダ「{}」を作成しました"
+
+msgid "Created “{}” on this PC"
+msgstr "このPCに「{}」を作成しました"
+
+msgid "Creating playlist…"
+msgstr "プレイリストを作成中…"
+
+msgid "Delete folder"
+msgstr "フォルダを削除"
+
+msgid "Done"
+msgstr "完了"
+
+msgid "Everyone"
+msgstr "すべての人"
+
+msgid "Filter playlists"
+msgstr "プレイリストを絞り込み"
+
+msgid "Folder"
+msgstr "フォルダ"
+
+msgid "Folder name"
+msgstr "フォルダ名"
+
+msgid "Folders"
+msgstr "フォルダ"
+
+msgid "Hide listened"
+msgstr "再生済みを非表示"
+
+msgid "In “{}”"
+msgstr "「{}」内"
+
+msgid "Loading releases from your artists…"
+msgstr "自分のアーティストの新しいリリースを読み込み中…"
+
+msgid "Mark as listened"
+msgstr "再生済みにする"
+
+msgid "Mark as unplayed"
+msgstr "未再生にする"
+
+msgid "Marked as no YouTube match"
+msgstr "YouTubeに一致する曲なしに設定済み"
+
+msgid "Match to YouTube song"
+msgstr "YouTubeの曲と照合"
+
+msgid "Matched to {}"
+msgstr "{}と照合済み"
+
+msgid "Matched to {} — {}"
+msgstr "{} — {}と照合済み"
+
+msgid "Matched to “{}”"
+msgstr "「{}」と照合しました"
+
+msgid "More"
+msgstr "もっと見る"
+
+msgid "Move to folder"
+msgstr "フォルダに移動"
+
+msgid "Moved to “{}”"
+msgstr "「{}」に移動しました"
+
+msgid "New episodes"
+msgstr "新しいエピソード"
+
+msgid "New folder"
+msgstr "新規フォルダ"
+
+msgid "New playlist"
+msgstr "新規プレイリスト"
+
+msgid "Newest first"
+msgstr "新しい順"
+
+msgid "No YouTube match"
+msgstr "YouTubeに一致する曲なし"
+
+msgid "No credits listed for this song."
+msgstr "この曲のクレジット情報はありません。"
+
+msgid "No folders yet."
+msgstr "フォルダはまだありません。"
+
+msgid "No matching playlists."
+msgstr "一致するプレイリストがありません。"
+
+msgid "No matching songs found."
+msgstr "一致する曲が見つかりませんでした。"
+
+msgid "No new releases from your artists yet."
+msgstr "自分のアーティストの新しいリリースはまだありません。"
+
+msgid "No other versions found."
+msgstr "他のバージョンが見つかりませんでした。"
+
+msgid "No playlists available."
+msgstr "利用できるプレイリストがありません。"
+
+msgid "No playlists in this folder yet."
+msgstr "このフォルダにプレイリストはまだありません。"
+
+msgid "Oldest first"
+msgstr "古い順"
+
+msgid "Playlist name"
+msgstr "プレイリスト名"
+
+msgid "Queue"
+msgstr "キューに追加"
+
+msgid "Recently added"
+msgstr "最近追加した項目"
+
+msgid "Remove duplicates"
+msgstr "重複を削除"
+
+msgid "Remove from “{}”"
+msgstr "「{}」から削除"
+
+msgid "Remove {n} duplicate song from this playlist? The first copy of each song will be kept."
+msgid_plural "Remove {n} duplicate songs from this playlist? The first copy of each song will be kept."
+msgstr[0] "このプレイリストから重複した{n}曲を削除しますか？各曲の最初の1曲は残ります。"
+
+msgid "Removed from folder"
+msgstr "フォルダから削除しました"
+
+msgid "Removed {n} download"
+msgid_plural "Removed {n} downloads"
+msgstr[0] "{n}件のダウンロードを削除しました"
+
+msgid "Removed {n} song from playlist"
+msgid_plural "Removed {n} songs from playlist"
+msgstr[0] "プレイリストから{n}曲を削除しました"
+
+msgid "Rename folder"
+msgstr "フォルダの名前を変更"
+
+msgid "Renamed to “{}”"
+msgstr "「{}」に名前を変更しました"
+
+msgid "Save to YouTube"
+msgstr "YouTubeに保存"
+
+msgid "Saved as “{}” ({n} local file skipped)"
+msgid_plural "Saved as “{}” ({n} local files skipped)"
+msgstr[0] "「{}」として保存しました（ローカルファイル{n}件をスキップ）"
+
+msgid "Search YouTube Music"
+msgstr "YouTube Musicを検索"
+
+msgid "Select"
+msgstr "選択"
+
+msgid "Sign in to see your library."
+msgstr "ライブラリを表示するにはサインインしてください。"
+
+msgid "Song credits"
+msgstr "曲のクレジット"
+
+msgid "This folder doesn't exist."
+msgstr "このフォルダは存在しません。"
+
+msgid "Unblock song"
+msgstr "曲のブロックを解除"
+
+msgid "Upload songs"
+msgstr "曲をアップロード"
+
+msgid "Uploading {} of {}"
+msgstr "{1}曲中{0}曲目をアップロード中"
+
+msgid "Uploading {} of {} — {}"
+msgstr "{1}曲中{0}曲目をアップロード中 — {2}"
+
+msgid "Use automatic match"
+msgstr "自動照合を使う"
+
+msgid "Use original"
+msgstr "元のバージョンを使う"
+
+msgid "Using automatic match"
+msgstr "自動照合を使用します"
+
+msgid "Using original version"
+msgstr "元のバージョンを使用します"
+
+msgid "Version updated"
+msgstr "バージョンを更新しました"
+
+msgid "View song credits"
+msgstr "曲のクレジットを表示"
+
+msgid "Year"
+msgstr "リリース年"
+
+msgid "You have no playlists on this PC yet."
+msgstr "このPCにプレイリストはまだありません。"
+
+msgid "Your artists"
+msgstr "自分のアーティスト"
+
+msgid "Your shows"
+msgstr "保存した番組"
+
+msgid "{n} playlist"
+msgid_plural "{n} playlists"
+msgstr[0] "{n}件のプレイリスト"
+
+msgid "{n} song plays next"
+msgid_plural "{n} songs play next"
+msgstr[0] "{n}曲を次に再生します"
+
+msgid "Could not load the whole playlist"
+msgstr "プレイリスト全体を読み込めませんでした"
+
+msgid "Couldn't load chapters: {}"
+msgstr "チャプターを読み込めませんでした:{}"
+
+msgid "Couldn't upload the songs"
+msgstr "曲をアップロードできませんでした"
+
+msgid "Play your own audio files"
+msgstr "自分のオーディオファイルを再生"
+
+msgid "Plays matching FLAC and M4A files from your folders instead of streaming."
+msgstr "フォルダ内の一致するFLACおよびM4Aファイルを、ストリーミングの代わりに再生します。"
+
+msgid "Spotify isn't signed in"
+msgstr "Spotifyにサインインしていません"
+
+msgid "That file is too large to read as listening history."
+msgstr "ファイルが大きすぎるため、再生履歴として読み込めません。"
+
+msgid "Adds a button to open the song on YouTube Music."
+msgstr "YouTube Musicで曲を開くボタンを追加します。"
+
+msgid "Hide podcast episodes"
+msgstr "ポッドキャストのエピソードを非表示"
+
+msgid "Keeps podcast episodes off your Discord status."
+msgstr "ポッドキャストのエピソードを Discord ステータスに表示しません。"
+
+msgid "Keeps the track on your Discord status while paused for up to 10 minutes."
+msgstr "一時停止中も最大10分間、トラックをDiscordステータスに表示し続けます。"
+
+msgid "Show YouTube Music button"
+msgstr "YouTube Musicボタンを表示"
+
+msgid "Show when paused"
+msgstr "一時停止中も表示"
+
+msgid "Shows what you are listening to on Discord. Local files and uploads are never shared."
+msgstr "聴いている曲をDiscordに表示します。ローカルファイルやアップロードした曲が共有されることはありません。"
+
+msgid "Shows “Listening to” followed by Lily."
+msgstr "「再生中」に続けてLilyを表示します。"
+
+msgid "Shows “Listening to” followed by the artist."
+msgstr "「再生中」に続けてアーティスト名を表示します。"
+
+msgid "Shows “Listening to” followed by the song title."
+msgstr "「再生中」に続けて曲名を表示します。"
+
+msgid "Song"
+msgstr "曲"
+
+msgid "Status display"
+msgstr "ステータス表示"
