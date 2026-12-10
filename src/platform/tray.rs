@@ -8,27 +8,45 @@ use std::{
     time::Duration,
 };
 
-use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-    System::LibraryLoader::GetModuleHandleW,
-    UI::{
-        Shell::{
-            NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE,
-            NOTIFYICONDATAW, Shell_NotifyIconW,
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Power::{
+                HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
+                UnregisterPowerSettingNotification,
+            },
         },
-        WindowsAndMessaging::{
-            AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-            DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON,
-            LR_DEFAULTCOLOR, LoadImageW, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
-            RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_COPYDATA,
-            WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
+        UI::{
+            Shell::{
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE,
+                NOTIFYICONDATAW, Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::{
+                AppendMenuW, CreatePopupMenu, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE,
+                DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos,
+                GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_GRAYED,
+                MF_SEPARATOR, MF_STRING, PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW,
+                RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_COPYDATA,
+                WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
+                WNDCLASSW, WS_OVERLAPPED,
+            },
         },
     },
+    core::GUID,
 };
 
 use super::single_instance;
 use crate::i18n::tr;
+
+/// Windows' Battery Saver status GUID.
+const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xe00958c0_c213_4ace_ac77_fecced2eeea5);
+
+fn same_guid(a: &GUID, b: &GUID) -> bool {
+    (a.data1, a.data2, a.data3, a.data4) == (b.data1, b.data2, b.data3, b.data4)
+}
 
 /// By which a second launch finds this copy.
 pub const CLASS: &str = "LilyTray";
@@ -49,6 +67,8 @@ pub enum Action {
     Quit,
     /// A Windows setting changed, light or dark mode among them.
     SettingChanged,
+    /// Battery Saver turned on or off.
+    PowerChanged,
 }
 
 /// Read as the menu opens.
@@ -209,6 +229,19 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             // Broadcast to top-level windows, so this one hears it even hidden.
             WM_SETTINGCHANGE => handler.defer(Action::SettingChanged),
+            WM_POWERBROADCAST if wparam == PBT_POWERSETTINGCHANGE as usize => {
+                let setting = lparam as *const POWERBROADCAST_SETTING;
+                if !setting.is_null() {
+                    // SAFETY: Windows points `lparam` at a `POWERBROADCAST_SETTING`, whose
+                    // GUID is read unaligned without a reference to the whole, maybe short, struct.
+                    let guid =
+                        unsafe { std::ptr::addr_of!((*setting).PowerSetting).read_unaligned() };
+                    if same_guid(&guid, &GUID_POWER_SAVING_STATUS) {
+                        handler.defer(Action::PowerChanged);
+                    }
+                }
+                return 1;
+            }
             // 0 if registering failed, which would match `menu`'s WM_NULL.
             _ if msg == handler.taskbar_created && msg != 0 && handler.added.get() => {
                 handler.notify(hwnd, NIM_ADD);
@@ -222,6 +255,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 
 pub struct Tray {
     hwnd: HWND,
+    power_notify: HPOWERNOTIFY,
 }
 
 impl Tray {
@@ -270,6 +304,15 @@ impl Tray {
         };
         // SAFETY: the string is NUL-terminated and lives through the call.
         let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
+        // Before HANDLER is set, so Windows' initial broadcast is ignored.
+        // SAFETY: `hwnd` is a live window on this thread and the GUID is static.
+        let power_notify = unsafe {
+            RegisterPowerSettingNotification(
+                hwnd,
+                &GUID_POWER_SAVING_STATUS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+        };
         HANDLER.set(Some(Rc::new(Handler {
             on_action: Box::new(on_action),
             menu_state: Box::new(menu_state),
@@ -277,7 +320,7 @@ impl Tray {
             taskbar_created,
             added: Cell::new(false),
         })));
-        Some(Self { hwnd })
+        Some(Self { hwnd, power_notify })
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -293,6 +336,10 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        if self.power_notify != 0 {
+            // SAFETY: `power_notify` came from `RegisterPowerSettingNotification` and is freed once.
+            unsafe { UnregisterPowerSettingNotification(self.power_notify) };
+        }
         // Can run during thread-local teardown, as the app outlives `main`.
         let Ok(handler) = HANDLER.try_with(RefCell::take) else {
             return;
