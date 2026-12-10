@@ -15,6 +15,7 @@ impl App {
     /// The user's Next: the song is chosen, so earlier failures no longer
     /// count towards the run that stops playback.
     pub(in crate::app) fn skip(self: &Rc<Self>) {
+        self.flush_pending_radio();
         self.state.borrow_mut().playback.failures = 0;
         self.next(true);
     }
@@ -22,6 +23,7 @@ impl App {
     /// Skips a song disliked or blocked, with autoplay's radio from it; with
     /// nothing else next, stops on it until a radio on its way lands.
     pub(in crate::app) fn skip_past(self: &Rc<Self>, id: &str) {
+        self.flush_pending_radio();
         self.drop_autoplay_radio(id);
         let skips = (self.state.borrow().queue.peek_skip()).is_some_and(|t| t.id != id);
         if skips {
@@ -47,8 +49,12 @@ impl App {
     }
 
     fn advance(self: &Rc<Self>, user: bool, count_sleep: bool) {
+        self.flush_pending_radio();
         let moved = self.state.borrow_mut().queue.advance(user).is_some();
         if moved {
+            let keep = self.state.borrow().queue.current().map(|t| t.id.clone());
+            self.cancel_prefetches(keep.as_deref());
+            self.cancel_now_playing_scrobble();
             if count_sleep {
                 self.sleep_song_finished();
             }
@@ -56,22 +62,29 @@ impl App {
             return;
         }
         if self.state.borrow().settings.autoplay && !self.state.borrow().queue.is_empty() {
-            // The radio may still be loading; queue it and move on.
-            let (seed, generation) = {
+            // The radio may still be loading; queue it and move on unless this seed was exhausted.
+            let (seed, generation, exhausted) = {
                 let state = self.state.borrow();
-                (
-                    state
-                        .queue
-                        .current()
-                        .filter(|t| t.seeds_radio())
-                        .map(|t| t.id.clone()),
-                    state.playback.generation,
-                )
+                let seed = state
+                    .queue
+                    .current()
+                    .filter(|t| t.seeds_radio())
+                    .map(|t| t.id.clone());
+                let exhausted = seed.as_deref().is_some_and(|id| {
+                    state.playback.exhausted_autoplay_seed.as_deref() == Some(id)
+                });
+                (seed, state.playback.generation, exhausted)
             };
+            if exhausted {
+                self.stop();
+                self.clear_song_sleep();
+                return;
+            }
             if let Some(seed) = seed {
                 let api = self.api.clone();
+                let asked = seed.clone();
                 self.spawn(
-                    async move { api.track_radio(&seed).await },
+                    async move { api.track_radio(&asked).await },
                     move |app, result| {
                         // Something else started meanwhile. Not the queue's
                         // revision: the radio queued as the last track started
@@ -81,7 +94,15 @@ impl App {
                         }
                         // Failed, it may still move on to what that radio added.
                         match result {
-                            Ok(tracks) => app.append_unique(tracks),
+                            Ok(tracks) => {
+                                let before = app.state.borrow().queue.uid_mark();
+                                app.append_unique(tracks);
+                                let after = app.state.borrow().queue.uid_mark();
+                                if after == before {
+                                    app.state.borrow_mut().playback.exhausted_autoplay_seed =
+                                        Some(seed);
+                                }
+                            }
                             Err(e) => log::warn!("autoplay radio failed: {e}"),
                         }
                         if app.state.borrow_mut().queue.advance(true).is_some() {
@@ -105,8 +126,13 @@ impl App {
     }
 
     pub(in crate::app) fn previous(self: &Rc<Self>) {
+        self.flush_pending_radio();
         if self.position() > RESTART_AFTER_SECS {
-            self.seek_to(0.0);
+            self.state.borrow_mut().sponsor.clear_passed();
+            self.move_to(0.0);
+            if self.state.borrow().playback.started && !self.player.is_paused() {
+                self.check_sponsorblock(0.0);
+            }
             // Starting over is a new play, as a replay through repeat-one is.
             if self.state.borrow().playback.started {
                 self.record_play();
@@ -114,12 +140,21 @@ impl App {
             return;
         }
         if self.state.borrow_mut().queue.back().is_some() {
+            let keep = self.state.borrow().queue.current().map(|t| t.id.clone());
+            self.cancel_prefetches(keep.as_deref());
+            self.cancel_now_playing_scrobble();
             self.state.borrow_mut().playback.failures = 0;
             self.start_current();
         }
     }
 
     pub(in crate::app) fn stop(self: &Rc<Self>) {
+        self.clear_deferred();
+        self.forget_guess();
+        self.cancel_prefetches(None);
+        self.cancel_now_playing_scrobble();
+        self.sponsor_timer.stop();
+        self.sponsor_undo.set(None);
         self.forget_carry_on();
         self.state.borrow_mut().playback.started = false;
         self.player.stop();
@@ -160,22 +195,74 @@ impl App {
         self.player.set_paused(paused);
         self.show_playing(!paused);
         self.report_playback();
+        self.scrobble_paused(paused);
         if paused {
+            self.deferred_timer.stop();
+            // Open lyrics must not stall on a spinner if paused before first sound.
+            let load_open_lyrics = self.lyrics_visible(&self.ui()) && {
+                let mut deferred = self.deferred_start.borrow_mut();
+                if let Some(d) = deferred.as_mut()
+                    && d.lyrics
+                {
+                    d.lyrics = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if load_open_lyrics {
+                self.load_lyrics();
+            }
+            self.prefetch_timer.stop();
+            self.sponsor_timer.stop();
+            // Tick listening first so the last 0-250 ms isn't lost on pause.
+            if self.state.borrow().playback.started {
+                self.listened(self.position());
+            }
             self.forget_carry_on();
             self.report_watchtime(Flush::Now);
             if self.keep_episode_place() {
                 self.persist_soon();
             }
+        } else {
+            let (deferred_gen, deferred_motion) = self
+                .deferred_start
+                .borrow()
+                .as_ref()
+                .map_or((None, false), |d| (Some(d.generation), d.motion));
+            if let Some(generation) = deferred_gen {
+                self.arm_deferred_timer(generation, super::DEFERRED_FALLBACK);
+            }
+            if self.state.borrow().playback.started {
+                if self.prefetch_pending.get() {
+                    self.schedule_prefetch_next();
+                } else {
+                    self.prefetch_sung();
+                }
+                self.load_replays();
+            }
+            if !deferred_motion && !self.motion_busy() {
+                self.refresh_motion();
+            }
+            self.arm_sponsor_timer(self.position());
         }
     }
 
+    /// Relative jump in song seconds, used for podcast -15 s / +30 s controls.
+    pub(in crate::app) fn skip_by(self: &Rc<Self>, delta: f64) {
+        self.seek_to(self.position() + delta);
+    }
+
+    /// User-driven seek, pruning SponsorBlock's passed segments before `secs`.
     pub(in crate::app) fn seek_to(self: &Rc<Self>, secs: f64) {
-        let duration = self.state.borrow().playback.duration;
-        let secs = if duration > 0.0 {
-            secs.clamp(0.0, duration - 0.5)
-        } else {
-            secs.max(0.0)
-        };
+        let secs = self.clamp_position(secs);
+        self.state.borrow_mut().sponsor.sought(secs);
+        self.move_to(secs);
+    }
+
+    /// Moves playback to `secs` without altering SponsorBlock's `passed` set (skip & Undo).
+    pub(in crate::app) fn move_to(self: &Rc<Self>, secs: f64) {
+        let secs = self.clamp_position(secs);
         let stopped = self.stopped();
         {
             // Until the song sounds, the player may hold nothing to seek in
@@ -197,7 +284,13 @@ impl App {
         self.wake_tick();
         self.ui().set_np_position(secs as f32);
         self.show_lyric_line(secs);
+        self.update_active_chapter(secs);
         self.report_playback_at(secs);
+        self.arm_sponsor_timer(secs);
+    }
+
+    fn clamp_position(&self, secs: f64) -> f64 {
+        clamped_seek(secs, self.state.borrow().playback.duration)
     }
 
     /// Plays music, and shows without their own, at the speed Settings lists
@@ -304,5 +397,33 @@ impl App {
         };
         self.update_settings(|s| s.repeat = repeat.index());
         self.prefetch_next();
+    }
+}
+
+/// Clamps a target seek timestamp into `[0, duration - 0.5]` when duration is known.
+fn clamped_seek(secs: f64, duration: f64) -> f64 {
+    if duration > 0.0 {
+        secs.clamp(0.0, (duration - 0.5).max(0.0))
+    } else {
+        secs.max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn episode_skip_by_clamps_within_episode_bounds() {
+        // -15 s near the start clamps to 0.
+        assert_eq!(clamped_seek(8.0 - 15.0, 1800.0), 0.0);
+        // Mid-episode -15 s and +30 s move exact deltas.
+        assert_eq!(clamped_seek(120.0 - 15.0, 1800.0), 105.0);
+        assert_eq!(clamped_seek(120.0 + 30.0, 1800.0), 150.0);
+        // +30 s near the end clamps to half a second before duration.
+        assert_eq!(clamped_seek(1790.0 + 30.0, 1800.0), 1799.5);
+        // Unknown duration still clamps negative values at 0.
+        assert_eq!(clamped_seek(5.0 - 15.0, 0.0), 0.0);
+        assert_eq!(clamped_seek(5.0 + 30.0, 0.0), 35.0);
     }
 }
