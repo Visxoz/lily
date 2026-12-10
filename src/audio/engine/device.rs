@@ -2,7 +2,7 @@
 //! default and back again, reopening a lost one, and stopping it while paused.
 
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, PoisonError, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -75,21 +75,17 @@ impl Engine {
             // Closing waits on its callbacks, so it can't report itself lost after.
             self.shared.device_lost.store(false, Ordering::Relaxed);
         }
-        {
-            let mut output = self.shared.output.lock().unwrap();
-            output.rate = rate;
-            output.channels = channels;
-            // A device opened mid-track, as after losing one, fades in too.
-            if self.stream.is_none() {
-                output.gain = 0.0;
-            }
-        }
         if self.stream.is_some() {
             return Ok(());
         }
 
         let host = cpal::default_host();
-        let chosen = self.shared.device.lock().unwrap().clone();
+        let chosen = self
+            .shared
+            .device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         if let Some(device) = chosen
             .as_deref()
             .filter(|_| !broken)
@@ -107,13 +103,14 @@ impl Engine {
                 Err(e) => log::warn!("{e}; playing on the default device"),
             }
         }
-        // The default stands in until `recheck_device` finds the chosen one working.
-        self.fallback_since = chosen.is_some().then(Instant::now);
         let device = host
             .default_output_device()
             .ok_or("no audio output device")?;
         let stream = self.build(&device, rate, channels)?;
-        self.start(&device, stream, rate, channels)
+        self.start(&device, stream, rate, channels)?;
+        // Only mark fallback once the default stream is actually running.
+        self.fallback_since = chosen.is_some().then(Instant::now);
+        Ok(())
     }
 
     /// An unstarted stream on `device`.
@@ -123,9 +120,6 @@ impl Engine {
         rate: u32,
         channels: usize,
     ) -> Result<cpal::Stream, String> {
-        // Before its callback runs; a stream built beside one still playing
-        // is at the same rate, which leaves the reverb as it is.
-        (self.shared.output.lock().unwrap().reverb).prepare(rate, channels);
         let config = cpal::StreamConfig {
             channels: channels as u16,
             sample_rate: rate,
@@ -163,9 +157,29 @@ impl Engine {
         rate: u32,
         channels: usize,
     ) -> Result<(), String> {
-        stream
-            .play()
-            .map_err(|e| format!("could not start audio output: {e}"))?;
+        let prev = {
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let prev = (output.rate, output.channels, output.gain);
+            output.reverb.prepare(rate, channels);
+            output.rate = rate;
+            output.channels = channels;
+            // A fresh stream fades in from silence.
+            output.gain = 0.0;
+            prev
+        };
+        if let Err(e) = stream.play() {
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (output.rate, output.channels, output.gain) = prev;
+            return Err(format!("could not start audio output: {e}"));
+        }
         self.stream = Some((stream, rate, channels));
         self.playing_on = device.id().ok();
         // Each time, as the app forgets it on a choice of device.
@@ -187,6 +201,10 @@ impl Engine {
         {
             return;
         }
+        if self.track.is_none() && self.prepare_until.is_some() {
+            self.drop_prepared();
+            return;
+        }
         self.pause_if_unplugged();
         // The default failing to start leaves nothing to fall back on, so it
         // closes and waits as if there were no device; a track load still tries.
@@ -198,10 +216,17 @@ impl Engine {
             self.retry_at = Some(Instant::now() + DEVICE_RETRY);
             return;
         }
-        let (rate, channels) = {
-            let output = self.shared.output.lock().unwrap();
-            (output.rate, output.channels)
-        };
+        let (rate, channels) = self.track.as_ref().map_or_else(
+            || {
+                let output = self
+                    .shared
+                    .output
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (output.rate, output.channels)
+            },
+            |t| (t.output_rate(), t.decoder.channels),
+        );
         self.open_stream_or_wait(rate, channels);
     }
 
@@ -211,6 +236,9 @@ impl Engine {
         let Some((_, rate, channels)) = self.stream else {
             return;
         };
+        if self.track.is_none() {
+            return;
+        }
         if self
             .fallback_since
             .is_none_or(|at| at.elapsed() < recheck_after(self.chosen_failures))
@@ -230,7 +258,6 @@ impl Engine {
         // cleared, as closing waits on its callbacks.
         self.stream = None;
         self.shared.device_lost.store(false, Ordering::Relaxed);
-        self.shared.output.lock().unwrap().gain = 0.0;
         self.fallback_since = None;
         self.chosen_since = Some(Instant::now());
         if let Err(e) = self.start(&device, stream, rate, channels) {
@@ -244,6 +271,7 @@ impl Engine {
     /// on from the queue. A device only no longer the default plays on there.
     fn pause_if_unplugged(&mut self) {
         if self.stream.is_none()
+            || self.track.is_none()
             || !self.shared.pause_on_unplug.load(Ordering::Relaxed)
             || self.paused
             || self.shared.paused.load(Ordering::Relaxed)
@@ -255,6 +283,7 @@ impl Engine {
         if !(self.playing_on.as_ref()).is_some_and(|id| host.device_by_id(id).is_some()) {
             self.paused = true;
             self.shared.paused.store(true, Ordering::Relaxed);
+            self.sync_download_paused(true);
             (self.on_event)(PlayerEvent::Unplugged);
         }
     }
@@ -264,6 +293,7 @@ impl Engine {
     /// would replay what is left in its buffer on the next start.
     pub(super) fn apply_paused(&mut self) {
         self.paused = self.shared.paused.load(Ordering::Relaxed);
+        self.sync_download_paused(self.paused);
         let Some((stream, ..)) = &self.stream else {
             // So resuming tries opening a device at once rather than waiting out the backoff.
             if self.paused {
@@ -291,6 +321,10 @@ impl Engine {
             return;
         }
         self.pause_at = None;
+        if self.track.is_none() && self.prepare_until.is_some() {
+            self.drop_prepared();
+            return;
+        }
         if let Some((stream, ..)) = &self.stream
             && self.shared.paused.load(Ordering::Relaxed)
             && let Err(e) = stream.pause()
