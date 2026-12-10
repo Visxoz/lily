@@ -8,27 +8,50 @@ use super::premium_state::{
 };
 use crate::app::App;
 use crate::{
-    api::{self, Api},
-    audio::{Input, Opening, Refresh, Source, StreamSpec},
+    api::{self, Api, Track},
+    audio::{AutomixKey, Input, Opening, Refresh, Source, StreamSpec},
     audio_cache::AudioCache,
     http::FetchError,
     platform::network,
-    settings::Quality,
+    settings::{AutomixMemory, Quality},
     streams::{self, ResolvedStream, premium},
 };
+
+/// Canonical Automix cache key for a YouTube stream or kept copy with a known byte size.
+pub(in crate::app) fn automix_key(video_id: &str, stream: &ResolvedStream) -> Option<AutomixKey> {
+    (api::is_video_id(video_id) && stream.itag > 0 && stream.size > 0).then(|| AutomixKey {
+        key: AutomixMemory::key(video_id, stream.itag),
+        bytes: stream.size,
+    })
+}
+
+/// Music videos never have Premium audio; uploads and High quality do when signed in.
+fn wants_premium(
+    signed_in: bool,
+    video: bool,
+    upload: bool,
+    quality: Quality,
+    forced_free: bool,
+) -> bool {
+    signed_in && !video && !forced_free && (upload || quality == Quality::High)
+}
+
+/// Uploads still get 256 kbps without Premium, while regular songs on free accounts reuse any copy.
+fn wants_premium_copy(want_premium: bool, upload: bool, status: u8) -> bool {
+    want_premium && (upload || status != PREMIUM_NO)
+}
 
 /// The web client's stream for `video_id` through the Premium path's
 /// solver, preparing the player first: a Premium one, or with `any_format`
 /// the best there is.
 async fn solved_stream(
-    shared: &Arc<PremiumShared>,
     video_id: &str,
     cookie: &str,
     visitor: &str,
     any_format: bool,
     max_kbps: Option<u64>,
 ) -> Result<ResolvedStream, FetchError> {
-    let player = premium_player(shared).await?;
+    let player = premium_player().await?;
     match premium::resolve(
         video_id,
         Some(cookie),
@@ -40,7 +63,7 @@ async fn solved_stream(
     )
     .await?
     {
-        premium::Outcome::Stream(stream) => Ok(stream),
+        premium::Outcome::Stream(stream) => Ok(*stream),
         premium::Outcome::NoPremiumFormats => Err("no Premium formats".into()),
     }
 }
@@ -48,25 +71,107 @@ async fn solved_stream(
 /// The best stream the web client has, through the Premium path's solver,
 /// for when no client hands out plain URLs.
 async fn web_fallback(
-    shared: &Arc<PremiumShared>,
     video_id: &str,
     cookie: &str,
     visitor: &str,
     max_kbps: Option<u64>,
 ) -> Result<ResolvedStream, FetchError> {
-    let stream = solved_stream(shared, video_id, cookie, visitor, true, max_kbps).await?;
+    let stream = solved_stream(video_id, cookie, visitor, true, max_kbps).await?;
     premium::diag(format!(
         "{video_id}: no client gave a plain URL; playing through the web client"
     ));
     Ok(stream)
 }
 
-fn source(stream: ResolvedStream) -> Source {
+/// Keeps transient offline errors retryable so SABR rides them out without dropping tokens.
+fn reload_error(error: FetchError) -> streams::sabr::SabrError {
+    if error.offline {
+        streams::sabr::SabrError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            error.message,
+        ))
+    } else {
+        streams::sabr::SabrError::Refused
+    }
+}
+
+fn source(stream: ResolvedStream, rt: &tokio::runtime::Handle, api: &Api) -> Source {
+    let sabr = stream.sabr.map(|details| {
+        let user_agent = stream
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let (itag, size, last_modified, video_id) = (
+            stream.itag,
+            stream.size,
+            details.last_modified,
+            details.video_id.clone(),
+        );
+        let rt_tok = rt.clone();
+        let rt_reload = rt.clone();
+        let api = api.clone();
+        let tokens = streams::sabr::TokenHooks {
+            token: Box::new(move |id, cancel| {
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                let (id, cancel) = (id.to_owned(), Arc::clone(cancel));
+                let task = rt_tok.spawn(async move {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => None,
+                        res = streams::po_token::token(&id) => res.ok().map(|t| t.value),
+                    }
+                });
+                rt_tok.block_on(task).ok().flatten()
+            }),
+            discard: Box::new(streams::po_token::discard),
+        };
+        let reload = Box::new(move |cancel: &Arc<streams::sabr::Cancel>| {
+            if cancel.is_cancelled() {
+                return Err(streams::sabr::SabrError::Cancelled);
+            }
+            let (api, video_id, cancel) = (api.clone(), video_id.clone(), Arc::clone(cancel));
+            let task = rt_reload.spawn(async move {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Err(streams::sabr::SabrError::Cancelled),
+                    res = async {
+                        let visitor = api.visitor_data(false).await.map_err(reload_error)?;
+                        let fresh =
+                            streams::resolve_token(&video_id, &visitor, None, Some(itag), true)
+                                .await
+                                .map_err(reload_error)?;
+                        let sabr = fresh.sabr.ok_or(streams::sabr::SabrError::Refused)?;
+                        if sabr.last_modified != last_modified || fresh.size != size {
+                            return Err(streams::sabr::SabrError::Refused);
+                        }
+                        Ok((fresh.url, *sabr))
+                    } => res,
+                }
+            });
+            rt_reload
+                .block_on(task)
+                .map_err(|_| streams::sabr::SabrError::Refused)?
+        });
+        Arc::new(streams::sabr::SabrSession::new(
+            stream.url.clone(),
+            itag,
+            size,
+            user_agent,
+            *details,
+            tokens,
+            reload,
+        ))
+    });
     Source {
         url: stream.url,
         size: stream.size,
         headers: stream.headers,
         head: stream.head.get().cloned().unwrap_or_default(),
+        sabr,
     }
 }
 
@@ -87,6 +192,8 @@ struct Resolver {
     /// A song the pointer rests on, which may never play, so its answer says
     /// nothing of the account; a run of hovered uploads would read as no Premium.
     guess: bool,
+    /// Music videos never have Premium audio and must never count as Premium misses.
+    video: bool,
     /// The account's own upload, which only its signed-in web client plays.
     upload: bool,
 }
@@ -104,6 +211,7 @@ impl Resolver {
             reopening,
             reports_play,
             guess,
+            video,
             ..
         } = self;
         let video_id = video_id.as_str();
@@ -115,17 +223,16 @@ impl Resolver {
             return Ok((self.uploaded().await?, true));
         }
         let counts = !guess;
-        let epoch = streams::refusal(video_id)?;
+        let refusal_epoch = streams::refusal(video_id)?;
+        let account_epoch = premium.epoch();
         let started = Instant::now();
         let visitor = api.visitor_data(false).await?;
-        let cookie = api.cookie().filter(|_| *want_premium);
+        let cookie = api.cookie().filter(|_| *want_premium && !*video);
         let mut settled = false;
         let mut web_refused = false;
         if let Some(cookie) = cookie.as_deref().filter(|_| !premium.skipped()) {
-            match premium_player(premium).await {
+            match premium_player().await {
                 Ok(player) => {
-                    // A known Premium account plays a non-Premium song from this
-                    // answer, saving the free clients; an unknown one counts a miss.
                     let known = premium.status() == PREMIUM_YES;
                     match premium::resolve(
                         video_id,
@@ -142,11 +249,14 @@ impl Resolver {
                     .await
                     {
                         Ok(premium::Outcome::Stream(stream)) => {
+                            if stream.premium {
+                                premium.clear_soft_misses();
+                            }
                             if counts {
                                 if stream.premium {
-                                    premium.record_premium();
-                                } else {
-                                    premium.record_miss();
+                                    premium.record_hit(account_epoch);
+                                } else if !*video {
+                                    premium.record_miss(account_epoch);
                                 }
                             }
                             log::info!(
@@ -154,11 +264,11 @@ impl Resolver {
                                 if stream.premium { "Premium" } else { "web" },
                                 started.elapsed().as_millis()
                             );
-                            return Ok((stream, true));
+                            return Ok((*stream, true));
                         }
                         Ok(premium::Outcome::NoPremiumFormats) => {
-                            if counts {
-                                premium.record_miss();
+                            if counts && !*video {
+                                premium.record_miss(account_epoch);
                             }
                             settled = true;
                         }
@@ -174,20 +284,23 @@ impl Resolver {
                                 "{video_id}: Premium path failed, using the free stream: {e}"
                             ));
                             if counts && !reopening {
-                                premium.record_error();
+                                premium.record_error(account_epoch);
                             }
                         }
                     }
                 }
+                Err(e) if e.offline => return Err(e),
                 Err(e) => premium::diag(format!("could not prepare the player: {e}")),
             }
-        } else if let Some(cookie) = cookie.filter(|_| counts && premium.take_recheck()) {
+        } else if let Some(cookie) = cookie.filter(|_| counts && !*video)
+            && let Some(recheck_epoch) = premium.take_recheck()
+        {
             // Checked off the playback path: this song plays the free
             // stream at once, and the next one gets Premium if it is back.
             let premium = Arc::clone(premium);
             let (video_id, visitor) = (video_id.to_owned(), visitor.clone());
             tokio::spawn(async move {
-                let Ok(player) = premium_player(&premium).await else {
+                let Ok(player) = premium_player().await else {
                     return;
                 };
                 match premium::resolve(
@@ -201,14 +314,17 @@ impl Resolver {
                 )
                 .await
                 {
-                    Ok(premium::Outcome::Stream(_)) => premium.record_premium(),
-                    Ok(premium::Outcome::NoPremiumFormats) => premium.record_miss(),
+                    Ok(premium::Outcome::Stream(_)) => premium.record_hit(recheck_epoch),
+                    Ok(premium::Outcome::NoPremiumFormats) => {
+                        premium.mark_rechecked(recheck_epoch);
+                    }
                     Err(e) => premium::diag(format!("{video_id}: Premium check failed: {e}")),
                 }
             });
         } else if !want_premium
+            && !*video
             && premium_dry_run()
-            && let Ok(player) = premium_player(premium).await
+            && let Ok(player) = premium_player().await
         {
             // Times the Premium path without an account; the result is
             // discarded as YouTube won't serve it anonymously.
@@ -225,13 +341,13 @@ impl Resolver {
         if let Err(e) = &result
             && e.lasting
         {
-            streams::refuse(video_id, &e.message, epoch);
+            streams::refuse(video_id, &e.message, refusal_epoch);
         }
         Ok((result?, settled))
     }
 
-    /// The stream to download. Counts nothing towards the Premium state, as
-    /// a playlist of music videos or uploads would read as a lapsed account.
+    /// The stream to download. Uses session-only soft misses so batch downloads
+    /// never flip persistent `no_premium` whilst still skipping repeated double-resolves.
     async fn for_keeping(&self) -> Result<ResolvedStream, String> {
         let video_id = self.video_id.as_str();
         if !api::is_video_id(video_id) {
@@ -240,16 +356,48 @@ impl Resolver {
         if self.upload {
             return self.uploaded().await.map_err(Into::into);
         }
+        let epoch = self.premium.epoch();
         let visitor = self.api.visitor_data(false).await?;
-        let cookie = self
-            .api
-            .cookie()
-            .filter(|_| self.want_premium && !self.premium.skipped());
-        if let Some(cookie) = cookie
-            && let Ok(stream) =
-                solved_stream(&self.premium, video_id, &cookie, &visitor, false, None).await
-        {
-            return Ok(stream);
+        let cookie = self.api.cookie().filter(|_| {
+            self.want_premium
+                && !self.video
+                && !self.premium.skipped()
+                && !self.premium.soft_skipped()
+        });
+        if let Some(cookie) = cookie {
+            match premium_player().await {
+                Ok(player) => {
+                    match premium::resolve(
+                        video_id,
+                        Some(&cookie),
+                        &visitor,
+                        &player,
+                        false,
+                        None,
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(premium::Outcome::Stream(stream)) => {
+                            if stream.premium {
+                                self.premium.clear_soft_misses();
+                            } else if !self.video {
+                                self.premium.record_soft_miss(epoch);
+                            }
+                            return Ok(*stream);
+                        }
+                        Ok(premium::Outcome::NoPremiumFormats) => {
+                            if !self.video {
+                                self.premium.record_soft_miss(epoch);
+                            }
+                        }
+                        Err(e) if e.offline => return Err(e.into()),
+                        Err(_) => {}
+                    }
+                }
+                Err(e) if e.offline => return Err(e.into()),
+                Err(_) => {}
+            }
         }
         self.free(&visitor, None, true).await.map_err(Into::into)
     }
@@ -277,7 +425,7 @@ impl Resolver {
         }
         self.premium.suspect_player();
         let cookie = self.api.cookie().ok_or("signed out")?;
-        solved_stream(&self.premium, video_id, &cookie, &visitor, false, None)
+        solved_stream(video_id, &cookie, &visitor, false, None)
             .await
             .map_err(Into::into)
     }
@@ -289,7 +437,7 @@ impl Resolver {
         let cookie = self.api.cookie().ok_or("Sign in to play your uploads")?;
         let visitor = self.api.visitor_data(false).await?;
         let (id, max_kbps) = (self.video_id.as_str(), self.quality.max_kbps());
-        let stream = solved_stream(&self.premium, id, &cookie, &visitor, true, max_kbps).await?;
+        let stream = solved_stream(id, &cookie, &visitor, true, max_kbps).await?;
         Ok(ResolvedStream {
             premium: false,
             ..stream
@@ -306,7 +454,6 @@ impl Resolver {
     ) -> Result<ResolvedStream, FetchError> {
         let Self {
             api,
-            premium,
             video_id,
             quality,
             ..
@@ -340,7 +487,7 @@ impl Resolver {
             // Signed in, the web client's scrambled URLs are a last resort,
             // read by the Premium solver whether or not the account has Premium.
             Err(e) => match api.cookie().filter(|_| ask_web) {
-                Some(cookie) => web_fallback(premium, video_id, &cookie, visitor, max_kbps)
+                Some(cookie) => web_fallback(video_id, &cookie, visitor, max_kbps)
                     .await
                     .map_err(|web| {
                         log::debug!("{video_id}: web client fallback failed: {web}");
@@ -362,25 +509,45 @@ fn asked_at(stream: &ResolvedStream, quality: Quality) -> bool {
 }
 
 impl App {
-    fn resolver(&self, video_id: String, quality: Quality) -> Resolver {
+    fn resolver_parts(
+        &self,
+        video_id: String,
+        video: bool,
+        upload: bool,
+        quality: Quality,
+    ) -> Resolver {
         let state = self.state.borrow();
-        let want_premium = state.signed_in
-            && quality == Quality::High
-            && state.playback.force_free.as_deref() != Some(video_id.as_str());
-        // Known by the queue's track, or the download's.
-        let upload = (state.queue.items().chain(&state.download_queue))
-            .any(|t| t.upload && t.id == video_id);
+        let forced_free = state.playback.force_free.as_deref() == Some(video_id.as_str());
+        let want_premium = wants_premium(state.signed_in, video, upload, quality, forced_free);
         Resolver {
             api: self.api.clone(),
             premium: Arc::clone(&self.premium),
             reopening: state.playback.reopening(&video_id),
             reports_play: state.reports_plays(),
+            video,
             upload,
             video_id,
             want_premium,
             quality,
             guess: false,
         }
+    }
+
+    fn resolver_for(&self, track: &Track, quality: Quality) -> Resolver {
+        self.resolver_parts(track.id.clone(), track.video, track.upload, quality)
+    }
+
+    fn resolver_for_id(&self, video_id: String, quality: Quality) -> Resolver {
+        let (video, upload) = {
+            let state = self.state.borrow();
+            state
+                .queue
+                .items()
+                .chain(&state.download_queue)
+                .find(|t| t.id == video_id)
+                .map_or((false, false), |t| (t.video, t.upload))
+        };
+        self.resolver_parts(video_id, video, upload, quality)
     }
 
     /// The playing song's stream and when it was resolved, while the player
@@ -397,14 +564,14 @@ impl App {
     /// (`Resolver::guess`).
     pub(in crate::app) fn resolve_future(
         self: &Rc<Self>,
-        video_id: String,
+        track: &Track,
         prefetched: Option<ResolvedStream>,
         guess: bool,
-    ) -> impl Future<Output = Result<ResolvedStream, String>> + Send + 'static {
-        let own = self.own_flac(&video_id);
+    ) -> impl Future<Output = Result<ResolvedStream, String>> + Send + use<> {
+        let own = self.own_flac(&track.id);
         // Only `own_flac`, `offline_stream` and `find` vouch for a file, which
         // may since have gone.
-        let offline = self.offline_stream(&video_id);
+        let offline = self.offline_stream(&track.id);
         let prefetched = prefetched.filter(|s| s.file.is_none());
         let held = prefetched
             .as_ref()
@@ -412,12 +579,10 @@ impl App {
         let quality = self.state.borrow().settings.quality_now(network::metered);
         let resolver = Resolver {
             guess,
-            ..self.resolver(video_id, quality)
+            ..self.resolver_for(track, quality)
         };
         let want_premium = resolver.want_premium;
-        // An account taken as without Premium plays any copy kept, but one
-        // found to have it after all asks again for those kept meanwhile.
-        let premium_copy = want_premium && self.premium.status() != PREMIUM_NO;
+        let premium_copy = wants_premium_copy(want_premium, resolver.upload, self.premium.status());
         async move {
             if let Some(own) = own
                 && let Some(stream) = own.await
@@ -431,27 +596,31 @@ impl App {
                 Some(stream) if held => return Ok(stream),
                 prefetched => prefetched.filter(|s| asked_at(s, quality)),
             };
-            let id = resolver.video_id.clone();
-            // Off Tokio's workers, as a sleeping disk can take a while.
-            let kept = tokio::task::spawn_blocking(move || {
-                AudioCache::default().find(&id, quality, premium_copy)
-            });
-            if let Ok(Some(stream)) = kept.await {
-                return Ok(stream);
+            let cache = AudioCache::default();
+            if cache.may_hold(&resolver.video_id) {
+                let id = resolver.video_id.clone();
+                // Off Tokio's workers, as a sleeping disk can take a while.
+                let kept =
+                    tokio::task::spawn_blocking(move || cache.find(&id, quality, premium_copy));
+                if let Ok(Some(stream)) = kept.await {
+                    return Ok(stream);
+                }
             }
             match prefetched {
                 Some(stream) => Ok(stream),
                 None => match resolver.resolve().await {
                     Ok((stream, settled)) => Ok(ResolvedStream {
-                        asked: Some((quality, want_premium && settled)),
+                        asked: (!stream.is_lesser()).then_some((quality, want_premium && settled)),
                         ..stream
                     }),
                     // Offline, any whole cached copy plays rather than failing.
                     Err(e) if e.offline => {
+                        let cache = AudioCache::default();
+                        if !cache.may_hold(&resolver.video_id) {
+                            return Err(e.into());
+                        }
                         let id = resolver.video_id;
-                        let any = tokio::task::spawn_blocking(move || {
-                            AudioCache::default().find_any(&id)
-                        });
+                        let any = tokio::task::spawn_blocking(move || cache.find_any(&id));
                         match any.await {
                             Ok(Some(stream)) => Ok(stream),
                             _ => Err(e.into()),
@@ -463,13 +632,13 @@ impl App {
         }
     }
 
-    /// `video_id`'s stream to download, from YouTube, at the quality set
+    /// `track`'s stream to download, from YouTube, at the quality set
     /// whether metered or not, as it is kept for good.
     pub(in crate::app) fn keeping_future(
         &self,
-        video_id: String,
-    ) -> impl Future<Output = Result<ResolvedStream, String>> + Send + 'static {
-        let resolver = self.resolver(video_id, self.state.borrow().settings.quality);
+        track: &Track,
+    ) -> impl Future<Output = Result<ResolvedStream, String>> + Send + use<> {
+        let resolver = self.resolver_for(track, self.state.borrow().settings.quality);
         async move { resolver.for_keeping().await }
     }
 
@@ -488,7 +657,7 @@ impl App {
             .flatten();
         let opening = Opening {
             mime: std::mem::take(&mut stream.mime),
-            loudness_db: stream.loudness_db,
+            loudness_db: stream.levelled_loudness_db(),
             start_at,
         };
         let input = match file {
@@ -511,24 +680,34 @@ impl App {
     ) -> (Source, Refresh) {
         // As it was asked for; a download's is the quality set.
         let quality = (stream.asked).map_or(self.state.borrow().settings.quality, |(q, _)| q);
-        let resolver = Arc::new(self.resolver(video_id.to_owned(), quality));
-        let (rt, was_premium, itag) = (self.rt.clone(), stream.premium, stream.itag);
-        let mut client = stream.client;
-        let refresh = Box::new(move |again| {
-            if again && let Some(name) = client {
-                streams::cut_off(name);
-            }
-            let resolver = Arc::clone(&resolver);
+        let resolver = Arc::new(self.resolver_for_id(video_id.to_owned(), quality));
+        let (rt, api, was_premium, itag, client_name) = (
+            self.rt.clone(),
+            self.api.clone(),
+            stream.premium,
+            stream.itag,
+            stream.client,
+        );
+        let initial = source(stream, &rt, &api);
+        let mut client = client_name;
+        let refresh = Box::new(move |again: bool| {
+            let (resolver, rt_bg, api_bg) = (Arc::clone(&resolver), rt.clone(), api.clone());
+            let cut = again.then_some(client).flatten();
             // Spawned rather than driven here: a runtime shutting down on
             // exit drops the task and the wait errors, where this would panic.
-            let task = rt.spawn(async move { resolver.refresh(was_premium, itag).await });
+            let task = rt.spawn(async move {
+                if let Some(name) = cut {
+                    streams::cut_off(name);
+                }
+                resolver.refresh(was_premium, itag).await
+            });
             let stream = rt
                 .block_on(task)
                 .map_err(|_| "the refresh did not finish".to_owned())??;
             client = stream.client;
-            Ok(source(stream))
+            Ok(source(stream, &rt_bg, &api_bg))
         });
-        (source(stream), refresh)
+        (initial, refresh)
     }
 
     /// Prepares the Premium player script in the background, so the first
@@ -537,15 +716,16 @@ impl App {
         let wanted = {
             let state = self.state.borrow();
             state.signed_in
+                && !state.settings.no_premium
+                && self.premium.status() != PREMIUM_NO
                 && state.settings.quality_now(network::metered) == Quality::High
                 && self.api.has_cookie()
         };
         if !wanted && !premium_dry_run() {
             return;
         }
-        let shared = Arc::clone(&self.premium);
         self.rt.spawn(async move {
-            if let Err(e) = premium_player(&shared).await {
+            if let Err(e) = premium::prepare_player().await {
                 premium::diag(format!("could not prepare the player: {e}"));
             }
         });
@@ -566,5 +746,35 @@ mod tests {
         assert!(!asked_at(&at(Some((Quality::High, true))), Quality::Low));
         assert!(!asked_at(&at(Some((Quality::Low, false))), Quality::High));
         assert!(asked_at(&at(None), Quality::Low), "not asked for here");
+    }
+
+    #[test]
+    fn skips_premium_for_videos_and_treats_uploads_as_premium_copy() {
+        assert!(!wants_premium(true, true, false, Quality::High, false));
+        assert!(wants_premium(true, false, false, Quality::High, false));
+        assert!(!wants_premium(true, false, false, Quality::Normal, false));
+        assert!(wants_premium(true, false, true, Quality::Normal, false));
+        assert!(!wants_premium(false, false, false, Quality::High, false));
+        assert!(!wants_premium(true, false, false, Quality::High, true));
+
+        // Free accounts reuse any copy for songs, whilst uploads keep their 256 kbps copy.
+        assert!(!wants_premium_copy(true, false, PREMIUM_NO));
+        assert!(wants_premium_copy(true, true, PREMIUM_NO));
+        assert!(wants_premium_copy(true, false, PREMIUM_YES));
+    }
+
+    #[test]
+    fn sabr_reload_keeps_offline_errors_as_connection_drops() {
+        let offline = reload_error(FetchError {
+            message: "timed out".into(),
+            offline: true,
+            lasting: false,
+        });
+        assert!(offline.is_connection());
+        assert!(!offline.is_refused());
+
+        let refused = reload_error(FetchError::from("no playable audio stream"));
+        assert!(refused.is_refused());
+        assert!(!refused.is_connection());
     }
 }
