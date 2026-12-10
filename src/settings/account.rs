@@ -4,8 +4,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+use serde::{Deserialize, Serialize};
 
 use super::{data_dir, read_json, save_json, write_atomic};
 
@@ -13,15 +15,82 @@ fn home_path() -> PathBuf {
     data_dir().join("home.json")
 }
 
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedHome {
+    sections: Vec<crate::api::Section>,
+    #[serde(default)]
+    fetched_at: u64,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+}
+
+fn load_saved_home_from(path: &Path) -> Option<SavedHome> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Ok(saved) = serde_json::from_slice::<SavedHome>(&bytes) {
+        return (!saved.sections.is_empty()).then_some(saved);
+    }
+    // Legacy home.json stored a bare section list with no timestamp or locale.
+    let sections = serde_json::from_slice::<Vec<crate::api::Section>>(&bytes).ok()?;
+    (!sections.is_empty()).then_some(SavedHome {
+        sections,
+        fetched_at: 0,
+        language: None,
+        region: None,
+    })
+}
+
 /// The signed-in home feed as it last loaded in full. YouTube refuses some
 /// requests for the feed while the rest of the account works, so Home shows
 /// this when a fresh copy cannot be had.
 pub fn load_home() -> Option<Vec<crate::api::Section>> {
-    read_json::<Vec<crate::api::Section>>(&home_path()).filter(|sections| !sections.is_empty())
+    load_saved_home_from(&home_path()).map(|saved| saved.sections)
 }
 
-pub fn save_home(sections: &[crate::api::Section]) {
-    save_json(&home_path(), &sections, "the home feed");
+/// Returns the saved signed-in Home if it matches the active content locale and is within `ttl`.
+pub fn fresh_saved_home(
+    language: Option<&str>,
+    region: Option<&str>,
+    ttl: Duration,
+) -> Option<(Vec<crate::api::Section>, u64)> {
+    fresh_saved_home_at(&home_path(), language, region, ttl, unix_now())
+}
+
+fn fresh_saved_home_at(
+    path: &Path,
+    language: Option<&str>,
+    region: Option<&str>,
+    ttl: Duration,
+    now: u64,
+) -> Option<(Vec<crate::api::Section>, u64)> {
+    let saved = load_saved_home_from(path)?;
+    let same_locale = saved.language.as_deref() == language && saved.region.as_deref() == region;
+    let fresh = !ttl.is_zero()
+        && saved.fetched_at > 0
+        && now >= saved.fetched_at
+        && now - saved.fetched_at < ttl.as_secs();
+    (same_locale && fresh).then_some((saved.sections, saved.fetched_at))
+}
+
+pub fn save_home_for(
+    sections: &[crate::api::Section],
+    language: Option<&str>,
+    region: Option<&str>,
+) {
+    let saved = SavedHome {
+        sections: sections.to_vec(),
+        fetched_at: unix_now(),
+        language: language.map(str::to_owned),
+        region: region.map(str::to_owned),
+    };
+    save_json(&home_path(), &saved, "the home feed");
 }
 
 /// Drops the saved feed, sidebar, pages, release radar, visitor ID and renewal time, which
@@ -29,10 +98,29 @@ pub fn save_home(sections: &[crate::api::Section]) {
 pub fn remove_account_data() {
     super::pages::remove_pages();
     super::radar::remove_radar();
+    super::library_artists::LibraryArtistsDisk::remove();
     let _ = std::fs::remove_file(home_path());
     let _ = std::fs::remove_file(library_path());
-    let _ = std::fs::remove_file(visitor_path());
+    let _ = std::fs::remove_file(account_checked_path());
+    let _ = std::fs::remove_file(data_dir().join("premium-check.json"));
+    remove_visitor();
     let _ = std::fs::remove_file(renewed_path());
+}
+
+/// Empty marker file whose mtime records when the account photo was last checked.
+fn account_checked_path() -> PathBuf {
+    data_dir().join("account-checked")
+}
+
+/// True when `every` has elapsed since the last account photo check (or never checked).
+pub fn account_check_due(every: Duration) -> bool {
+    time_left(&account_checked_path(), every).is_zero()
+}
+
+pub fn save_account_checked() {
+    if let Err(e) = write_atomic(&account_checked_path(), &[]) {
+        log::warn!("could not save when the account photo was checked: {e}");
+    }
 }
 
 /// Empty: its time is when the sign-in was last renewed.
@@ -109,6 +197,10 @@ pub fn save_visitor(id: &str) {
     if let Err(e) = write_atomic(&visitor_path(), id.as_bytes()) {
         log::warn!("could not save the visitor ID: {e}");
     }
+}
+
+pub fn remove_visitor() {
+    let _ = std::fs::remove_file(visitor_path());
 }
 
 #[cfg(test)]
@@ -191,5 +283,38 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn fresh_saved_home_checks_locale_ttl_and_legacy_files() {
+        use crate::api::{QueueMode, Section, Track};
+        let dir = std::env::temp_dir().join(format!("lily-home-ttl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("home.json");
+        let sections = vec![Section::Tracks {
+            title: "Quick picks".into(),
+            tracks: vec![Track::default()],
+            mode: QueueMode::Section,
+            numbered: false,
+        }];
+        let now = 1_750_000_000;
+        let ttl = Duration::from_secs(30 * 60);
+        let saved = SavedHome {
+            sections: sections.clone(),
+            fetched_at: now - 60,
+            language: Some("en".into()),
+            region: Some("GB".into()),
+        };
+        save_json(&file, &saved, "test home");
+        assert!(fresh_saved_home_at(&file, Some("en"), Some("GB"), ttl, now).is_some());
+        assert!(fresh_saved_home_at(&file, Some("ja"), Some("GB"), ttl, now).is_none());
+        assert!(fresh_saved_home_at(&file, Some("en"), Some("GB"), ttl, now + 30 * 60).is_none());
+
+        // Legacy bare Vec<Section> still decodes for fallback but is never fresh.
+        save_json(&file, &sections, "legacy home");
+        assert!(load_saved_home_from(&file).is_some());
+        assert!(fresh_saved_home_at(&file, None, None, ttl, now).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
