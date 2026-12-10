@@ -2,17 +2,22 @@
 //! read off the UI thread only as it opens. Its plays are saved a while
 //! after the first since the last save, as the file runs to megabytes.
 
+mod history_import;
+
 use std::{rc::Rc, time::Duration};
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel};
 
+pub(in crate::app) use history_import::HistoryImportState;
+
 use crate::app::{App, local_now, now_playing::lyric_card::Picture};
 use crate::{
-    Api as ApiGlobal, ReplayCardWindow, ReplayStory, StoryRow,
+    Api as ApiGlobal, MilestoneTile, ReplayBar, ReplayCardWindow, ReplayDay, ReplayExtras,
+    ReplayStory, RowItem, RowKind, StoryRow,
     api::{self, CardLayout, Header, Page, QueueMode, ReplayMonth, ReplayPeriod, Route, Section},
     i18n::{self, tr, trn},
     images,
-    settings::{Replay, Summary},
+    settings::{Milestones, Replay, Summary},
 };
 
 const SAVE_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -20,6 +25,161 @@ const SAVE_AFTER: Duration = Duration::from_secs(15 * 60);
 const TOP: usize = 10;
 /// Of each in the story.
 const LISTED: usize = 5;
+/// Top milestone songs shown as tiles.
+const MILESTONE_SONGS: usize = 5;
+
+struct ReplayData {
+    periods: Vec<ReplayPeriod>,
+    summary: Option<Summary>,
+    year: Option<(i32, [u64; 12])>,
+    days: Option<(ReplayMonth, Vec<u64>)>,
+    clock: Option<[u64; 24]>,
+    milestones: Milestones,
+}
+
+fn format_hour(hour: usize) -> String {
+    format!("{hour:02}:00")
+}
+
+fn month_short_name(index: usize) -> &'static str {
+    match index {
+        0 => tr!("Jan"),
+        1 => tr!("Feb"),
+        2 => tr!("Mar"),
+        3 => tr!("Apr"),
+        4 => tr!("May"),
+        5 => tr!("Jun"),
+        6 => tr!("Jul"),
+        7 => tr!("Aug"),
+        8 => tr!("Sep"),
+        9 => tr!("Oct"),
+        10 => tr!("Nov"),
+        _ => tr!("Dec"),
+    }
+}
+
+/// Builds a Monday-first calendar grid padded to full 7-day rows, plus its peak day.
+fn calendar_grid(
+    month: ReplayMonth,
+    minutes: &[u64],
+) -> Option<(Vec<ReplayDay>, i32, String, u64)> {
+    let m = time::Month::try_from(month.month).ok()?;
+    let first = time::Date::from_calendar_date(month.year, m, 1).ok()?;
+    let (best_idx, peak) = minutes
+        .iter()
+        .copied()
+        .enumerate()
+        .fold(
+            (0, 0),
+            |best, (i, mins)| if mins > best.1 { (i, mins) } else { best },
+        );
+    if peak == 0 {
+        return None;
+    }
+    let blanks = usize::from(first.weekday().number_days_from_monday());
+    let day_count = usize::from(m.length(month.year));
+    let rows = (blanks + day_count).div_ceil(7);
+    let mut cells = Vec::with_capacity(rows * 7);
+    for slot in 0..rows * 7 {
+        if slot < blanks || slot >= blanks + day_count {
+            cells.push(ReplayDay {
+                label: SharedString::new(),
+                share: 0.0,
+                active: false,
+                blank: true,
+            });
+        } else {
+            let day_idx = slot - blanks;
+            let heard = minutes.get(day_idx).copied().unwrap_or(0);
+            cells.push(ReplayDay {
+                label: (day_idx + 1).to_string().into(),
+                share: heard as f32 / peak as f32,
+                active: heard > 0,
+                blank: false,
+            });
+        }
+    }
+    let peak_day = time::Date::from_calendar_date(month.year, m, (best_idx + 1) as u8)
+        .map(i18n::weekday_date)
+        .unwrap_or_default();
+    Some((cells, rows as i32, peak_day, peak))
+}
+
+fn month_bars(months: &[u64; 12]) -> Option<(Vec<ReplayBar>, String, u64)> {
+    let (best_idx, peak) = best_month(months);
+    if peak == 0 {
+        return None;
+    }
+    let bars = months
+        .iter()
+        .enumerate()
+        .map(|(i, &m)| ReplayBar {
+            share: m as f32 / peak as f32,
+            best: i == best_idx,
+            label: month_short_name(i).into(),
+        })
+        .collect();
+    Some((bars, month_name(best_idx as u8 + 1), peak))
+}
+
+fn clock_bars(hours: &[u64; 24]) -> Option<(Vec<ReplayBar>, String, u64)> {
+    let (best_idx, peak) = hours
+        .iter()
+        .copied()
+        .enumerate()
+        .fold(
+            (0, 0),
+            |best, (i, mins)| if mins > best.1 { (i, mins) } else { best },
+        );
+    if peak == 0 {
+        return None;
+    }
+    let bars = hours
+        .iter()
+        .enumerate()
+        .map(|(i, &m)| ReplayBar {
+            share: m as f32 / peak as f32,
+            best: i == best_idx,
+            label: SharedString::new(),
+        })
+        .collect();
+    Some((bars, tr!("Most around {}", format_hour(best_idx)), peak))
+}
+
+fn milestone_tiles(milestones: &Milestones) -> Vec<MilestoneTile> {
+    let mut tiles = Vec::new();
+    if let Some(hours) = milestones.hours {
+        tiles.push(MilestoneTile {
+            value: trn!("{n} hour", "{n} hours", hours).into(),
+            label: tr!("Listened").into(),
+        });
+    }
+    if milestones.streak > 1 {
+        tiles.push(MilestoneTile {
+            value: trn!("{n} day", "{n} days", u64::from(milestones.streak)).into(),
+            label: tr!("In a row so far").into(),
+        });
+    }
+    if milestones.longest_streak > milestones.streak.max(1) {
+        tiles.push(MilestoneTile {
+            value: trn!("{n} day", "{n} days", u64::from(milestones.longest_streak)).into(),
+            label: tr!("Your longest run").into(),
+        });
+    }
+    for song in &milestones.songs {
+        tiles.push(MilestoneTile {
+            value: api::plays(u64::from(song.plays)).into(),
+            label: song.track.title.as_str().into(),
+        });
+    }
+    for top in &milestones.top_artists {
+        tiles.push(MilestoneTile {
+            value: top.artist.title.as_str().into(),
+            label: tr!("Top artist of {}", top.year).into(),
+        });
+    }
+    tiles
+}
 
 pub(in crate::app) fn this_month() -> ReplayMonth {
     let now = local_now();
@@ -147,21 +307,49 @@ impl App {
     pub(in crate::app) fn show_replay(self: &Rc<Self>, period: ReplayPeriod, generation: u64) {
         // Handed over rather than copied, so a save due meanwhile can't count them twice.
         Replay::hand_over(std::mem::take(&mut self.state.borrow_mut().replay));
-        let now = this_month();
+        let now_dt = local_now();
+        let now = ReplayMonth {
+            year: now_dt.year(),
+            month: now_dt.month().into(),
+        };
+        let today = now_dt.date();
         let read = self.rt.spawn_blocking(move || {
             let replay = Replay::load().map_err(|e| e.to_string())?;
-            let summary = (!replay.is_empty()).then(|| replay.summary(period, TOP));
+            let empty = replay.is_empty();
+            let summary = (!empty).then(|| replay.summary(period, TOP));
             let year = match period {
-                ReplayPeriod::Year(year) => Some((year, replay.minutes_by_month(year))),
+                ReplayPeriod::Year(year) if !empty => Some((year, replay.minutes_by_month(year))),
                 _ => None,
             };
-            api::Result::Ok((replay.periods(now), summary, year))
+            let days = match period {
+                ReplayPeriod::Month(month) if !empty => {
+                    let mins = replay.minutes_by_day(month);
+                    mins.iter().any(|&m| m > 0).then_some((month, mins))
+                }
+                _ => None,
+            };
+            let clock = (!empty)
+                .then(|| replay.minutes_by_hour(period))
+                .filter(|h| h.iter().any(|&m| m > 0));
+            let milestones = if empty {
+                Milestones::default()
+            } else {
+                replay.milestones(today, MILESTONE_SONGS)
+            };
+            api::Result::Ok(ReplayData {
+                periods: replay.periods(now),
+                summary,
+                year,
+                days,
+                clock,
+                milestones,
+            })
         });
         self.spawn(read, move |app, read| {
             if app.state.borrow().page_generation != generation {
                 return;
             }
-            let (periods, summary, year) = match read.map_err(|e| e.to_string()).flatten() {
+            let data = match read.map_err(|e| e.to_string()).flatten() {
                 Ok(read) => read,
                 Err(e) => {
                     log::warn!("could not read Replay: {e}");
@@ -169,22 +357,99 @@ impl App {
                     return app.show_error(tr!("Couldn't read Replay: {}", e).into());
                 }
             };
-            let empty = summary.is_none();
-            let story = (year.zip(summary.as_ref())).map(|((year, months), summary)| Story {
-                year,
-                summary: summary.clone(),
-                months,
-            });
+            let empty = data.summary.is_none();
+            let story =
+                (data.year.zip(data.summary.as_ref())).map(|((year, months), summary)| Story {
+                    year,
+                    summary: summary.clone(),
+                    months,
+                });
             let mut state = app.state.borrow_mut();
-            state.replay_periods = if empty { Vec::new() } else { periods };
+            state.replay_periods = if empty { Vec::new() } else { data.periods };
             state.replay_story = story;
             drop(state);
             app.show_replay_periods(period);
-            app.show_or_empty(
-                summary.map(|summary| page(period, now, summary)),
-                tr!("Play some music and your Replay builds here."),
+            app.apply_replay_extras(
+                empty,
+                data.days,
+                data.year.map(|(_, months)| months),
+                data.clock,
+                &data.milestones,
             );
+            let shown = data
+                .summary
+                .map(|summary| page(period, now, summary))
+                .unwrap_or_default();
+            app.show_or_empty(Some(shown), "");
+            app.rows().push(RowItem {
+                kind: RowKind::ReplayStats,
+                section: -1,
+                ..Default::default()
+            });
         });
+    }
+
+    fn apply_replay_extras(
+        &self,
+        empty: bool,
+        days: Option<(ReplayMonth, Vec<u64>)>,
+        months: Option<[u64; 12]>,
+        clock: Option<[u64; 24]>,
+        milestones: &Milestones,
+    ) {
+        let ui = self.ui();
+        let extras = ui.global::<ReplayExtras>();
+        extras.set_empty(empty);
+        extras.set_empty_message(tr!("Play some music and your Replay builds here.").into());
+
+        if let Some((cells, rows, peak, peak_mins)) =
+            days.and_then(|(month, mins)| calendar_grid(month, &mins))
+        {
+            extras.set_has_calendar(true);
+            extras.set_calendar_peak(peak.into());
+            extras.set_calendar_peak_minutes(
+                trn!("{n} minute listened", "{n} minutes listened", peak_mins).into(),
+            );
+            extras.set_days(ModelRc::new(VecModel::from(cells)));
+            extras.set_calendar_rows(rows);
+        } else {
+            extras.set_has_calendar(false);
+            extras.set_calendar_peak(SharedString::new());
+            extras.set_calendar_peak_minutes(SharedString::new());
+            extras.set_days(ModelRc::default());
+            extras.set_calendar_rows(0);
+        }
+
+        if let Some((bars, peak, peak_mins)) = months.and_then(|m| month_bars(&m)) {
+            extras.set_has_months(true);
+            extras.set_months_peak(peak.into());
+            extras.set_months_peak_minutes(
+                trn!("{n} minute listened", "{n} minutes listened", peak_mins).into(),
+            );
+            extras.set_months(ModelRc::new(VecModel::from(bars)));
+        } else {
+            extras.set_has_months(false);
+            extras.set_months_peak(SharedString::new());
+            extras.set_months_peak_minutes(SharedString::new());
+            extras.set_months(ModelRc::default());
+        }
+
+        if let Some((bars, peak, peak_mins)) = clock.and_then(|h| clock_bars(&h)) {
+            extras.set_has_clock(true);
+            extras.set_clock_peak(peak.into());
+            extras.set_clock_peak_minutes(
+                trn!("{n} minute listened", "{n} minutes listened", peak_mins).into(),
+            );
+            extras.set_clock_hours(ModelRc::new(VecModel::from(bars)));
+        } else {
+            extras.set_has_clock(false);
+            extras.set_clock_peak(SharedString::new());
+            extras.set_clock_peak_minutes(SharedString::new());
+            extras.set_clock_hours(ModelRc::default());
+        }
+
+        let tiles = milestone_tiles(milestones);
+        extras.set_milestones(ModelRc::new(VecModel::from(tiles)));
     }
 
     /// The periods as pills, as last read, `shown` picked; none until read.
@@ -478,5 +743,60 @@ mod tests {
         months[9] = 12;
         assert_eq!(best_month(&months), (2, 40));
         assert_eq!(month_name(3), "March");
+    }
+
+    #[test]
+    fn builds_calendar_grid_clock_bars_and_milestone_tiles() {
+        let nov = ReplayMonth {
+            year: 2026,
+            month: 11,
+        };
+        // 1 Nov 2026 is a Sunday -> 6 leading blanks, 30 days -> 36 cells -> 6 rows = 42 cells.
+        let (cells, rows, peak_day, peak) = calendar_grid(nov, &[10, 0, 40]).unwrap();
+        assert_eq!(rows, 6);
+        assert_eq!(cells.len(), 42);
+        assert!(cells[..6].iter().all(|c| c.blank));
+        assert_eq!(cells[6].label, "1");
+        assert!(cells[6].active);
+        assert!((cells[6].share - 0.25).abs() < 1e-6);
+        assert!(!cells[7].active);
+        assert_eq!(cells[8].label, "3");
+        assert!((cells[8].share - 1.0).abs() < 1e-6);
+        assert_eq!(peak, 40);
+        assert!(peak_day.contains("3 November"), "{peak_day}");
+
+        let mut hours = [0; 24];
+        hours[21] = 60;
+        hours[8] = 30;
+        let (bars, label, peak) = clock_bars(&hours).unwrap();
+        assert_eq!(bars.len(), 24);
+        assert!(bars[21].best && !bars[8].best);
+        assert!((bars[8].share - 0.5).abs() < 1e-6);
+        assert_eq!(peak, 60);
+        assert_eq!(label, "Most around 21:00");
+
+        let milestones = Milestones {
+            hours: Some(50),
+            streak: 4,
+            longest_streak: 10,
+            songs: vec![crate::settings::MilestoneSong {
+                track: api::Track {
+                    title: "Let It Happen".into(),
+                    ..Default::default()
+                },
+                plays: 100,
+            }],
+            top_artists: vec![crate::settings::MilestoneYear {
+                year: 2026,
+                artist: api::Card::bare(api::CardKind::Artist, "UC1", "Tame Impala"),
+            }],
+        };
+        let tiles = milestone_tiles(&milestones);
+        assert_eq!(tiles.len(), 5);
+        assert_eq!(tiles[0].value, "50 hours");
+        assert_eq!(tiles[1].value, "4 days");
+        assert_eq!(tiles[2].value, "10 days");
+        assert_eq!(tiles[3].label, "Let It Happen");
+        assert_eq!(tiles[4].value, "Tame Impala");
     }
 }
