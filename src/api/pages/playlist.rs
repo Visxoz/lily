@@ -11,14 +11,16 @@ use crate::api::{
     PlaylistPrivacy, QueueMode, Result, Section, Track, UPLOADED_ALBUM,
     convert::{CARD_THUMB, HEADER_THUMB, ROW_THUMB, card_section, join_artists, track_section},
     err,
-    format::{playlist_meta, songs},
-    innertube::{Query, logged_in},
+    format::{self, playlist_meta, songs},
+    innertube::{Query, logged_in, masks},
     parse::{
         self, Button, DOT, Item, List, MoreButton, Navigation, Runs, Shelf, Tab, TabContent, Tabs,
-        ThumbnailRenderer, UNEXPECTED, artists, continued, each, release_type, song_count,
+        ThumbnailRenderer, UNEXPECTED, artists_in, continued, each, locale, release_type_in,
+        song_count,
     },
     signed_in,
 };
+use crate::http::FetchError;
 use crate::i18n::{self, tr, tr_noop};
 
 #[derive(Deserialize, Default)]
@@ -125,11 +127,26 @@ struct DetailHeader {
     strapline_text_one: Runs,
     /// "1B views • 200 songs • 6+ hours"; empty on the account's mixes.
     second_subtitle: Runs,
+    /// Either a wrapped `musicDescriptionShelfRenderer` or direct runs.
+    description: Option<Box<RawValue>>,
     thumbnail: ThumbnailRenderer,
     // Read on use, so one in a new shape loses only itself.
     facepile: Option<Box<RawValue>>,
     buttons: Vec<Box<RawValue>>,
     menu: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct DescriptionWrap {
+    music_description_shelf_renderer: Option<DescriptionShelf>,
+    runs: Vec<parse::Run>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DescriptionShelf {
+    description: Runs,
 }
 
 #[derive(Deserialize, Default)]
@@ -223,9 +240,27 @@ impl Menu {
 }
 
 impl DetailHeader {
-    /// The whole list's song count.
+    /// The whole list's song count, matching localised labels then falling back by slot.
     fn count(&self) -> Option<u64> {
-        self.second_subtitle.text().split(DOT).find_map(song_count)
+        let joined = self.second_subtitle.text();
+        let parts: Vec<&str> = joined.split(DOT).filter(|p| !p.is_empty()).collect();
+        if let Some(n) = parts.iter().find_map(|p| song_count(p)) {
+            return Some(n);
+        }
+        let idx = if parts.len() > 2 { 1 } else { 0 };
+        let part = parts.get(idx)?;
+        (!locale::is_view_count(part)).then(|| format::number(part))?
+    }
+
+    fn description_text(&self) -> Option<String> {
+        let raw = self.description.as_ref()?;
+        let wrap: DescriptionWrap = serde_json::from_str(raw.get()).ok()?;
+        let text = match wrap.music_description_shelf_renderer {
+            Some(shelf) => shelf.description.text(),
+            None => parse::text(&wrap.runs),
+        };
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
     /// The user its facepile links to, else a channel its strapline or
@@ -265,9 +300,9 @@ impl DetailHeader {
 
 /// A list's songs and the next page's token; an upload's row carries what
 /// deleting it takes, unless it is a playlist's entry.
-pub(super) fn rows(list: &List) -> (Vec<Track>, Option<String>) {
+pub(super) fn rows_in(list: &List, language: &str) -> (Vec<Track>, Option<String>) {
     let tracks = list.contents.iter().filter_map(|raw| {
-        let mut track = each::<Item>([raw]).next()?.track()?;
+        let mut track = each::<Item>([raw]).next()?.track_in(language)?;
         if track.upload && track.set_video_id.is_none() {
             track.set_video_id = library::row_upload_entity(raw.get());
         }
@@ -330,8 +365,11 @@ impl Detail {
         })
     }
 
-    fn rows(&self) -> (Vec<Track>, Option<String>) {
-        self.shelf.as_ref().map(rows).unwrap_or_default()
+    fn rows_in(&self, language: &str) -> (Vec<Track>, Option<String>) {
+        self.shelf
+            .as_ref()
+            .map(|s| rows_in(s, language))
+            .unwrap_or_default()
     }
 
     /// The header's count while more is to come, else those listed.
@@ -384,8 +422,8 @@ pub(super) fn unseen(seen: &mut HashSet<String>, tracks: Vec<Track>) -> Vec<Trac
 }
 
 /// An unknown shape fails rather than ending the list as whole.
-fn next_rows(body: &str) -> Result<(Vec<Track>, Option<String>)> {
-    Ok(rows(&continued(body)?.ok_or(UNEXPECTED)?))
+fn next_rows(body: &str, language: &str) -> Result<(Vec<Track>, Option<String>)> {
+    Ok(rows_in(&continued(body)?.ok_or(UNEXPECTED)?, language))
 }
 
 /// The pages after `token` until `limit` songs, counting repeats so a list
@@ -397,12 +435,14 @@ async fn later(
     limit: usize,
     seen: &mut HashSet<String>,
 ) -> (Vec<Track>, bool) {
+    let q = q.pinned();
+    let lang = q.hl();
     let mut tracks = Vec::new();
     while fetched < limit
         && let Some(next) = token.take()
     {
         let page = q.continuation("browse", &next).await.map_err(err);
-        match page.and_then(|body| next_rows(&body)) {
+        match page.and_then(|body| next_rows(&body, &lang)) {
             // A page of songs all greyed out still leads on.
             Ok((batch, after))
                 if !batch.is_empty() || after.as_ref().is_some_and(|a| *a != next) =>
@@ -421,18 +461,29 @@ async fn later(
     (tracks, true)
 }
 
-/// At least `limit` songs; a later page failing keeps what came.
-pub(super) async fn all_tracks(q: &Query, id: &str, limit: usize) -> Result<Vec<Track>> {
+/// Fetches up to `limit` tracks with the lightweight track mask, and reports if all pages came.
+async fn fetch_tracks(q: &Query, id: &str, limit: usize) -> Result<(Vec<Track>, bool)> {
+    let signed_in = q.is_signed_in();
+    let q = q
+        .pinned()
+        .field_mask(masks::playlist_tracks(signed_in, false));
+    let lang = q.hl();
     let body = q.browse(&format!("VL{id}"), None).await.map_err(err)?;
-    let (first, token) = Detail::read(&body)?.rows();
+    let (first, token) = Detail::read(&body)?.rows_in(&lang);
     let fetched = first.len();
     let mut seen = HashSet::new();
     let mut tracks = unseen(&mut seen, first);
-    tracks.extend(later(q, token, fetched, limit, &mut seen).await.0);
-    Ok(keep_entries(tracks, false))
+    let (more, whole) = later(&q, token, fetched, limit, &mut seen).await;
+    tracks.extend(more);
+    Ok((keep_entries(tracks, false), whole))
 }
 
-fn playlist_page(body: &str, id: &str) -> Result<(Page, Option<MoreTracks>)> {
+/// At least `limit` songs; a later page failing keeps what came.
+pub(super) async fn all_tracks(q: &Query, id: &str, limit: usize) -> Result<Vec<Track>> {
+    Ok(fetch_tracks(q, id, limit).await?.0)
+}
+
+fn playlist_page(body: &str, id: &str, language: &str) -> Result<(Page, Option<MoreTracks>)> {
     let detail = Detail::read(body)?;
     if let Some(shelf) = &detail.shelf
         && !shelf.playlist_id.is_empty()
@@ -442,7 +493,7 @@ fn playlist_page(body: &str, id: &str) -> Result<(Page, Option<MoreTracks>)> {
     }
     // Only those the account made take edits, not Liked music or the mixes.
     let own = detail.editable && id.starts_with("PL");
-    let (tracks, token) = detail.rows();
+    let (tracks, token) = detail.rows_in(language);
     let mut seen = HashSet::new();
     let tracks = keep_entries(unseen(&mut seen, tracks), own);
     let token = token.filter(|_| !tracks.is_empty());
@@ -459,6 +510,7 @@ fn playlist_page(body: &str, id: &str) -> Result<(Page, Option<MoreTracks>)> {
         title,
         subtitle: header.map(DetailHeader::owner).unwrap_or_default(),
         meta: playlist_meta(count, &tracks, token.is_none()),
+        description: header.and_then(DetailHeader::description_text),
         thumb,
         radio_id: Some(format!("RDAMPL{id}")),
         count,
@@ -480,8 +532,13 @@ fn playlist_page(body: &str, id: &str) -> Result<(Page, Option<MoreTracks>)> {
 /// As the account sees it, so private playlists, Liked music and mixes open.
 pub(super) async fn playlist(q: &Query, id: &str) -> Result<(Page, Option<MoreTracks>)> {
     let browse_id = &format!("VL{id}");
-    q.as_user(|q| async move { playlist_page(&q.browse(browse_id, None).await.map_err(err)?, id) })
-        .await
+    q.as_user(|q| async move {
+        let signed_in = q.is_signed_in();
+        let q = q.pinned().field_mask(masks::playlist_page(signed_in));
+        let lang = q.hl();
+        playlist_page(&q.browse(browse_id, None).await.map_err(err)?, id, &lang)
+    })
+    .await
 }
 
 /// A show: its own page's header over its playlist's episodes, as the
@@ -490,7 +547,11 @@ pub(super) async fn playlist(q: &Query, id: &str) -> Result<(Page, Option<MoreTr
 pub(super) async fn podcast(q: &Query, id: &str) -> Result<(Page, Option<MoreTracks>)> {
     let browse_id = &format!("MPSP{id}");
     let (show, episodes) = tokio::join!(
-        q.as_user(|q| async move { q.browse(browse_id, None).await.map_err(err) }),
+        q.as_user(|q| async move {
+            let signed_in = q.is_signed_in();
+            let q = q.field_mask(masks::podcast_header(signed_in));
+            q.browse(browse_id, None).await.map_err(err)
+        }),
         playlist(q, id),
     );
     let (mut page, more) = episodes?;
@@ -519,6 +580,7 @@ fn head_podcast(page: &mut Page, show: Option<&str>, id: &str) {
     if !author.is_empty() {
         header.subtitle = author;
     }
+    header.description = show.description_text().or(header.description.take());
     header.thumb = show.thumbnail.pick(HEADER_THUMB).or(header.thumb.take());
     if saved.is_some() {
         header.saved = saved;
@@ -532,11 +594,14 @@ pub(super) async fn playlist_rest(
     more: MoreTracks,
     shown: usize,
     own: bool,
+    include_delete_menu: bool,
 ) -> (Vec<Track>, bool) {
     let MoreTracks {
         token, mut seen, ..
     } = more;
     let q = q.clone().signed_in();
+    let signed_in = q.is_signed_in();
+    let q = q.field_mask(masks::playlist_tracks(signed_in, include_delete_menu));
     let (tracks, whole) = later(&q, Some(token), shown, PLAYLIST_LIMIT, &mut seen).await;
     (keep_entries(tracks, own), whole)
 }
@@ -547,6 +612,111 @@ pub(super) async fn playlist_tracks(q: &Query, id: &str) -> Result<Vec<Track>> {
         .await
 }
 
+/// Extracts `(video_id, playlist_set_video_id)` from minimal masked rows without reading titles.
+fn row_video_id(item: &Item) -> Option<(String, Option<String>)> {
+    if let Some(row) = &item.music_responsive_list_item_renderer {
+        let id = if !row.playlist_item_data.video_id.is_empty() {
+            row.playlist_item_data.video_id.clone()
+        } else {
+            row.overlay
+                .music_item_thumbnail_overlay_renderer
+                .content
+                .music_play_button_renderer
+                .play_navigation_endpoint
+                .watch_endpoint
+                .as_ref()
+                .map(|w| w.video_id.clone())
+                .filter(|id| !id.is_empty())?
+        };
+        let entry = (!row.playlist_item_data.playlist_set_video_id.is_empty())
+            .then(|| row.playlist_item_data.playlist_set_video_id.clone());
+        return Some((id, entry));
+    }
+    let id = item
+        .music_multi_row_list_item_renderer
+        .as_ref()?
+        .on_tap
+        .watch_endpoint
+        .as_ref()?
+        .video_id
+        .clone();
+    (!id.is_empty()).then_some((id, None))
+}
+
+fn list_video_ids(list: &List) -> (Vec<(String, Option<String>)>, Option<String>) {
+    let rows = list
+        .items()
+        .filter_map(|item| row_video_id(&item))
+        .collect();
+    (rows, list.next())
+}
+
+/// Every video ID in a playlist up to `PLAYLIST_LIMIT`, failing if any continuation failed.
+pub(in crate::api) async fn playlist_video_ids(q: &Query, id: &str) -> Result<HashSet<String>> {
+    q.as_user(|q| async move {
+        let signed_in = q.is_signed_in();
+        let q = q.field_mask(masks::video_ids_only(signed_in));
+        let body = q.browse(&format!("VL{id}"), None).await.map_err(err)?;
+        let detail = Detail::read(&body)?;
+        let (first, mut token) = detail
+            .shelf
+            .as_ref()
+            .map(list_video_ids)
+            .unwrap_or_default();
+        let mut fetched = first.len();
+        let mut seen_entries = HashSet::new();
+        let mut ids = HashSet::with_capacity(fetched);
+        for (vid, entry) in first {
+            if entry.is_none_or(|e| seen_entries.insert(e)) {
+                ids.insert(vid);
+            }
+        }
+        while fetched < PLAYLIST_LIMIT
+            && let Some(next) = token.take()
+        {
+            let page = q.continuation("browse", &next).await.map_err(err)?;
+            let list = continued(&page)?.ok_or(UNEXPECTED)?;
+            let (batch, after) = list_video_ids(&list);
+            if batch.is_empty() && !after.as_ref().is_some_and(|a| *a != next) {
+                break;
+            }
+            fetched += batch.len().max(1);
+            for (vid, entry) in batch {
+                if entry.is_none_or(|e| seen_entries.insert(e)) {
+                    ids.insert(vid);
+                }
+            }
+            token = after;
+        }
+        Ok(ids)
+    })
+    .await
+}
+
+fn read_album_video_ids(body: &str) -> Result<Vec<String>> {
+    let detail = Detail::read(body)?;
+    let Some(shelf) = detail.shelf.as_ref() else {
+        return Ok(Vec::new());
+    };
+    Ok(shelf
+        .items()
+        .filter_map(|item| row_video_id(&item).map(|(id, _)| id))
+        .collect())
+}
+
+/// Album video IDs alone (signed out) for Release Radar release-date lookups.
+pub(super) async fn album_video_ids(
+    q: &Query,
+    id: &str,
+) -> std::result::Result<Vec<String>, FetchError> {
+    let body = q
+        .clone()
+        .field_mask(masks::RADAR_ALBUM)
+        .browse(id, None)
+        .await?;
+    read_album_video_ids(&body).map_err(FetchError::from)
+}
+
 /// An album as its page lists it, before its playlist fills it in.
 struct Album {
     /// ID and title, as its tracks name it.
@@ -554,6 +724,7 @@ struct Album {
     label: &'static str,
     artists: Vec<ArtistRef>,
     year: Option<String>,
+    description: Option<String>,
     cover: Option<String>,
     row_cover: Option<String>,
     playlist_id: Option<String>,
@@ -564,23 +735,23 @@ struct Album {
     versions: Vec<Card>,
 }
 
-fn read_album(body: &str, id: &str) -> Result<Album> {
+fn read_album(body: &str, id: &str, language: &str) -> Result<Album> {
     let detail = Detail::read(body)?;
     let saved = detail.saved();
     let playlist_id = detail.audio_playlist();
-    let (mut tracks, _) = detail.rows();
+    let (mut tracks, _) = detail.rows_in(language);
     let header = detail.header.ok_or("this album has no header")?;
     let subtitle = header.subtitle.text();
     let mut parts = subtitle.split(DOT);
-    let label = release_type(parts.next().unwrap_or_default()).unwrap_or("Album");
-    let year = parts.find(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let label = release_type_in(parts.next().unwrap_or_default(), language).unwrap_or("Album");
+    let year = parts.find_map(|p| format::year(p).map(|y| y.to_string()));
     let upload = id.starts_with(UPLOADED_ALBUM);
     // An upload names its artists in the subtitle, "Album • Artist • 2015".
     let artists = match upload {
         true => (parse::parts(&header.subtitle.runs).nth(1))
             .filter(|p| !matches!(p, [run] if parse::is_year(&run.text)))
             .map_or_else(Vec::new, parse::named),
-        false => artists(&header.strapline_text_one.runs),
+        false => artists_in(&header.strapline_text_one.runs, language),
     };
     let album = (id.to_owned(), header.title.text());
     let mut number = 0;
@@ -598,15 +769,17 @@ fn read_album(body: &str, id: &str) -> Result<Album> {
         }
     }
     let versions = (detail.carousels.iter())
-        .filter(|c| c.title() == "Other versions")
+        .filter(|c| locale::is_other_versions(&c.title()))
         .flat_map(List::items)
-        .filter_map(|item| item.music_two_row_item_renderer?.card())
+        .filter_map(|item| item.music_two_row_item_renderer?.card_in(language))
         .collect();
+    let description = header.description_text();
     Ok(Album {
         album,
         label,
         artists,
-        year: year.map(str::to_owned),
+        year,
+        description,
         cover: header.thumbnail.pick(HEADER_THUMB),
         row_cover: header.thumbnail.pick(ROW_THUMB),
         // An upload's is the account's alone: no radio, nothing to save,
@@ -664,6 +837,7 @@ impl Album {
             title: self.album.1,
             subtitle: join_artists(&self.artists),
             meta,
+            description: self.description,
             thumb: self.cover,
             radio_id: self.playlist_id.as_ref().map(|p| format!("RDAMPL{p}")),
             saved: self.saved,
@@ -687,8 +861,14 @@ impl Album {
 
 /// As the account sees it, for whether it is saved.
 pub(super) async fn album(q: &Query, id: &str) -> Result<Page> {
+    let is_upload = id.starts_with(UPLOADED_ALBUM);
     let mut album = q
-        .as_user(|q| async move { read_album(&q.browse(id, None).await.map_err(err)?, id) })
+        .as_user(|q| async move {
+            let signed_in = q.is_signed_in();
+            let q = q.pinned().field_mask(masks::album(signed_in, is_upload));
+            let lang = q.hl();
+            read_album(&q.browse(id, None).await.map_err(err)?, id, &lang)
+        })
         .await?;
     if let Some(playlist) = album.playlist_id.clone().filter(|_| album.needs_playlist()) {
         match all_tracks(q, &playlist, album.count).await {
@@ -699,7 +879,7 @@ pub(super) async fn album(q: &Query, id: &str) -> Result<Page> {
     Ok(album.page())
 }
 
-fn liked_card(body: &str) -> Option<Card> {
+fn liked_card(body: &str, language: &str) -> Option<Card> {
     let detail = Detail::read(body).ok()?;
     let shelf = detail.shelf.as_ref()?;
     let more = shelf.next().is_some();
@@ -707,7 +887,10 @@ fn liked_card(body: &str) -> Option<Card> {
     let listed = if more {
         0
     } else {
-        shelf.items().filter_map(Item::track).count()
+        shelf
+            .items()
+            .filter_map(|item| item.track_in(language))
+            .count()
     };
     let label = tr!("Auto playlist");
     let count = detail.count(more, listed);
@@ -721,19 +904,26 @@ fn liked_card(body: &str) -> Option<Card> {
     })
 }
 
-/// Liked music followed by the saved playlists, for the sidebar.
-pub(super) async fn library_playlists(q: &Query) -> Result<Vec<Card>> {
+/// Liked music followed by the first page of saved playlists and any continuation token.
+pub(super) async fn library_playlists_page(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
     let failed = |e: String| format!("could not load your library: {e}");
-    let q = signed_in(q).map_err(failed)?;
-    let (saved, liked) = tokio::join!(library::saved_playlists(&q), q.browse("VLLM", None));
-    let saved = saved.map_err(failed)?;
-    let liked = liked.ok().and_then(|body| liked_card(&body));
+    let q = signed_in(q).map_err(failed)?.pinned();
+    let lang = q.hl();
+    let liked_q = q.clone().field_mask(masks::LIKED_MUSIC_CARD);
+    let (saved, liked) = tokio::join!(library::saved_playlists(&q), liked_q.browse("VLLM", None));
+    let (saved, next) = saved.map_err(failed)?;
+    let liked = liked.ok().and_then(|body| liked_card(&body, &lang));
     let listed = liked.is_some();
     let saved = saved.into_iter().filter(|c| {
         // SE (Episodes for Later) is a podcast page, MLCT a list row's shortcut.
         !matches!(c.id.as_str(), "SE" | "MLCT") && !(listed && c.id == "LM")
     });
-    Ok(liked.into_iter().chain(saved).collect())
+    Ok((liked.into_iter().chain(saved).collect(), next))
+}
+
+/// Liked music followed by the saved playlists, for the sidebar.
+pub(super) async fn library_playlists(q: &Query) -> Result<Vec<Card>> {
+    Ok(library_playlists_page(q).await?.0)
 }
 
 #[cfg(test)]
@@ -764,6 +954,7 @@ mod tests {
             "title": runs(&["Road trip"]),
             "subtitle": runs(&["Playlist", DOT, "2026"]),
             "secondSubtitle": second_subtitle,
+            "description": {"musicDescriptionShelfRenderer": {"description": runs(&["Coast-to-coast mix."])}},
             "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
                 {"url": "https://lh3.googleusercontent.com/p=w544-h544", "width": 544}]}}},
             "facepile": {"avatarStackViewModel": {"text": {"content": "Some User"},
@@ -820,7 +1011,7 @@ mod tests {
     #[test]
     fn reads_an_own_playlist_only_from_an_answer_served_signed_in() {
         let body = answer(true, editable("PRIVATE"), shelf("PLown", rows()));
-        let (page, more) = playlist_page(&body, "PLown").unwrap();
+        let (page, more) = playlist_page(&body, "PLown", "en").unwrap();
         assert!(more.is_none());
         let header = page.header.as_ref().unwrap();
         assert!(header.editable);
@@ -828,18 +1019,19 @@ mod tests {
         assert_eq!(header.saved, None, "own playlists have no save button");
         assert_eq!(header.title, "Road trip");
         assert_eq!(header.subtitle, "Some User");
+        assert_eq!(header.description.as_deref(), Some("Coast-to-coast mix."));
         assert_eq!(header.meta, "2 songs \u{2022} 6 min");
         assert_eq!(header.radio_id.as_deref(), Some("RDAMPLPLown"));
         assert_eq!(page.header_tracks()[1].set_video_id.as_deref(), Some("E2"));
 
         let body = answer(false, editable("PRIVATE"), shelf("PLown", rows()));
-        let (page, _) = playlist_page(&body, "PLown").unwrap();
+        let (page, _) = playlist_page(&body, "PLown", "en").unwrap();
         let header = page.header.as_ref().unwrap();
         assert!(!header.editable && header.privacy.is_none());
         assert_eq!(page.header_tracks()[0].set_video_id, None);
 
         let body = answer(true, editable("PUBLIC"), shelf("LM", rows()));
-        let (page, _) = playlist_page(&body, "LM").unwrap();
+        let (page, _) = playlist_page(&body, "LM", "en").unwrap();
         assert!(!page.header.unwrap().editable, "Liked music takes no edits");
     }
 
@@ -848,7 +1040,7 @@ mod tests {
         let page = |signed_in, saved| {
             let header = header(runs(&["2 songs"]), save_button(saved));
             let body = answer(signed_in, header, shelf("PLx", rows()));
-            playlist_page(&body, "PLx").unwrap().0.header.unwrap()
+            playlist_page(&body, "PLx", "en").unwrap().0.header.unwrap()
         };
         let saved = page(true, true);
         assert_eq!(saved.saved, Some(true));
@@ -865,7 +1057,7 @@ mod tests {
         long.push(more("NEXT"));
         let views = runs(&["1.2M views \u{2022} 1,234 songs \u{2022} 7 hours"]);
         let body = listing(false, views, "PLx", long.clone());
-        let (page, rest) = playlist_page(&body, "PLx").unwrap();
+        let (page, rest) = playlist_page(&body, "PLx", "en").unwrap();
         let rest = rest.unwrap();
         assert_eq!(rest.token, "NEXT");
         assert_eq!(rest.seen.len(), 2, "entries kept to leave repeats out");
@@ -874,7 +1066,7 @@ mod tests {
 
         // A mix's header gives no count, but must still open.
         let body = listing(false, json!({}), "RDTMAKmix", long);
-        let (page, rest) = playlist_page(&body, "RDTMAKmix").unwrap();
+        let (page, rest) = playlist_page(&body, "RDTMAKmix", "en").unwrap();
         assert!(rest.is_some());
         let header = page.header.unwrap();
         assert_eq!(header.count, None);
@@ -884,8 +1076,8 @@ mod tests {
     #[test]
     fn refuses_another_playlist_and_an_empty_answer() {
         let body = listing(false, runs(&[]), "PLother", rows());
-        assert!(playlist_page(&body, "PLx").is_err());
-        assert!(playlist_page(r#"{"responseContext":{}}"#, "PLx").is_err());
+        assert!(playlist_page(&body, "PLx", "en").is_err());
+        assert!(playlist_page(r#"{"responseContext":{}}"#, "PLx", "en").is_err());
     }
 
     #[test]
@@ -915,15 +1107,18 @@ mod tests {
     fn reads_both_continuation_shapes() {
         let new = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {
             "continuationItems": [row("ccccccccccc", "Three", "E3"), more("AFTER")]}}]});
-        let (tracks, token) = next_rows(&new.to_string()).unwrap();
+        let (tracks, token) = next_rows(&new.to_string(), "en").unwrap();
         assert_eq!(tracks[0].set_video_id.as_deref(), Some("E3"));
         assert_eq!(token.as_deref(), Some("AFTER"));
         let old = json!({"continuationContents": {"musicPlaylistShelfContinuation": {
             "contents": [row("ccccccccccc", "Three", "E3")],
             "continuations": [{"nextContinuationData": {"continuation": "OLD"}}]}}});
-        let (tracks, token) = next_rows(&old.to_string()).unwrap();
+        let (tracks, token) = next_rows(&old.to_string(), "en").unwrap();
         assert_eq!((tracks.len(), token.as_deref()), (1, Some("OLD")));
-        assert!(next_rows("{}").is_err(), "an unknown shape isn't the end");
+        assert!(
+            next_rows("{}", "en").is_err(),
+            "an unknown shape isn't the end"
+        );
     }
 
     fn album_row(id: &str, title: &str, index: &str, video_type: &str, artists: Value) -> Value {
@@ -974,7 +1169,7 @@ mod tests {
 
     #[test]
     fn fills_album_tracks_from_the_album() {
-        let album = read_album(&album_answer(true), "MPREb_debut").unwrap();
+        let album = read_album(&album_answer(true), "MPREb_debut", "en").unwrap();
         assert_eq!(album.playlist_id.as_deref(), Some("OLAKalbum"));
         assert_eq!((album.count, album.saved), (4, Some(true)));
         assert!(album.needs_playlist(), "a music video, and one song short");
@@ -993,7 +1188,7 @@ mod tests {
         assert_eq!(header.save_id.as_deref(), Some("OLAKalbum"));
         let track = &page.header_tracks()[0];
         assert_eq!(track.album, Some(("MPREb_debut".into(), "Debut".into())));
-        let cover = "https://lh3.googleusercontent.com/c=w120-h120-l90-rj";
+        let cover = "https://lh3.googleusercontent.com/c=w120-h120-l80-rj";
         assert_eq!(track.thumb.as_deref(), Some(cover));
         let Some(Section::Cards { title, cards, .. }) = page.sections.get(1) else {
             panic!("expected other versions")
@@ -1001,8 +1196,13 @@ mod tests {
         assert_eq!((title.as_str(), cards.len()), ("Other versions", 1));
         assert_eq!(cards[0].id, "MPREb_deluxe");
 
-        let signed_out = read_album(&album_answer(false), "MPREb_debut").unwrap();
+        let signed_out = read_album(&album_answer(false), "MPREb_debut", "en").unwrap();
         assert_eq!(signed_out.saved, None);
+
+        // Localised "Other versions" shelf title still populates the section.
+        let ja = album_answer(false).replace("Other versions", "他のバージョン");
+        let ja_album = read_album(&ja, "MPREb_debut", "ja").unwrap();
+        assert_eq!(ja_album.versions.len(), 1);
     }
 
     #[test]
@@ -1034,7 +1234,7 @@ mod tests {
             "contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {
                 "sectionListRenderer": {"contents": [{"musicShelfRenderer": {"contents": [row]}}]}}}}]}}
         });
-        let album = read_album(&body.to_string(), id).unwrap();
+        let album = read_album(&body.to_string(), id, "en").unwrap();
         assert_eq!(album.playlist_id, None, "the account's alone");
         let page = album.page();
         let header = page.header.as_ref().unwrap();
@@ -1049,13 +1249,13 @@ mod tests {
         let mut unnamed = body;
         let subtitle = runs(&["Album", DOT, "2015"]);
         unnamed["header"]["musicDetailHeaderRenderer"]["subtitle"] = subtitle;
-        let album = read_album(&unnamed.to_string(), id).unwrap();
+        let album = read_album(&unnamed.to_string(), id, "en").unwrap();
         assert!(album.artists.is_empty(), "never the year");
     }
 
     #[test]
     fn swaps_music_videos_for_songs_and_adds_the_rest() {
-        let mut album = read_album(&album_answer(false), "MPREb_debut").unwrap();
+        let mut album = read_album(&album_answer(false), "MPREb_debut", "en").unwrap();
         let song = |id: &str, title: &str| Track {
             id: id.into(),
             title: title.into(),
@@ -1086,22 +1286,27 @@ mod tests {
         let show = json!({"musicResponsiveHeaderRenderer": {
             "title": runs(&["Quiet Hours"]),
             "straplineTextOne": runs(&["Harbour Radio"]),
+            "description": runs(&["Late night radio stories."]),
             "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
                 {"url": "https://i.ytimg.com/podcasts_artwork/PLquiet/a.jpg", "width": 544}]}}},
             "buttons": save_button(true)
         }});
         let show = answer(true, show, json!([]));
-        let (mut page, _) = playlist_page(&episodes, "PLquiet").unwrap();
+        let (mut page, _) = playlist_page(&episodes, "PLquiet", "en").unwrap();
         head_podcast(&mut page, Some(&show), "PLquiet");
         let header = page.header.as_ref().unwrap();
         assert_eq!(header.label, "Podcast");
         assert_eq!(header.title, "Quiet Hours");
         assert_eq!(header.subtitle, "Harbour Radio");
+        assert_eq!(
+            header.description.as_deref(),
+            Some("Late night radio stories.")
+        );
         assert!(header.thumb.is_some() && header.radio_id.is_none());
         assert_eq!(header.saved, Some(true));
         assert_eq!(header.save_id.as_deref(), Some("PLquiet"));
 
-        let (mut page, _) = playlist_page(&episodes, "PLquiet").unwrap();
+        let (mut page, _) = playlist_page(&episodes, "PLquiet", "en").unwrap();
         head_podcast(&mut page, None, "PLquiet");
         let header = page.header.unwrap();
         assert_eq!(header.label, "Podcast", "the playlist's header stands in");
@@ -1161,10 +1366,57 @@ mod tests {
     #[test]
     fn makes_a_card_of_liked_music() {
         let liked = vec![row("aaaaaaaaaaa", "One", "E1"), more("N")];
-        let liked = liked_card(&listing(true, runs(&["40 songs"]), "LM", liked)).unwrap();
+        let liked = liked_card(&listing(true, runs(&["40 songs"]), "LM", liked), "en").unwrap();
         assert_eq!(liked.id, "LM");
         assert_eq!(liked.title, "Liked music");
         assert_eq!(liked.subtitle, "Auto playlist \u{2022} 40 songs");
         assert!(liked.thumb.is_some());
+    }
+
+    #[test]
+    fn extracts_minimal_playlist_and_album_video_ids_without_titles() {
+        let shelf = json!({
+            "contents": [
+                {"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": "vid_a000001", "playlistSetVideoId": "E1"}}},
+                {"musicResponsiveListItemRenderer": {"overlay": {"musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": {"playNavigationEndpoint": {"watchEndpoint": {"videoId": "vid_b000002"}}}}}}}},
+                {"musicMultiRowListItemRenderer": {"onTap": {"watchEndpoint": {"videoId": "vid_c000003"}}}},
+                {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "NEXT_IDS"}}}}
+            ]
+        });
+        let list: List = serde_json::from_value(shelf).unwrap();
+        let (rows, next) = list_video_ids(&list);
+        assert_eq!(
+            rows,
+            vec![
+                ("vid_a000001".into(), Some("E1".into())),
+                ("vid_b000002".into(), None),
+                ("vid_c000003".into(), None),
+            ]
+        );
+        assert_eq!(next.as_deref(), Some("NEXT_IDS"));
+
+        let album_body = json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [{
+                                "musicShelfRenderer": {
+                                    "contents": [
+                                        {"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": "alb_trk_001"}}},
+                                        {"musicResponsiveListItemRenderer": {"overlay": {"musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": {"playNavigationEndpoint": {"watchEndpoint": {"videoId": "alb_trk_002"}}}}}}}}
+                                    ]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        })
+        .to_string();
+        assert_eq!(
+            read_album_video_ids(&album_body).unwrap(),
+            vec!["alb_trk_001", "alb_trk_002"]
+        );
     }
 }
