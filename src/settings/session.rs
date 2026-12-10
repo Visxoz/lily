@@ -18,6 +18,9 @@ pub struct Session {
     /// Queue entries Smart Shuffle put in.
     #[serde(default)]
     pub recommended: Vec<usize>,
+    /// Queue entries the user queued.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<usize>,
 }
 
 const SESSION_QUEUE_LIMIT: usize = 500;
@@ -56,5 +59,30 @@ mod tests {
         assert_eq!(Session::window(1000, 100), 0..500);
         assert_eq!(Session::window(1000, 600), 350..850);
         assert_eq!(Session::window(1000, 990), 740..1000);
+    }
+
+    #[test]
+    fn session_keeps_queued_indices_and_reads_older_files_without_them() {
+        let track = |id: &str| crate::api::Track {
+            id: id.into(),
+            ..Default::default()
+        };
+        let session = Session {
+            queue: vec![track("a"), track("q"), track("b")],
+            index: 0,
+            position: 12.5,
+            duration: 180.0,
+            recommended: vec![2],
+            queued: vec![1],
+        };
+        let json = serde_json::to_string(&session).unwrap();
+        let read: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.queued, [1]);
+        assert_eq!(read.recommended, [2]);
+
+        let older = r#"{"queue":[{"id":"a"},{"id":"b"}],"index":0,"position":5.0,"duration":100.0,"recommended":[]}"#;
+        let read: Session = serde_json::from_str(older).unwrap();
+        assert!(read.queued.is_empty());
+        assert_eq!(read.queue.len(), 2);
     }
 }
