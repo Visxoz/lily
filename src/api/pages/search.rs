@@ -1,18 +1,22 @@
 //! Search: every kind's first results together, or one kind a page at a time.
 
+use std::collections::HashSet;
+
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 
 use crate::api::{
-    Card, CardKind, CardLayout, Header, PLAYLIST_LIMIT, Page, QueueMode, Result, SearchKind,
+    Card, CardKind, CardLayout, Header, More, PLAYLIST_LIMIT, Page, QueueMode, Result, SearchKind,
     Section, Track,
-    convert::{banner_thumb, card_section, track_section},
+    cache::ApiCache,
+    convert::{banner_thumb, card_section},
     err,
-    innertube::Query,
+    innertube::{Query, masks},
     is_song_version,
+    lyrics::matching::{bare_title, same_album, same_name},
     parse::{
         ContinuationContents, Item, List, ListItem, Navigation, Runs, Tabs, ThumbnailRenderer,
-        browse_card, each,
+        browse_card_in, each,
     },
 };
 use crate::i18n::tr;
@@ -44,60 +48,50 @@ async fn ask(q: &Query, query: &str, kind: Option<SearchKind>) -> Result<String>
     if let Some(kind) = kind {
         body["params"] = params(kind).into();
     }
-    q.post("search", body).await.map_err(err)
+    let mask = if kind.is_some() {
+        masks::SEARCH_FILTERED
+    } else {
+        masks::SEARCH_TOP_RESULT
+    };
+    q.clone()
+        .field_mask(mask)
+        .post("search", body)
+        .await
+        .map_err(err)
 }
 
 async fn first_page(q: &Query, query: &str, kind: SearchKind) -> Result<List> {
     shelf(&ask(q, query, Some(kind)).await?)
 }
 
-/// Each kind asked for alone, all at once, as the unfiltered answer holds few
-/// of each; only the songs must come.
-pub(super) async fn search(q: &Query, query: &str) -> Result<Page> {
-    let (top, songs, videos, artists, albums, playlists) = tokio::join!(
-        async { top(&ask(q, query, None).await?) },
-        first_page(q, query, SearchKind::Songs),
-        first_page(q, query, SearchKind::Videos),
-        first_page(q, query, SearchKind::Artists),
-        first_page(q, query, SearchKind::Albums),
-        first_page(q, query, SearchKind::Playlists),
-    );
-    let songs = tracks(&songs?).collect();
-    let all = |shelf: Result<List>| shelf.map(|s| tracks(&s).collect()).unwrap_or_default();
-    let carousel = |title: &str, shelf: Result<List>| {
-        let cards = shelf.map(|s| cards(&s).collect()).unwrap_or_default();
-        card_section(title, cards, CardLayout::Carousel)
+/// Converts a search shelf into the standalone chip page cached for filter switches.
+fn as_search_chip(section: Section, more: Option<String>) -> Page {
+    let section = match section {
+        Section::Tracks {
+            tracks,
+            mode,
+            numbered,
+            ..
+        } => Section::Tracks {
+            title: String::new(),
+            tracks,
+            mode,
+            numbered,
+        },
+        Section::Cards { cards, .. } => Section::Cards {
+            title: String::new(),
+            cards,
+            layout: CardLayout::Grid,
+        },
     };
-    let mut sections = Vec::new();
-    let mut header = None;
-    if let Ok(Some((card, artist))) = top {
-        // Kept first beneath an artist's banner, so the header's tracks stay none.
-        header = artist;
-        sections.extend(card_section(tr!("Top result"), vec![card], CardLayout::Top));
-    }
-    sections.extend(track_section(tr!("Songs"), songs, QueueMode::Radio));
-    // Uploads too, as edits, mashups and live versions are videos there.
-    sections.extend(track_section(tr!("Videos"), all(videos), QueueMode::Radio));
-    sections.extend(carousel(tr!("Artists"), artists));
-    sections.extend(carousel(tr!("Albums"), albums));
-    sections.extend(carousel(tr!("Playlists"), playlists));
-    if sections.is_empty() {
-        return Err(no_results(query));
-    }
-    Ok(Page {
-        header,
-        sections,
+    Page {
+        sections: vec![section],
+        more: more.map(More::Search),
         ..Default::default()
-    })
+    }
 }
 
-/// One kind's first page, and the next one's token while there is room.
-pub(super) async fn search_kind(
-    q: &Query,
-    query: &str,
-    kind: SearchKind,
-) -> Result<(Page, Option<String>)> {
-    let shelf = first_page(q, query, kind).await?;
+fn kind_page(shelf: &List, query: &str, kind: SearchKind, language: &str) -> Result<Page> {
     let mut section = if kind.songs() {
         Section::Tracks {
             title: String::new(),
@@ -112,37 +106,217 @@ pub(super) async fn search_kind(
             layout: CardLayout::Grid,
         }
     };
-    let more = add_to(&shelf, &mut section);
+    let more = add_to_in(shelf, &mut section, language);
     if section.is_empty() {
         return Err(no_results(query));
     }
-    let page = Page {
+    Ok(Page {
         sections: vec![section],
+        more: more.map(More::Search),
         ..Default::default()
-    };
-    Ok((page, more))
+    })
 }
 
-/// Adds the page `token` leads to; see `add_to`.
+/// Each kind asked for alone, all at once, as the unfiltered answer holds few
+/// of each; only the songs must come. Caches each non-empty shelf for chip switches.
+pub(super) async fn search(q: &Query, query: &str, cache: &ApiCache) -> Result<Page> {
+    let generation = cache.generation();
+    let q = q.pinned();
+    let locale = q.resolved_locale();
+    let lang = locale.hl();
+    let gl = locale.gl().unwrap_or_default();
+    let (top_res, songs, videos, artists, albums, playlists) = tokio::join!(
+        async { top(&ask(&q, query, None).await?, lang) },
+        first_page(&q, query, SearchKind::Songs),
+        first_page(&q, query, SearchKind::Videos),
+        first_page(&q, query, SearchKind::Artists),
+        first_page(&q, query, SearchKind::Albums),
+        first_page(&q, query, SearchKind::Playlists),
+    );
+    let songs_shelf = songs?;
+    let mut sections = Vec::new();
+    let mut header = None;
+    if let Ok(Some((card, artist))) = top_res {
+        // Kept first beneath an artist's banner, so the header's tracks stay none.
+        header = artist;
+        sections.extend(card_section(tr!("Top result"), vec![card], CardLayout::Top));
+    }
+    let cache_track_shelf = |title: &str, kind: SearchKind, list: &List| -> Option<Section> {
+        let mut chip = Section::Tracks {
+            title: title.to_owned(),
+            tracks: Vec::new(),
+            mode: QueueMode::Radio,
+            numbered: false,
+        };
+        let more = add_to_in(list, &mut chip, lang);
+        if chip.is_empty() {
+            return None;
+        }
+        cache.store_search_shelf(
+            query,
+            kind,
+            lang,
+            gl,
+            as_search_chip(chip.clone(), more),
+            generation,
+        );
+        Some(chip)
+    };
+    let cache_card_shelf = |title: &str, kind: SearchKind, list: &List| -> Option<Section> {
+        let mut chip = Section::Cards {
+            title: title.to_owned(),
+            cards: Vec::new(),
+            layout: CardLayout::Carousel,
+        };
+        let more = add_to_in(list, &mut chip, lang);
+        if chip.is_empty() {
+            return None;
+        }
+        cache.store_search_shelf(
+            query,
+            kind,
+            lang,
+            gl,
+            as_search_chip(chip.clone(), more),
+            generation,
+        );
+        Some(chip)
+    };
+    sections.extend(cache_track_shelf(
+        tr!("Songs"),
+        SearchKind::Songs,
+        &songs_shelf,
+    ));
+    // Uploads too, as edits, mashups and live versions are videos there.
+    if let Ok(list) = videos {
+        sections.extend(cache_track_shelf(tr!("Videos"), SearchKind::Videos, &list));
+    }
+    if let Ok(list) = artists {
+        sections.extend(cache_card_shelf(tr!("Artists"), SearchKind::Artists, &list));
+    }
+    if let Ok(list) = albums {
+        sections.extend(cache_card_shelf(tr!("Albums"), SearchKind::Albums, &list));
+    }
+    if let Ok(list) = playlists {
+        sections.extend(cache_card_shelf(
+            tr!("Playlists"),
+            SearchKind::Playlists,
+            &list,
+        ));
+    }
+    if sections.is_empty() {
+        return Err(no_results(query));
+    }
+    Ok(Page {
+        header,
+        sections,
+        ..Default::default()
+    })
+}
+
+/// One kind's first page, reusing a warm `All` shelf when present within TTL.
+pub(super) async fn search_kind(
+    q: &Query,
+    query: &str,
+    kind: SearchKind,
+    cache: &ApiCache,
+) -> Result<Page> {
+    let q = q.pinned();
+    let locale = q.resolved_locale();
+    let lang = locale.hl();
+    let gl = locale.gl().unwrap_or_default();
+    if let Some(cached) = cache.search_shelf(query, kind, lang, gl) {
+        return Ok(cached);
+    }
+    let generation = cache.generation();
+    let shelf = first_page(&q, query, kind).await?;
+    let page = kind_page(&shelf, query, kind, lang)?;
+    cache.store_search_shelf(query, kind, lang, gl, page.clone(), generation);
+    Ok(page)
+}
+
+/// Adds the page `token` leads to; see `add_to_in`.
 pub(super) async fn search_more(
     q: &Query,
     token: &str,
     section: &mut Section,
 ) -> Result<Option<String>> {
+    let q = q.pinned().field_mask(masks::SEARCH_CONTINUATION);
+    let lang = q.hl();
     let json = q.continuation("search", token).await.map_err(err)?;
-    Ok(add_to(&shelf(&json)?, section))
+    Ok(add_to_in(&shelf(&json)?, section, &lang))
 }
 
 pub(super) async fn song_version(q: &Query, video: &Track) -> Result<Option<Track>> {
+    let q = q.pinned();
+    let lang = q.hl();
     let query = format!("{} {}", video.title, video.artist_names());
-    let shelf = first_page(q, &query, SearchKind::Songs).await?;
-    Ok(tracks(&shelf).find(|song| !song.video && is_song_version(video, song)))
+    let shelf = first_page(&q, &query, SearchKind::Songs).await?;
+    Ok(tracks_in(&shelf, &lang).find(|song| !song.video && is_song_version(video, song)))
+}
+
+/// Other takes of `track` (songs first, then videos as live versions often are).
+pub(super) async fn other_versions(q: &Query, track: &Track) -> Result<Vec<Track>> {
+    let q = q.pinned();
+    let lang = q.hl();
+    let title = song_title(track);
+    let query = format!("{} {}", bare_title(title), track.artist_names());
+    let no_retry = q.clone().no_retries();
+    let (songs_res, videos_res) = tokio::join!(
+        first_page(&q, &query, SearchKind::Songs),
+        first_page(&no_retry, &query, SearchKind::Videos),
+    );
+    let songs: Vec<Track> = tracks_in(&songs_res?, &lang).collect();
+    let videos: Vec<Track> = videos_res
+        .map(|s| tracks_in(&s, &lang).collect())
+        .unwrap_or_default();
+    Ok(filter_other_versions(
+        track,
+        songs.into_iter().chain(videos),
+    ))
+}
+
+/// Strips a music video's leading `"Artist - "` prefix when the artist matches.
+fn song_title(track: &Track) -> &str {
+    if !track.video {
+        return &track.title;
+    }
+    let Some((lead, rest)) = [" - ", " – ", " — "]
+        .into_iter()
+        .find_map(|sep| track.title.split_once(sep))
+    else {
+        return &track.title;
+    };
+    // Reuses `matching`'s credit splitting, "- Topic" stripping, and diacritic folding.
+    let rest = rest.trim();
+    if !rest.is_empty() && same_name(track, &track.title, lead) {
+        rest
+    } else {
+        &track.title
+    }
+}
+
+fn filter_other_versions(track: &Track, candidates: impl IntoIterator<Item = Track>) -> Vec<Track> {
+    let title = song_title(track);
+    let mut seen = HashSet::from([track.id.clone()]);
+    candidates
+        .into_iter()
+        .filter(|version| {
+            same_album(song_title(version), title)
+                && version.is_by_any(&track.artists)
+                && seen.insert(version.id.clone())
+        })
+        .collect()
 }
 
 /// The songs filter's first page, music videos left out.
 pub(super) async fn songs(q: &Query, query: &str) -> Result<Vec<Track>> {
-    let shelf = first_page(q, query, SearchKind::Songs).await?;
-    Ok(tracks(&shelf).filter(|song| !song.video).collect())
+    let q = q.pinned();
+    let lang = q.hl();
+    let shelf = first_page(&q, query, SearchKind::Songs).await?;
+    Ok(tracks_in(&shelf, &lang)
+        .filter(|song| !song.video)
+        .collect())
 }
 
 /// Adds `new` up to `cap`; says whether it added any with room left.
@@ -222,12 +396,18 @@ fn shelf(json: &str) -> Result<List> {
 
 /// The top result, should it be an artist, album or playlist, with an
 /// artist's banner header, which the search opens with as their page does.
-fn top(json: &str) -> Result<Option<(Card, Option<Header>)>> {
+fn top(json: &str, language: &str) -> Result<Option<(Card, Option<Header>)>> {
     let response: Response = serde_json::from_str(json).map_err(err)?;
     let Some(c) = response.section(|s| s.music_card_shelf_renderer) else {
         return Ok(None);
     };
-    let Some(card) = browse_card(&c.on_tap, Some(&c.title), Some(&c.subtitle), &c.thumbnail) else {
+    let Some(card) = browse_card_in(
+        &c.on_tap,
+        Some(&c.title),
+        Some(&c.subtitle),
+        &c.thumbnail,
+        language,
+    ) else {
         return Ok(None);
     };
     let header = (card.kind == CardKind::Artist && card.thumb.is_some()).then(|| Header {
@@ -261,20 +441,20 @@ fn rows(list: &List) -> impl Iterator<Item = ListItem> + '_ {
     each::<Item>(playable).filter_map(|item| item.music_responsive_list_item_renderer)
 }
 
-fn tracks(list: &List) -> impl Iterator<Item = Track> + '_ {
-    rows(list).filter_map(|row| row.track())
+fn tracks_in<'a>(list: &'a List, language: &'a str) -> impl Iterator<Item = Track> + 'a {
+    rows(list).filter_map(move |row| row.track_in(language))
 }
 
-fn cards(list: &List) -> impl Iterator<Item = Card> + '_ {
-    rows(list).filter_map(|row| row.card())
+fn cards_in<'a>(list: &'a List, language: &'a str) -> impl Iterator<Item = Card> + 'a {
+    rows(list).filter_map(move |row| row.card_in(language))
 }
 
 /// Adds `list` to `section` up to its cap, and gives the next page's token
 /// while this one added some with room left.
-fn add_to(list: &List, section: &mut Section) -> Option<String> {
+fn add_to_in(list: &List, section: &mut Section, language: &str) -> Option<String> {
     let room = match section {
-        Section::Tracks { tracks: t, .. } => grow(t, tracks(list), PLAYLIST_LIMIT),
-        Section::Cards { cards: c, .. } => grow(c, cards(list), SEARCH_CARDS),
+        Section::Tracks { tracks: t, .. } => grow(t, tracks_in(list, language), PLAYLIST_LIMIT),
+        Section::Cards { cards: c, .. } => grow(c, cards_in(list, language), SEARCH_CARDS),
     };
     room.then(|| list.next()).flatten()
 }
@@ -319,7 +499,7 @@ mod tests {
 
     fn tracks_of(rows: &[String]) -> Vec<Track> {
         let json = search(&[shelf_of(rows, "[]")]);
-        tracks(&shelf(&json).unwrap()).collect()
+        tracks_in(&shelf(&json).unwrap(), "en").collect()
     }
 
     const ARTIST: &str =
@@ -398,7 +578,7 @@ mod tests {
             card_row("UCprofile", "USER_CHANNEL", r#"[{"text":"Profile"}]"#),
         ];
         let json = search(&[shelf_of(&rows, "[]")]);
-        let cards: Vec<Card> = cards(&shelf(&json).unwrap()).collect();
+        let cards: Vec<Card> = cards_in(&shelf(&json).unwrap(), "en").collect();
         let shown: Vec<(&str, &str)> = (cards.iter())
             .map(|c| (c.id.as_str(), c.subtitle.as_str()))
             .collect();
@@ -429,22 +609,24 @@ mod tests {
         };
         let playlist = r#"{"browseEndpoint":{"browseId":"VLRDCLAK5uy_n4","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}"#;
         let own = top_shelf("YouTube Music", "104 songs", playlist);
-        let (card, header) = top(&search(&[corrected.to_owned(), own])).unwrap().unwrap();
+        let (card, header) = top(&search(&[corrected.to_owned(), own]), "en")
+            .unwrap()
+            .unwrap();
         assert_eq!(card.kind, CardKind::Playlist);
         assert_eq!(card.id, "RDCLAK5uy_n4");
         assert_eq!(card.title, "Presenting aespa");
         assert_eq!(card.subtitle, "Playlist • 104 songs");
-        assert!(card.thumb.unwrap().ends_with("=w240-h240-l90-rj"));
+        assert!(card.thumb.unwrap().ends_with("=w240-h240-l80-rj"));
         assert!(header.is_none(), "only an artist leads with a banner");
 
         let theirs = top_shelf("Someone", "33K views", playlist);
-        let (card, _) = top(&search(&[theirs])).unwrap().unwrap();
+        let (card, _) = top(&search(&[theirs]), "en").unwrap().unwrap();
         assert_eq!(card.subtitle, "Playlist", "views aren't songs");
 
         let song = top_shelf("", "", r#"{"watchEndpoint":{"videoId":"w0t18LgzTSA"}}"#);
-        let none = top(&search(&[song])).unwrap();
+        let none = top(&search(&[song]), "en").unwrap();
         assert!(none.is_none(), "a song leads no card");
-        assert!(top(&search(&[])).unwrap().is_none());
+        assert!(top(&search(&[]), "en").unwrap().is_none());
     }
 
     #[test]
@@ -467,14 +649,14 @@ mod tests {
         };
         let audience =
             format!(r#"[{{"text":"Artist"}},{DOT_RUN},{{"text":"56.3M monthly audience"}}]"#);
-        let (card, header) = top(&search(&[shelf(&audience)])).unwrap().unwrap();
+        let (card, header) = top(&search(&[shelf(&audience)]), "en").unwrap().unwrap();
         assert_eq!(card.kind, CardKind::Artist, "the card stays for its menus");
         let header = header.unwrap();
         assert_eq!(header.title, "aespa");
         assert_eq!(header.subtitle, "56.3M monthly audience");
         assert_eq!(
             header.thumb.as_deref(),
-            Some("https://yt3.googleusercontent.com/x=w1440-h600-p-l90-rj"),
+            Some("https://yt3.googleusercontent.com/x=w1472-h640-p-l80-rj"),
             "cut to a banner"
         );
         assert!(header.banner);
@@ -485,7 +667,7 @@ mod tests {
         );
         assert_eq!(header.artist_id.as_deref(), Some("UCaespa"));
 
-        let (_, header) = top(&search(&[shelf(r#"[{"text":"Artist"}]"#)]))
+        let (_, header) = top(&search(&[shelf(r#"[{"text":"Artist"}]"#)]), "en")
             .unwrap()
             .unwrap();
         assert_eq!(header.unwrap().subtitle, "", "not the label again");
@@ -509,7 +691,7 @@ mod tests {
             numbered: false,
         };
         for json in [first, more] {
-            let token = add_to(&shelf(&json).unwrap(), &mut section);
+            let token = add_to_in(&shelf(&json).unwrap(), &mut section, "en");
             assert_eq!(token.as_deref(), Some("NEXT"));
         }
         let Section::Tracks { tracks, .. } = &section else {
@@ -518,10 +700,76 @@ mod tests {
         assert_eq!(tracks.len(), 6);
 
         let empty = r#"{"continuationContents":{"musicShelfContinuation":{"contents":[]}}}"#;
-        let ended = add_to(&shelf(empty).unwrap(), &mut section);
+        let ended = add_to_in(&shelf(empty).unwrap(), &mut section, "en");
         assert_eq!(ended, None, "nothing added ends the list");
         assert!(shelf("{}").unwrap().contents.is_empty(), "no results");
         assert!(shelf("not json").is_err());
+    }
+
+    #[test]
+    fn filters_other_versions_by_work_and_artist() {
+        use crate::api::ArtistRef;
+        let by = |name: &str, id: Option<&str>| ArtistRef {
+            id: id.map(str::to_owned),
+            name: name.to_owned(),
+        };
+        let orig = Track {
+            id: "orig".into(),
+            title: "Creep (Remastered)".into(),
+            artists: vec![by("Radiohead", Some("UCrh"))],
+            ..Default::default()
+        };
+        assert_eq!(bare_title("Creep (Remastered)"), "Creep");
+        assert_eq!(bare_title("Halo feat. Guest (Remix)"), "Halo");
+        assert_eq!(bare_title("Halo – Live"), "Halo");
+        assert_eq!(bare_title("Ft. Lauderdale (Live)"), "Ft. Lauderdale");
+        let live_video = Track {
+            id: "live".into(),
+            title: "Radiohead - Creep (Live)".into(),
+            artists: vec![by("Radiohead", None)],
+            video: true,
+            ..Default::default()
+        };
+        assert_eq!(song_title(&live_video), "Creep (Live)");
+        let diacritic_video = Track {
+            id: "halo".into(),
+            title: "Beyoncé – Halo".into(),
+            artists: vec![by("Beyonce - Topic", None)],
+            video: true,
+            ..Default::default()
+        };
+        assert_eq!(song_title(&diacritic_video), "Halo");
+        let acoustic = Track {
+            id: "ac".into(),
+            title: "Creep - Acoustic".into(),
+            artists: vec![by("Radiohead", Some("UCrh"))],
+            ..Default::default()
+        };
+        let cover = Track {
+            id: "cov".into(),
+            title: "Creep".into(),
+            artists: vec![by("Someone Else", Some("UCother"))],
+            ..Default::default()
+        };
+        let other_song = Track {
+            id: "no".into(),
+            title: "Karma Police".into(),
+            artists: vec![by("Radiohead", Some("UCrh"))],
+            ..Default::default()
+        };
+        let kept = filter_other_versions(
+            &orig,
+            [
+                orig.clone(),
+                acoustic.clone(),
+                live_video.clone(),
+                acoustic,
+                cover,
+                other_song,
+            ],
+        );
+        let ids: Vec<&str> = kept.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["ac", "live"]);
     }
 
     #[test]
@@ -531,5 +779,65 @@ mod tests {
         assert!(!grow(&mut list, 4..14, 5), "full");
         assert_eq!(list, [0, 1, 2, 3, 4], "never past the cap");
         assert!(!grow(&mut list, 5..6, 5), "nothing added");
+    }
+
+    #[test]
+    fn as_search_chip_strips_title_sets_grid_and_keeps_continuation() {
+        let cards = Section::Cards {
+            title: "Albums".into(),
+            cards: vec![Card::bare(CardKind::Album, "MPREb_1", "Album")],
+            layout: CardLayout::Carousel,
+        };
+        let page = as_search_chip(cards, Some("TOK".into()));
+        assert!(matches!(
+            page.sections.as_slice(),
+            [Section::Cards {
+                title,
+                layout: CardLayout::Grid,
+                ..
+            }] if title.is_empty()
+        ));
+        assert!(matches!(page.more, Some(More::Search(ref tok)) if tok == "TOK"));
+
+        let tracks = Section::Tracks {
+            title: "Songs".into(),
+            tracks: vec![Track {
+                id: "s1".into(),
+                ..Track::default()
+            }],
+            mode: QueueMode::Radio,
+            numbered: false,
+        };
+        let page = as_search_chip(tracks, None);
+        assert!(matches!(
+            page.sections.as_slice(),
+            [Section::Tracks {
+                title,
+                mode: QueueMode::Radio,
+                ..
+            }] if title.is_empty()
+        ));
+        assert!(page.more.is_none());
+    }
+
+    #[test]
+    fn search_kind_hits_cache_within_ttl() {
+        let cache = ApiCache::new();
+        let g = cache.generation();
+        let shelf_json = search(&[shelf_of(
+            &[row("song1", &format!("[{ARTIST}]"), SONG, "")],
+            r#"[{"nextContinuationData":{"continuation":"NEXT"}}]"#,
+        )]);
+        let parsed = shelf(&shelf_json).unwrap();
+        let page = kind_page(&parsed, "aespa", SearchKind::Songs, "en").unwrap();
+        cache.store_search_shelf("aespa", SearchKind::Songs, "en", "", page, g);
+        let hit = cache
+            .search_shelf("  AESPA ", SearchKind::Songs, "en", "")
+            .unwrap();
+        assert!(matches!(
+            hit.sections.as_slice(),
+            [Section::Tracks { tracks, .. }] if tracks.len() == 1 && tracks[0].id == "song1"
+        ));
+        assert!(matches!(hit.more, Some(More::Search(ref tok)) if tok == "NEXT"));
     }
 }
