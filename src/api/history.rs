@@ -11,7 +11,10 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use url::Url;
 
-use super::{Api, Result, err, innertube::answered_signed_out};
+use super::{
+    Api, Result, err,
+    innertube::{ContentLocale, answered_signed_out, masks},
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +23,7 @@ struct Player {
 }
 
 /// A player answer's `playbackTracking`.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Tracking {
     videostats_playback_url: Option<TrackingUrl>,
@@ -30,7 +33,7 @@ struct Tracking {
     videostats_default_flush_interval_seconds: Option<u32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TrackingUrl {
     base_url: String,
@@ -40,14 +43,13 @@ fn tracking(json: &str) -> Option<Tracking> {
     serde_json::from_str::<Player>(json).ok()?.playback_tracking
 }
 
-/// Prefetched streams can resolve minutes before they play; tracking older
-/// than this is asked for again.
-const TRACKING_FRESH_FOR: Duration = Duration::from_secs(10 * 60);
+/// Tracking stays reusable across replays and loops for an hour.
+const TRACKING_FRESH_FOR: Duration = Duration::from_secs(60 * 60);
 /// Songs prefetched and then skipped leave theirs behind.
 const TRACKING_LIMIT: usize = 32;
 
-/// The tracking of signed-in web player answers the Premium path had, so
-/// `report_play` needn't ask again. Each is taken once, so a replay asks.
+/// Kept playback tracking for signed-in web player answers, so replays and
+/// cold reports skip extra `/player` calls while the entry is fresh.
 static KEPT: Mutex<Kept> = Mutex::new(Kept(Vec::new()));
 
 struct Entry {
@@ -72,14 +74,15 @@ impl Kept {
         self.0.push(entry);
     }
 
-    /// `video_id`'s tracking, while fresh and for the login `cookie` is.
+    /// `video_id`'s tracking while fresh and for the login `cookie` is; stays cached until expiry.
     fn take(&mut self, video_id: &str, cookie: &str, now: Instant) -> Option<Tracking> {
-        let entry = self
-            .0
-            .remove(self.0.iter().position(|e| e.video_id == video_id)?);
-        (Some(entry.login) == login(cookie)
-            && now.saturating_duration_since(entry.at) < TRACKING_FRESH_FOR)
-            .then_some(entry.tracking)
+        let pos = self.0.iter().position(|e| e.video_id == video_id)?;
+        let fresh = now.saturating_duration_since(self.0[pos].at) < TRACKING_FRESH_FOR;
+        if !fresh || Some(self.0[pos].login) != login(cookie) {
+            self.0.remove(pos);
+            return None;
+        }
+        Some(self.0[pos].tracking.clone())
     }
 }
 
@@ -242,8 +245,26 @@ impl Api {
             Some(tracking) => tracking,
             None => {
                 let body = serde_json::json!({ "videoId": super::video_id(video_id)? });
-                let json = self.user_query().post("player", body).await.map_err(err)?;
-                tracking(&json).ok_or("the player response has no playback tracking")?
+                let json = self
+                    .user_query()
+                    .field_mask(masks::PLAYBACK_TRACKING)
+                    .locale(ContentLocale::ENGLISH)
+                    .post("player", body)
+                    .await
+                    .map_err(err)?;
+                let parsed =
+                    tracking(&json).ok_or("the player response has no playback tracking")?;
+                if let Some(kept_entry) = entry(
+                    video_id,
+                    &cookie,
+                    &json,
+                    Some(parsed.clone()),
+                    Instant::now(),
+                ) && self.cookie().as_deref().and_then(login) == Some(kept_entry.login)
+                {
+                    KEPT.lock().unwrap().keep(kept_entry);
+                }
+                parsed
             }
         };
         let playback = tracking
@@ -317,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn reuses_the_premium_answers_tracking_once_for_the_same_login() {
+    fn reuses_tracking_across_replays_for_60_minutes() {
         let now = Instant::now();
         let mut kept = Kept(Vec::new());
         let keep = |kept: &mut Kept, id: &str| kept.keep(answer(id, COOKIE, PLAYER, now).unwrap());
@@ -330,7 +351,15 @@ mod tests {
             taken.videostats_playback_url.unwrap().base_url,
             "https://s.youtube.com/api/stats/playback?ns=yt"
         );
-        assert!(kept.take("a", COOKIE, now).is_none(), "a replay asks again");
+        assert!(
+            kept.take("a", COOKIE, now + Duration::from_secs(30 * 60))
+                .is_some(),
+            "sticky across replays within 60 minutes"
+        );
+        assert!(
+            kept.take("a", COOKIE, now + TRACKING_FRESH_FOR).is_none(),
+            "expired after 60 minutes"
+        );
 
         keep(&mut kept, "b");
         assert!(
