@@ -3,20 +3,29 @@
 
 mod parse;
 
+use std::{
+    collections::VecDeque,
+    future::Future,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use tokio::task::JoinHandle;
+
 use super::{
     Card, CardLayout, QueueMode, Section, Track,
-    innertube::{Error, Query},
+    innertube::{ContentLocale, Error, Query, masks},
     parse::proto::{field, unbase64},
 };
 use crate::i18n::{self, tr_noop};
-use parse::{Shelves, first_page, next_page};
+use parse::{first_page, next_page};
 
 /// Continuations fetched at most after the first page; the whole feed is
 /// five or six pages.
 const CONTINUATIONS: usize = 8;
-/// Pages after the first asked for together, the feed's usual rest.
-/// `Feed::next` sends exactly four.
-const AT_ONCE: usize = 4;
+/// Pages after the first asked for together, keeping speculative waste down.
+/// `Feed::next` sends exactly two.
+const AT_ONCE: usize = 2;
 /// The shelves Home shows, in order: those made from the account's own
 /// listening, each by every English title YouTube has given it.
 const SHELVES: [&[&str]; 6] = [
@@ -46,6 +55,13 @@ fn linked(id: &str) -> Option<&'static str> {
         .map(|(_, title)| *title)
 }
 
+/// Extra English shelf titles shown on Home or genre pages that we translate.
+const EXTRA_SHELVES: [&str; 3] = [
+    tr_noop!("Covers and remixes"),
+    tr_noop!("Featured playlists for you"),
+    tr_noop!("Live performances"),
+];
+
 /// The place in `SHELVES` of a shelf so titled.
 fn slot(title: &str) -> Option<usize> {
     SHELVES.iter().position(|names| names.contains(&title))
@@ -54,9 +70,14 @@ fn slot(title: &str) -> Option<usize> {
 /// A shelf's title as Home shows it: one it knows in the app's language,
 /// as the feed and its copies keep YouTube's English.
 pub fn shelf_title(title: &str) -> &str {
-    (SHELVES.iter().copied().flatten())
-        .find(|name| **name == title)
-        .map_or(title, |name| i18n::text(name))
+    SHELVES
+        .iter()
+        .copied()
+        .flatten()
+        .chain(EXTRA_SHELVES.iter())
+        .copied()
+        .find(|&name| name == title)
+        .map_or(title, i18n::text)
 }
 
 /// A song list of a title Home doesn't know.
@@ -71,6 +92,36 @@ const RECENT: usize = 5;
 const RECENT_EVERY: usize = 3;
 
 const ATTEMPTS: u32 = 4;
+const MADE_PAGE_ATTEMPTS: u32 = 2;
+const PREFETCH_LIMIT: usize = 2;
+const PREFETCH_TTL: Duration = Duration::from_secs(60);
+
+/// One page's parsed shelves and next continuation token.
+type RawPage = (Vec<Section>, Option<String>);
+/// Shelves read across one or more batch pages, the trailing token, and how many pages were consumed.
+type BatchPages = (Vec<Section>, Option<String>, usize);
+
+#[derive(Debug, Clone)]
+struct PageError {
+    message: String,
+    refused: bool,
+}
+
+impl PageError {
+    fn from_innertube(e: Error) -> Self {
+        Self {
+            refused: refused(&e),
+            message: e.to_string(),
+        }
+    }
+
+    fn parse(message: String) -> Self {
+        Self {
+            message,
+            refused: false,
+        }
+    }
+}
 
 /// YouTube refuses a share of signed-in feed requests, in bursts, with "400:
 /// Request contains an invalid argument", and answers the same one moments later.
@@ -78,26 +129,250 @@ fn refused(e: &Error) -> bool {
     matches!(e, Error::Status(400, _))
 }
 
-async fn browse(q: &Query, body: &serde_json::Value, attempts: u32) -> Result<String, String> {
+async fn browse_home(q: &Query, attempts: u32) -> Result<String, PageError> {
+    let q = q.clone().field_mask(masks::browse(true));
     let mut attempt = 1;
     loop {
-        match q.post("browse", body.clone()).await {
+        match q.browse("FEmusic_home", None).await {
             Ok(json) => return Ok(json),
             Err(e) if attempt < attempts && refused(&e) => {
                 log::debug!("the home feed was refused, asking again: {e}");
-                let wait = std::time::Duration::from_millis(300 * u64::from(attempt));
-                tokio::time::sleep(wait).await;
+                tokio::time::sleep(Duration::from_millis(300 * u64::from(attempt))).await;
                 attempt += 1;
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(PageError::from_innertube(e)),
         }
     }
 }
 
-/// The first page's continuation token and the next three pages'. YouTube
-/// keeps the feed as a snapshot, and its pages' tokens differ only in the
-/// shelf they start from: field 1 inside field 3 of field 80226972, and that
-/// plus one in field 318126543 inside field 15, each layer base64.
+async fn browse_continuation(q: &Query, token: &str, attempts: u32) -> Result<String, PageError> {
+    let q = q.clone().field_mask(masks::browse(true));
+    let mut attempt = 1;
+    loop {
+        match q.continuation("browse", token).await {
+            Ok(json) => return Ok(json),
+            Err(e) if attempt < attempts && refused(&e) => {
+                log::debug!("the home feed was refused, asking again: {e}");
+                tokio::time::sleep(Duration::from_millis(300 * u64::from(attempt))).await;
+                attempt += 1;
+            }
+            Err(e) => return Err(PageError::from_innertube(e)),
+        }
+    }
+}
+
+async fn fetch_continuation_page(
+    q: Query,
+    token: String,
+    language: String,
+    attempts: u32,
+) -> Result<RawPage, PageError> {
+    let body = browse_continuation(&q, &token, attempts).await?;
+    next_page(&body, &language).map_err(PageError::parse)
+}
+
+/// One in-flight batch of Home continuation pages, aborting any unused tasks on drop.
+pub struct HomeBatch {
+    tokens: Vec<String>,
+    locale: ContentLocale,
+    created: Instant,
+    /// True for a tail split off after early release, whose first page ran with fewer attempts.
+    sliced: bool,
+    tasks: Vec<Option<JoinHandle<Result<RawPage, PageError>>>>,
+}
+
+impl Drop for HomeBatch {
+    fn drop(&mut self) {
+        self.cancel_from(0);
+    }
+}
+
+impl HomeBatch {
+    fn start<F, Fut>(tokens: Vec<String>, locale: ContentLocale, mut fetch: F) -> Self
+    where
+        F: FnMut(String, u32) -> Fut,
+        Fut: Future<Output = Result<RawPage, PageError>> + Send + 'static,
+    {
+        let tasks = tokens
+            .iter()
+            .enumerate()
+            .map(|(i, token)| {
+                let attempts = if i == 0 { ATTEMPTS } else { MADE_PAGE_ATTEMPTS };
+                Some(tokio::spawn(fetch(token.clone(), attempts)))
+            })
+            .collect();
+        Self {
+            tokens,
+            locale,
+            created: Instant::now(),
+            sliced: false,
+            tasks,
+        }
+    }
+
+    fn cancel_from(&mut self, from: usize) {
+        for slot in self.tasks.iter_mut().skip(from) {
+            if let Some(handle) = slot.take() {
+                handle.abort();
+            }
+        }
+    }
+
+    /// Reads pages in order until `stop_when` fires, a page fails, or tokens diverge,
+    /// handing back any still-in-flight tail so the next step can consume it.
+    async fn read<F, Fut, P>(
+        &mut self,
+        mut retry: Option<F>,
+        mut stop_when: P,
+    ) -> Result<(BatchPages, Option<Self>), PageError>
+    where
+        F: FnMut(String, u32) -> Fut,
+        Fut: Future<Output = Result<RawPage, PageError>>,
+        P: FnMut(&[Section], Option<&str>, usize) -> bool,
+    {
+        let mut sections = Vec::new();
+        let mut next = None;
+        for index in 0..self.tokens.len() {
+            let Some(handle) = self.tasks[index].take() else {
+                break;
+            };
+            let mut answer = match handle.await {
+                Ok(res) => res,
+                Err(e) => Err(PageError::parse(e.to_string())),
+            };
+            // A sliced tail's first page ran with fewer attempts; give a refusal the remaining ones.
+            if index == 0
+                && self.sliced
+                && let Err(ref e) = answer
+                && e.refused
+                && let Some(ref mut f) = retry
+            {
+                let extra = ATTEMPTS.saturating_sub(MADE_PAGE_ATTEMPTS).max(1);
+                answer = f(self.tokens[0].clone(), extra).await;
+            }
+            let (more, page_next) = match answer {
+                Ok(page) => page,
+                Err(e) => {
+                    self.cancel_from(index + 1);
+                    if index == 0 {
+                        return Err(e);
+                    }
+                    log::debug!("a later page of the home feed failed: {}", e.message);
+                    return Ok(((sections, next, index), None));
+                }
+            };
+            sections.extend(more);
+            next = page_next;
+            let read = index + 1;
+            let leads_on = read >= self.tokens.len() || next.as_deref() == Some(&self.tokens[read]);
+            if !leads_on {
+                if next.is_some() {
+                    log::debug!("the home feed's tokens no longer match the pages made");
+                }
+                self.cancel_from(read);
+                return Ok(((sections, next, read), None));
+            }
+            if stop_when(&sections, next.as_deref(), read) {
+                let tail = if read < self.tokens.len() {
+                    let tokens = self.tokens.split_off(read);
+                    let tasks = self.tasks.split_off(read);
+                    Some(Self {
+                        tokens,
+                        locale: self.locale.clone(),
+                        created: self.created,
+                        sliced: true,
+                        tasks,
+                    })
+                } else {
+                    None
+                };
+                return Ok(((sections, next, read), tail));
+            }
+        }
+        Ok(((sections, next, self.tokens.len()), None))
+    }
+}
+
+/// Bounded in-flight cache for eagerly started Home continuation batches.
+pub struct HomePrefetch {
+    max_age: Duration,
+    entries: Arc<Mutex<VecDeque<HomeBatch>>>,
+}
+
+impl Default for HomePrefetch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HomePrefetch {
+    pub fn new() -> Self {
+        Self::with_max_age(PREFETCH_TTL)
+    }
+
+    fn with_max_age(max_age: Duration) -> Self {
+        Self {
+            max_age,
+            entries: Arc::new(Mutex::new(VecDeque::new())),
+        }
+    }
+
+    pub fn store(&self, batch: HomeBatch) {
+        let Some(token) = batch.tokens.first().cloned() else {
+            return;
+        };
+        let now = Instant::now();
+        let age = now.saturating_duration_since(batch.created);
+        if age >= self.max_age {
+            return;
+        }
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            entries.retain(|b| now.saturating_duration_since(b.created) < self.max_age);
+            entries.retain(|b| b.tokens.first() != Some(&token));
+            while entries.len() >= PREFETCH_LIMIT {
+                entries.pop_front();
+            }
+            entries.push_back(batch);
+        }
+        // Drop and abort an untouched batch once its TTL passes so it never lingers.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(&self.entries);
+            let max_age = self.max_age;
+            let wait = self.max_age - age;
+            rt.spawn(async move {
+                tokio::time::sleep(wait).await;
+                if let Some(entries) = weak.upgrade() {
+                    let now = Instant::now();
+                    entries
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .retain(|b| now.saturating_duration_since(b.created) < max_age);
+                }
+            });
+        }
+    }
+
+    pub fn take(&self, token: &str, locale: &ContentLocale) -> Option<HomeBatch> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        entries.retain(|b| now.saturating_duration_since(b.created) < self.max_age);
+        let pos = entries.iter().position(|b| {
+            b.tokens.first().map(String::as_str) == Some(token) && b.locale == *locale
+        })?;
+        entries.remove(pos)
+    }
+
+    pub fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+/// The first page's continuation token and the next page's. Tokens differ only in
+/// their start shelf: field 1 in 80226972.3 and +1 in 15.318126543.1, each base64.
 fn later_tokens(token: &str) -> Option<[String; AT_ONCE]> {
     use base64::Engine as _;
     let (outer, outer_b64) = unbase64(token.replace("%3D", "=").as_bytes())?;
@@ -141,90 +416,125 @@ pub struct Feed {
     pages_left: usize,
     /// The place in `SHELVES` of the next shelf to show.
     next: usize,
-    /// A visitor ID set for the first page, kept for the rest, as their
-    /// tokens may be tied to it.
-    visitor: Option<String>,
+    /// Locale page 1 asked for, kept for continuations and prefetch.
+    locale: ContentLocale,
 }
 
 impl Feed {
-    /// The first page. `q` must send the sign-in cookie: the feed is personal.
-    /// `visitor` replaces the kept one.
-    pub async fn first(q: &Query, visitor: Option<&str>) -> Result<Self, String> {
-        let body = serde_json::json!({ "browseId": "FEmusic_home" });
-        let q = q.clone().visitor(visitor);
-        let (held, token) = first_page(&browse(&q, &body, ATTEMPTS).await?)?;
-        Ok(Self {
+    /// The first page; starts the 2-page continuation batch in `prefetch` when more follows.
+    pub async fn first(
+        q: &Query,
+        prefetch: Option<&HomePrefetch>,
+    ) -> Result<(Self, Vec<Section>), String> {
+        let q = q.pinned();
+        let locale = q.resolved_locale();
+        let body = browse_home(&q, ATTEMPTS).await.map_err(|e| e.message)?;
+        let (held, token) = first_page(&body, locale.hl())?;
+        let mut feed = Self {
             held,
             token,
             pages_left: CONTINUATIONS,
             next: 0,
-            visitor: visitor.map(str::to_owned),
-        })
+            locale,
+        };
+        let sections = feed.release();
+        feed.prefetch_first(&q, prefetch);
+        Ok((feed, sections))
+    }
+
+    fn prefetch_first(&self, q: &Query, prefetch: Option<&HomePrefetch>) {
+        let (Some(cache), Some(tok)) = (prefetch, self.token.as_deref()) else {
+            return;
+        };
+        let Some(tokens) = later_tokens(tok) else {
+            return;
+        };
+        let q = q.clone().locale(self.locale.clone());
+        let lang = self.locale.hl().to_owned();
+        let batch = HomeBatch::start(tokens.to_vec(), self.locale.clone(), move |t, attempts| {
+            fetch_continuation_page(q.clone(), t, lang.clone(), attempts)
+        });
+        cache.store(batch);
     }
 
     pub fn done(&self) -> bool {
         self.token.is_none()
     }
 
-    /// Reads the next page, or after the first the next `AT_ONCE` together.
-    /// Should the next fail, the feed ends with what was read.
-    pub async fn next(&mut self, q: &Query) -> Result<(), String> {
-        let Some(token) = self.token.take() else {
-            return Ok(());
-        };
-        let q = q.clone().visitor(self.visitor.as_deref());
-        let page = |token: &str, attempts| {
-            let body = serde_json::json!({ "continuation": token });
-            let q = &q;
-            async move { next_page(&browse(q, &body, attempts).await?) }
-        };
-        // Only the first page's token gives the page length.
-        let tokens = (self.pages_left == CONTINUATIONS)
-            .then(|| later_tokens(&token))
-            .flatten();
-        let Some(tokens) = tokens else {
-            self.add(page(&token, ATTEMPTS).await?);
-            return Ok(());
-        };
-        // Made pages retry once: the batch waits for its slowest, and a
-        // failed one is read again later.
-        let [a, b, c, d] = &tokens;
-        let (a, b, c, d) = tokio::join!(page(a, ATTEMPTS), page(b, 2), page(c, 2), page(d, 2));
-        self.add_batch(&tokens, [a, b, c, d])
-    }
-
-    /// Adds a batch's pages in order, stopping at one that failed or led
-    /// elsewhere; the rest is then read one by one.
-    fn add_batch(
+    /// Reads the next page or eagerly started batch, releasing early when `stop_on_top` is set
+    /// and storing any unused tail only if the feed still has shelves left to find.
+    pub async fn next_step(
         &mut self,
-        tokens: &[String],
-        answers: impl IntoIterator<Item = Shelves>,
-    ) -> Result<(), String> {
-        for (i, answer) in answers.into_iter().enumerate() {
-            match answer {
-                Ok(answer) => self.add(answer),
-                Err(e) if i == 0 => return Err(e),
-                Err(e) => {
-                    log::debug!("a later page of the home feed failed: {e}");
-                    break;
-                }
-            }
-            // Leading nowhere ends the feed; elsewhere, the tokens were wrong.
-            if let Some(next) = tokens.get(i + 1)
-                && self.token.as_ref() != Some(next)
-            {
-                if self.token.is_some() {
-                    log::debug!("the home feed's tokens no longer match the pages made");
-                }
-                break;
-            }
+        q: &Query,
+        prefetch: Option<&HomePrefetch>,
+        stop_on_top: bool,
+    ) -> Result<Vec<Section>, String> {
+        let Some(token) = self.token.take() else {
+            return Ok(self.release());
+        };
+        let q = q.clone().locale(self.locale.clone());
+        let mut batch = prefetch.and_then(|p| p.take(&token, &self.locale));
+        if batch.is_none()
+            && self.pages_left == CONTINUATIONS
+            && let Some(tokens) = later_tokens(&token)
+        {
+            let q = q.clone();
+            let lang = self.locale.hl().to_owned();
+            batch = Some(HomeBatch::start(
+                tokens.to_vec(),
+                self.locale.clone(),
+                move |t, attempts| fetch_continuation_page(q.clone(), t, lang.clone(), attempts),
+            ));
         }
-        Ok(())
+        if let Some(mut batch) = batch {
+            let q_retry = q.clone();
+            let lang = self.locale.hl().to_owned();
+            let wanted_slot = self.next;
+            let ((more, next_tok, pages), tail) = batch
+                .read(
+                    Some(move |t: String, attempts: u32| {
+                        fetch_continuation_page(q_retry.clone(), t, lang.clone(), attempts)
+                    }),
+                    |sections, next, _| {
+                        stop_on_top
+                            && (next.is_none()
+                                || sections
+                                    .iter()
+                                    .any(|s| slot(s.title()) == Some(wanted_slot)))
+                    },
+                )
+                .await
+                .map_err(|e| e.message)?;
+            self.held.extend(more);
+            self.pages_left = self.pages_left.saturating_sub(pages);
+            self.token = next_tok.filter(|_| self.pages_left > 0);
+            return Ok(self.finish_step(tail, prefetch));
+        }
+        let page = fetch_continuation_page(q, token, self.locale.hl().to_owned(), ATTEMPTS)
+            .await
+            .map_err(|e| e.message)?;
+        self.add(page);
+        Ok(self.release())
     }
 
-    fn add(&mut self, (more, token): (Vec<Section>, Option<String>)) {
+    /// Releases ready shelves first, dropping any trailing batch if all shelves are now in.
+    fn finish_step(
+        &mut self,
+        tail: Option<HomeBatch>,
+        prefetch: Option<&HomePrefetch>,
+    ) -> Vec<Section> {
+        let released = self.release();
+        if !self.done()
+            && let (Some(cache), Some(tail)) = (prefetch, tail)
+        {
+            cache.store(tail);
+        }
+        released
+    }
+
+    fn add(&mut self, (more, token): RawPage) {
         self.held.extend(more);
-        self.pages_left -= 1;
+        self.pages_left = self.pages_left.saturating_sub(1);
         self.token = token.filter(|_| self.pages_left > 0);
     }
 
@@ -290,7 +600,7 @@ pub fn arrange(sections: Vec<Section>) -> Vec<Section> {
         token: None,
         pages_left: 0,
         next: 0,
-        visitor: None,
+        locale: ContentLocale::ENGLISH,
     };
     feed.release()
 }
@@ -337,34 +647,26 @@ mod tests {
 
     /// A first page's token in YouTube's layout.
     fn feed_token(shelf: u8) -> String {
+        use crate::proto::push_bytes_field;
         use base64::{Engine as _, engine::general_purpose as gp};
-        fn push_varint(mut v: u64, bytes: &mut Vec<u8>) {
-            while v >= 0x80 {
-                bytes.push(v as u8 | 0x80);
-                v >>= 7;
-            }
-            bytes.push(v as u8);
-        }
-        fn len_field(field: u64, value: &[u8]) -> Vec<u8> {
-            let mut bytes = Vec::new();
-            push_varint(field << 3 | 2, &mut bytes);
-            push_varint(value.len() as u64, &mut bytes);
-            bytes.extend_from_slice(value);
-            bytes
-        }
         // Fields to step over: varint, fixed32, fixed64.
         let mut nested = vec![
             0x18, 0xac, 0x02, 0x25, 1, 2, 3, 4, 0x29, 1, 2, 3, 4, 5, 6, 7, 8,
         ];
-        nested.extend(len_field(11, b"snapshot_a-c"));
-        nested.extend(len_field(318_126_543, &[0x08, shelf + 1]));
+        push_bytes_field(&mut nested, 11, b"snapshot_a-c");
+        push_bytes_field(&mut nested, 318_126_543, &[0x08, shelf + 1]);
         let mut inner = vec![0x08, shelf];
-        inner.extend(len_field(15, gp::URL_SAFE_NO_PAD.encode(nested).as_bytes()));
-        let mut browse = len_field(2, b"FEmusic_home");
-        browse.extend(len_field(3, gp::STANDARD.encode(inner).as_bytes()));
-        gp::STANDARD
-            .encode(len_field(80_226_972, &browse))
-            .replace('=', "%3D")
+        push_bytes_field(
+            &mut inner,
+            15,
+            gp::URL_SAFE_NO_PAD.encode(nested).as_bytes(),
+        );
+        let mut browse = Vec::new();
+        push_bytes_field(&mut browse, 2, b"FEmusic_home");
+        push_bytes_field(&mut browse, 3, gp::STANDARD.encode(inner).as_bytes());
+        let mut outer = Vec::new();
+        push_bytes_field(&mut outer, 80_226_972, &browse);
+        gp::STANDARD.encode(&outer).replace('=', "%3D")
     }
 
     #[test]
@@ -372,84 +674,14 @@ mod tests {
         let token = feed_token(3);
         assert!(token.ends_with("%3D"), "padded, as YouTube's are");
         let tokens = later_tokens(&token).expect("laid out as YouTube's");
-        assert_eq!(tokens, [3, 6, 9, 12].map(feed_token));
+        assert_eq!(tokens, [3, 6].map(feed_token));
         assert_eq!(later_tokens("not a token"), None);
         // Short of the padding, which is optional.
         for len in 0..token.len() - "%3D".len() {
             assert_eq!(later_tokens(&token[..len]), None, "cut at {len}");
         }
         assert_eq!(later_tokens(&feed_token(0)), None, "no page length");
-        assert_eq!(later_tokens(&feed_token(40)), None, "past one byte");
-    }
-
-    #[test]
-    fn adds_a_batch_up_to_where_it_goes_wrong() {
-        let tokens = ["t1", "t2", "t3", "t4"].map(str::to_owned);
-        let page = |title: &str, next: Option<&str>| -> Shelves {
-            Ok((vec![shelf(title, &[title])], next.map(str::to_owned)))
-        };
-        let read = |answers: [Shelves; 4]| {
-            let mut feed = feed(Vec::new());
-            // As `next` leaves it.
-            feed.pages_left = CONTINUATIONS;
-            feed.token = None;
-            let ok = feed.add_batch(&tokens, answers).is_ok();
-            let held = titles(&feed.held).join(" ");
-            (ok, held, feed.token, CONTINUATIONS - feed.pages_left)
-        };
-        let token = |t: &str| Some(t.to_owned());
-
-        let all = [
-            page("a", Some("t2")),
-            page("b", Some("t3")),
-            page("c", Some("t4")),
-            page("d", Some("t5")),
-        ];
-        assert_eq!(
-            read(all),
-            (true, "a b c d".into(), token("t5"), 4),
-            "read on from the last"
-        );
-
-        let ended = [
-            page("a", Some("t2")),
-            page("b", None),
-            page("", None),
-            page("", None),
-        ];
-        assert_eq!(read(ended), (true, "a b".into(), None, 2), "the feed ended");
-
-        let failed = [
-            page("a", Some("t2")),
-            page("b", Some("t3")),
-            Err("refused".to_owned()),
-            page("d", None),
-        ];
-        assert_eq!(
-            read(failed),
-            (true, "a b".into(), token("t3"), 2),
-            "the failed page read again"
-        );
-
-        let elsewhere = [
-            page("a", Some("other")),
-            page("wrong", Some("t3")),
-            page("wrong", Some("t4")),
-            page("wrong", None),
-        ];
-        assert_eq!(
-            read(elsewhere),
-            (true, "a".into(), token("other"), 1),
-            "made tokens that lead elsewhere are dropped"
-        );
-
-        let first_failed = [
-            Err("refused".to_owned()),
-            page("b", Some("t3")),
-            page("c", Some("t4")),
-            page("d", None),
-        ];
-        assert_eq!(read(first_failed), (false, String::new(), None, 0));
+        assert_eq!(later_tokens(&feed_token(64)), None, "past one byte");
     }
 
     #[test]
@@ -503,8 +735,206 @@ mod tests {
             token: Some("next".to_owned()),
             pages_left: 3,
             next: 0,
-            visitor: None,
+            locale: ContentLocale::ENGLISH,
         }
+    }
+
+    #[tokio::test]
+    async fn home_batch_releases_early_and_preserves_tail_with_refusal_retry() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+
+        let retried = Arc::new(AtomicU32::new(0));
+        let tokens: Vec<String> = ["t1", "t2", "t3"].into_iter().map(str::to_owned).collect();
+        let mut batch =
+            HomeBatch::start(tokens, ContentLocale::ENGLISH, |tok, attempts| async move {
+                match tok.as_str() {
+                    "t1" => {
+                        assert_eq!(attempts, ATTEMPTS);
+                        Ok((vec![shelf("Listen again", &["a"])], Some("t2".into())))
+                    }
+                    "t2" => {
+                        assert_eq!(attempts, MADE_PAGE_ATTEMPTS);
+                        Err(PageError {
+                            message: "400".into(),
+                            refused: true,
+                        })
+                    }
+                    "t3" => Ok((vec![shelf("Mixed for you", &["m"])], None)),
+                    _ => unreachable!(),
+                }
+            });
+        let ((pages, next, count), tail) = batch
+            .read::<fn(String, u32) -> std::future::Ready<Result<RawPage, PageError>>, _, _>(
+                None,
+                |sections, _, _| sections.iter().any(|s| slot(s.title()) == Some(0)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(titles(&pages), ["Listen again"]);
+        assert_eq!(next.as_deref(), Some("t2"));
+        assert_eq!(count, 1);
+
+        let mut tail = tail.expect("unused pages kept in flight");
+        assert!(tail.sliced);
+        let retried_clone = Arc::clone(&retried);
+        let ((more, end, tail_count), rest) = tail
+            .read(
+                Some(move |tok: String, extra: u32| {
+                    retried_clone.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        assert_eq!(tok, "t2");
+                        assert_eq!(extra, ATTEMPTS - MADE_PAGE_ATTEMPTS);
+                        Ok((vec![shelf("Quick picks", &["q"])], Some("t3".into())))
+                    }
+                }),
+                |_, _, _| false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried.load(Ordering::Relaxed), 1);
+        assert_eq!(titles(&more), ["Quick picks", "Mixed for you"]);
+        assert_eq!(end, None);
+        assert_eq!(tail_count, 2);
+        assert!(rest.is_none());
+    }
+
+    #[tokio::test]
+    async fn home_batch_cancels_trailing_pages_on_divergence_or_end() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let tokens = vec!["t1".into(), "t2".into()];
+        let flag = Arc::clone(&cancelled);
+        let mut batch = HomeBatch::start(tokens, ContentLocale::ENGLISH, move |tok, _| {
+            let flag = Arc::clone(&flag);
+            async move {
+                if tok == "t1" {
+                    Ok((vec![shelf("Listen again", &["a"])], Some("diverged".into())))
+                } else {
+                    let _guard = DropFlag(flag);
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            }
+        });
+        let ((pages, next, read), tail) = batch
+            .read::<fn(String, u32) -> std::future::Ready<Result<RawPage, PageError>>, _, _>(
+                None,
+                |_, _, _| false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(titles(&pages), ["Listen again"]);
+        assert_eq!(next.as_deref(), Some("diverged"));
+        assert_eq!(read, 1);
+        assert!(tail.is_none());
+        tokio::task::yield_now().await;
+        assert!(cancelled.load(Ordering::SeqCst), "trailing task aborted");
+    }
+
+    #[tokio::test]
+    async fn home_prefetch_caps_entries_and_expires_old_batches() {
+        let locale = ContentLocale::ENGLISH;
+        let ja = ContentLocale::new(Some("ja".into()), None);
+        let mk = |tok: &str| {
+            HomeBatch::start(vec![tok.into()], locale.clone(), |_, _| async {
+                Ok((Vec::new(), None))
+            })
+        };
+        let cache = HomePrefetch::new();
+        cache.store(mk("a"));
+        cache.store(mk("b"));
+        cache.store(mk("c"));
+        assert!(
+            cache.take("a", &locale).is_none(),
+            "oldest evicted at cap 2"
+        );
+        assert!(cache.take("b", &ja).is_none(), "locale must match");
+        assert!(cache.take("b", &locale).is_some());
+        cache.clear();
+        assert!(cache.take("c", &locale).is_none());
+
+        let short = HomePrefetch::with_max_age(Duration::from_millis(5));
+        short.store(mk("x"));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert!(short.take("x", &locale).is_none(), "expired after TTL");
+
+        // Already-expired batches are dropped on store instead of entering the cache.
+        let mut expired = mk("stale");
+        expired.created = Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .unwrap_or_else(Instant::now);
+        let zero = HomePrefetch::with_max_age(Duration::ZERO);
+        zero.store(expired);
+        assert!(zero.take("stale", &locale).is_none());
+    }
+
+    #[tokio::test]
+    async fn finish_step_drops_prefetch_tail_when_feed_is_done() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let pending_batch = |tok: &str, flag: Arc<AtomicBool>| {
+            HomeBatch::start(vec![tok.into()], ContentLocale::ENGLISH, move |_, _| {
+                let guard = DropFlag(Arc::clone(&flag));
+                async move {
+                    let _guard = guard;
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            })
+        };
+
+        let cache = HomePrefetch::new();
+        let all: Vec<Section> = SHELVES
+            .iter()
+            .map(|names| shelf(names[0], &["x"]))
+            .collect();
+        let mut full = feed(all);
+        let tail = pending_batch("t_done", Arc::clone(&cancelled));
+        tokio::task::yield_now().await;
+        let shown = full.finish_step(Some(tail), Some(&cache));
+        assert_eq!(shown.len(), SHELVES.len());
+        assert!(full.done());
+        assert!(
+            cache.take("t_done", &ContentLocale::ENGLISH).is_none(),
+            "done feed never stores trailing batch"
+        );
+        tokio::task::yield_now().await;
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "orphaned trailing task aborted immediately"
+        );
+
+        let keep_flag = Arc::new(AtomicBool::new(false));
+        let mut partial = feed(vec![shelf("Listen again", &["a"])]);
+        let tail = pending_batch("t_keep", Arc::clone(&keep_flag));
+        let shown = partial.finish_step(Some(tail), Some(&cache));
+        assert_eq!(titles(&shown), ["Listen again"]);
+        assert!(!partial.done());
+        assert!(
+            cache.take("t_keep", &ContentLocale::ENGLISH).is_some(),
+            "incomplete feed keeps trailing batch"
+        );
     }
 
     #[test]
