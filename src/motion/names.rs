@@ -46,11 +46,11 @@ pub fn sure(
                 })
         })
         .collect();
-    let album = album.map(normalised).filter(|album| !album.is_empty());
+    let album = album.map(self::album).filter(|album| !album.is_empty());
     let mut seen = HashSet::new();
     // On-album first; `seen` drops their second copy and the search's own repeats.
     sure.iter()
-        .filter(|candidate| candidate.album.as_deref().map(normalised) == album)
+        .filter(|candidate| candidate.album.as_deref().map(self::album) == album)
         .chain(&sure)
         .filter(|candidate| seen.insert(candidate.id.as_str()))
         .map(|candidate| candidate.id.clone())
@@ -60,15 +60,34 @@ pub fn sure(
 /// Lowercase, without accents, without Apple's " - Single" or " - EP", and
 /// only letters and digits.
 pub fn normalised(name: &str) -> String {
-    let mut name = name;
+    alphanumeric(&folded(name))
+}
+
+/// An album's name as a match compares it; one of only symbols stays itself,
+/// so "÷" matches only "÷".
+pub fn album(name: &str) -> String {
+    let folded = folded(name);
+    let plain = alphanumeric(&folded);
+    if plain.is_empty() {
+        folded.trim().to_owned()
+    } else {
+        plain
+    }
+}
+
+fn alphanumeric(folded: &str) -> String {
+    folded.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn folded(name: &str) -> String {
+    let mut name = name.trim();
     for suffix in [" - Single", " - EP"] {
         name = name.strip_suffix(suffix).unwrap_or(name);
     }
-    // Decomposed, an accent is a mark of its own, which the filter drops.
+    // Decomposed, an accent is a mark of its own, which `normalised` drops.
     DecomposingNormalizerBorrowed::new_nfd()
         .normalize(name)
         .chars()
-        .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -92,6 +111,12 @@ mod tests {
         assert_eq!(normalised("Midnights - Single"), "midnights");
         assert_eq!(normalised("Red - EP"), "red");
         assert_eq!(normalised("÷"), "");
+        assert_eq!(album("÷"), "÷");
+        assert_eq!(album(" ÷ - Single "), "÷");
+        assert_eq!(album("★"), "★");
+        assert_eq!(album("+"), "+");
+        assert_eq!(album("   "), "");
+        assert_ne!(album("÷ (Deluxe)"), album("÷"));
     }
 
     #[test]
