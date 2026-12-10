@@ -1,0 +1,243 @@
+//! Hand-picked song versions keyed by the original video ID, capped as an LRU.
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::{VERSIONS_SAVES, data_dir, read_json_within};
+use crate::api::Track;
+
+/// Oldest pick drops once full.
+pub const LIMIT: usize = 500;
+const MOST_BYTES: u64 = 4 << 20;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Pick {
+    /// Kept so opening the version sheet on a pick can revert to the original.
+    original: Track,
+    version: Track,
+    /// Unix seconds when picked, for LRU eviction and tie-breaking reverse lookups.
+    picked: i64,
+}
+
+/// Maps original video ID -> picked replacement `Track`, with reverse lookup.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Versions {
+    picks: HashMap<String, Pick>,
+}
+
+impl Serialize for Versions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.picks.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Versions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = HashMap::<String, serde_json::Value>::deserialize(deserializer)?;
+        let mut picks: HashMap<String, Pick> = raw
+            .into_iter()
+            .filter_map(|(id, value)| {
+                let pick: Pick = serde_json::from_value(value).ok()?;
+                (!id.is_empty() && pick.version.id != id).then_some((id, pick))
+            })
+            .collect();
+        if picks.len() > LIMIT {
+            let mut by_age: Vec<(i64, String)> =
+                picks.iter().map(|(k, v)| (v.picked, k.clone())).collect();
+            by_age.sort_unstable();
+            let drop_count = picks.len() - LIMIT;
+            for (_, key) in by_age.into_iter().take(drop_count) {
+                picks.remove(&key);
+            }
+        }
+        Ok(Self { picks })
+    }
+}
+
+fn path() -> PathBuf {
+    data_dir().join("versions.json")
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+impl Versions {
+    pub fn load() -> Self {
+        read_json_within(&path(), MOST_BYTES).unwrap_or_default()
+    }
+
+    pub fn save(&self, ticket: u64) -> bool {
+        VERSIONS_SAVES.save(ticket, &path(), self, "the version picks")
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.picks.len()
+    }
+
+    /// The version chosen to play in place of `original_id`, if any.
+    pub fn version(&self, original_id: &str) -> Option<&Track> {
+        self.picks.get(original_id).map(|p| &p.version)
+    }
+
+    /// The original track `picked_id` stands in for; newest pick wins if two share it.
+    pub fn original_of(&self, picked_id: &str) -> Option<&Track> {
+        self.picks
+            .iter()
+            .filter(|(_, p)| p.version.id == picked_id)
+            .max_by(|(ka, a), (kb, b)| a.picked.cmp(&b.picked).then_with(|| ka.cmp(kb)))
+            .map(|(_, p)| &p.original)
+    }
+
+    /// True if `id` is a hand-picked version, so automatic song-version swaps leave it alone.
+    pub fn is_picked(&self, id: &str) -> bool {
+        self.original_of(id).is_some()
+    }
+
+    /// Returns `(original, active_version)` for `track`, or `(track, track)` with no pick.
+    pub fn resolve<'a>(&'a self, track: &'a Track) -> (&'a Track, &'a Track) {
+        let original = self.original_of(&track.id).unwrap_or(track);
+        let version = self.version(&original.id).unwrap_or(original);
+        (original, version)
+    }
+
+    /// Picks `version` for `original`; picking `original` itself reverts the choice.
+    pub fn pick(&mut self, version: Track, original: Track) -> bool {
+        self.pick_at(version, original, now_unix())
+    }
+
+    /// Like `pick`, with an explicit timestamp for deterministic LRU eviction.
+    pub fn pick_at(&mut self, version: Track, original: Track, now: i64) -> bool {
+        if version.id == original.id {
+            return self.picks.remove(&original.id).is_some();
+        }
+        // Drop any pick owned by the target version so picks can never chain.
+        self.picks.remove(&version.id);
+        // Collapse incoming 2-hop chains (X -> original -> version), dropping self-loops.
+        self.picks.retain(|key, pick| {
+            if pick.version.id != original.id {
+                return true;
+            }
+            if key == &version.id || pick.original.id == version.id {
+                return false;
+            }
+            pick.version = version.clone();
+            true
+        });
+        if !self.picks.contains_key(&original.id)
+            && self.picks.len() >= LIMIT
+            && let Some(oldest) = self
+                .picks
+                .iter()
+                .min_by(|(ka, a), (kb, b)| a.picked.cmp(&b.picked).then_with(|| ka.cmp(kb)))
+                .map(|(k, _)| k.clone())
+        {
+            self.picks.remove(&oldest);
+        }
+        self.picks.insert(
+            original.id.clone(),
+            Pick {
+                original,
+                version,
+                picked: now,
+            },
+        );
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: format!("Song {id}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn enforces_lru_limit_avoids_chains_and_reverses() {
+        let mut versions = Versions::default();
+        for i in 0..=LIMIT {
+            versions.pick_at(song(&format!("p{i}")), song(&format!("o{i}")), i as i64);
+        }
+        assert_eq!(versions.len(), LIMIT);
+        assert!(versions.version("o0").is_none(), "oldest evicted");
+        assert_eq!(
+            versions
+                .version(&format!("o{LIMIT}"))
+                .map(|t| t.id.as_str()),
+            Some(format!("p{LIMIT}").as_str())
+        );
+
+        // Picking the original takes the pick back.
+        assert!(versions.pick_at(song("o1"), song("o1"), 1000));
+        assert!(versions.version("o1").is_none());
+        assert!(!versions.pick_at(song("o1"), song("o1"), 1001));
+
+        // Reverse lookup finds the original.
+        assert_eq!(
+            versions.original_of("p2").map(|t| t.id.as_str()),
+            Some("o2")
+        );
+        assert!(versions.is_picked("p2"));
+        let picked = song("p2");
+        let (orig, active) = versions.resolve(&picked);
+        assert_eq!((orig.id.as_str(), active.id.as_str()), ("o2", "p2"));
+
+        // Picking o3 as the version for d drops o3's own pick so it never chains.
+        versions.pick_at(song("o3"), song("d"), 2000);
+        assert!(versions.version("o3").is_none());
+        assert_eq!(versions.version("d").map(|t| t.id.as_str()), Some("o3"));
+
+        // Newest pick wins when two originals share the same picked version.
+        versions.pick_at(song("shared"), song("x"), 10_000);
+        versions.pick_at(song("shared"), song("y"), 10_001);
+        assert_eq!(
+            versions.original_of("shared").map(|t| t.id.as_str()),
+            Some("y")
+        );
+    }
+
+    #[test]
+    fn corrupt_pick_drops_only_itself() {
+        let mut versions = Versions::default();
+        versions.pick_at(song("p"), song("o"), 42);
+        let mut map = serde_json::to_value(&versions).unwrap();
+        map.as_object_mut()
+            .unwrap()
+            .insert("bad".into(), serde_json::json!({"original": 1}));
+        let read: Versions = serde_json::from_value(map).unwrap();
+        assert_eq!(read.version("o").map(|t| t.id.as_str()), Some("p"));
+        assert!(read.version("bad").is_none());
+    }
+
+    #[test]
+    fn collapses_incoming_chains_and_avoids_self_loops() {
+        let mut versions = Versions::default();
+        assert!(versions.pick_at(song("b"), song("a"), 10));
+        assert!(versions.pick_at(song("c"), song("b"), 20));
+        assert_eq!(versions.version("a").map(|t| t.id.as_str()), Some("c"));
+        assert_eq!(versions.version("b").map(|t| t.id.as_str()), Some("c"));
+        assert_eq!(versions.len(), 2);
+
+        // Picking B -> A after A -> B clears A's pick (no self-loop) and keeps B -> A.
+        let mut cycle = Versions::default();
+        assert!(cycle.pick_at(song("b"), song("a"), 10));
+        assert!(cycle.pick_at(song("a"), song("b"), 20));
+        assert!(cycle.version("a").is_none());
+        assert_eq!(cycle.version("b").map(|t| t.id.as_str()), Some("a"));
+        assert_eq!(cycle.len(), 1);
+    }
+}
