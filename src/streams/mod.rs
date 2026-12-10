@@ -3,94 +3,120 @@
 //! break one client at a time. Premium streams go through `premium`.
 
 mod head;
+pub(crate) mod po_token;
 pub mod premium;
-mod response;
+pub(crate) mod response;
+pub mod sabr;
 
 use std::{
-    sync::{Arc, Mutex, OnceLock},
+    future::Future,
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::task::JoinSet;
 
+#[cfg(test)]
+pub(crate) use head::next_ranged_redirect;
 pub use head::warm;
+pub(crate) use head::{query_ranged_url, send_query_ranged};
 use response::parse;
 pub(crate) use response::{Format, PlayerResponse, best_audio, parse_response};
 
 use crate::http::FetchError;
 
-/// A client YouTube hands plain URLs to, as yt-dlp describes it.
-struct Client {
-    name: &'static str,
+/// A client YouTube hands plain URLs to.
+pub(crate) struct Client {
+    pub(crate) name: &'static str,
     id: &'static str,
     version: &'static str,
+    origin: &'static str,
     user_agent: &'static str,
     device_make: &'static str,
     device_model: &'static str,
     os_name: &'static str,
     os_version: &'static str,
-    android_sdk: Option<u32>,
+    is_lesser: bool,
 }
 
-/// In order of trial. The first is the usual one; the rest only answer
-/// once it fails, so they cost nothing while it works.
-const CLIENTS: &[Client] = &[
+/// Clients googlevideo serves past the first megabyte without a PO token.
+pub(crate) const CLIENTS: &[Client] = &[
     Client {
         name: "VISIONOS",
         id: "101",
         version: "1.02",
+        origin: "https://music.youtube.com",
         user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 \
             (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
         device_make: "Apple",
         device_model: "RealityDevice17,1",
         os_name: "visionOS",
         os_version: "26.5.23O471",
-        android_sdk: None,
+        is_lesser: false,
     },
     Client {
-        name: "ANDROID_VR",
-        id: "28",
-        version: "1.65.10",
-        user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; \
-            eureka-user Build/SQ3A.220605.009.A1) gzip",
-        device_make: "Oculus",
-        device_model: "Quest 3",
-        os_name: "Android",
-        os_version: "12L",
-        android_sdk: Some(32),
-    },
-    Client {
-        name: "IOS",
-        id: "5",
-        version: "20.10.4",
-        user_agent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        name: "IOS_PRODUCER",
+        id: "92",
+        version: "0.147.945",
+        origin: "https://www.youtube.com",
+        user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         device_make: "Apple",
         device_model: "iPhone16,2",
         os_name: "iPhone",
         os_version: "18.3.2.22D82",
-        android_sdk: None,
+        is_lesser: true,
     },
 ];
 
 pub const CLIENT_COUNT: usize = CLIENTS.len();
+pub(crate) const TOKEN_CLIENT: &str = "WEB_REMIX";
+/// How long the newest client asked may stay silent before hedging to the next.
+const HEDGE_AFTER: Duration = Duration::from_secs(1);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Indices in `CLIENTS` whose URLs googlevideo cuts off past the first
 /// megabyte, as where it wants a PO token, refused longest ago first.
 static CUT_OFF: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Set when the token path wins after open clients fail, asking it first for 10 min.
+static TOKEN_FIRST_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Asks `client` last for the rest of the session.
+/// Asks `client` last for the rest of the session, or drops PO tokens for `WEB_REMIX`.
 pub fn cut_off(client: &str) {
+    if client == TOKEN_CLIENT {
+        po_token::discard();
+        premium::suspect_player();
+        return;
+    }
     let Some(i) = CLIENTS.iter().position(|c| c.name == client) else {
         return;
     };
-    if mark(&mut CUT_OFF.lock().unwrap(), i) {
+    let (newly, all_open_cut) = {
+        let mut cut = lock(&CUT_OFF);
+        let newly = mark(&mut cut, i);
+        let all_open_cut =
+            (0..CLIENTS.len()).all(|idx| cut.contains(&idx) || CLIENTS[idx].is_lesser);
+        (newly, all_open_cut)
+    };
+    if newly {
         log::warn!("{client} streams are cut off here; asking other clients first from now on");
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = premium::cached_player().await;
+                if all_open_cut {
+                    po_token::prepare();
+                }
+            });
+        }
     }
 }
 
 pub fn is_cut_off(client: &str) -> bool {
-    let cut = CUT_OFF.lock().unwrap();
+    let cut = lock(&CUT_OFF);
     CLIENTS
         .iter()
         .position(|c| c.name == client)
@@ -131,6 +157,16 @@ fn clients(cut: &[usize], failed: &[Option<Instant>], now: Instant) -> Vec<usize
     // Stable, and `None` first, so the rest keep their order.
     open.sort_by_key(demoted);
     open.into_iter().chain(cut.iter().copied()).collect()
+}
+
+/// Splits `order` into open full-quality clients before the token path, and
+/// lesser or cut-off clients asked after it.
+fn split(order: &[usize], cut: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let is_later = |&i: &usize| cut.contains(&i) || CLIENTS[i].is_lesser;
+    (
+        order.iter().copied().filter(|i| !is_later(i)).collect(),
+        order.iter().copied().filter(is_later).collect(),
+    )
 }
 
 /// Songs YouTube refused for good lately, failed at once rather than asking
@@ -178,7 +214,7 @@ impl Refused {
 
 /// YouTube's reason if `video_id` was refused, else the epoch for `refuse`.
 pub fn refusal(video_id: &str) -> Result<u64, String> {
-    let refused = REFUSED.lock().unwrap();
+    let refused = lock(&REFUSED);
     match refused.reason(video_id, Instant::now()) {
         Some(reason) => Err(reason.to_owned()),
         None => Ok(refused.epoch),
@@ -187,7 +223,7 @@ pub fn refusal(video_id: &str) -> Result<u64, String> {
 
 /// Keeps a refusal, unless the account changed since `epoch`.
 pub fn refuse(video_id: &str, reason: &str, epoch: u64) {
-    let mut refused = REFUSED.lock().unwrap();
+    let mut refused = lock(&REFUSED);
     if refused.epoch == epoch {
         refused.insert(video_id, reason, Instant::now());
     }
@@ -195,12 +231,12 @@ pub fn refuse(video_id: &str, reason: &str, epoch: u64) {
 
 /// So a song chosen gets a real try.
 pub fn forget_refusal(video_id: &str) {
-    REFUSED.lock().unwrap().forget(video_id);
+    lock(&REFUSED).forget(video_id);
 }
 
 /// For another account, which YouTube may refuse less.
 pub fn forget_refusals() {
-    REFUSED.lock().unwrap().clear();
+    lock(&REFUSED).clear();
 }
 
 /// Saved with a download without what only streaming needs, so it plays
@@ -217,6 +253,9 @@ pub struct ResolvedStream {
     pub bitrate_kbps: f64,
     pub duration: Option<f64>,
     pub loudness_db: Option<f32>,
+    /// True once shifted to `-14 LKFS`, `None` for legacy cached/downloaded sidecars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levelled: Option<bool>,
     /// Not set for free formats the web client gives a Premium account, nor
     /// for a file, which has nothing to retry.
     #[serde(skip)]
@@ -226,7 +265,7 @@ pub struct ResolvedStream {
     /// The file it plays from instead, downloaded or the user's own.
     #[serde(skip)]
     pub file: Option<std::path::PathBuf>,
-    /// The plain-URL client it came from, if one.
+    /// The client it came from, if one.
     #[serde(skip)]
     pub client: Option<&'static str>,
     /// Its first bytes, once `warm` has them, for its download to start from.
@@ -236,93 +275,425 @@ pub struct ResolvedStream {
     /// it, which a copy kept to play again is filed under.
     #[serde(skip)]
     pub asked: Option<(crate::settings::Quality, bool)>,
+    /// SABR format metadata when YouTube offered no direct URL; never persisted.
+    #[serde(skip)]
+    pub sabr: Option<Box<sabr::SabrDetails>>,
+}
+
+impl ResolvedStream {
+    /// Loudness against `-14 LKFS`, shifting legacy Premium sidecars up by `+7 dB`.
+    pub fn levelled_loudness_db(&self) -> Option<f32> {
+        let legacy_web =
+            self.levelled.is_none() && (self.premium || premium::is_premium_itag(self.itag));
+        if legacy_web {
+            self.loudness_db.map(|db| db + 7.0)
+        } else {
+            self.loudness_db
+        }
+    }
+
+    /// Whether this stream came from a lower-quality fallback client (e.g. AAC-only).
+    pub fn is_lesser(&self) -> bool {
+        self.client
+            .is_some_and(|name| CLIENTS.iter().any(|c| c.name == name && c.is_lesser))
+    }
 }
 
 /// With `itag`, that format only, so a download can carry on from another
-/// client's URL. The first client's error is reported when none works, as
-/// it is the usual one.
+/// client's URL. Stages: open plain clients -> PO token path -> lesser/cut-off.
 pub async fn resolve(
     video_id: &str,
     visitor_data: &str,
     max_kbps: Option<u64>,
     itag: Option<u32>,
 ) -> Result<ResolvedStream, FetchError> {
-    let mut first_error = None;
-    let mut all_offline = true;
-    // One client may play what another won't.
-    let mut all_lasting = true;
-    let mut failing = Vec::new();
-    let order = clients(
-        &CUT_OFF.lock().unwrap(),
-        &*FAILED.lock().unwrap(),
-        Instant::now(),
-    );
-    for i in order {
-        let client = &CLIENTS[i];
-        let result = resolve_with(client, video_id, visitor_data, max_kbps, itag).await;
-        // An answer refusing the song, as age-gated or not on that client,
-        // may be the song's alone, so only a failed request demotes.
-        if result.is_err() {
-            failing.push(i);
-        }
-        match result.flatten() {
+    let now = Instant::now();
+    let (open, later) = {
+        let cut = lock(&CUT_OFF);
+        let failed = lock(&FAILED);
+        let order = clients(&cut, &*failed, now);
+        split(&order, &cut)
+    };
+    let token_first = lock(&TOKEN_FIRST_SINCE)
+        .is_some_and(|since| now.saturating_duration_since(since) < DEMOTED_FOR);
+    let outcome = in_stages(
+        &open,
+        &later,
+        token_first,
+        |group| async move {
+            let (stream, failing) = first_stream(group, HEDGE_AFTER, |i| {
+                let video_id = video_id.to_owned();
+                let visitor = visitor_data.to_owned();
+                async move { resolve_with(&CLIENTS[i], &video_id, &visitor, max_kbps, itag).await }
+            })
+            .await?;
+            if let Some(failing) = failing
+                && let Some(played) = stream
+                    .client
+                    .and_then(|name| CLIENTS.iter().position(|c| c.name == name))
+            {
+                log::info!(
+                    "{video_id}: the {} client served the stream",
+                    CLIENTS[played].name
+                );
+                demote(&mut *lock(&FAILED), &failing, played, Instant::now());
+            }
+            Ok(stream)
+        },
+        || async move { resolve_token(video_id, visitor_data, max_kbps, itag, false).await },
+    )
+    .await?;
+    match outcome.token_first {
+        Some(true) => *lock(&TOKEN_FIRST_SINCE) = Some(Instant::now()),
+        Some(false) => *lock(&TOKEN_FIRST_SINCE) = None,
+        None => {}
+    }
+    Ok(outcome.stream)
+}
+
+struct StageOutcome {
+    stream: ResolvedStream,
+    /// `Some(true)` sets `TOKEN_FIRST_SINCE`, `Some(false)` clears it.
+    token_first: Option<bool>,
+}
+
+/// Runs `open` -> `token` -> `later` (or `token` -> `open` -> `later` while `token_first`).
+async fn in_stages<'a, Ask, AskFut, Tok, TokFut>(
+    open: &'a [usize],
+    later: &'a [usize],
+    token_first: bool,
+    mut ask: Ask,
+    mut token: Tok,
+) -> Result<StageOutcome, FetchError>
+where
+    Ask: FnMut(&'a [usize]) -> AskFut,
+    AskFut: Future<Output = Result<ResolvedStream, FetchError>>,
+    Tok: FnMut() -> TokFut,
+    TokFut: Future<Output = Result<ResolvedStream, FetchError>>,
+{
+    let mut errors = Vec::new();
+    if !token_first && !open.is_empty() {
+        match ask(open).await {
             Ok(stream) => {
-                if first_error.is_some() {
-                    log::info!("{video_id}: the {} client served the stream", client.name);
-                    demote(&mut *FAILED.lock().unwrap(), &failing, i, Instant::now());
-                }
-                return Ok(stream);
+                return Ok(StageOutcome {
+                    stream,
+                    token_first: None,
+                });
             }
-            Err(e) => {
-                log::debug!("{video_id}: {} client: {e}", client.name);
-                all_offline &= e.offline;
-                all_lasting &= e.lasting;
-                first_error.get_or_insert(e.message);
-            }
+            Err(e) if e.offline => return Err(e),
+            Err(e) => errors.push(e),
         }
     }
-    Err(FetchError {
-        offline: first_error.is_some() && all_offline,
-        lasting: first_error.is_some() && all_lasting,
-        message: first_error.unwrap_or_else(|| "no clients".into()),
+    match token().await {
+        Ok(stream) => {
+            return Ok(StageOutcome {
+                stream,
+                token_first: (!token_first && !open.is_empty()).then_some(true),
+            });
+        }
+        Err(e) if e.offline => return Err(e),
+        Err(e) => {
+            log::info!("token path failed: {e}");
+            errors.push(e);
+        }
+    }
+    if token_first && !open.is_empty() {
+        match ask(open).await {
+            Ok(stream) => {
+                return Ok(StageOutcome {
+                    stream,
+                    token_first: Some(false),
+                });
+            }
+            Err(e) if e.offline => return Err(e),
+            Err(e) => errors.push(e),
+        }
+    }
+    if !later.is_empty() {
+        match ask(later).await {
+            Ok(stream) => {
+                return Ok(StageOutcome {
+                    stream,
+                    token_first: None,
+                });
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(combine_errors(&errors))
+}
+
+/// Races clients in `order`, starting the next after `hedge_after` silence or
+/// failure while keeping earlier slow clients in flight.
+async fn first_stream<F, Fut>(
+    order: &[usize],
+    hedge_after: Duration,
+    mut ask: F,
+) -> Result<(ResolvedStream, Option<Vec<usize>>), FetchError>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: Future<Output = Result<Result<ResolvedStream, FetchError>, FetchError>> + Send + 'static,
+{
+    enum Event {
+        Answered(usize, Box<Result<ResolvedStream, FetchError>>, bool),
+        Silent(usize),
+    }
+
+    if order.is_empty() {
+        return Err("no clients".into());
+    }
+    let mut misses: Vec<Option<(FetchError, bool)>> = vec![None; order.len()];
+    let mut tasks: JoinSet<Event> = JoinSet::new();
+    let mut asked = 0usize;
+    let mut answered = 0usize;
+    let mut ask_next = true;
+
+    loop {
+        if ask_next && asked < order.len() {
+            let pos = asked;
+            let client = order[pos];
+            let fut = ask(client);
+            tasks.spawn(async move {
+                let result = fut.await;
+                let failed = result.is_err();
+                Event::Answered(pos, Box::new(result.flatten()), failed)
+            });
+            if pos + 1 < order.len() {
+                tasks.spawn(async move {
+                    tokio::time::sleep(hedge_after).await;
+                    Event::Silent(pos)
+                });
+            }
+            asked += 1;
+            ask_next = false;
+        }
+        if answered >= asked {
+            break;
+        }
+        let Some(joined) = tasks.join_next().await else {
+            break;
+        };
+        let Ok(event) = joined else {
+            answered += 1;
+            ask_next = true;
+            continue;
+        };
+        match event {
+            Event::Silent(pos) => {
+                if pos + 1 == asked {
+                    ask_next = true;
+                }
+            }
+            Event::Answered(winner, result, request_failed) => match *result {
+                Ok(stream) => {
+                    tasks.abort_all();
+                    let failing: Vec<usize> = (0..order.len())
+                        .filter(|&pos| match &misses[pos] {
+                            Some((_, request_failed)) => *request_failed,
+                            None => pos < winner,
+                        })
+                        .map(|pos| order[pos])
+                        .collect();
+                    let demoted = (winner > 0 || !failing.is_empty()).then_some(failing);
+                    return Ok((stream, demoted));
+                }
+                Err(err) => {
+                    misses[winner] = Some((err, request_failed));
+                    answered += 1;
+                    if winner + 1 == asked {
+                        ask_next = true;
+                    }
+                }
+            },
+        }
+    }
+    let errors: Vec<FetchError> = misses.into_iter().flatten().map(|(e, _)| e).collect();
+    Err(combine_errors(&errors))
+}
+
+/// Preserves original client order; an HTTP answer beats a network drop, and
+/// `lasting` holds only when every client refused for good.
+fn combine_errors(errors: &[FetchError]) -> FetchError {
+    if errors.is_empty() {
+        return "no clients".into();
+    }
+    let all_offline = errors.iter().all(|e| e.offline);
+    let all_lasting = errors.iter().all(|e| e.lasting);
+    let chosen = errors.iter().find(|e| !e.offline).unwrap_or(&errors[0]);
+    FetchError {
+        message: chosen.message.clone(),
+        offline: all_offline,
+        lasting: all_lasting,
+    }
+}
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn botguard_error(error: po_token::BotGuardError) -> FetchError {
+    if error.is_offline() {
+        FetchError {
+            message: error.to_string(),
+            offline: true,
+            lasting: false,
+        }
+    } else {
+        FetchError::from("no playable audio stream")
+    }
+}
+
+/// Signed-out `WEB_REMIX` player + concurrent BotGuard PO token, returning
+/// either an unscrambled `&pot=` URL or a SABR stream.
+pub(crate) async fn resolve_token(
+    video_id: &str,
+    visitor_data: &str,
+    max_kbps: Option<u64>,
+    itag: Option<u32>,
+    sabr_only: bool,
+) -> Result<ResolvedStream, FetchError> {
+    po_token::available(Some(video_id)).map_err(botguard_error)?;
+    // Mint in the background so a fast player error returns without waiting 30 s.
+    let token_id = video_id.to_owned();
+    let mut token_task = AbortOnDrop(tokio::spawn(
+        async move { po_token::token(&token_id).await },
+    ));
+    let player = premium::cached_player().await?;
+    let response = premium::web_remix_player(video_id, visitor_data, player.sts).await?;
+    let sabr_config = response.sabr_config();
+    let over_sabr = response.sabr_address().is_some() && sabr_config.is_some();
+    let chosen = match itag {
+        Some(itag) => response
+            .audio_formats()
+            .iter()
+            .find(|f| f.itag == itag && f.plain() && (over_sabr || f.has_url())),
+        None => best_audio(response.audio_formats(), max_kbps, over_sabr),
+    }
+    .ok_or("no playable audio stream")?
+    .clone();
+
+    let token = (&mut token_task.0)
+        .await
+        .map_err(|_| FetchError::from("no playable audio stream"))?
+        .map_err(botguard_error)?;
+
+    if !sabr_only && chosen.has_url() {
+        let solve_player = Arc::clone(&player);
+        let solve_format = chosen.clone();
+        let unscrambled =
+            tokio::task::spawn_blocking(move || premium::unscramble(&solve_format, &solve_player))
+                .await
+                .map_err(|e| e.to_string())?
+                .inspect_err(|_| premium::suspect_player())?;
+        let url = add_po_token(&unscrambled, &token.value)?;
+        let mut stream = response.stream(&chosen, url, &token.user_agent, false);
+        stream.client = Some(TOKEN_CLIENT);
+        return Ok(stream);
+    }
+
+    let address = response.sabr_address().ok_or("no playable audio stream")?;
+    let config = sabr_config.ok_or("no playable audio stream")?;
+    let last_modified = chosen.last_modified().ok_or("no playable audio stream")?;
+    let duration_ms = chosen.duration_ms().ok_or("no playable audio stream")?;
+    if chosen.content_length().is_none_or(|n| n == 0) {
+        return Err("no playable audio stream".into());
+    }
+    let address = address.to_owned();
+    let solve_player = Arc::clone(&player);
+    let url =
+        tokio::task::spawn_blocking(move || premium::unscramble_url(&address, None, &solve_player))
+            .await
+            .map_err(|e| e.to_string())?
+            .inspect_err(|_| premium::suspect_player())?;
+    let mut stream = response.stream(&chosen, url, &token.user_agent, false);
+    stream.client = Some(TOKEN_CLIENT);
+    stream.sabr = Some(Box::new(sabr::SabrDetails {
+        video_id: video_id.to_owned(),
+        last_modified,
+        xtags: chosen.xtags,
+        config,
+        duration_ms,
+    }));
+    Ok(stream)
+}
+
+/// Appends `&pot=` to a raw URL without re-encoding signed query parameters.
+fn add_po_token(url: &str, token: &str) -> Result<String, FetchError> {
+    let encoded = crate::http::percent_encode(token);
+    let out = crate::http::set_raw_query_param(url, "pot", &encoded);
+    if !crate::http::allowed(&out) {
+        return Err("no playable audio stream".into());
+    }
+    Ok(out)
+}
+
+fn player_body(client: &Client, video_id: &str, visitor_data: &str) -> serde_json::Value {
+    json!({
+        "context": {
+            "client": {
+                "clientName": client.name,
+                "clientVersion": client.version,
+                "deviceMake": client.device_make,
+                "deviceModel": client.device_model,
+                "userAgent": client.user_agent,
+                "osName": client.os_name,
+                "osVersion": client.os_version,
+                "hl": "en",
+                "visitorData": visitor_data,
+            }
+        },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
     })
 }
 
+/// Fetches only YouTube's `-14 LKFS` loudness for `video_id`, skipping formats.
+pub async fn loudness(video_id: &str, visitor_data: &str) -> Result<Option<f32>, FetchError> {
+    let client = {
+        let cut = lock(&CUT_OFF);
+        let failed = lock(&FAILED);
+        let order = clients(&cut, &*failed, Instant::now());
+        let (open, _) = split(&order, &cut);
+        &CLIENTS[open.first().copied().unwrap_or(0)]
+    };
+    let request = player_post(
+        client.origin,
+        client.user_agent,
+        (client.id, client.version),
+        visitor_data,
+        response::LOUDNESS_FIELD_MASK,
+    )
+    .body(player_body(client, video_id, visitor_data).to_string());
+    let text = crate::http::text(request, "loudness request failed").await?;
+    Ok(response::parse_loudness(&text))
+}
+
+/// Drops the warmed QuickJS solver context when paused or minimised.
+pub fn evict_solver() {
+    premium::evict_solver();
+}
+
 /// `Err` when the request failed, `Ok(Err)` when its answer had no stream.
-async fn resolve_with(
+pub(crate) async fn resolve_with(
     client: &Client,
     video_id: &str,
     visitor_data: &str,
     max_kbps: Option<u64>,
     itag: Option<u32>,
 ) -> Result<Result<ResolvedStream, FetchError>, FetchError> {
-    let mut context = json!({
-        "clientName": client.name,
-        "clientVersion": client.version,
-        "deviceMake": client.device_make,
-        "deviceModel": client.device_model,
-        "userAgent": client.user_agent,
-        "osName": client.os_name,
-        "osVersion": client.os_version,
-        "hl": "en",
-        "visitorData": visitor_data,
-    });
-    if let Some(sdk) = client.android_sdk {
-        context["androidSdkVersion"] = sdk.into();
-    }
-    let body = json!({
-        "context": { "client": context },
-        "videoId": video_id,
-        "contentCheckOk": true,
-        "racyCheckOk": true,
-    });
     let request = player_post(
-        "https://www.youtube.com",
+        client.origin,
         client.user_agent,
         (client.id, client.version),
         visitor_data,
+        response::PLAIN_FIELD_MASK,
     )
-    .body(body.to_string());
+    .body(player_body(client, video_id, visitor_data).to_string());
     let text = crate::http::text(request, "player request failed").await?;
     Ok(
         parse(&text, client.user_agent, max_kbps, itag).map(|stream| ResolvedStream {
@@ -339,6 +710,7 @@ fn player_post(
     user_agent: &str,
     (id, version): (&str, &str),
     visitor_data: &str,
+    field_mask: &str,
 ) -> reqwest::RequestBuilder {
     crate::http::client()
         .post(format!("{origin}/youtubei/v1/player?prettyPrint=false"))
@@ -348,6 +720,7 @@ fn player_post(
         .header("X-YouTube-Client-Name", id)
         .header("X-YouTube-Client-Version", version)
         .header("X-Goog-Visitor-Id", visitor_data)
+        .header("X-Goog-FieldMask", field_mask)
 }
 
 #[cfg(test)]
@@ -356,30 +729,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asks_cut_off_clients_last_refused_longest_ago_first() {
+    fn asks_cut_off_clients_last_and_splits_lesser_after_token_path() {
         let names = |cut: &[usize]| {
             clients(cut, &[None; CLIENT_COUNT], Instant::now())
                 .iter()
                 .map(|&i| CLIENTS[i].name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&[]), ["VISIONOS", "ANDROID_VR", "IOS"]);
-        assert_eq!(names(&[1]), ["VISIONOS", "IOS", "ANDROID_VR"]);
+        assert_eq!(names(&[]), ["VISIONOS", "IOS_PRODUCER"]);
+        assert_eq!(names(&[0]), ["IOS_PRODUCER", "VISIONOS"]);
+        assert_eq!(CLIENTS[0].origin, "https://music.youtube.com");
+        assert_eq!(CLIENTS[1].origin, "https://www.youtube.com");
 
-        // Only iOS works, and was refused once before: a download walking
-        // on from visionOS and Android VR still reaches it.
-        let mut cut = vec![2];
+        let mut cut = vec![1];
         assert!(mark(&mut cut, 0));
-        assert_eq!(names(&cut)[0], "ANDROID_VR");
-        assert!(mark(&mut cut, 1));
-        assert_eq!(names(&cut), ["IOS", "VISIONOS", "ANDROID_VR"]);
-        assert!(!mark(&mut cut, 2), "already marked");
-        assert_eq!(cut, [0, 1, 2], "but now refused last");
+        assert_eq!(names(&cut), ["IOS_PRODUCER", "VISIONOS"]);
+        assert!(!mark(&mut cut, 1), "already marked");
+        assert_eq!(cut, [0, 1], "now refused last");
+
+        let order = clients(&[], &[None; CLIENT_COUNT], Instant::now());
+        let (open, later) = split(&order, &[]);
+        assert_eq!(open, [0]);
+        assert_eq!(later, [1]);
+
+        let (open, later) = split(&clients(&[0], &[None; CLIENT_COUNT], Instant::now()), &[0]);
+        assert!(open.is_empty());
+        assert_eq!(later, [1, 0], "non-cut lesser before cut-off");
+
+        let lesser = ResolvedStream {
+            client: Some("IOS_PRODUCER"),
+            ..Default::default()
+        };
+        let regular = ResolvedStream {
+            client: Some("VISIONOS"),
+            ..Default::default()
+        };
+        assert!(lesser.is_lesser());
+        assert!(!regular.is_lesser());
     }
 
     #[test]
     fn asks_clients_that_failed_after_the_rest_for_a_while() {
-        // Times run forward, as an `Instant` before boot panics.
         let t = Instant::now();
         let minute = Duration::from_secs(60);
         let names = |cut: &[usize], failed: [Option<Instant>; CLIENT_COUNT], now| {
@@ -388,33 +778,263 @@ mod tests {
                 .map(|&i| CLIENTS[i].name)
                 .collect::<Vec<_>>()
         };
+        assert_eq!(names(&[], [Some(t), None], t), ["IOS_PRODUCER", "VISIONOS"]);
         assert_eq!(
-            names(&[], [Some(t), None, None], t),
-            ["ANDROID_VR", "IOS", "VISIONOS"]
-        );
-        assert_eq!(
-            names(&[], [Some(t), Some(t + minute), None], t + minute),
-            ["IOS", "VISIONOS", "ANDROID_VR"],
+            names(&[], [Some(t), Some(t + minute)], t + minute),
+            ["VISIONOS", "IOS_PRODUCER"],
             "failed longest ago first"
         );
         assert_eq!(
-            names(&[], [Some(t), None, None], t + DEMOTED_FOR),
-            ["VISIONOS", "ANDROID_VR", "IOS"],
+            names(&[], [Some(t), None], t + DEMOTED_FOR),
+            ["VISIONOS", "IOS_PRODUCER"],
             "for a while only"
         );
         assert_eq!(
-            names(&[2], [Some(t), None, None], t),
-            ["ANDROID_VR", "VISIONOS", "IOS"],
+            names(&[1], [Some(t), None], t),
+            ["VISIONOS", "IOS_PRODUCER"],
             "cut-off clients stay last"
         );
 
-        let mut failed = [None, Some(t), None];
+        let mut failed = [None, Some(t)];
         demote(&mut failed, &[0], 1, t + minute);
         assert_eq!(
             failed,
-            [Some(t + minute), None, None],
+            [Some(t + minute), None],
             "the one that played is not demoted"
         );
+    }
+
+    #[test]
+    fn shifts_only_legacy_premium_loudness() {
+        let legacy_premium = ResolvedStream {
+            loudness_db: Some(-3.0),
+            premium: true,
+            levelled: None,
+            ..Default::default()
+        };
+        assert_eq!(legacy_premium.levelled_loudness_db(), Some(4.0));
+
+        // Deserialised legacy sidecars lose `premium` (#[serde(skip)]) but keep `itag`.
+        let legacy_sidecar = ResolvedStream {
+            loudness_db: Some(-3.0),
+            itag: 774,
+            premium: false,
+            levelled: None,
+            ..Default::default()
+        };
+        assert_eq!(legacy_sidecar.levelled_loudness_db(), Some(4.0));
+
+        let legacy_plain = ResolvedStream {
+            loudness_db: Some(-3.0),
+            itag: 251,
+            premium: false,
+            levelled: None,
+            ..Default::default()
+        };
+        assert_eq!(legacy_plain.levelled_loudness_db(), Some(-3.0));
+
+        let already_levelled = ResolvedStream {
+            loudness_db: Some(4.0),
+            itag: 774,
+            premium: true,
+            levelled: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(already_levelled.levelled_loudness_db(), Some(4.0));
+    }
+
+    #[test]
+    fn hedges_after_silence_and_demotes_only_failed_or_silent_clients() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let stream_for = |client: &'static str| ResolvedStream {
+            client: Some(client),
+            ..Default::default()
+        };
+
+        // Silent client 0 gets hedged by client 1, and client 0 is demoted.
+        let (won, demoted) = rt
+            .block_on(first_stream(
+                &[0, 1],
+                Duration::from_millis(30),
+                |i| async move {
+                    if i == 0 {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    Ok(Ok(stream_for(CLIENTS[i].name)))
+                },
+            ))
+            .unwrap();
+        assert_eq!(won.client, Some("IOS_PRODUCER"));
+        assert_eq!(demoted, Some(vec![0]));
+
+        // If client 0 answers after the hedge starts, nobody is demoted.
+        let (won, demoted) = rt
+            .block_on(first_stream(
+                &[0, 1],
+                Duration::from_millis(20),
+                |i| async move {
+                    let delay = if i == 0 { 40 } else { 150 };
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    Ok(Ok(stream_for(CLIENTS[i].name)))
+                },
+            ))
+            .unwrap();
+        assert_eq!(won.client, Some("VISIONOS"));
+        assert_eq!(demoted, None);
+
+        // A valid HTTP refusal from client 0 does NOT demote it.
+        let (won, demoted) = rt
+            .block_on(first_stream(
+                &[0, 1],
+                Duration::from_millis(50),
+                |i| async move {
+                    if i == 0 {
+                        Ok(Err(FetchError::from("age restricted")))
+                    } else {
+                        Ok(Ok(stream_for(CLIENTS[i].name)))
+                    }
+                },
+            ))
+            .unwrap();
+        assert_eq!(won.client, Some("IOS_PRODUCER"));
+        assert_eq!(demoted, Some(vec![]));
+
+        // Combined errors preserve original client order even if client 1 fails first.
+        let err = rt
+            .block_on(first_stream(
+                &[0, 1],
+                Duration::from_millis(15),
+                |i| async move {
+                    if i == 0 {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        Ok(Err(FetchError::from("first client refused")))
+                    } else {
+                        Ok(Err(FetchError::from("second client refused")))
+                    }
+                },
+            ))
+            .unwrap_err();
+        assert_eq!(err.message, "first client refused");
+    }
+
+    #[test]
+    fn resolves_in_three_stages_with_token_first_window() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let make = |name: &'static str| ResolvedStream {
+            client: Some(name),
+            ..Default::default()
+        };
+
+        // Open fails (even lasting) -> token wins -> asks token first next time.
+        let calls = Arc::new(Mutex::new(Vec::<&str>::new()));
+        let calls_a = Arc::clone(&calls);
+        let calls_t = Arc::clone(&calls);
+        let out = rt
+            .block_on(in_stages(
+                &[0],
+                &[1],
+                false,
+                move |group| {
+                    let calls = Arc::clone(&calls_a);
+                    async move {
+                        calls.lock().unwrap().push(CLIENTS[group[0]].name);
+                        Err(FetchError {
+                            message: "unavailable".into(),
+                            offline: false,
+                            lasting: true,
+                        })
+                    }
+                },
+                move || {
+                    let calls = Arc::clone(&calls_t);
+                    async move {
+                        calls.lock().unwrap().push("TOKEN");
+                        Ok(make(TOKEN_CLIENT))
+                    }
+                },
+            ))
+            .unwrap();
+        assert_eq!(out.stream.client, Some(TOKEN_CLIENT));
+        assert_eq!(out.token_first, Some(true));
+        assert_eq!(*calls.lock().unwrap(), vec!["VISIONOS", "TOKEN"]);
+
+        // With token_first, token fails -> retries open and clears token_first.
+        let calls = Arc::new(Mutex::new(Vec::<&str>::new()));
+        let calls_a = Arc::clone(&calls);
+        let calls_t = Arc::clone(&calls);
+        let out = rt
+            .block_on(in_stages(
+                &[0],
+                &[1],
+                true,
+                move |group| {
+                    let calls = Arc::clone(&calls_a);
+                    async move {
+                        calls.lock().unwrap().push(CLIENTS[group[0]].name);
+                        Ok(make(CLIENTS[group[0]].name))
+                    }
+                },
+                move || {
+                    let calls = Arc::clone(&calls_t);
+                    async move {
+                        calls.lock().unwrap().push("TOKEN");
+                        Err(FetchError::from("token failed"))
+                    }
+                },
+            ))
+            .unwrap();
+        assert_eq!(out.stream.client, Some("VISIONOS"));
+        assert_eq!(out.token_first, Some(false));
+        assert_eq!(*calls.lock().unwrap(), vec!["TOKEN", "VISIONOS"]);
+
+        // Offline open short-circuits without trying token or later.
+        let err = rt
+            .block_on(in_stages(
+                &[0],
+                &[1],
+                false,
+                |_| async {
+                    Err(FetchError {
+                        message: "offline".into(),
+                        offline: true,
+                        lasting: false,
+                    })
+                },
+                || async { panic!("token should not run offline") },
+            ))
+            .err()
+            .unwrap();
+        assert!(err.offline);
+
+        // Offline token short-circuits without trying open or later.
+        let err = rt
+            .block_on(in_stages(
+                &[0],
+                &[1],
+                true,
+                |_| async { panic!("open/later should not run after offline token") },
+                || async {
+                    Err(FetchError {
+                        message: "offline".into(),
+                        offline: true,
+                        lasting: false,
+                    })
+                },
+            ))
+            .err()
+            .unwrap();
+        assert!(err.offline);
+    }
+
+    #[test]
+    fn appends_po_token_preserving_signed_query_escaping() {
+        let url = "https://rr1.googlevideo.com/videoplayback?sparams=a%2Cb&sig=x%2By%3D";
+        let with_pot = add_po_token(url, "ab+cd/ef==").unwrap();
+        assert_eq!(
+            with_pot,
+            "https://rr1.googlevideo.com/videoplayback?sparams=a%2Cb&sig=x%2By%3D&pot=ab%2Bcd%2Fef%3D%3D"
+        );
+        assert!(add_po_token("https://evil.example/v?a=1", "tok").is_err());
     }
 
     #[test]
