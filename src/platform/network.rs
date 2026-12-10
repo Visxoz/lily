@@ -19,7 +19,10 @@ use windows_sys::{
         Networking::WinSock::{
             NL_NETWORK_CONNECTIVITY_COST_HINT, NL_NETWORK_CONNECTIVITY_HINT,
             NL_NETWORK_CONNECTIVITY_LEVEL_HINT, NetworkConnectivityCostHintFixed,
-            NetworkConnectivityCostHintVariable, NetworkConnectivityLevelHintInternetAccess,
+            NetworkConnectivityCostHintVariable,
+            NetworkConnectivityLevelHintConstrainedInternetAccess,
+            NetworkConnectivityLevelHintInternetAccess, NetworkConnectivityLevelHintLocalAccess,
+            NetworkConnectivityLevelHintNone,
         },
     },
     w,
@@ -46,6 +49,21 @@ pub fn metered() -> bool {
     // SAFETY: Windows' own function, writing only to a live local.
     let error = unsafe { get(&mut hint) };
     error == NO_ERROR && costs(hint.ConnectivityCost)
+}
+
+/// Whether Windows reports no internet access; false when online or unknown.
+pub fn offline() -> bool {
+    let Some(get) = get_hint() else {
+        return false;
+    };
+    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
+    // SAFETY: Windows' own function, writing only to a live local.
+    let error = unsafe { get(&mut hint) };
+    let level = hint.ConnectivityLevel;
+    error == NO_ERROR
+        && (level == NetworkConnectivityLevelHintNone
+            || level == NetworkConnectivityLevelHintLocalAccess
+            || level == NetworkConnectivityLevelHintConstrainedInternetAccess)
 }
 
 /// Whether data costs by the byte or past a cap, as Windows' metered does.
