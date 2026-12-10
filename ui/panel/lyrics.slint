@@ -1,14 +1,9 @@
 import { Icons, Theme } from "../theme.slint";
-import { LyricShare } from "../dialogs/lyric-card.slint";
+import { LyricShare, LyricWord, Sung } from "../dialogs/lyric-card.slint";
 import { Api } from "../types.slint";
-import { IconButton, Pill } from "../widgets/buttons.slint";
+import { IconButton, Pill, PillButton } from "../widgets/buttons.slint";
 
-/// A word or syllable as sung, its text keeping any space after it.
-export struct LyricWord {
-    text: string,
-    start: float,
-    end: float,
-}
+export { LyricWord }
 
 /// A line, with its words when sung word by word, and any background vocals
 /// with theirs.
@@ -21,6 +16,8 @@ export struct LyricLine {
     background-words: [LyricWord],
     /// A duet's second singer, on the right.
     trailing: bool,
+    /// Non-break line that can be picked to share.
+    pickable: bool,
 }
 
 /// Which extras the lyrics have, and which are shown; the sources they can be
@@ -29,9 +26,13 @@ export global LyricsExtras {
     in property <bool> has-translation;
     in property <bool> has-romanisation;
     in property <bool> translate;
+    /// True when showing translated lines in place of the original lines.
+    in property <bool> translate-only;
     in property <bool> romanise;
     /// The translation shown was made by a service, not the lyrics' own.
     in property <bool> machine-translated;
+    /// True when shown lyrics come from a remote source that can be reported wrong.
+    in property <bool> can-report-wrong;
     in property <[string]> sources;
     /// The source picked among `sources`, -1 for as found.
     in property <int> source: -1;
@@ -41,9 +42,11 @@ export global LyricsExtras {
     /// loading and between the panel and the full player.
     in-out property <bool> options;
     callback set-translate(on: bool);
+    callback cycle-translate();
     callback set-romanise(on: bool);
     callback pick-source(index: int);
     callback set-offset(tenths: int);
+    callback report-wrong();
 }
 
 /// Moves the lyrics `by` tenths of a second; held, it repeats after a moment,
@@ -78,7 +81,7 @@ export component LyricsToggles inherits VerticalLayout {
     in property <bool> synced;
     property <bool> choosing;
     property <bool> has-sources: LyricsExtras.sources.length > 1;
-    property <bool> has-options: self.has-sources || root.synced;
+    property <bool> has-options: self.has-sources || root.synced || LyricsExtras.can-report-wrong;
     property <bool> shown: LyricsExtras.has-translation || LyricsExtras.has-romanisation || self.has-options || LyricShare.available;
     property <int> tenths: abs(LyricsExtras.offset);
     // Set anew for each song shown, which closes the picker.
@@ -92,15 +95,15 @@ export component LyricsToggles inherits VerticalLayout {
     if root.shown && !root.choosing: FlexboxLayout {
         flex-wrap: wrap;
         spacing: 6px;
-        if LyricsExtras.has-romanisation: Pill {
+        if LyricsExtras.has-romanisation && !LyricsExtras.translate-only: Pill {
             label: @tr("Romanisation");
             active: LyricsExtras.romanise;
             clicked => { LyricsExtras.set-romanise(!LyricsExtras.romanise); }
         }
         if LyricsExtras.has-translation: Pill {
-            label: @tr("Translation");
+            label: LyricsExtras.translate-only ? @tr("Translation only") : @tr("Translation");
             active: LyricsExtras.translate;
-            clicked => { LyricsExtras.set-translate(!LyricsExtras.translate); }
+            clicked => { LyricsExtras.cycle-translate(); }
         }
         if root.has-options: IconButton {
             icon: Icons.tune;
@@ -111,9 +114,10 @@ export component LyricsToggles inherits VerticalLayout {
         }
         if LyricShare.available: IconButton {
             icon: Icons.share;
+            active: LyricShare.picking || LyricShare.open;
             accessible-role: button;
             accessible-label: @tr("Share lyrics");
-            clicked => { LyricShare.share(); }
+            clicked => { LyricShare.toggle-picking(); }
         }
         if LyricsExtras.options && root.has-sources: Pill {
             label: LyricsExtras.source >= 0 ? LyricsExtras.sources[LyricsExtras.source] : @tr("Source");
@@ -134,6 +138,11 @@ export component LyricsToggles inherits VerticalLayout {
         if LyricsExtras.options && root.synced: NudgePill {
             label: @tr("Lyrics timing" => "Later");
             by: 1;
+        }
+        if LyricsExtras.options && LyricsExtras.can-report-wrong: Pill {
+            label: @tr("Wrong lyrics");
+            accessible-checkable: false;
+            clicked => { LyricsExtras.report-wrong(); }
         }
     }
     if root.has-sources && root.choosing: FlexboxLayout {
@@ -162,52 +171,6 @@ export component LyricsToggles inherits VerticalLayout {
     }
 }
 
-/// A line's text, or its words filling in as sung. Word-timed lines always
-/// wrap as words, so a line keeps its height as it starts and ends.
-component Sung inherits VerticalLayout {
-    in property <string> text;
-    in property <[LyricWord]> words;
-    in property <bool> trailing;
-    in property <float> time;
-    in property <bool> current;
-    /// The line's opacity; the current line's unsung words take `rest`.
-    in property <float> line-alpha;
-    in property <float> rest;
-    in property <length> size;
-    in property <color> colour;
-    /// Fading out under the lyrics' top edge, in the colour so it doesn't lag
-    /// behind the scroll as the animated opacity would.
-    in property <float> edge: 1;
-    property <color> shown: root.colour.transparentize(1 - root.edge);
-    if root.words.length == 0: Text {
-        text: root.text;
-        wrap: word-wrap;
-        horizontal-alignment: root.trailing ? right : left;
-        font-size: root.size;
-        font-weight: 700;
-        font-family: Theme.display-font;
-        color: root.shown;
-        opacity: root.line-alpha;
-        animate opacity { duration: Theme.normal; }
-    }
-    if root.words.length > 0: FlexboxLayout {
-        alignment: root.trailing ? end : start;
-        for word in root.words: Text {
-            // How much has been sung, 0 to 1.
-            property <float> sung: root.current ? clamp((root.time - word.start) / max(word.end - word.start, 0.001), 0, 1) : 0;
-            property <color> dim: root.colour.with-alpha((root.current ? root.rest : root.line-alpha) * root.edge);
-            text: word.text;
-            font-size: root.size;
-            font-weight: 700;
-            font-family: Theme.display-font;
-            // A hard stop where the singing has got to.
-            color: self.sung <= 0 ? self.dim
-                : self.sung >= 1 ? root.shown
-                : @linear-gradient(90deg, root.shown 0%, root.shown self.sung * 100%, self.dim self.sung * 100%, self.dim 100%);
-        }
-    }
-}
-
 component Extra inherits Text {
     wrap: word-wrap;
     font-weight: 600;
@@ -226,7 +189,7 @@ export global LyricsClock {
 /// The lyrics, line by line. Synced lyrics light up the line being sung,
 /// glide it to the middle, and seek to a line when it is clicked; lyrics
 /// timed by the word fill in as sung.
-export component Lyrics inherits Flickable {
+export component Lyrics inherits Rectangle {
     in property <[LyricLine]> lines;
     in property <bool> synced;
     in property <int> current: -1;
@@ -238,6 +201,9 @@ export component Lyrics inherits Flickable {
     in property <bool> shown: true;
     callback line-clicked(index: int);
 
+    vertical-stretch: 1;
+    clip: true;
+
     // An ease-out glide, written on whole pixels as the lists scroll.
     property <length> glide-from;
     property <length> glide-to;
@@ -247,8 +213,20 @@ export component Lyrics inherits Flickable {
 
     changed glide-t => {
         if root.gliding {
-            root.content-y = round((root.glide-from + (root.glide-to - root.glide-from) * (1 - pow(1 - root.glide-t, 3))) / 1phx) * 1phx;
+            flick.content-y = round((root.glide-from + (root.glide-to - root.glide-from) * (1 - pow(1 - root.glide-t, 3))) / 1phx) * 1phx;
             root.gliding = root.glide-t < 1;
+        }
+    }
+
+    property <bool> picking: LyricShare.picking;
+    changed picking => {
+        if self.picking {
+            root.gliding = false;
+        } else if root.current >= 0 {
+            root.glide-from = flick.content-y;
+            root.glide-to = root.centred();
+            root.glide-start = animation-tick();
+            root.gliding = true;
         }
     }
 
@@ -259,7 +237,7 @@ export component Lyrics inherits Flickable {
     property <float> clock-rate: LyricsClock.rate;
     // Only a word-timed line on screen reads the time, and the clock is left
     // as it was once the song moves to lyrics without word timing.
-    property <bool> filling: root.shown && root.current >= 0
+    property <bool> filling: root.shown && !LyricShare.picking && !LyricsExtras.translate-only && root.current >= 0
         && (root.lines[root.current].words.length > 0 || root.lines[root.current].background-words.length > 0)
         && root.clock-rate > 0 && root.clock-at < LyricsClock.until && !Api.minimised;
     property <duration> clock-set;
@@ -297,18 +275,23 @@ export component Lyrics inherits Flickable {
 
     /// The scroll offset that puts the current line in the middle.
     pure function centred() -> length {
-        clamp(root.height / 2 - root.line-y - root.line-height / 2, min(0px, root.height - root.content-height), 0px)
+        clamp(flick.height / 2 - root.line-y - root.line-height / 2, min(0px, flick.height - flick.content-height), 0px)
     }
 
     function centre-on(y: length, height: length) {
         root.line-y = y;
         root.line-height = height;
-        root.content-y = root.centred();
+        if !LyricShare.picking {
+            flick.content-y = root.centred();
+        }
     }
 
     /// Keeps the current line centred as rows resize; mid-glide, retargets it.
     function follow(y: length, height: length) {
-        if root.gliding {
+        if LyricShare.picking {
+            root.line-y = y;
+            root.line-height = height;
+        } else if root.gliding {
             root.line-y = y;
             root.line-height = height;
             root.glide-to = root.centred();
@@ -317,116 +300,181 @@ export component Lyrics inherits Flickable {
         }
     }
 
-    // A line made current as the rows are created sees only the rows before
-    // it, so it is centred again once the column has its full height.
-    changed content-height => {
-        if root.current >= 0 && !root.gliding {
-            root.content-y = root.centred();
-        }
-    }
-
     // Another song's lyrics can replace these in place; a current line's row
     // centres itself as it is made, otherwise they start at the top.
     changed lines => {
         root.gliding = false;
         if root.current < 0 {
-            root.content-y = 0;
+            flick.content-y = 0;
         }
     }
 
-    content-height: column.preferred-height;
+    flick := Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: column.preferred-height;
 
-    column := VerticalLayout {
-        width: root.width;
-        padding: 24px;
-        padding-top: 16px;
-        spacing: 12px;
-        // Dimmed in its texts rather than as a whole, as `opacity` on an item
-        // with several children draws it through a layer of its own.
-        for line[i] in root.lines: TouchArea {
-            property <bool> is-current: i == root.current;
-            property <float> alpha: !root.synced || self.is-current ? 1 : self.has-hover ? 0.8 : root.rest-opacity;
-            // Gone by the time it reaches the top, so lines never cut off sharply under the toggles.
-            property <float> edge: clamp((self.y + root.content-y + 8px) / 24px, 0, 1);
-            enabled: root.synced;
-            mouse-cursor: self.enabled ? pointer : default;
-            clicked => { root.line-clicked(i); }
-
-            changed is-current => {
-                if self.is-current {
-                    root.line-y = self.y;
-                    root.line-height = self.height;
-                    root.glide-from = root.content-y;
-                    root.glide-to = root.centred();
-                    root.glide-start = animation-tick();
-                    root.gliding = true;
-                }
-            }
-            // Opened mid-song, start at the line being sung, and stay on it
-            // as the word-wrapped rows above settle their heights.
-            init => {
-                if self.is-current {
-                    root.centre-on(self.y, self.height);
-                }
-            }
-            changed y => {
-                if self.is-current {
-                    root.follow(self.y, self.height);
-                }
-            }
-            changed height => {
-                if self.is-current {
-                    root.follow(self.y, self.height);
-                }
-            }
-
-            VerticalLayout {
-                Sung {
-                    text: line.text;
-                    words: line.words;
-                    trailing: line.trailing;
-                    time: root.time;
-                    current: is-current;
-                    line-alpha: alpha;
-                    rest: root.rest-opacity;
-                    size: root.line-size;
-                    colour: Theme.text;
-                    edge: edge;
-                }
-                // Fainter beneath, filling by its own words.
-                if line.background != "": Sung {
-                    text: line.background;
-                    words: line.background-words;
-                    trailing: line.trailing;
-                    time: root.time;
-                    current: is-current;
-                    line-alpha: alpha;
-                    rest: root.rest-opacity;
-                    size: root.line-size * 0.8;
-                    colour: Theme.text-secondary;
-                    edge: edge;
-                }
-                if LyricsExtras.romanise && line.romanised != "": Extra {
-                    text: line.romanised;
-                    font-size: root.line-size * 0.7;
-                    horizontal-alignment: line.trailing ? right : left;
-                    color: Theme.text-secondary.transparentize(1 - edge);
-                    opacity: alpha;
-                }
-                if LyricsExtras.translate && line.translation != "": Extra {
-                    text: line.translation;
-                    font-size: root.line-size * 0.7;
-                    horizontal-alignment: line.trailing ? right : left;
-                    color: Theme.text-secondary.transparentize(1 - edge);
-                    opacity: alpha;
-                }
+        // A line made current as the rows are created sees only the rows before
+        // it, so it is centred again once the column has its full height.
+        changed content-height => {
+            if root.current >= 0 && !root.gliding && !LyricShare.picking {
+                flick.content-y = root.centred();
             }
         }
-        if root.source != "" || (LyricsExtras.translate && LyricsExtras.machine-translated): Text {
-            property <string> machine: LyricsExtras.translate && LyricsExtras.machine-translated ? @tr("Machine translation") : "";
-            text: root.source != "" && self.machine != "" ? root.source + "\n" + self.machine : root.source + self.machine;
-            font-size: 12px;
-            color: Theme.text-secondary;
+
+        column := VerticalLayout {
+            width: flick.width;
+            padding: 24px;
+            padding-top: 16px;
+            // Extra room under the last line so it scrolls clear of the floating share bar.
+            padding-bottom: LyricShare.picking ? 88px : 24px;
+            spacing: 12px;
+            // Dimmed in its texts rather than as a whole, as `opacity` on an item
+            // with several children draws it through a layer of its own.
+            for line[i] in root.lines: TouchArea {
+                property <bool> is-current: i == root.current;
+                property <bool> is-picked: LyricShare.picking && line.pickable && i >= LyricShare.pick-first && i <= LyricShare.pick-last;
+                property <bool> sung: !LyricShare.picking && self.is-current;
+                property <float> alpha: LyricShare.picking
+                    ? (self.is-picked ? 1 : self.has-hover && line.pickable ? 0.8 : root.rest-opacity)
+                    : (!root.synced || self.is-current ? 1 : self.has-hover ? 0.8 : root.rest-opacity);
+                // Gone by the time it reaches the top, so lines never cut off sharply under the toggles.
+                property <float> edge: clamp((self.y + flick.content-y + 8px) / 24px, 0, 1);
+                enabled: LyricShare.picking ? line.pickable : root.synced;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => {
+                    if LyricShare.picking {
+                        LyricShare.pick(i);
+                    } else {
+                        root.line-clicked(i);
+                    }
+                }
+
+                changed is-current => {
+                    if self.is-current {
+                        root.line-y = self.y;
+                        root.line-height = self.height;
+                        if !LyricShare.picking {
+                            root.glide-from = flick.content-y;
+                            root.glide-to = root.centred();
+                            root.glide-start = animation-tick();
+                            root.gliding = true;
+                        }
+                    }
+                }
+                // Opened mid-song, start at the line being sung, and stay on it
+                // as the word-wrapped rows above settle their heights.
+                init => {
+                    if self.is-current {
+                        root.centre-on(self.y, self.height);
+                    }
+                }
+                changed y => {
+                    if self.is-current {
+                        root.follow(self.y, self.height);
+                    }
+                }
+                changed height => {
+                    if self.is-current {
+                        root.follow(self.y, self.height);
+                    }
+                }
+
+                // Outset behind picked rows so rows keep their height and boxes keep a gap.
+                if is-picked: Rectangle {
+                    x: -12px;
+                    y: -4px;
+                    width: parent.width + 24px;
+                    height: parent.height + 8px;
+                    border-radius: 12px;
+                    background: Theme.ink.with-alpha(0.12);
+                }
+
+                VerticalLayout {
+                    Sung {
+                        text: LyricsExtras.translate-only && line.translation != "" ? line.translation : line.text;
+                        words: LyricsExtras.translate-only ? [] : line.words;
+                        trailing: line.trailing;
+                        time: root.time;
+                        current: sung;
+                        line-alpha: alpha;
+                        rest: root.rest-opacity;
+                        size: root.line-size;
+                        colour: Theme.text;
+                        edge: edge;
+                    }
+                    // Fainter beneath, filling by its own words; hidden in translation-only mode.
+                    if line.background != "" && !LyricsExtras.translate-only: Sung {
+                        text: line.background;
+                        words: line.background-words;
+                        trailing: line.trailing;
+                        time: root.time;
+                        current: sung;
+                        line-alpha: alpha;
+                        rest: root.rest-opacity;
+                        size: root.line-size * 0.8;
+                        colour: Theme.text-secondary;
+                        edge: edge;
+                    }
+                    if LyricsExtras.romanise && !LyricsExtras.translate-only && line.romanised != "": Extra {
+                        text: line.romanised;
+                        font-size: root.line-size * 0.7;
+                        horizontal-alignment: line.trailing ? right : left;
+                        color: Theme.text-secondary.transparentize(1 - edge);
+                        opacity: alpha;
+                    }
+                    if LyricsExtras.translate && !LyricsExtras.translate-only && line.translation != "": Extra {
+                        text: line.translation;
+                        font-size: root.line-size * 0.7;
+                        horizontal-alignment: line.trailing ? right : left;
+                        color: Theme.text-secondary.transparentize(1 - edge);
+                        opacity: alpha;
+                    }
+                }
+            }
+            if root.source != "" || (LyricsExtras.translate && LyricsExtras.machine-translated): Text {
+                property <string> machine: LyricsExtras.translate && LyricsExtras.machine-translated ? @tr("Machine translation") : "";
+                text: root.source != "" && self.machine != "" ? root.source + "\n" + self.machine : root.source + self.machine;
+                font-size: 12px;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+
+    if LyricShare.picking: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 12px;
+        width: pick-bar.preferred-width;
+        height: pick-bar.preferred-height;
+        border-radius: self.height / 2;
+        background: Theme.menu;
+        border-width: 1px;
+        border-color: Theme.divider;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000080;
+        TouchArea { }
+        pick-bar := HorizontalLayout {
+            padding: 6px;
+            spacing: 10px;
+            PillButton {
+                text: @tr("Cancel");
+                small: true;
+                clicked => { LyricShare.cancel-picking(); }
+            }
+            Text {
+                text: @tr("{} of {}", LyricShare.pick-count, 5);
+                vertical-alignment: center;
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.text-secondary;
+            }
+            PillButton {
+                text: @tr("Share");
+                primary: true;
+                small: true;
+                clicked => { LyricShare.share(); }
+            }
         }
     }
 }

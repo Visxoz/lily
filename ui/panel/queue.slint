@@ -29,6 +29,8 @@ export component PanelAction inherits Text {
 export component QueueRow inherits Rectangle {
     in property <QueueItem> item;
     in property <int> index;
+    /// Optional section heading drawn above this row ("Next in queue" / "Up next").
+    in property <string> header;
     /// How many rows are selected; actions on a selected row apply to all.
     in property <int> selected-count;
     /// The copy carried under the pointer.
@@ -64,7 +66,8 @@ export component QueueRow inherits Rectangle {
     property <bool> hot: (touch.has-hover || remove-button.has-hover) && Drag.from < 0;
     // As `PageRow`'s.
     property <string> art-key: root.shown && root.item.art.width == 0 ? "\{root.index}/\{root.item.id}" : "";
-    height: Theme.queue-row;
+    property <length> head-height: root.header != "" && !root.ghost ? Theme.queue-header : 0px;
+    height: Theme.queue-row + self.head-height;
 
     function ask-art() {
         if root.art-key != "" {
@@ -77,6 +80,8 @@ export component QueueRow inherits Rectangle {
     /// Where the menu was asked for, in window coordinates.
     property <Point> menu-at;
     property <string> block-label;
+    property <string> song-block-label;
+    property <string> song-listened-label;
     property <string> pin-label;
     // An edit may hand this row another song, which an open menu isn't about.
     property <string> item-id: root.item.id;
@@ -117,6 +122,30 @@ export component QueueRow inherits Rectangle {
             activated => { Api.download(root.item.id, root.item.downloaded); }
         }
 
+        if !root.many && root.song-listened-label != "": MenuEntry {
+            text: root.song-listened-label;
+            icon: Icons.check;
+            activated => { Api.song-action("listened", root.item.id); }
+        }
+
+        if !root.many && !Api.signed-in && !root.item.local && root.song-listened-label == "": MenuEntry {
+            text: @tr("Save to playlist");
+            icon: Icons.save-to-playlist;
+            activated => { Api.save-to-playlist(root.item.id); }
+        }
+
+        if !root.many && !root.item.local && root.song-listened-label == "": MenuEntry {
+            text: @tr("View song credits");
+            icon: Icons.info;
+            activated => { Api.song-action("credits", root.item.id); }
+        }
+
+        if !root.many && !root.item.local && root.song-listened-label == "": MenuEntry {
+            text: @tr("Other versions");
+            icon: Icons.swap;
+            activated => { Api.song-action("versions", root.item.id); }
+        }
+
         if !root.many && !root.item.local: MenuEntry {
             text: @tr("Copy link");
             icon: Icons.link;
@@ -129,6 +158,12 @@ export component QueueRow inherits Rectangle {
             activated => { Api.card-action("block", "song", root.item.id); }
         }
 
+        if !root.many && root.song-block-label != "": MenuEntry {
+            text: root.song-block-label;
+            icon: Icons.block;
+            activated => { Api.song-action("block-song", root.item.id); }
+        }
+
         if root.youtube: SongAccountEntries {
             song: root.item.id;
             can-clear-rating: !root.item.current;
@@ -136,13 +171,30 @@ export component QueueRow inherits Rectangle {
         }
     }
 
+    if root.head-height > 0px: Text {
+        x: 8px;
+        y: 6px;
+        width: parent.width - 16px;
+        height: root.head-height - 6px;
+        text: root.header;
+        overflow: elide;
+        vertical-alignment: center;
+        font-size: 12px;
+        font-weight: 700;
+        color: Theme.text-secondary;
+    }
+
     touch := TouchArea {
+        y: root.head-height;
+        height: Theme.queue-row;
         enabled: !root.ghost;
         mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
         pointer-event(ev) => {
             if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up && !root.dragging {
                 root.menu-at = { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y };
                 root.block-label = Api.block-label("song", root.item.id);
+                root.song-block-label = Api.song-block-label(root.item.id);
+                root.song-listened-label = Api.song-listened-label(root.item.id);
                 root.pin-label = Api.pin-label("song", root.item.id);
                 menu.show();
             }
@@ -193,6 +245,8 @@ export component QueueRow inherits Rectangle {
     }
 
     Rectangle {
+        y: root.head-height;
+        height: Theme.queue-row;
         opacity: root.dragged ? 0 : 1;
         border-radius: 6px;
         background: root.ghost ? Theme.menu : root.item.selected ? Theme.highlight : root.hot ? Theme.hover : transparent;

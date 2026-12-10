@@ -1,20 +1,129 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, QueueItem } from "../types.slint";
-import { Icon, IconButton, PillGroup } from "../widgets/buttons.slint";
+import { Api, ChapterItem, QueueItem } from "../types.slint";
+import { Icon, IconButton, PillButton, PillGroup } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
-import { LyricsPlaceholder } from "../widgets/skeleton.slint";
+import { ListPlaceholder, LyricsPlaceholder } from "../widgets/skeleton.slint";
 import { LyricLine, Lyrics, LyricsToggles } from "lyrics.slint";
 import { Drag, PanelAction, QueueRow } from "queue.slint";
 
-/// The queue and lyrics panel; over the full player, whose lyrics are always
-/// shown, a drawer of the queue alone.
+/// Scrollable chapter list shared by the side panel and the full player.
+export component ChapterList inherits Rectangle {
+    in property <[ChapterItem]> chapters;
+    in property <int> current: -1;
+    callback chapter-clicked(index: int);
+    vertical-stretch: 1;
+
+    if Api.chapters-loading: ListPlaceholder {
+        y: 8px;
+        width: parent.width;
+    }
+
+    if !Api.chapters-loading && Api.chapters-error != "": VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        spacing: 12px;
+        padding: 24px;
+        Icon {
+            x: (parent.width - self.width) / 2;
+            path: Icons.chapters;
+            size: 40px;
+            color: Theme.text-dim;
+        }
+        Text {
+            text: Api.chapters-error;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: Theme.text-secondary;
+        }
+        HorizontalLayout {
+            alignment: center;
+            PillButton {
+                text: @tr("Try again");
+                small: true;
+                clicked => { Api.retry-chapters(); }
+            }
+        }
+    }
+
+    if !Api.chapters-loading && Api.chapters-error == "" && root.chapters.length > 0: ListView {
+        for chapter[i] in root.chapters: TouchArea {
+            property <bool> is-current: i == root.current;
+            height: 48px;
+            mouse-cursor: pointer;
+            clicked => { root.chapter-clicked(i); }
+
+            Rectangle {
+                x: 8px;
+                width: parent.width - 16px;
+                height: 44px;
+                y: 2px;
+                border-radius: 6px;
+                background: is-current ? Theme.highlight : parent.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.fast; }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        width: 48px;
+                        text: chapter.time;
+                        vertical-alignment: center;
+                        font-size: 12px;
+                        font-weight: is-current ? 700 : 500;
+                        color: is-current ? Theme.accent : Theme.text-secondary;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: chapter.title;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        font-size: 14px;
+                        font-weight: is-current ? 600 : 400;
+                        color: is-current ? Theme.accent : Theme.text;
+                    }
+                }
+            }
+        }
+    }
+
+    if !Api.chapters-loading && Api.chapters-error == "" && root.chapters.length == 0: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        spacing: 8px;
+        padding: 24px;
+        Icon {
+            x: (parent.width - self.width) / 2;
+            path: Icons.chapters;
+            size: 40px;
+            color: Theme.text-dim;
+        }
+        Text {
+            text: @tr("No chapters");
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: Theme.text-secondary;
+        }
+    }
+}
+
+/// The queue and lyrics/chapters panel; over the full player, whose lyrics or
+/// chapters are always shown, a drawer of the queue alone.
 export component SidePanel inherits Rectangle {
     in property <bool> shown;
     in-out property <int> panel-tab;
     in property <bool> full-player;
+    in property <bool> np-podcast;
     in property <color> np-accent;
     in property <[QueueItem]> queue;
+    in property <int> queue-current: -1;
+    in property <int> queue-queued-end;
     in property <int> queue-selected;
+    in property <[ChapterItem]> chapters;
+    in property <int> chapter-current: -1;
     in property <[LyricLine]> lyrics;
     in property <bool> lyrics-synced;
     in property <int> lyrics-current;
@@ -32,8 +141,10 @@ export component SidePanel inherits Rectangle {
     callback queue-save();
     callback panel-tab-changed(tab: int);
     callback lyric-clicked(index: int);
+    callback chapter-clicked(index: int);
     callback close();
     property <int> tab: root.full-player ? 0 : root.panel-tab;
+    property <bool> show-chapters: root.np-podcast || root.chapters.length > 0;
     // An edit that moves the dragged song elsewhere ends the drag.
     property <bool> drag-lost: Drag.from >= 0 && root.queue[Drag.from].id != Drag.song;
     changed drag-lost => {
@@ -55,7 +166,7 @@ export component SidePanel inherits Rectangle {
     Rectangle {
         x: 0;
         width: Theme.right-panel;
-        if root.tab == 1: Rectangle {
+        if root.tab == 1 && !root.show-chapters: Rectangle {
             background: @linear-gradient(180deg, Theme.tint(root.np-accent) 0%, Theme.tint(root.np-accent.darker(0.5)) 100%);
             animate background { duration: 500ms; }
         }
@@ -69,7 +180,9 @@ export component SidePanel inherits Rectangle {
                 cross-axis-alignment: center;
                 PillGroup {
                     spacing: 8px;
-                    labels: root.full-player ? [@tr("Up next")] : [@tr("Up next"), @tr("Lyrics")];
+                    labels: root.full-player ? [@tr("Up next")]
+                        : root.show-chapters ? [@tr("Up next"), @tr("Chapters")]
+                        : [@tr("Up next"), @tr("Lyrics")];
                     current: root.tab;
                     picked(tab) => {
                         if !root.full-player {
@@ -138,9 +251,25 @@ export component SidePanel inherits Rectangle {
 
                 if root.queue.length > 0: list-area := Rectangle {
                     vertical-stretch: 1;
+                    property <bool> has-queued: root.queue-current >= 0 && root.queue-queued-end > root.queue-current + 1;
+                    property <bool> has-up-next: self.has-queued && root.queue-queued-end < root.queue.length;
+                    // Exact pixel arithmetic accounting for the 0, 1 or 2 section headers.
+                    pure function row-y(i: int) -> length {
+                        i * Theme.queue-row
+                            + (self.has-queued && i > root.queue-current + 1 ? Theme.queue-header : 0px)
+                            + (self.has-up-next && i > root.queue-queued-end ? Theme.queue-header : 0px)
+                    }
+                    pure function row-at(y: length) -> int {
+                        let h1-y = (root.queue-current + 1) * Theme.queue-row;
+                        let h2-y = root.queue-queued-end * Theme.queue-row + (self.has-queued ? Theme.queue-header : 0px);
+                        let adj = y
+                            - (self.has-queued && y > h1-y ? min(y - h1-y, Theme.queue-header) : 0px)
+                            - (self.has-up-next && y > h2-y ? min(y - h2-y, Theme.queue-header) : 0px);
+                        clamp(floor(adj / Theme.queue-row), 0, root.queue.length - 1)
+                    }
                     // The pointer below the list's top, and the row it would land on.
                     property <length> drag-y: Drag.pointer - self.absolute-position.y;
-                    property <int> target: clamp(floor((self.drag-y - queue-list.content-y) / Theme.queue-row), 0, root.queue.length - 1);
+                    property <int> target: self.row-at(self.drag-y - queue-list.content-y);
                     // Near or past the top (-1) or bottom (1), which the Timer scrolls for.
                     property <int> edge: Drag.from < 0 ? 0
                         : self.drag-y < 24px ? -1 : self.drag-y > self.height - 24px ? 1 : 0;
@@ -158,6 +287,9 @@ export component SidePanel inherits Rectangle {
                             width: queue-list.visible-width - 16px;
                             item: item;
                             index: i;
+                            header: list-area.has-queued && i == root.queue-current + 1 ? @tr("Next in queue")
+                                : list-area.has-up-next && i == root.queue-queued-end ? @tr("Up next")
+                                : "";
                             selected-count: root.queue-selected;
                             shown: root.shown;
                             clicked(control, shift) => { root.queue-clicked(i, control, shift); }
@@ -192,7 +324,7 @@ export component SidePanel inherits Rectangle {
                     // Where the dragged row will land.
                     if Drag.from >= 0: Rectangle {
                         x: 8px;
-                        y: queue-list.content-y + (list-area.target + (list-area.target > Drag.from ? 1 : 0)) * Theme.queue-row - 1px;
+                        y: queue-list.content-y + list-area.row-y(list-area.target + (list-area.target > Drag.from ? 1 : 0)) - 1px;
                         width: queue-list.visible-width - 16px;
                         height: 2px;
                         background: Theme.accent;
@@ -240,7 +372,12 @@ export component SidePanel inherits Rectangle {
                     }
                 }
             }
-            if root.tab == 1: Rectangle {
+            if root.tab == 1 && root.show-chapters: ChapterList {
+                chapters: root.chapters;
+                current: root.chapter-current;
+                chapter-clicked(i) => { root.chapter-clicked(i); }
+            }
+            if root.tab == 1 && !root.show-chapters: Rectangle {
                 vertical-stretch: 1;
                 if root.lyrics-loading: LyricsPlaceholder { }
                 if !root.lyrics-loading: VerticalLayout {
