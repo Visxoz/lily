@@ -4,13 +4,17 @@ use slint::ComponentHandle;
 
 use super::{App, library::replay::this_month};
 use crate::{
-    Api as ApiGlobal, AppWindow, LyricShare, LyricsExtras, PlaylistImport, ReplayStory,
+    AboutTextState, Api as ApiGlobal, AppWindow, ConfirmDedupState, CreditsDialogState,
+    FolderDialogState, HistoryImport, LocalMatchState, LocalePicker, LyricShare, LyricsExtras,
+    PageSelection, PlaylistImport, PlaylistPickerExtras, ReplayExtras, ReplayStory, SelfTest,
+    SettingsExtras, UploadBanner, VersionsDialogState,
     api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
     platform::network,
     scrobbling::Service,
     settings::{Accent, Look, Quality},
+    sponsorblock::SegmentCategory,
 };
 
 impl App {
@@ -41,6 +45,8 @@ impl App {
             "uploads" => app.navigate(Route::Uploads(UploadList::Songs), true),
             "uploaded-albums" => app.navigate(Route::Uploads(UploadList::Albums), true),
             "uploaded-artists" => app.navigate(Route::Uploads(UploadList::Artists), true),
+            "new-playlist" => app.open_new_playlist_dialog(),
+            "new-folder" => app.open_new_folder_dialog(),
             "add-folder" => app.add_folder(),
             "import-file" => app.import_from_file(),
             "import-spotify" => app.import_from_spotify(),
@@ -55,6 +61,9 @@ impl App {
         on!(on_toggle_play, |app| app.toggle_play());
         on!(on_next, |app| app.skip());
         on!(on_previous, |app| app.previous());
+        on!(on_skip_by, |app, secs| app.skip_by(f64::from(secs)));
+        on!(on_chapter_clicked, |app, index| app
+            .seek_to_chapter(index as usize));
         on!(on_seek, |app, fraction| {
             let duration = app.state.borrow().playback.duration;
             app.seek_to(fraction as f64 * duration);
@@ -88,6 +97,7 @@ impl App {
         on!(on_full_player_changed, |app| {
             app.load_cover();
             app.refresh_motion();
+            app.sync_eq();
             let ui = app.ui();
             if ui.get_full_player() {
                 app.load_lyrics();
@@ -95,6 +105,7 @@ impl App {
                 app.show_lyric_line(f64::from(ui.get_np_position()));
             }
         });
+        on!(on_queue_drawer_changed, |app| app.sync_eq());
         on!(on_lyric_clicked, |app, index| {
             let start = {
                 let lyrics = &app.state.borrow().lyrics;
@@ -147,6 +158,14 @@ impl App {
             app.update_settings(|s| s.discord = value);
             app.update_presence();
         });
+        on!(on_set_discord_display, |app, index| app
+            .set_discord_display(index));
+        on!(on_toggle_discord_show_paused, |app, value| app
+            .set_discord_show_paused(value));
+        on!(on_toggle_discord_show_button, |app, value| app
+            .set_discord_show_button(value));
+        on!(on_toggle_discord_hide_episodes, |app, value| app
+            .set_discord_hide_episodes(value));
         on!(on_sidebar_changed, |app, collapsed| app
             .update_settings(|s| s.sidebar_collapsed = collapsed));
         on!(on_set_quality, |app, index| {
@@ -283,6 +302,9 @@ impl App {
         let extras = ui.global::<LyricsExtras>();
         on!(extras.on_set_translate, |app, on| app
             .set_lyrics_translations(on));
+        on!(extras.on_cycle_translate, |app| app
+            .cycle_lyrics_translation());
+        on!(extras.on_report_wrong, |app| app.report_wrong_lyrics());
         on!(extras.on_set_romanise, |app, on| {
             app.update_settings(|s| s.lyrics_romanisation = on);
             app.make_lyrics_extras();
@@ -292,10 +314,15 @@ impl App {
         on!(extras.on_set_offset, |app, tenths| app
             .set_lyrics_offset(tenths));
         let share = ui.global::<LyricShare>();
-        on!(share.on_share, |app| app.share_lyrics());
+        on!(share.on_toggle_picking, |app| app.toggle_lyric_picking());
+        on!(share.on_cancel_picking, |app| app.cancel_lyric_picking());
         on!(share.on_pick, |app, index| app.pick_lyric_line(index));
+        on!(share.on_share, |app| app.share_lyrics());
+        on!(share.on_set_format, |app, format| app
+            .set_lyric_share_format(format));
         on!(share.on_save, |app| app.save_lyric_card());
         on!(share.on_copy, |app| app.copy_lyric_card());
+        on!(share.on_closing, |app| app.lyric_share_closing());
         on!(share.on_closed, |app| app.lyric_share_closed());
         let import = ui.global::<PlaylistImport>();
         on!(import.on_pick, |app, index| app
@@ -308,6 +335,51 @@ impl App {
         on!(story.on_save, |app| app.save_replay_card());
         on!(story.on_copy, |app| app.copy_replay_card());
         on!(story.on_closed, |app| app.replay_story_closed());
+        let replay_extras = ui.global::<ReplayExtras>();
+        on!(replay_extras.on_open_import, |app| app
+            .open_history_import());
+        let history_import = ui.global::<HistoryImport>();
+        on!(history_import.on_pick_files, |app| app.pick_history_files());
+        on!(history_import.on_fetch_lastfm, |app, user| app
+            .fetch_lastfm_history(&user));
+        on!(history_import.on_retry, |app| app.retry_history_import());
+        on!(history_import.on_add, |app| app.confirm_history_import());
+        on!(history_import.on_back, |app| app.reset_history_import());
+        on!(history_import.on_close, |app| app.close_history_import());
+        on!(history_import.on_closed, |app| app.history_import_closed());
+        let prefs = ui.global::<SettingsExtras>();
+        on!(prefs.on_install_beat_model, |app| app.install_beat_model());
+        on!(prefs.on_cancel_beat_model_install, |app| app
+            .cancel_beat_model_install());
+        on!(prefs.on_remove_beat_model, |app| app.remove_beat_model());
+        on!(prefs.on_set_skip_silence, |app, on| app
+            .set_skip_silence(on));
+        on!(prefs.on_set_sponsor_block, |app, index, on| {
+            if let Some(&category) = SegmentCategory::ALL.get(index as usize) {
+                app.set_sponsor_block(category, on);
+            }
+        });
+        prefs.on_open_sponsorblock(App::open_sponsorblock);
+        on!(prefs.on_open_locale_picker, |app, region| app
+            .open_locale_picker(region));
+        on!(prefs.on_set_library_layout, |app, index| app
+            .set_library_layout(index));
+        on!(prefs.on_set_hides_podcasts, |app, on| app
+            .set_hides_podcasts(on));
+        on!(prefs.on_set_explicit_filter, |app, index| app
+            .set_explicit_filter(index));
+        on!(prefs.on_unblock_song, |app, index| app
+            .unblock_song_at(index as usize));
+        on!(prefs.on_open_self_test, |app| app.open_self_test());
+        let locale = ui.global::<LocalePicker>();
+        on!(locale.on_search, |app, query| app.search_locale(&query));
+        on!(locale.on_pick, |app, code| app.pick_locale(&code));
+        on!(locale.on_close, |app| app.close_locale_picker());
+        let self_test = ui.global::<SelfTest>();
+        on!(self_test.on_run, |app| app.run_self_test());
+        on!(self_test.on_copy, |app| app.copy_self_test());
+        on!(self_test.on_close, |app| app.close_self_test());
+        on!(self_test.on_closed, |app| app.self_test_closed());
         on!(on_set_speed, |app, index| app.set_speed(index as usize));
         on!(on_set_show_speed, |app, index| app
             .set_show_speed(index as usize));
@@ -330,6 +402,7 @@ impl App {
         on!(on_list_output_devices, |app| app.list_output_devices());
         on!(on_show_audio_cache, |app| {
             app.show_audio_cache(|_| ());
+            app.show_blocked();
             // Settings opened, whose Premium status the tick keeps.
             app.wake_tick();
         });
@@ -358,8 +431,32 @@ impl App {
                 "toggle" => app.toggle_play(),
                 "play" => app.set_paused(false),
                 "pause" => app.set_paused(true),
-                "next" => app.skip(),
-                "previous" => app.previous(),
+                "next" => {
+                    if app
+                        .state
+                        .borrow()
+                        .queue
+                        .current()
+                        .is_some_and(Track::is_episode)
+                    {
+                        app.skip_by(30.0);
+                    } else {
+                        app.skip();
+                    }
+                }
+                "previous" => {
+                    if app
+                        .state
+                        .borrow()
+                        .queue
+                        .current()
+                        .is_some_and(Track::is_episode)
+                    {
+                        app.skip_by(-15.0);
+                    } else {
+                        app.previous();
+                    }
+                }
                 // The overlay works in clock time.
                 "seek-by" => app.seek_to(app.position() + value as f64 * app.speed()),
                 "seek-to" => app.seek_to(value as f64 * app.speed()),
@@ -380,10 +477,47 @@ impl App {
                 "artist" => Route::Artist(id),
                 "genre" => Route::Genre(id),
                 "podcast" => Route::Podcast(id),
+                "folder" => Route::Folder(id),
+                "local-playlist" => Route::LocalPlaylist(id),
+                "release-radar" => Route::ReleaseRadar,
+                "replay" => Route::Replay(ReplayPeriod::Month(this_month())),
+                "uploads" => Route::Uploads(UploadList::Songs),
+                "uploaded-albums" => Route::Uploads(UploadList::Albums),
+                "uploaded-artists" => Route::Uploads(UploadList::Artists),
                 _ => return,
             };
             app.navigate(route, true);
         });
+        on!(
+            api.on_track_select,
+            |app, section, index, control, shift| app.track_select(
+                section as usize,
+                index as usize,
+                control,
+                shift
+            )
+        );
+        on!(api.on_section_sort, |app, target, index| app
+            .set_section_sort(&target, index as usize));
+        on!(api.on_section_more, |app, route| app
+            .open_section_more(&route));
+        on!(api.on_jump_section, |app, index| app
+            .jump_to_section(index as usize));
+        on!(api.on_open_about, |app| app.open_about_text());
+        on!(api.on_track_song_block_label, |app, section, index| app
+            .track_song_block_label(section as usize, index as usize));
+        on!(api.on_track_listened_label, |app, section, index| app
+            .track_listened_label(section as usize, index as usize));
+        on!(api.on_song_block_label, |app, id| app.song_block_label(&id));
+        on!(api.on_song_listened_label, |app, id| app
+            .song_listened_label(&id));
+        on!(api.on_song_action, |app, action, id| app
+            .song_action(&action, &id));
+        on!(api.on_folder_label, |app, kind, id| app
+            .folder_label(&kind, &id));
+        on!(api.on_scroll_letter, |app, fraction| app
+            .scroll_letter_at(fraction));
+        on!(api.on_retry_chapters, |app| app.retry_chapters());
         on!(api.on_row_art, |app, row| app
             .on_row_art(App::load_row_art, row));
         on!(api.on_queue_art, |app, row| app
@@ -426,8 +560,6 @@ impl App {
             .rate(id.to_string(), Rating::from_index(rating)));
         on!(api.on_save_to_playlist, |app, id| app
             .open_playlist_picker(id.to_string()));
-        on!(on_pick_playlist, |app, index| app
-            .pick_playlist(index as usize));
         on!(on_rename_playlist, |app, id, name| app
             .rename_playlist(id.to_string(), &name));
         on!(on_delete_playlist, |app, id| app
@@ -440,5 +572,66 @@ impl App {
             to as usize,
             &id
         ));
+
+        let page_sel = ui.global::<PageSelection>();
+        on!(page_sel.on_cancel, |app| app.clear_page_selection());
+        on!(page_sel.on_play_next, |app| app.page_select_play_next());
+        on!(page_sel.on_queue, |app| app.page_select_queue());
+        on!(page_sel.on_download, |app| app.page_select_download());
+        on!(page_sel.on_save, |app| app.page_select_save());
+        on!(page_sel.on_remove, |app| app.page_select_remove());
+
+        let upload = ui.global::<UploadBanner>();
+        on!(upload.on_cancel, |app| app.cancel_upload());
+
+        let picker = ui.global::<PlaylistPickerExtras>();
+        on!(picker.on_toggle, |app, index| {
+            app.toggle_playlist_pick(index as usize);
+        });
+        on!(picker.on_create, |app, name| app
+            .create_picker_playlist(name.to_string()));
+        on!(picker.on_save, |app| app.save_multi_playlist_picks());
+        on!(picker.on_close, |app| app.close_playlist_picker());
+
+        let credits = ui.global::<CreditsDialogState>();
+        on!(credits.on_close, |app| app.close_credits());
+
+        let versions = ui.global::<VersionsDialogState>();
+        on!(versions.on_pick, |app, index| app
+            .pick_version(index as usize));
+        on!(versions.on_revert, |app| app.revert_version());
+        on!(versions.on_close, |app| app.close_versions());
+
+        let local_match = ui.global::<LocalMatchState>();
+        on!(local_match.on_search, |app, query| app
+            .search_local_match(&query));
+        on!(local_match.on_pick, |app, index| app
+            .pick_local_match(index as usize));
+        on!(local_match.on_mark_unmatched, |app| app
+            .mark_local_unmatched());
+        on!(local_match.on_clear_override, |app| app
+            .clear_local_match_override());
+        on!(local_match.on_close, |app| app.close_local_match());
+
+        let folder = ui.global::<FolderDialogState>();
+        on!(folder.on_toggle, |app, index| app
+            .folder_dialog_toggle(index as usize));
+        on!(folder.on_remove_from_folder, |app| app
+            .folder_dialog_remove_from_folder());
+        on!(folder.on_submit_name, |app, name| app
+            .folder_dialog_submit_name(&name));
+        on!(folder.on_start_new_folder, |app| app
+            .folder_dialog_start_new_folder());
+        on!(folder.on_filter_changed, |app, text| app
+            .folder_dialog_filter(&text));
+        on!(folder.on_close, |app| app.close_folder_dialog());
+
+        let about = ui.global::<AboutTextState>();
+        on!(about.on_copy, |app| app.copy_about_text());
+        on!(about.on_close, |app| app.close_about_text());
+
+        let dedup = ui.global::<ConfirmDedupState>();
+        on!(dedup.on_confirm, |app| app.confirm_dedup());
+        on!(dedup.on_close, |app| app.close_dedup());
     }
 }
