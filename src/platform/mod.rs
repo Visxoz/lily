@@ -9,6 +9,7 @@ pub mod romanise;
 pub mod secret;
 pub mod single_instance;
 pub mod tray;
+pub use tray::wide;
 
 use std::{
     ffi::{CStr, OsStr},
@@ -24,6 +25,7 @@ use windows_sys::{
                 COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
             },
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         },
         UI::{
             Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
@@ -96,4 +98,11 @@ pub fn apps_light() -> bool {
         .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
         .and_then(|key| key.get_u32("AppsUseLightTheme"))
         != Ok(0)
+}
+
+/// Whether Windows' Battery Saver is currently on.
+pub fn battery_saver() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `status` is valid for writes and outlives the call.
+    unsafe { GetSystemPowerStatus(&mut status) != 0 && status.SystemStatusFlag == 1 }
 }
