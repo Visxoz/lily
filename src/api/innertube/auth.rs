@@ -1,9 +1,10 @@
 //! The sign-in: the cookie, the login and channel it asks as, and its renewals.
 
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -21,8 +22,49 @@ const FILE: &str = "sign-in.bin";
 /// Before 0.2.1, as `{"auth_cookie": Login}`.
 const OLD_FILE: &str = "rustypipe_cache.bin";
 
+/// Essential YouTube and Google auth/consent cookies; drops tracking and preference bloat.
+const ESSENTIAL_COOKIES: &[&str] = &[
+    "SID",
+    "HSID",
+    "SSID",
+    "APISID",
+    "SAPISID",
+    "__Secure-1PSID",
+    "__Secure-3PSID",
+    "__Secure-1PAPISID",
+    "__Secure-3PAPISID",
+    "__Secure-1PSIDTS",
+    "__Secure-3PSIDTS",
+    "__Secure-1PSIDCC",
+    "__Secure-3PSIDCC",
+    "LOGIN_INFO",
+    "SOCS",
+    "CONSENT",
+    "SIDCC",
+];
+/// Cookies used to derive `Authorization` hashes.
+const SESSION_COOKIES: &[&str] = &["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
+/// Login-identifying cookies; at least one must remain after any `Set-Cookie` deletion.
+const LOGIN_COOKIES: &[&str] = &["SAPISID", "__Secure-3PAPISID"];
+
+/// Strips non-essential cookies from a `Cookie` header while never emptying a valid session.
+pub fn prune_cookies(cookie: &str) -> String {
+    let kept: Vec<(&str, &str)> = cookie
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter(|(name, _)| !name.is_empty() && ESSENTIAL_COOKIES.contains(name))
+        .collect();
+    if !kept.iter().any(|(name, _)| SESSION_COOKIES.contains(name)) {
+        return cookie.to_owned();
+    }
+    kept.into_iter()
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Login {
+pub(in crate::api) struct Login {
     pub cookie: String,
     /// A brand channel's page ID.
     #[serde(alias = "account_syncid", skip_serializing_if = "Option::is_none")]
@@ -38,22 +80,35 @@ impl Login {
         self.channel_syncid.is_none() && self.session_index.as_deref().is_none_or(|i| i == "0")
     }
 
-    pub fn sign(
+    /// Which browser login this session asks as, defaulting to `"0"`.
+    pub fn auth_user(&self) -> &str {
+        self.session_index.as_deref().unwrap_or("0")
+    }
+
+    /// The account's headers, shared by both request kinds so they can't drift.
+    fn auth_headers(&self, origin: &str) -> impl Iterator<Item = (&'static str, Cow<'_, str>)> {
+        let auth = authorization(&self.cookie, origin, unix_secs());
+        [
+            Some((COOKIE.as_str(), Cow::Borrowed(self.cookie.as_str()))),
+            auth.map(|a| ("Authorization", Cow::Owned(a))),
+            Some(("X-Goog-AuthUser", Cow::Borrowed(self.auth_user()))),
+            (self.channel_syncid.as_deref()).map(|p| ("X-Goog-PageId", Cow::Borrowed(p))),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Signs a blocking request with the account's headers.
+    pub fn sign_blocking(
         &self,
-        mut request: reqwest::RequestBuilder,
+        request: reqwest::blocking::RequestBuilder,
         origin: &str,
-    ) -> reqwest::RequestBuilder {
-        request = request.header(COOKIE, &self.cookie);
-        if let Some(auth) = authorization(&self.cookie, origin, unix_secs()) {
-            request = request.header("Authorization", auth);
-        }
-        if let Some(index) = &self.session_index {
-            request = request.header("X-Goog-AuthUser", index);
-        }
-        if let Some(page) = &self.channel_syncid {
-            request = request.header("X-Goog-PageId", page);
-        }
-        request
+    ) -> reqwest::blocking::RequestBuilder {
+        (self.auth_headers(origin)).fold(request, |r, (name, value)| r.header(name, &*value))
+    }
+
+    pub fn sign(&self, request: reqwest::RequestBuilder, origin: &str) -> reqwest::RequestBuilder {
+        (self.auth_headers(origin)).fold(request, |r, (name, value)| r.header(name, &*value))
     }
 }
 
@@ -76,7 +131,11 @@ impl Store {
             // Not over one that failed to read.
             None if !path.exists() => migrate(dir, &path),
             None => None,
-        };
+        }
+        .map(|mut login| {
+            login.cookie = prune_cookies(&login.cookie);
+            login
+        });
         Self {
             path,
             login: RwLock::new(login.map(Arc::new)),
@@ -90,14 +149,18 @@ impl Store {
     }
 
     pub fn set(&self, login: Option<Login>) {
-        *self.login.write().unwrap() = login.map(Arc::new);
+        let login = login.map(|mut login| {
+            login.cookie = prune_cookies(&login.cookie);
+            Arc::new(login)
+        });
+        *self.login.write().unwrap_or_else(PoisonError::into_inner) = login;
         self.changed.store(true, Ordering::Relaxed);
         self.save();
     }
 
     /// Writes the login, should it have changed.
     pub fn save(&self) {
-        let _one = self.saving.lock().unwrap();
+        let _one = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.changed.swap(false, Ordering::Relaxed) {
             return;
         }
@@ -108,7 +171,7 @@ impl Store {
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Option<Arc<Login>>> {
-        self.login.read().unwrap()
+        self.login.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn has_login(&self) -> bool {
@@ -129,7 +192,7 @@ impl Store {
         let Some(login) = sapisid(sent) else {
             return false;
         };
-        let mut stored = self.login.write().unwrap();
+        let mut stored = self.login.write().unwrap_or_else(PoisonError::into_inner);
         let Some(stored) = stored
             .as_mut()
             .filter(|s| sapisid(&s.cookie) == Some(login))
@@ -262,21 +325,26 @@ pub(super) fn cookie_header(text: &str) -> Result<String, Error> {
     if cookie.is_empty() {
         return Err(Error::Failed("no YouTube cookies".into()));
     }
-    Ok(cookie)
+    Ok(prune_cookies(&cookie))
 }
 
-/// `cookie` with `set_cookie`'s youtube.com-wide cookies put in by name, or
-/// `None` if nothing changes. Never deletions: only signing out ends a session.
+/// `cookie` pruned to essential names with youtube.com-wide updates and safe
+/// non-login deletions applied, or `None` if nothing changes.
 fn merge_set_cookies<'s>(
     cookie: &str,
     set_cookie: impl IntoIterator<Item = &'s str>,
 ) -> Option<String> {
     let this_year = time::OffsetDateTime::now_utc().year();
-    let mut jar: Vec<(&str, &str)> = cookie
+    let existing: Vec<(&str, &str)> = cookie
         .split(';')
         .filter_map(|c| c.trim().split_once('='))
         .collect();
-    let mut changed = false;
+    let mut jar: Vec<(&str, &str)> = existing
+        .iter()
+        .copied()
+        .filter(|(n, _)| ESSENTIAL_COOKIES.contains(n))
+        .collect();
+    let mut changed = jar.len() != existing.len();
     for line in set_cookie {
         let mut attrs = line.split(';').map(|a| {
             let a = a.trim();
@@ -303,7 +371,19 @@ fn merge_set_cookies<'s>(
                     .is_some_and(|y| y < this_year);
             }
         }
-        if name.is_empty() || !domain_wide || deleted {
+        if name.is_empty() || !domain_wide || !ESSENTIAL_COOKIES.contains(&name) {
+            continue;
+        }
+        if deleted {
+            let remaining: Vec<(&str, &str)> =
+                jar.iter().copied().filter(|(n, _)| *n != name).collect();
+            // Never drop the last login cookie so only explicit sign-out ends a session.
+            if remaining.len() != jar.len()
+                && remaining.iter().any(|(n, _)| LOGIN_COOKIES.contains(n))
+            {
+                jar = remaining;
+                changed = true;
+            }
             continue;
         }
         match jar.iter_mut().find(|(n, _)| *n == name) {
@@ -355,8 +435,8 @@ mod tests {
     }
 
     #[test]
-    fn takes_renewed_cookies_but_not_deletions() {
-        let cookie = "SID=a; __Secure-1PSIDTS=old; SAPISID=s";
+    fn merge_set_cookies_prunes_and_allows_non_login_deletions_only() {
+        let cookie = "PREF=bloat; SID=a; __Secure-1PSIDTS=old; SAPISID=s";
         let merged = merge_set_cookies(
             cookie,
             [
@@ -365,22 +445,54 @@ mod tests {
                 "SID=EXPIRED; Domain=.youtube.com; Expires=Thu, 01-Jan-1970 00:00:10 GMT",
                 "SAPISID=gone; Domain=.youtube.com; Max-Age=0",
                 "YSC=host-only; Path=/",
+                "PREF=other; Domain=.youtube.com",
                 "NID=z; Domain=.google.com",
             ],
         );
         assert_eq!(
             merged.as_deref(),
-            Some("SID=a; __Secure-1PSIDTS=new; SAPISID=s; SIDCC=c")
+            Some("__Secure-1PSIDTS=new; SAPISID=s; SIDCC=c"),
+            "non-essential bloat and expired SID drop while the last SAPISID stays"
         );
+        let clean = "SID=a; __Secure-1PSIDTS=old; SAPISID=s";
         assert_eq!(
-            merge_set_cookies(cookie, ["SID=a; Domain=.youtube.com"]),
+            merge_set_cookies(clean, ["SID=a; Domain=.youtube.com"]),
             None,
             "nothing changed"
         );
         assert_eq!(
-            merge_set_cookies(cookie, ["SID=; Domain=.youtube.com"]),
-            None
+            merge_set_cookies(clean, ["__Secure-1PSIDTS=; Domain=.youtube.com; Max-Age=0"])
+                .as_deref(),
+            Some("SID=a; SAPISID=s"),
+            "non-login token deletions apply"
         );
+        assert_eq!(
+            merge_set_cookies(clean, ["SAPISID=; Domain=.youtube.com"]),
+            None,
+            "refuses to drop the last login cookie"
+        );
+        let dual = "SAPISID=s; __Secure-3PAPISID=t";
+        assert_eq!(
+            merge_set_cookies(dual, ["SAPISID=; Domain=.youtube.com; Max-Age=0"]).as_deref(),
+            Some("__Secure-3PAPISID=t"),
+            "dropping one login cookie is allowed while another remains"
+        );
+    }
+
+    #[test]
+    fn prunes_non_essential_cookies_preserving_session() {
+        let bloated = "VISITOR_INFO1_LIVE=xyz; SID=a; PREF=f4=4000000; SAPISID=s; YSC=1; SOCS=ok";
+        assert_eq!(prune_cookies(bloated), "SID=a; SAPISID=s; SOCS=ok");
+        assert_eq!(
+            prune_cookies("PREF=1; __Secure-1PAPISID=p; YSC=2"),
+            "__Secure-1PAPISID=p"
+        );
+    }
+
+    #[test]
+    fn pruned_falls_back_when_no_session_cookies() {
+        let weird = "SID=a; PREF=keep_me";
+        assert_eq!(prune_cookies(weird), weird);
     }
 
     #[test]
@@ -450,5 +562,41 @@ mod tests {
         assert_eq!(quoted(page, "\"SESSION_INDEX\":\""), Some("1"));
         assert_eq!(quoted(page, "\"datasyncId\":\""), Some("a||"));
         assert_eq!(quoted(page, "\"missing\":\""), None);
+    }
+
+    #[test]
+    fn auth_headers_match_across_async_and_blocking() {
+        let login = Login {
+            cookie: "SAPISID=secret".into(),
+            channel_syncid: Some("page42".into()),
+            session_index: None,
+        };
+        let origin = "https://music.youtube.com";
+        let headers: Vec<(&str, String)> = login
+            .auth_headers(origin)
+            .map(|(k, v)| (k, v.into_owned()))
+            .collect();
+        assert_eq!(headers[0], ("cookie", "SAPISID=secret".into()));
+        assert_eq!(headers[1].0, "Authorization");
+        assert!(headers[1].1.starts_with("SAPISIDHASH "));
+        assert_eq!(headers[2], ("X-Goog-AuthUser", "0".into()));
+        assert_eq!(headers[3], ("X-Goog-PageId", "page42".into()));
+
+        let async_req = login
+            .sign(crate::http::client().get(origin), origin)
+            .build()
+            .unwrap();
+        let blocking_req = login
+            .sign_blocking(crate::http::upload_client().get(origin), origin)
+            .build()
+            .unwrap();
+        for name in ["cookie", "x-goog-authuser", "x-goog-pageid"] {
+            assert_eq!(
+                async_req.headers().get(name),
+                blocking_req.headers().get(name)
+            );
+        }
+        assert!(async_req.headers().contains_key("authorization"));
+        assert!(blocking_req.headers().contains_key("authorization"));
     }
 }
