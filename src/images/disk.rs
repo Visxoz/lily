@@ -13,9 +13,9 @@ use std::{
 use sha1::{Digest, Sha1};
 
 /// Downloaded artwork kept between runs, as it was sent.
-const DISK_BUDGET: u64 = 64 * 1024 * 1024;
+const DISK_BUDGET: u64 = 128 * 1024 * 1024;
 /// Artwork can change under the same URL, so prunes drop any older than this.
-const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const DISK_MAX_AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// Pruned again after this much is written, as the app can run for days.
 const PRUNE_EVERY: u64 = DISK_BUDGET / 8;
 
@@ -26,6 +26,10 @@ pub(super) fn disk_dir() -> &'static Path {
 
 pub(super) fn disk_name(url: &str) -> String {
     format!("{:x}", Sha1::digest(url.as_bytes()))
+}
+
+pub(super) fn read(dir: &Path, url: &str) -> Option<Vec<u8>> {
+    std::fs::read(dir.join(disk_name(url))).ok()
 }
 
 pub(super) fn save(dir: &Path, url: &str, bytes: &[u8]) {
@@ -87,6 +91,8 @@ mod tests {
         prune(&dir, 15, DISK_MAX_AGE);
         assert!(!path("b").exists(), "the older of two past the budget");
         assert!(path("c").exists());
+        assert_eq!(DISK_BUDGET, 128 * 1024 * 1024);
+        assert_eq!(DISK_MAX_AGE, Duration::from_secs(90 * 24 * 60 * 60));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
