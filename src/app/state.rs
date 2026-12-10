@@ -4,14 +4,12 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use tokio::task::AbortHandle;
 
-use super::{
-    account, library, now_playing, playback, playback::song_version::SongVersion, session,
-};
+use super::{account, library, now_playing, playback, session};
 use crate::{
     api::{self, Card, Page, Route, Track},
     downloads::Downloads,
@@ -49,6 +47,29 @@ impl Played {
 pub(super) struct HistoryEntry {
     pub(super) route: Route,
     pub(super) scroll: f32,
+}
+
+/// Freshness, LRU access order, and write version for one cached page entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PageStamp {
+    /// Wall-clock Unix seconds when fetched (`0` = expired / forced refresh).
+    pub(super) fetched_at: u64,
+    /// Monotonic access sequence for true 36-entry access-LRU eviction.
+    pub(super) touched: u64,
+    /// Monotonic write version so refresh/continuation replies match their baseline.
+    pub(super) version: u64,
+}
+
+impl PageStamp {
+    pub(super) fn unix_now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    pub(super) fn mark_fresh(&mut self) {
+        self.fetched_at = Self::unix_now();
+    }
 }
 
 #[derive(Default)]
@@ -96,6 +117,10 @@ pub(super) struct Playback {
     pub(super) queue_tried: Option<String>,
     /// A dropped song, its reopen tries, and whether it carried on once online.
     pub(super) reopen: Option<(String, u32, bool)>,
+    /// Play generation for which deferred autoplay radio has already been requested.
+    pub(super) autoplay_tried_gen: Option<u64>,
+    /// Seed video ID whose autoplay radio returned zero usable tracks.
+    pub(super) exhausted_autoplay_seed: Option<String>,
 }
 
 impl Playback {
@@ -259,10 +284,17 @@ pub(super) struct State {
     pub(super) sung_spans: HashMap<String, Option<Vec<Range<f64>>>>,
     /// The `sung_spans` lookups in flight, by song.
     pub(super) sung_fetching: HashMap<String, AbortHandle>,
+    /// Tracks already checked locally for sung spans while network fetch was barred.
+    pub(super) sung_local_checked: HashSet<String>,
     pub(super) suggest_generation: u64,
-    pub(super) page_cache: HashMap<Route, (Page, Instant)>,
-    /// Music videos looked up for a song version, by video ID.
-    pub(super) song_versions: HashMap<String, SongVersion>,
+    pub(super) page_cache: HashMap<Route, (Page, PageStamp)>,
+    pub(super) page_access_seq: u64,
+    pub(super) page_stamp_seq: u64,
+    /// Persistent 512-entry LRU mapping music video IDs to their song versions.
+    pub(super) song_versions: settings::SongVersionsCache,
+    pub(super) song_versions_dirty: bool,
+    /// In-flight video-to-song version lookups, aborted on skip or stop.
+    pub(super) song_versions_looking: HashMap<String, AbortHandle>,
     pub(super) history: settings::History,
     pub(super) episodes: settings::Episodes,
     /// While History shows: the generation it was opened at, which reshowing
@@ -295,7 +327,6 @@ pub(super) struct State {
     pub(super) library_generation: u64,
     pub(super) sleep: Option<playback::sleep::Sleep>,
     pub(super) replay_curves: now_playing::replays::ReplayCurves,
-    pub(super) read_ahead: playback::ahead::ReadAhead,
     /// Release Radar is reading artists' pages.
     pub(super) radar_reading: bool,
     /// Replay's plays since its last save.
@@ -304,6 +335,38 @@ pub(super) struct State {
     pub(super) replay_periods: Vec<api::ReplayPeriod>,
     /// The year Replay last showed, which its story tells.
     pub(super) replay_story: Option<library::replay::Story>,
+    /// Hand-picked song versions keyed by original video ID.
+    pub(super) versions: settings::Versions,
+    pub(super) versions_dirty: bool,
+    /// On-device playlists and saved albums for signed-out use.
+    pub(super) local_library: settings::LocalLibrary,
+    /// Manual song-match overrides for local audio files.
+    pub(super) local_matches: settings::local_matches::LocalMatches,
+    /// Selected song keys (`set_video_id ?? id`) on the current page.
+    pub(super) page_selected: HashSet<String>,
+    /// Anchor `(section, index)` for Shift-click range selection on the current page.
+    pub(super) page_select_anchor: Option<(usize, usize)>,
+    /// Bumped on subscribe or album-save changes to refresh Explore's Your artists cache.
+    pub(super) artists_revision: u64,
+    /// Bumped on likes or album-save changes so credited liked-song artists stay fresh.
+    pub(super) songs_revision: u64,
+    /// Cached artist IDs and folded names from Library's Artists and liked songs for Explore filtering.
+    pub(super) library_artists_ids: HashSet<String>,
+    pub(super) library_artists_names: HashSet<String>,
+    pub(super) library_artists_rev: Option<(u64, u64)>,
+    pub(super) liked_artist_ids: HashSet<String>,
+    pub(super) liked_artist_names: HashSet<String>,
+    pub(super) liked_artists_rev: Option<(u64, u64)>,
+    /// Row index in `rows` for each Library section jump chip.
+    pub(super) section_scroll_rows: Vec<usize>,
+    /// First-letter index for fast scrollbar HUD on long sorted lists.
+    pub(super) letter_index: Vec<char>,
+    /// Playlist ID queued for duplicate removal confirmation in `ConfirmDedupState`.
+    pub(super) dedup_pending: Option<String>,
+    /// Disk cache of SponsorBlock skip segments.
+    pub(super) segments: crate::sponsorblock::SegmentMemory,
+    /// Active SponsorBlock segments and skip tracking for the playing track.
+    pub(super) sponsor: playback::sponsorblock::SponsorState,
 }
 
 impl State {
@@ -347,7 +410,27 @@ impl State {
         self.current_chosen();
         self.queue_generation += 1;
         self.playback.autoplayed = None;
+        self.playback.autoplay_tried_gen = None;
+        self.playback.exhausted_autoplay_seed = None;
         self.smart.reset();
+    }
+
+    pub(super) fn next_page_stamp(&mut self, fetched_at: u64) -> PageStamp {
+        self.page_access_seq += 1;
+        self.page_stamp_seq += 1;
+        PageStamp {
+            fetched_at,
+            touched: self.page_access_seq,
+            version: self.page_stamp_seq,
+        }
+    }
+
+    pub(super) fn touch_page_stamp(&mut self, route: &Route) {
+        self.page_access_seq += 1;
+        let touched = self.page_access_seq;
+        if let Some((_, stamp)) = self.page_cache.get_mut(route) {
+            stamp.touched = touched;
+        }
     }
 
     /// `Playback::chosen` for the current song.
@@ -356,6 +439,44 @@ impl State {
             self.playback.chosen(&track.id);
         }
     }
+
+    /// True when blocked artists, blocked songs or the explicit filter skip `track`.
+    pub(super) fn leaves_out(&self, track: &Track) -> bool {
+        self.settings.blocked_artists.has(track)
+            || self.settings.blocked_songs.has(track)
+            || self.settings.explicit_filter.skips(track)
+    }
+
+    /// Drops tracks skipped by artist/song blocks or explicit filter, sparing `chosen`.
+    pub(super) fn filter_queue_tracks(
+        &self,
+        tracks: &mut Vec<Track>,
+        chosen: Option<usize>,
+    ) -> Option<usize> {
+        filter_tracks(
+            tracks,
+            chosen,
+            &self.settings.blocked_artists,
+            &self.settings.blocked_songs,
+            self.settings.explicit_filter,
+        )
+    }
+}
+
+/// Filters `tracks` by blocked artists, blocked songs and explicit mode, sparing `chosen`.
+pub(super) fn filter_tracks(
+    tracks: &mut Vec<Track>,
+    chosen: Option<usize>,
+    blocked_artists: &settings::Blocked,
+    blocked_songs: &settings::BlockedSongs,
+    explicit_filter: settings::ExplicitFilter,
+) -> Option<usize> {
+    let chosen = blocked_artists.leave_out(tracks, chosen);
+    let chosen = blocked_songs.leave_out(tracks, chosen);
+    if explicit_filter == settings::ExplicitFilter::Off {
+        return chosen;
+    }
+    settings::leave_out_matching(tracks, chosen, |track| explicit_filter.skips(track))
 }
 
 #[cfg(test)]
@@ -491,5 +612,82 @@ mod tests {
         assert!(!played.contains("t0"), "oldest evicted past limit");
         assert!(played.contains("t1"));
         assert!(played.contains("newest"));
+    }
+
+    #[test]
+    fn filters_blocked_artists_songs_and_explicit_sparing_chosen() {
+        let artist_a = api::ArtistRef {
+            id: Some("UC1".into()),
+            name: "Blocked Band".into(),
+        };
+        let make = |id: &str, artists: Vec<api::ArtistRef>, explicit: bool| Track {
+            id: id.into(),
+            title: id.into(),
+            artists,
+            explicit,
+            ..Default::default()
+        };
+        let t_artist = make("a", vec![artist_a.clone()], false);
+        let t_song = make("b", vec![], false);
+        let t_explicit = make("c", vec![], true);
+        let t_clean = make("d", vec![], false);
+
+        let blocked_artists: settings::Blocked = [artist_a].into_iter().collect();
+        let mut blocked_songs = settings::BlockedSongs::default();
+        blocked_songs.block(&t_song);
+
+        // No chosen track: all three filtered items drop under Skip or Hide.
+        let mut list = vec![
+            t_artist.clone(),
+            t_song.clone(),
+            t_explicit.clone(),
+            t_clean.clone(),
+        ];
+        let idx = filter_tracks(
+            &mut list,
+            None,
+            &blocked_artists,
+            &blocked_songs,
+            settings::ExplicitFilter::Skip,
+        );
+        assert_eq!(idx, None);
+        assert_eq!(
+            list.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["d"]
+        );
+
+        // ExplicitFilter::Off keeps explicit songs while still blocking artists & songs.
+        let mut list = vec![
+            t_artist.clone(),
+            t_song.clone(),
+            t_explicit.clone(),
+            t_clean.clone(),
+        ];
+        filter_tracks(
+            &mut list,
+            None,
+            &blocked_artists,
+            &blocked_songs,
+            settings::ExplicitFilter::Off,
+        );
+        assert_eq!(
+            list.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["c", "d"]
+        );
+
+        // Explicitly chosen track is spared even when blocked or explicit, with adjusted index.
+        let mut list = vec![t_artist, t_song, t_clean, t_explicit];
+        let idx = filter_tracks(
+            &mut list,
+            Some(3),
+            &blocked_artists,
+            &blocked_songs,
+            settings::ExplicitFilter::Hide,
+        );
+        assert_eq!(idx, Some(1));
+        assert_eq!(
+            list.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["d", "c"]
+        );
     }
 }
