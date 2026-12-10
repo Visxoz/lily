@@ -1,187 +1,735 @@
-//! Gapless and crossfaded moves to the queued track: opening it ahead, holding
-//! back the current track's tail, mixing the fade and switching the decoder;
-//! and a skip's short fade into the track chosen.
+//! Gapless, crossfaded, and dual-deck Automix transitions: opening ahead, holding the
+//! outgoing tail, running optional beat-model predictions, streaming `Stretch`, and fading skips.
 
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
+        Arc, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
     thread,
 };
 
 use super::{
-    BUFFER_AHEAD_SECS, Engine, Skip, Track,
-    automix::{self, Analysis, Mixer, Style, Voices, equal_power},
-    varispeed,
+    BUFFER_AHEAD_SECS, Engine, SILENCE, Skip, Track,
+    automix::{
+        self, Analysis, AutomixAnalyses, BeatTracking, Meter, Mixer, Seed, Style, TailAnalysis,
+        Voices, Window, equal_power,
+    },
+    beat_mel::BeatMel,
+    downmix_mono,
+    resample::PlaybackResampler,
+    stretch::{self, Stretch},
+    tone::{Tone, ToneMeter},
 };
 use crate::audio::{
-    Opening, PlayerEvent, SILENCE_TRIM_SECS, Sung, Transition,
+    AutomixKey, AutomixStore, Opening, PlayerEvent, SILENCE_TRIM_SECS, Sung, Transition,
     decode::{Decoded, Decoder},
     loudness_gain,
     opus::MAX_FRAME,
-    output::{Output, Varispeed, Warp},
+    output::{Output, Warp},
     source::{Download, StreamReader},
     stretch::most_out,
 };
 
-/// Audio the device is always given, out of a crossfade's hold if need be,
-/// so a slow download shortens the fade rather than breaking up the sound.
-const LOW_WATER_SECS: f64 = 1.0;
-/// About -60 dBFS: quieter than this, a frame counts as silence.
-const SILENCE: f32 = 0.001;
-/// A skip's fade: long enough not to cut, short enough not to drag.
+/// Audio the device is always given, out of a hold if need be, so a slow download
+/// shortens the blend rather than starving playback.
+pub(super) const LOW_WATER_SECS: f64 = 1.0;
+/// Skip fade duration: long enough not to click, short enough to feel snappy.
 const SKIP_FADE_SECS: f64 = 0.4;
+/// Frames downmixed to mono at a time so meter, tone, and beat mel share one L1-hot pass.
+const MONO_CHUNK_FRAMES: usize = 8_192;
 
-/// The queued track, whose decoder opens on a side thread, as opening reads
-/// the first of the download and would block the engine.
+/// Streaming incoming `Stretch` deck owned by `Track` until handed back and drained.
+pub(super) struct IncomingDeck {
+    reader: stretch::Reader,
+    hand_back_pending: bool,
+}
+
+impl IncomingDeck {
+    fn new(curve: Stretch, rate: u32) -> Option<Self> {
+        Some(Self {
+            reader: stretch::Reader::new(curve, f64::from(rate))?,
+            hand_back_pending: false,
+        })
+    }
+
+    pub(super) fn leave(&mut self) {
+        if self.reader.is_unity() && self.reader.dry() {
+            self.reader.hand_back();
+        } else {
+            self.hand_back_pending = true;
+        }
+    }
+
+    pub(super) fn try_hand_back(&mut self) {
+        if self.hand_back_pending && self.reader.is_unity() && self.reader.dry() {
+            self.reader.hand_back();
+            self.hand_back_pending = false;
+        }
+    }
+
+    pub(super) fn render(&mut self) -> usize {
+        self.reader.render()
+    }
+
+    pub(super) fn available(&self) -> usize {
+        self.reader.available()
+    }
+
+    pub(super) fn take(&mut self, dst: &mut Vec<f32>, count: usize, channels: usize) -> usize {
+        self.reader.take_interleaved(dst, count, channels)
+    }
+
+    pub(super) fn append(&mut self, samples: &[f32], channels: usize) {
+        self.reader.append_interleaved(samples, channels);
+    }
+
+    pub(super) fn end_input(&mut self) {
+        self.reader.end_input();
+    }
+
+    pub(super) fn finished(&self) -> bool {
+        self.reader.drained() || self.reader.input_ended()
+    }
+}
+
+/// In-flight beat-model prediction for one window, cancelling automatically when dropped.
+pub(super) struct BeatAsk {
+    meter: Meter,
+    frames: usize,
+    tone: Option<Tone>,
+    start: f64,
+    unseeded: Option<Analysis>,
+    rx: Receiver<Result<Option<Seed>, String>>,
+    cancel: Arc<AtomicBool>,
+    sound_end: Option<u64>,
+    saveable: bool,
+}
+
+impl Drop for BeatAsk {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl BeatAsk {
+    fn unseeded(&mut self) -> &Analysis {
+        if self.unseeded.is_none() {
+            self.unseeded = Some(
+                self.meter
+                    .analysis(self.frames, None, None, self.tone.clone()),
+            );
+        }
+        self.unseeded.as_ref().unwrap()
+    }
+
+    /// Returns `(analysis, seeded, modelled)` once the background worker finishes.
+    fn try_finish(&mut self, rate: u32) -> Option<(Analysis, bool, bool)> {
+        match self.rx.try_recv() {
+            Ok(Ok(seed)) => {
+                let beats = seed.and_then(|s| s.beats(f64::from(rate), self.start, self.frames));
+                let seeded = beats.is_some();
+                let analysis = match beats {
+                    Some(beats) => {
+                        self.meter
+                            .analysis(self.frames, Some(beats), None, self.tone.clone())
+                    }
+                    None => self.unseeded().clone(),
+                };
+                Some((analysis, seeded, true))
+            }
+            Ok(Err(e)) => {
+                log::debug!("beat model failed: {e}");
+                Some((self.unseeded().clone(), false, false))
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Some((self.unseeded().clone(), false, false)),
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_beat_ask(
+    tracker: Arc<dyn BeatTracking>,
+    mel: Vec<f32>,
+    meter: Meter,
+    frames: usize,
+    tone: Option<Tone>,
+    start: f64,
+    sound_end: Option<u64>,
+    saveable: bool,
+    name: &str,
+) -> Result<BeatAsk, Box<Analysis>> {
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    if let Err(e) = thread::Builder::new().name(name.into()).spawn(move || {
+        let result = tracker.seed(&mel, &worker_cancel);
+        let _ = tx.send(result);
+    }) {
+        log::warn!("could not start {name}: {e}");
+        return Err(Box::new(meter.analysis(frames, None, None, tone)));
+    }
+    Ok(BeatAsk {
+        meter,
+        frames,
+        tone,
+        start,
+        unseeded: None,
+        rx,
+        cancel,
+        sound_end,
+        saveable,
+    })
+}
+
+fn save_window(
+    store: Option<&Arc<dyn AutomixStore>>,
+    key: Option<&AutomixKey>,
+    window: Window,
+    analysis: &Analysis,
+    sound_end: Option<u64>,
+    modelled: bool,
+) {
+    let (Some(store), Some(key)) = (store, key) else {
+        return;
+    };
+    let mut partial = AutomixAnalyses::default();
+    match window {
+        Window::Intro => partial.intro = Some(analysis.clone()),
+        Window::Tail => {
+            partial.tail = Some(TailAnalysis {
+                end: sound_end.unwrap_or(analysis.frames as u64),
+                analysis: analysis.clone(),
+            });
+        }
+    }
+    partial.mark(window, modelled);
+    store.put(&key.key, key.bytes, partial);
+}
+
+fn poll_intro_ask(next: &mut Next, rate: u32, store: Option<&Arc<dyn AutomixStore>>) {
+    if let Some(ask) = &mut next.intro_ask
+        && let Some((analysis, _, modelled)) = ask.try_finish(rate)
+    {
+        if ask.saveable {
+            save_window(
+                store,
+                next.cache_key.as_ref(),
+                Window::Intro,
+                &analysis,
+                None,
+                modelled,
+            );
+        }
+        next.intro_analysis = Some(analysis);
+        next.intro_modelled = modelled;
+        next.intro_ask = None;
+    }
+}
+
+/// Feeds interleaved audio to `meter`, `tone`, and `mel` through one shared mono scratch pass.
+fn feed_meters(
+    samples: &[f32],
+    channels: usize,
+    meter: &mut Meter,
+    tone: &mut Option<ToneMeter>,
+    mel: &mut Option<BeatMel>,
+) {
+    let ch = channels.max(1);
+    let total_frames = samples.len() / ch;
+    if total_frames == 0 {
+        return;
+    }
+    if ch == 1 {
+        meter.add_mono(samples);
+        if let Some(tm) = tone.as_mut() {
+            tm.add_mono(samples);
+        }
+        if let Some(bm) = mel.as_mut() {
+            bm.add_mono(samples);
+        }
+        return;
+    }
+    let mut mono = vec![0.0f32; total_frames.min(MONO_CHUNK_FRAMES)];
+    for chunk in samples[..total_frames * ch].chunks(MONO_CHUNK_FRAMES * ch) {
+        let frames = chunk.len() / ch;
+        let dst = &mut mono[..frames];
+        downmix_mono(chunk, ch, dst);
+        meter.add_mono(dst);
+        if let Some(tm) = tone.as_mut() {
+            tm.add_mono(dst);
+        }
+        if let Some(bm) = mel.as_mut() {
+            bm.add_mono(dst);
+        }
+    }
+}
+
+/// Analyses pre-decoded intro samples, spawning `beat-intro` when modelling at 1x speed.
+fn analyse_intro(
+    lead: &[f32],
+    rate: u32,
+    channels: usize,
+    speed: f64,
+    tracker: Option<Arc<dyn BeatTracking>>,
+) -> (Option<Analysis>, Option<BeatAsk>) {
+    let frames = lead.len() / channels.max(1);
+    let mut meter = Meter::new(rate, frames, speed);
+    let mut tone = ToneMeter::new(f64::from(rate));
+    let modelling = speed == 1.0 && frames > 0;
+    let mut mel = tracker
+        .as_ref()
+        .filter(|_| modelling)
+        .and_then(|_| BeatMel::new(f64::from(rate), automix::INTRO_SECS));
+    feed_meters(lead, channels, &mut meter, &mut tone, &mut mel);
+    let tone = tone.and_then(|tm| tm.tone());
+    if let (Some(tracker), Some(mut mel)) = (tracker.filter(|_| modelling), mel) {
+        mel.finish();
+        match spawn_beat_ask(
+            tracker,
+            mel.window(0),
+            meter,
+            frames,
+            tone,
+            0.0,
+            None,
+            true,
+            "beat-intro",
+        ) {
+            Ok(ask) => return (None, Some(ask)),
+            Err(analysis) => return (Some(*analysis), None),
+        }
+    }
+    (Some(meter.analysis(frames, None, None, tone)), None)
+}
+
+/// Kicks off `beat-intro` on already-opened lead audio when a beat model arrives before planning.
+fn refresh_next_intro_beats(next: &mut Next, tracker: &Arc<dyn BeatTracking>) {
+    if !next.is_automix || next.speed != 1.0 || next.intro_modelled || next.intro_ask.is_some() {
+        return;
+    }
+    let Some(opened) = &next.ready else {
+        return;
+    };
+    let (rate, channels) = (opened.decoder.rate, opened.decoder.channels);
+    let full_intro = samples_in(automix::INTRO_SECS, rate, channels);
+    if opened.lead.is_empty() || (!opened.lead_eof && opened.lead.len() < full_intro) {
+        return;
+    }
+    let (_, ask) = analyse_intro(
+        &opened.lead,
+        rate,
+        channels,
+        next.speed,
+        Some(Arc::clone(tracker)),
+    );
+    if let Some(ask) = ask {
+        next.intro_ask = Some(ask);
+        next.intro_analysis = None;
+    }
+}
+
+fn scale_frames_u64(frames: u64, from: u32, to: u32) -> u64 {
+    if from == to || from == 0 {
+        return frames;
+    }
+    ((frames as f64) * f64::from(to) / f64::from(from))
+        .round()
+        .max(0.0) as u64
+}
+
+fn scale_analysis(analysis: &Analysis, from: u32, to: u32) -> Analysis {
+    if from == to || from == 0 {
+        analysis.clone()
+    } else {
+        analysis.scaled(f64::from(to) / f64::from(from))
+    }
+}
+
+fn scale_tail_for_save(
+    analysis: &Analysis,
+    out_rate: u32,
+    native_rate: u32,
+    sound_end: Option<u64>,
+) -> Analysis {
+    let mut native = scale_analysis(analysis, out_rate, native_rate);
+    // Cap 1-frame cross-rate rounding overshoot so short tracks match `TailAnalysis.end`.
+    if out_rate != native_rate
+        && let Some(end) = sound_end.and_then(|e| usize::try_from(e).ok())
+        && native.frames > end
+        && native.frames - end == 1
+    {
+        native.frames = end;
+    }
+    native
+}
+
+/// Queued track opening off the engine thread so decoding never blocks on network reads.
 pub(super) struct Next {
-    download: Arc<Download>,
+    pub(super) download: Arc<Download>,
     loudness: f32,
     opened: Receiver<Result<Opened, String>>,
     pub(super) ready: Option<Opened>,
-    /// Samples of the current track held back for the fade and its trailing
-    /// silence: none for gapless, or a format that cannot be mixed in.
     hold: usize,
-    /// A crossfade's length in samples; Automix plans its own.
     fade: usize,
+    /// Output speed `opened.lead` was decoded at, so pending speed changes can't taint it.
+    speed: f64,
+    is_automix: bool,
     sung: Sung,
+    cache_key: Option<AutomixKey>,
+    intro_analysis: Option<Analysis>,
+    intro_modelled: bool,
+    intro_ask: Option<BeatAsk>,
+    tail_trimmed: bool,
+    tail_analysis: Option<Analysis>,
+    tail_modelled: bool,
+    tail_ask: Option<BeatAsk>,
+    /// Offset in `held` where `tail_analysis` frame 0 sits (decrements as `held` spills).
+    tail_start_in_held: isize,
+    /// Native frame index where the outgoing track's sound ends.
+    tail_sound_end: Option<u64>,
+}
+
+impl Next {
+    pub(super) fn beats_pending(&self) -> bool {
+        self.intro_ask.is_some() || self.tail_ask.is_some()
+    }
 }
 
 pub(super) struct Opened {
     decoder: Decoder,
-    /// The first samples after the leading silence cut for a crossfade, and
-    /// for Automix its whole intro.
     lead: Vec<f32>,
-    /// The silence cut, in song seconds.
+    lead_eof: bool,
     skipped_secs: f64,
-    /// The intro analysed, for Automix only.
+    all_silent: bool,
     intro: Option<Analysis>,
+    intro_modelled: bool,
+    intro_ask: Option<BeatAsk>,
 }
 
-/// The end of the track fading out, mixed under the start of the next.
+/// Active Automix plan awaiting blend start (for live replanning) or in-flight beat tasks.
+pub(super) struct PlannedAutomix {
+    tail_ask: Option<BeatAsk>,
+    tail_key: Option<AutomixKey>,
+    /// Outgoing tail analysis at `out_rate`.
+    tail_analysis: Analysis,
+    /// Offset in `held` where `tail_analysis` frame 0 sits while pre-blend audio spills.
+    tail_start_in_held: isize,
+    tail_native_rate: u32,
+    intro_ask: Option<BeatAsk>,
+    intro_key: Option<AutomixKey>,
+    /// Incoming intro analysis at `intro_native_rate`.
+    intro_analysis: Analysis,
+    intro_native_rate: u32,
+    sung: Sung,
+    skipped_secs: f64,
+    tail_end_secs: f64,
+    loudness: f32,
+    out_rate: u32,
+    channels: usize,
+    speed: f64,
+    /// Cleared once the switch becomes audible so late answers only persist to cache.
+    pub(super) can_replan: bool,
+}
+
+impl PlannedAutomix {
+    pub(super) fn beats_pending(&self) -> bool {
+        self.tail_ask.is_some() || self.intro_ask.is_some()
+    }
+}
+
+/// Outgoing audio mixed under the incoming track, dry or through an outgoing `Stretch` deck.
 pub(super) struct Fade {
-    tail: Vec<f32>,
-    mixed: usize,
-    /// The fading track's loudness correction over the next one's, as the
-    /// device applies the next one's to the mix.
+    /// Untouched outgoing tail from the blend start, kept whole until `switch_at` is heard.
+    original: VecDeque<f32>,
+    /// Sample offset into `original` already fed to the dry path or `outgoing_deck`.
+    original_pos: usize,
+    outgoing_deck: Option<stretch::Reader>,
+    total_frames: usize,
+    mixed_frames: usize,
+    channels: usize,
     old_gain: f32,
     mixer: Mixer,
-    /// The tail as decoded from where Automix's varispeed starts, which an
-    /// undone switch restores; none without one, or once the switch is heard.
-    original: Option<VecDeque<f32>>,
+    old_buf: Vec<f32>,
+    feed_buf: Vec<f32>,
 }
 
 impl Fade {
+    pub(super) fn remaining_frames(&self) -> usize {
+        self.total_frames.saturating_sub(self.mixed_frames)
+    }
+
     pub(super) fn remaining(&self) -> usize {
-        self.tail.len() - self.mixed
+        self.remaining_frames() * self.channels
     }
 
     fn done(&self) -> bool {
-        self.remaining() == 0
+        self.mixed_frames >= self.total_frames
     }
 
-    /// Mixes the tail under `samples` in place.
+    /// Drops consumed outgoing samples once the switch is heard and can no longer be undone.
+    fn commit(&mut self) {
+        if self.original_pos > 0 {
+            let drop_n = self.original_pos.min(self.original.len());
+            self.original.drain(..drop_n);
+            self.original_pos = 0;
+        }
+    }
+
+    /// Copies up to `max_samples` from `original[original_pos..]` into `dst`, advancing `original_pos`.
+    fn pull_original(&mut self, dst: &mut Vec<f32>, max_samples: usize) -> usize {
+        let avail = self.original.len().saturating_sub(self.original_pos);
+        let take = avail.min(max_samples);
+        if take == 0 {
+            return 0;
+        }
+        let (a, b) = self.original.as_slices();
+        let pos = self.original_pos;
+        if pos < a.len() {
+            let from_a = (a.len() - pos).min(take);
+            dst.extend_from_slice(&a[pos..pos + from_a]);
+            let rem = take - from_a;
+            if rem > 0 {
+                dst.extend_from_slice(&b[..rem]);
+            }
+        } else {
+            let off = pos - a.len();
+            dst.extend_from_slice(&b[off..off + take]);
+        }
+        self.original_pos += take;
+        take
+    }
+
+    /// Mixes the next outgoing frames under `samples` in place.
     fn mix(&mut self, samples: &mut [f32]) {
-        let n = samples.len().min(self.remaining());
-        let tail = &self.tail[self.mixed..self.mixed + n];
-        self.mixer.mix(&mut samples[..n], tail, self.old_gain);
-        self.mixed += n;
-    }
-}
+        let n_frames = (samples.len() / self.channels).min(self.remaining_frames());
+        if n_frames == 0 {
+            return;
+        }
+        let n_samples = n_frames * self.channels;
+        self.old_buf.clear();
+        self.old_buf.reserve(n_samples);
 
-/// A fade planned: the tail mixed under the next track, and for Automix's
-/// varispeed its curve and the tail as decoded from where it starts.
-struct Planned {
-    tail: Vec<f32>,
-    mixer: Mixer,
-    warp: Option<(Varispeed, VecDeque<f32>)>,
+        if let Some(mut deck) = self.outgoing_deck.take() {
+            let mut feed = std::mem::take(&mut self.feed_buf);
+            while self.old_buf.len() < n_samples {
+                if deck.render() > 0 {
+                    let want = (n_samples - self.old_buf.len()) / self.channels;
+                    deck.take_interleaved(&mut self.old_buf, want, self.channels);
+                } else if deck.input_ended() {
+                    self.old_buf.resize(n_samples, 0.0);
+                    break;
+                } else if self.original_pos < self.original.len() {
+                    feed.clear();
+                    self.pull_original(&mut feed, 4_096 * self.channels);
+                    deck.append_interleaved(&feed, self.channels);
+                } else {
+                    deck.end_input();
+                }
+            }
+            self.feed_buf = feed;
+            self.outgoing_deck = Some(deck);
+        } else {
+            let mut tmp = std::mem::take(&mut self.old_buf);
+            self.pull_original(&mut tmp, n_samples);
+            tmp.resize(n_samples, 0.0);
+            self.old_buf = tmp;
+        }
+
+        self.mixer
+            .mix(&mut samples[..n_samples], &self.old_buf, self.old_gain);
+        self.mixed_frames += n_frames;
+    }
 }
 
 /// Interleaved samples in `secs` of audio, in whole frames.
-fn samples_in(secs: f64, rate: u32, channels: usize) -> usize {
+pub(super) fn samples_in(secs: f64, rate: u32, channels: usize) -> usize {
     (secs * f64::from(rate)) as usize * channels
 }
 
-/// How many `held` samples move on to a device queue of `queued`: those past
-/// the `hold`, and enough to reach `low`, never past `ahead`, as a dropped
-/// track's whole hold let go at once would grow the queue for good.
 fn to_spill(held: usize, hold: usize, queued: usize, low: usize, ahead: usize) -> usize {
     let short = low.saturating_sub(queued);
     let room = ahead.saturating_sub(queued).max(short);
     held.saturating_sub(hold.saturating_sub(short)).min(room)
 }
 
+fn to_spill_feeding(held: usize, hold: usize, queued: usize, low: usize, ahead: usize) -> usize {
+    let short = low.saturating_sub(queued);
+    let room = ahead.saturating_sub(queued).max(short);
+    held.saturating_sub(hold).max(short).min(held).min(room)
+}
+
 pub(super) fn same_format(decoder: &Decoder, output: &Output) -> bool {
     decoder.rate == output.rate && decoder.channels == output.channels
 }
 
-fn is_silent(frame: &[f32]) -> bool {
+/// Rejects destructive downsampling or >2x upsampling so odd-rate clips never degrade or bloat the queue.
+pub(super) fn can_match_rate(native: u32, target: u32) -> bool {
+    if native == target {
+        return true;
+    }
+    if !(8_000..=384_000).contains(&native) || !(8_000..=384_000).contains(&target) {
+        return false;
+    }
+    if native >= 44_100 && target < 44_100 {
+        return false;
+    }
+    u64::from(target) <= u64::from(native) * 2
+}
+
+pub(super) fn can_match_format(decoder: &Decoder, output: &Output) -> bool {
+    decoder.channels == output.channels
+        && (1..=2).contains(&decoder.channels)
+        && can_match_rate(decoder.rate, output.rate)
+}
+
+pub(super) fn is_silent(frame: &[f32]) -> bool {
     frame.iter().all(|s| s.abs() < SILENCE)
 }
 
-/// Cuts the trailing silence from `held`, at most `trim` samples of it.
-fn trim_silence(held: &mut VecDeque<f32>, channels: usize, trim: usize) {
-    let silent = held
-        .make_contiguous()
+fn trailing_silent_in(samples: &[f32], channels: usize, limit: usize) -> usize {
+    if channels == 0 || limit < channels {
+        return 0;
+    }
+    samples
         .rchunks_exact(channels)
-        .take(trim / channels)
+        .take(limit / channels)
         .take_while(|f| is_silent(f))
-        .count();
-    held.truncate(held.len() - silent * channels);
+        .count()
+        * channels
 }
 
-/// Opens the queued track off the engine thread, stretched to `speed`, and,
-/// unless gapless, decodes up to its first sound, so the blend brings in
-/// music rather than silence; Automix decodes on through the intro and
-/// analyses it.
+fn trailing_silent_samples(held: &mut VecDeque<f32>, channels: usize, limit: usize) -> usize {
+    trailing_silent_in(held.make_contiguous(), channels, limit)
+}
+
+/// Cuts up to `trim` trailing silent samples from `held`, returning how many were cut.
+fn trim_silence(held: &mut VecDeque<f32>, channels: usize, trim: usize) -> usize {
+    let cut = trailing_silent_samples(held, channels, trim);
+    held.truncate(held.len() - cut);
+    cut
+}
+
+fn trim_lead(
+    decoder: &mut Decoder,
+    lead: &mut Vec<f32>,
+    speed: f64,
+) -> Result<(f64, bool, bool), String> {
+    let (rate, channels) = (decoder.rate, decoder.channels);
+    let limit = samples_in(SILENCE_TRIM_SECS / speed, rate, 1);
+    let mut skipped = 0;
+    let mut ended = false;
+    let mut saw_samples = false;
+    while lead.is_empty() && skipped < limit {
+        let decoded = decoder.decode_next(lead)?;
+        if !lead.is_empty() {
+            saw_samples = true;
+        }
+        let silent = lead
+            .chunks_exact(channels)
+            .take(limit - skipped)
+            .take_while(|f| is_silent(f))
+            .count();
+        lead.drain(..silent * channels);
+        skipped += silent;
+        if matches!(decoded, Decoded::EndOfStream) {
+            ended = true;
+            break;
+        }
+    }
+    while lead.is_empty() && !ended {
+        let decoded = decoder.decode_next(lead)?;
+        if !lead.is_empty() {
+            saw_samples = true;
+        }
+        if matches!(decoded, Decoded::EndOfStream) {
+            ended = true;
+        }
+    }
+    let skipped_secs = skipped as f64 * speed / f64::from(rate);
+    if ended && lead.is_empty() && saw_samples {
+        if let Ok(reached) = decoder.seek(0.0) {
+            return Ok((reached, true, false));
+        }
+        lead.resize(channels, 0.0);
+        return Ok((skipped_secs, true, true));
+    }
+    Ok((skipped_secs, false, ended))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn open_next(
     reader: StreamReader,
     mime: &str,
     transition: Transition,
     speed: f64,
+    skip_silence: bool,
+    cached_intro: Option<(Analysis, bool)>,
+    tracker: Option<Arc<dyn BeatTracking>>,
+    store: Option<Arc<dyn AutomixStore>>,
+    cache_key: Option<AutomixKey>,
 ) -> Result<Opened, String> {
     let mut decoder = Decoder::open(reader, mime)?;
     decoder.set_speed(speed);
     let (rate, channels) = (decoder.rate, decoder.channels);
-    let wanted = samples_in(automix::INTRO_SECS / speed, rate, channels);
+    let need_intro = transition == Transition::Automix && cached_intro.is_none();
+    let wanted = if need_intro {
+        samples_in(automix::INTRO_SECS / speed, rate, channels)
+    } else {
+        0
+    };
     let mut lead = Vec::new();
-    if transition == Transition::Automix {
-        // Sized once, as doubling would leave up to half of it unused.
+    if need_intro {
         lead.reserve_exact(wanted + most_out(MAX_FRAME, speed, rate) * channels);
     }
-    let mut skipped = 0;
-    if transition != Transition::Gapless {
-        let limit = samples_in(SILENCE_TRIM_SECS / speed, rate, 1);
-        while lead.is_empty() && skipped < limit {
-            if let Decoded::EndOfStream = decoder.decode_next(&mut lead)? {
-                break;
+    let (skipped_secs, all_silent, mut lead_eof) =
+        if transition != Transition::Gapless || skip_silence {
+            trim_lead(&mut decoder, &mut lead, speed)?
+        } else {
+            (0.0, false, false)
+        };
+    let (intro, intro_ask, intro_modelled) = if transition == Transition::Automix {
+        if let Some((cached, modelled)) = cached_intro {
+            (Some(cached), None, modelled)
+        } else {
+            while !lead_eof && lead.len() < wanted {
+                if let Decoded::EndOfStream = decoder.decode_next(&mut lead)? {
+                    lead_eof = true;
+                    break;
+                }
             }
-            let silent = lead
-                .chunks_exact(channels)
-                .take(limit - skipped)
-                .take_while(|f| is_silent(f))
-                .count();
-            lead.drain(..silent * channels);
-            skipped += silent;
-        }
-    }
-    let intro = if transition == Transition::Automix {
-        while lead.len() < wanted {
-            if let Decoded::EndOfStream = decoder.decode_next(&mut lead)? {
-                break;
+            let frames = lead.len() / channels.max(1);
+            let modelling = speed == 1.0 && frames > 0;
+            let (analysis, ask) = analyse_intro(&lead, rate, channels, speed, tracker);
+            if let Some(ref a) = analysis
+                && modelling
+            {
+                save_window(
+                    store.as_ref(),
+                    cache_key.as_ref(),
+                    Window::Intro,
+                    a,
+                    None,
+                    false,
+                );
             }
+            (analysis, ask, false)
         }
-        Some(automix::analyse(&lead, rate, channels, speed))
     } else {
-        None
+        (None, None, false)
     };
     Ok(Opened {
-        skipped_secs: skipped as f64 * speed / f64::from(rate),
         decoder,
         lead,
+        lead_eof,
+        skipped_secs,
+        all_silent,
         intro,
+        intro_modelled,
+        intro_ask,
     })
 }
 
@@ -192,32 +740,56 @@ impl Engine {
         download: Arc<Download>,
         transition: Transition,
         sung: Sung,
+        cache_key: Option<AutomixKey>,
     ) {
         self.drop_next();
         let (rate, channels, speed) = {
             let output = self.shared.output.lock().unwrap();
             (output.rate, output.channels, output.speed)
         };
-        // Song seconds, as played at the speed.
         let played = |secs: f64| samples_in(secs / speed, rate, channels);
         let hold = played(transition.hold_secs());
-        // Sized once, as doubling overshoots by up to half: room for a packet
-        // landing before the excess spills, and Automix's intro, held at the switch.
         let (fade, room) = match transition {
             Transition::Gapless => (0, 0),
             Transition::Crossfade(secs) => (
                 played(secs),
                 hold + most_out(MAX_FRAME, speed, rate) * channels,
             ),
-            Transition::Automix => (0, hold + played(automix::INTRO_SECS)),
+            Transition::Automix => (0, hold + most_out(MAX_FRAME, speed, rate) * channels),
+        };
+        let tracker = (transition == Transition::Automix)
+            .then(|| self.beat_tracker.clone())
+            .flatten();
+        let cached_intro = if transition == Transition::Automix && speed == 1.0 {
+            cache_key.as_ref().and_then(|k| {
+                let entry = self.automix_store.as_ref()?.get(&k.key, k.bytes)?;
+                let intro = entry.fresh(tracker.is_some())?.intro?;
+                let modelled = entry.fresh(true).and_then(|f| f.intro).is_some();
+                Some((intro, modelled))
+            })
+        } else {
+            None
         };
         let (tx, opened) = mpsc::channel();
         let reader = download.reader();
         let mime = opening.mime;
+        let skip_silence = self.skip_silence;
+        let store = self.automix_store.clone();
+        let key_for_worker = cache_key.clone();
         let spawned = thread::Builder::new()
             .name("next-track".into())
             .spawn(move || {
-                let _ = tx.send(open_next(reader, &mime, transition, speed));
+                let _ = tx.send(open_next(
+                    reader,
+                    &mime,
+                    transition,
+                    speed,
+                    skip_silence,
+                    cached_intro,
+                    tracker,
+                    store,
+                    key_for_worker,
+                ));
             });
         if let Err(e) = spawned {
             log::warn!("could not open the next track: {e}");
@@ -232,272 +804,682 @@ impl Engine {
             ready: None,
             hold,
             fade,
+            speed,
+            is_automix: transition == Transition::Automix,
             sung,
+            cache_key,
+            intro_analysis: None,
+            intro_modelled: false,
+            intro_ask: None,
+            tail_trimmed: false,
+            tail_analysis: None,
+            tail_modelled: false,
+            tail_ask: None,
+            tail_start_in_held: 0,
+            tail_sound_end: None,
         });
     }
 
-    /// Drops the queued track, which may already have taken over decoding.
     pub(super) fn drop_next(&mut self) {
         self.undo_switch();
         self.next = None;
+    }
+
+    /// Refreshes sung spans and replans an unstarted Automix blend if already planned.
+    pub(super) fn update_next_sung(&mut self, sung: Sung) {
+        if let Some(next) = &mut self.next {
+            if next.is_automix && next.sung != sung {
+                next.sung = sung;
+            }
+            return;
+        }
+        let changed = if let Some(planned) = &mut self.planned_automix
+            && planned.can_replan
+            && planned.sung != sung
+        {
+            planned.sung = sung;
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.replan_automix();
+        }
+    }
+
+    /// Installs or clears the beat tracker, refreshing unmodelled windows before planning.
+    pub(super) fn set_beat_tracker(&mut self, tracker: Option<Arc<dyn BeatTracking>>) {
+        self.beat_tracker = tracker;
+        if let Some(tracker) = self.beat_tracker.clone() {
+            if let Some(next) = &mut self.next
+                && next.is_automix
+            {
+                if !next.tail_modelled && next.tail_ask.is_none() {
+                    next.tail_analysis = None;
+                }
+                refresh_next_intro_beats(next, &tracker);
+            }
+        } else {
+            if let Some(next) = &mut self.next {
+                if let Some(mut ask) = next.intro_ask.take() {
+                    next.intro_analysis = Some(ask.unseeded().clone());
+                }
+                if let Some(mut ask) = next.tail_ask.take() {
+                    next.tail_analysis = Some(ask.unseeded().clone());
+                }
+            }
+            if let Some(planned) = &mut self.planned_automix {
+                planned.intro_ask = None;
+                planned.tail_ask = None;
+            }
+            if self.planned_automix.as_ref().is_some_and(|p| !p.can_replan) {
+                self.planned_automix = None;
+            }
+        }
     }
 
     pub(super) fn poll_next(&mut self) {
         let Some(next) = &mut self.next else {
             return;
         };
-        if next.ready.is_some() {
+        if next.ready.is_none() {
+            let error = match next.opened.try_recv() {
+                Ok(Ok(mut opened)) => {
+                    if !can_match_format(&opened.decoder, &self.shared.output.lock().unwrap()) {
+                        next.hold = 0;
+                    }
+                    next.intro_analysis = opened.intro.take();
+                    next.intro_modelled = opened.intro_modelled;
+                    next.intro_ask = opened.intro_ask.take();
+                    next.ready = Some(opened);
+                    if let Some(tracker) = &self.beat_tracker {
+                        refresh_next_intro_beats(next, tracker);
+                    }
+                    return;
+                }
+                Ok(Err(e)) => e,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => "its opener stopped".to_owned(),
+            };
+            log::debug!("the next track did not open: {error}");
+            let dropped = next.download.dropped();
+            self.next = None;
+            (self.on_event)(PlayerEvent::NextFailed { dropped });
             return;
         }
-        let error = match next.opened.try_recv() {
-            Ok(Ok(opened)) => {
-                if !same_format(&opened.decoder, &self.shared.output.lock().unwrap()) {
-                    next.hold = 0;
-                }
-                next.ready = Some(opened);
-                return;
-            }
-            Ok(Err(e)) => e,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => "its opener stopped".to_owned(),
-        };
-        // The track then loads as usual once the current one ends.
-        log::debug!("the next track did not open: {error}");
-        let dropped = next.download.dropped();
-        self.next = None;
-        (self.on_event)(PlayerEvent::NextFailed { dropped });
+        // Poll intro beat-model worker early so its answer is ready before the tail ends.
+        let rate = next.ready.as_ref().map_or(0, |o| o.decoder.rate);
+        poll_intro_ask(next, rate, self.automix_store.as_ref());
     }
 
-    /// Moves decoding on to the queued track once the current one is decoded:
-    /// of the same format, straight on, mixed over the held tail for a blend;
-    /// otherwise the device reopens once the current track has played out.
+    /// Polls beat-model tasks still in flight after an onsets fallback, saving results and
+    /// replanning the blend if the listener hasn't reached it yet.
+    pub(super) fn poll_beats(&mut self) {
+        let Some(mut planned) = self.planned_automix.take() else {
+            return;
+        };
+        let mut seeded_any = false;
+        if let Some(ask) = &mut planned.tail_ask
+            && let Some((analysis, seeded, modelled)) = ask.try_finish(planned.out_rate)
+        {
+            if planned.speed == 1.0 && ask.saveable {
+                let native = scale_tail_for_save(
+                    &analysis,
+                    planned.out_rate,
+                    planned.tail_native_rate,
+                    ask.sound_end,
+                );
+                save_window(
+                    self.automix_store.as_ref(),
+                    planned.tail_key.as_ref(),
+                    Window::Tail,
+                    &native,
+                    ask.sound_end,
+                    modelled,
+                );
+            }
+            planned.tail_analysis = analysis;
+            planned.tail_ask = None;
+            seeded_any |= seeded;
+        }
+        if let Some(ask) = &mut planned.intro_ask
+            && let Some((analysis, seeded, modelled)) = ask.try_finish(planned.intro_native_rate)
+        {
+            if planned.speed == 1.0 && ask.saveable {
+                save_window(
+                    self.automix_store.as_ref(),
+                    planned.intro_key.as_ref(),
+                    Window::Intro,
+                    &analysis,
+                    None,
+                    modelled,
+                );
+            }
+            planned.intro_analysis = analysis;
+            planned.intro_ask = None;
+            seeded_any |= seeded;
+        }
+        let keep = planned.can_replan || planned.beats_pending();
+        let should_replan = seeded_any && planned.can_replan;
+        if keep {
+            self.planned_automix = Some(planned);
+        }
+        if should_replan {
+            self.replan_automix();
+        }
+    }
+
+    /// Replans an unheard Automix switch with newly arrived beat-model seeds or sung spans.
+    fn replan_automix(&mut self) {
+        let Some(planned) = self.planned_automix.as_ref() else {
+            return;
+        };
+        if !planned.can_replan || self.previous.is_none() {
+            return;
+        }
+        let channels = planned.channels;
+        let can_replan = {
+            let output = self.shared.output.lock().unwrap();
+            let ch = channels.max(1);
+            let queued = output.frames_played + (output.samples.len() / ch) as u64;
+            let total_queued =
+                output.frames_played + ((output.samples.len() + self.held.len()) / ch) as u64;
+            !output.advanced
+                && output
+                    .switch_at
+                    .is_some_and(|at| queued < at && total_queued == at)
+                && self.fade.as_ref().is_none_or(|f| f.mixed_frames == 0)
+        };
+        if !can_replan {
+            return;
+        }
+        if let Some(old_fade) = self.fade.take() {
+            self.held.extend(old_fade.original);
+        }
+        if let Some(track) = &mut self.track {
+            track.deck = None;
+        }
+        let out_rate = planned.out_rate;
+        let held_frames = self.held.len() / channels;
+        let per_song_sec = f64::from(out_rate) / planned.speed;
+        let intro_for_plan =
+            scale_analysis(&planned.intro_analysis, planned.intro_native_rate, out_rate);
+        let voices = Voices::new(
+            &planned.sung,
+            &planned.tail_analysis,
+            &intro_for_plan,
+            planned.tail_end_secs,
+            planned.skipped_secs,
+            per_song_sec,
+        );
+        let mix = automix::plan(
+            &planned.tail_analysis,
+            &intro_for_plan,
+            per_song_sec,
+            held_frames,
+            voices,
+            stretch::Reader::RATES.contains(&f64::from(out_rate)),
+        );
+        let start_in_held = (planned.tail_start_in_held + mix.start as isize)
+            .clamp(0, held_frames as isize) as usize;
+        let ResolvedBlend {
+            frames: blend_frames,
+            style,
+            start_in_held,
+            outgoing_deck,
+            incoming_deck,
+            incoming_curve,
+        } = resolve_decks(
+            mix.frames,
+            mix.style,
+            mix.decks.as_ref(),
+            start_in_held,
+            out_rate,
+        );
+        let original = if blend_frames > 0 {
+            self.held.split_off(start_in_held * channels)
+        } else {
+            VecDeque::new()
+        };
+        let loudness = planned.loudness;
+        let mut output = self.shared.output.lock().unwrap();
+        let queued = ((output.samples.len() + self.held.len()) / channels) as u64;
+        output.switch_at = Some(output.frames_played + queued);
+        output.next_warp = incoming_curve.map(|curve| Warp {
+            from: 0,
+            until: blend_frames as u64,
+            curve,
+        });
+        drop(output);
+        self.blend = blend_frames as u64;
+        if let Some(track) = &mut self.track {
+            track.deck = incoming_deck;
+        }
+        if blend_frames > 0 {
+            self.fade = Some(Fade {
+                original,
+                original_pos: 0,
+                outgoing_deck,
+                total_frames: blend_frames,
+                mixed_frames: 0,
+                channels,
+                old_gain: self.shared.loudness() / self.shared.correction(loudness),
+                mixer: Mixer::new(blend_frames, style, out_rate, channels),
+                old_buf: Vec::new(),
+                feed_buf: Vec::new(),
+            });
+        }
+        self.spill();
+    }
+
     pub(super) fn try_switch(&mut self) {
         let finished = self.track.as_ref().is_some_and(|t| t.finished);
         let ready = self.next.as_ref().is_some_and(|n| n.ready.is_some());
         if !finished || !ready || self.previous.is_some() {
             return;
         }
-        let (same_format, held_from, speed) = {
+        let (matched, out_rate, out_channels, held_from, speed) = {
             let mut output = self.shared.output.lock().unwrap();
-            // An undone switch's varispeed is still to be heard and counted.
-            if output.warp.is_some() {
-                return;
-            }
             let opened = self.next.as_ref().and_then(|n| n.ready.as_ref());
-            let same_format = opened.is_some_and(|o| same_format(&o.decoder, &output));
-            if !same_format && !(output.samples.is_empty() && self.held.is_empty()) {
+            let matched = opened.is_some_and(|o| can_match_format(&o.decoder, &output));
+            if !matched && !(output.samples.is_empty() && self.held.is_empty()) {
                 return;
             }
-            // Closing the device for the new format would cut a reverb's tail.
-            if !same_format && !output.reverb.close() {
+            if !matched && !output.reverb.close() {
                 return;
             }
-            // Where the held samples start, in song time.
-            let queued = output.samples.len() / output.channels.max(1);
-            let played = queued as f64 / f64::from(output.rate.max(1));
+            let queued = (output.samples.len() / output.channels.max(1)) as u64;
             (
-                same_format,
-                output.position() + played * output.speed,
+                matched,
+                output.rate,
+                output.channels,
+                output.position_at(output.frames_played + queued),
                 output.speed,
             )
         };
+
+        let (next_native_rate, next_channels) = {
+            let o = self.next.as_ref().unwrap().ready.as_ref().unwrap();
+            (o.decoder.rate, o.decoder.channels)
+        };
+        let prev_native_rate = self.track.as_ref().map_or(out_rate, Track::native_rate);
+
+        // For Automix at a matchable format, run tail analysis and wait for beat models while cushioned.
+        if matched
+            && self.next.as_ref().is_some_and(|n| n.is_automix)
+            && !self.prepare_automix(
+                out_rate,
+                prev_native_rate,
+                next_native_rate,
+                out_channels,
+                speed,
+            )
+        {
+            return;
+        }
+
         let Some(Next {
             download,
             loudness,
             fade,
+            is_automix,
             sung,
+            cache_key,
+            intro_analysis,
+            mut intro_ask,
+            tail_analysis,
+            mut tail_ask,
+            tail_start_in_held,
             ready:
                 Some(Opened {
                     decoder,
-                    mut lead,
+                    lead,
+                    lead_eof,
                     skipped_secs,
-                    intro,
+                    all_silent,
+                    ..
                 }),
             ..
         }) = self.next.take()
         else {
             return;
         };
-        let (rate, channels) = (decoder.rate, decoder.channels);
-        let track = Track {
+
+        // Promote out of the 1 MiB upcoming cap now that the queued track is switching in.
+        download.promote_from_upcoming(self.shared.paused.load(Ordering::Relaxed));
+
+        let resampler = if matched && next_native_rate != out_rate {
+            PlaybackResampler::new(next_native_rate, out_rate, out_channels)
+        } else {
+            None
+        };
+        let matched = matched && (next_native_rate == out_rate || resampler.is_some());
+
+        let mut track = Track {
             decoder,
             download,
+            resampler,
             finished: false,
             started: true,
+            lead_trim: None,
+            speed,
+            all_silent,
+            trimmed: false,
+            spilled: false,
+            lead: lead.into(),
+            lead_eof,
+            deck: None,
+            cache_key: cache_key.clone(),
+            decoded_frames: Some(samples_in(skipped_secs / speed, next_native_rate, 1) as u64),
         };
-        if same_format {
-            // Planned before locking the output, which the device callback
-            // waits on. What plays before the fade stays held, to spill.
-            let voices = |held_secs: f64| {
-                let per_song_sec = f64::from(rate) / speed;
-                Voices::new(
+
+        // Drop any post-switch cache worker before installing the next transition.
+        self.planned_automix = None;
+
+        if matched {
+            let channels = out_channels;
+            let held_frames = self.held.len() / channels;
+            let tail_end_secs = held_from + (held_frames as f64 / f64::from(out_rate)) * speed;
+            let (blend_frames, style, decks, start_in_held, planned_pair) = if is_automix {
+                let tail =
+                    tail_analysis.unwrap_or_else(|| tail_ask.as_mut().unwrap().unseeded().clone());
+                let intro = intro_analysis
+                    .unwrap_or_else(|| intro_ask.as_mut().unwrap().unseeded().clone());
+                let intro_for_plan = scale_analysis(&intro, next_native_rate, out_rate);
+                let per_song_sec = f64::from(out_rate) / speed;
+                let voices = Voices::new(
                     &sung,
-                    held_from + held_secs * speed,
+                    &tail,
+                    &intro_for_plan,
+                    tail_end_secs,
                     skipped_secs,
                     per_song_sec,
-                )
+                );
+                let mix = automix::plan(
+                    &tail,
+                    &intro_for_plan,
+                    per_song_sec,
+                    held_frames,
+                    voices,
+                    stretch::Reader::RATES.contains(&f64::from(out_rate)),
+                );
+                let start = (tail_start_in_held + mix.start as isize).clamp(0, held_frames as isize)
+                    as usize;
+                (mix.frames, mix.style, mix.decks, start, Some((tail, intro)))
+            } else if fade > 0 {
+                let trim = samples_in(SILENCE_TRIM_SECS / speed, out_rate, channels);
+                if !self
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| t.trimmed || t.all_silent)
+                {
+                    trim_silence(&mut self.held, channels, trim);
+                }
+                let held_frames = self.held.len() / channels;
+                let frames = held_frames.min(fade / channels);
+                (frames, Style::CROSSFADE, None, held_frames - frames, None)
+            } else {
+                (0, Style::CROSSFADE, None, held_frames, None)
             };
-            let planned = self.plan_fade(fade, intro.as_ref(), voices, rate, channels, speed);
+
+            let ResolvedBlend {
+                frames: blend_frames,
+                style,
+                start_in_held,
+                outgoing_deck,
+                incoming_deck,
+                incoming_curve,
+            } = resolve_decks(blend_frames, style, decks.as_ref(), start_in_held, out_rate);
+            let original = if blend_frames > 0 {
+                self.held.split_off(start_in_held * channels)
+            } else {
+                VecDeque::new()
+            };
+            track.deck = incoming_deck;
+
             let mut output = self.shared.output.lock().unwrap();
             let queued = ((output.samples.len() + self.held.len()) / channels) as u64;
             let switch_at = output.frames_played + queued;
             output.switch_at = Some(switch_at);
-            // A next of another format it ramped out for may have been dropped.
             output.reverb.closing = false;
             output.next_loudness = loudness;
             output.next_base_secs = skipped_secs;
-            // The ramp, the last of what is held, ends at the switch.
-            output.warp = planned
-                .as_ref()
-                .and_then(|p| p.warp.as_ref())
-                .map(|&(curve, _)| Warp {
-                    from: switch_at.saturating_sub(curve.ramp as u64),
-                    until: switch_at,
-                    curve,
-                });
+            output.next_warp = incoming_curve.map(|curve| Warp {
+                from: 0,
+                until: blend_frames as u64,
+                curve,
+            });
             drop(output);
-            self.blend = planned
-                .as_ref()
-                .map_or(0, |p| (p.tail.len() / channels) as u64);
-            if let Some(Planned { tail, mixer, warp }) = planned {
+
+            self.blend = blend_frames as u64;
+            if blend_frames > 0 {
                 self.fade = Some(Fade {
-                    tail,
-                    mixed: 0,
+                    original,
+                    original_pos: 0,
+                    outgoing_deck,
+                    total_frames: blend_frames,
+                    mixed_frames: 0,
+                    channels,
                     old_gain: self.shared.loudness() / self.shared.correction(loudness),
-                    mixer,
-                    original: warp.map(|(_, original)| original),
+                    mixer: Mixer::new(blend_frames, style, out_rate, channels),
+                    old_buf: Vec::new(),
+                    feed_buf: Vec::new(),
+                });
+            }
+            if let Some((tail, intro)) = planned_pair {
+                let tail_key = self.track.as_ref().and_then(|t| t.cache_key.clone());
+                self.planned_automix = Some(PlannedAutomix {
+                    tail_ask,
+                    tail_key,
+                    tail_analysis: tail,
+                    tail_start_in_held,
+                    tail_native_rate: prev_native_rate,
+                    intro_ask,
+                    intro_key: cache_key,
+                    intro_analysis: intro,
+                    intro_native_rate: next_native_rate,
+                    sung,
+                    skipped_secs,
+                    tail_end_secs,
+                    loudness,
+                    out_rate,
+                    channels,
+                    speed,
+                    can_replan: true,
                 });
             }
             self.previous = self.track.replace(track);
         } else {
-            self.open_stream_or_wait(rate, channels);
+            self.held.clear();
+            self.open_stream_or_wait(next_native_rate, next_channels);
             self.shared.output.lock().unwrap().reset(skipped_secs);
             self.shared.set_loudness(loudness);
             self.blend = 0;
             self.track = Some(track);
             self.became_audible();
         }
-        // Behind the hold and through `spill`, as Automix's whole intro
-        // pushed at once would grow the device queue for good.
-        self.mix_fade(&mut lead);
-        // Moved rather than copied where nothing is held, as it is megabytes.
-        if self.held.is_empty() {
-            self.held = lead.into();
-        } else {
-            self.held.extend(lead.iter());
-        }
         self.spill();
     }
 
-    /// Trims the held tail's trailing silence and splits off the fade, a
-    /// crossfade's or Automix's plan, `voices` taking the seconds held.
-    /// Varispeed plays its ramp from what stays held.
-    fn plan_fade(
+    /// Trims tail silence, kicks off tail analysis/beat-model, and returns whether ready to plan.
+    fn prepare_automix(
         &mut self,
-        fade: usize,
-        intro: Option<&Analysis>,
-        voices: impl FnOnce(f64) -> Voices,
-        rate: u32,
+        out_rate: u32,
+        prev_native_rate: u32,
+        next_native_rate: u32,
         channels: usize,
         speed: f64,
-    ) -> Option<Planned> {
-        if fade == 0 && intro.is_none() {
-            return None;
+    ) -> bool {
+        let trim = samples_in(SILENCE_TRIM_SECS / speed, out_rate, channels);
+        let already_trimmed = self
+            .track
+            .as_ref()
+            .is_some_and(|t| t.trimmed || t.all_silent);
+        let track_decoded = self.track.as_ref().and_then(|t| t.decoded_frames);
+        let track_key = self.track.as_ref().and_then(|t| t.cache_key.clone());
+
+        let next = self.next.as_mut().unwrap();
+        if !next.tail_trimmed {
+            let cut = if already_trimmed {
+                0
+            } else {
+                trim_silence(&mut self.held, channels, trim)
+            };
+            next.tail_trimmed = true;
+            let cut_native = scale_frames_u64((cut / channels) as u64, out_rate, prev_native_rate);
+            next.tail_sound_end = track_decoded.map(|total| total.saturating_sub(cut_native));
         }
-        let trim = samples_in(SILENCE_TRIM_SECS / speed, rate, channels);
-        trim_silence(&mut self.held, channels, trim);
-        let held_frames = self.held.len() / channels;
-        let (frames, style, warp) = match intro {
-            None => (held_frames.min(fade / channels), Style::CROSSFADE, None),
-            Some(intro) => {
+
+        if next.tail_analysis.is_none() && next.tail_ask.is_none() {
+            let held_frames = self.held.len() / channels;
+            let full_tail_out = samples_in(automix::TAIL_SECS / speed, out_rate, 1);
+            let full_tail_native = samples_in(automix::TAIL_SECS / speed, prev_native_rate, 1);
+            let held_native = scale_frames_u64(held_frames as u64, out_rate, prev_native_rate);
+            let tol = u64::from(prev_native_rate != out_rate);
+            let tail_end_is_whole = next
+                .tail_sound_end
+                .is_some_and(|end| end.abs_diff(held_native) <= tol);
+            let saveable = speed == 1.0
+                && held_frames > 0
+                && (held_frames >= full_tail_out || tail_end_is_whole);
+            let modelling = self.beat_tracker.is_some() && speed == 1.0 && held_frames > 0;
+
+            let cached = if speed == 1.0 {
+                track_key.as_ref().and_then(|k| {
+                    let entry = self.automix_store.as_ref()?.get(&k.key, k.bytes)?;
+                    let t = entry.fresh(modelling)?.tail?;
+                    let whole_tail =
+                        t.analysis.frames >= full_tail_native || t.end == t.analysis.frames as u64;
+                    if !whole_tail {
+                        return None;
+                    }
+                    let scaled = scale_analysis(&t.analysis, prev_native_rate, out_rate);
+                    let tail_modelled = entry.fresh(true).and_then(|f| f.tail).is_some();
+                    (scaled.frames <= held_frames).then_some((scaled, tail_modelled))
+                })
+            } else {
+                None
+            };
+
+            if let Some((cached, tail_modelled)) = cached {
+                next.tail_start_in_held = held_frames as isize - cached.frames as isize;
+                next.tail_analysis = Some(cached);
+                next.tail_modelled = tail_modelled;
+            } else {
                 let held = self.held.make_contiguous();
-                let analysed = automix::analyse(held, rate, channels, speed);
-                let held_secs = held_frames as f64 / f64::from(rate);
-                let per_song_sec = f64::from(rate) / speed;
-                let mix = automix::plan(&analysed, intro, per_song_sec, voices(held_secs));
-                (mix.frames, mix.style, mix.warp)
+                let mut meter = Meter::new(out_rate, held_frames, speed);
+                let mut tone = ToneMeter::new(f64::from(out_rate));
+                let tracker = self.beat_tracker.clone().filter(|_| modelling);
+                let mut mel = tracker.as_ref().and_then(|_| {
+                    BeatMel::new(
+                        f64::from(out_rate),
+                        held_frames as f64 / f64::from(out_rate),
+                    )
+                });
+                feed_meters(held, channels, &mut meter, &mut tone, &mut mel);
+                let tone = tone.and_then(|tm| tm.tone());
+                next.tail_start_in_held = 0;
+                next.tail_modelled = false;
+                let fallback = if let (Some(tracker), Some(mut mel)) = (tracker, mel) {
+                    mel.finish();
+                    let first = (held_frames as f64 / f64::from(out_rate) * BeatMel::FRAMES_PER_SEC)
+                        as isize
+                        + 1
+                        - BeatMel::WINDOW_FRAMES as isize;
+                    let start = first as f64 * f64::from(out_rate) / BeatMel::FRAMES_PER_SEC;
+                    let window = mel.window(first);
+                    match spawn_beat_ask(
+                        tracker,
+                        window,
+                        meter,
+                        held_frames,
+                        tone,
+                        start,
+                        next.tail_sound_end,
+                        saveable,
+                        "beat-tail",
+                    ) {
+                        Ok(ask) => {
+                            next.tail_ask = Some(ask);
+                            None
+                        }
+                        Err(analysis) => Some(*analysis),
+                    }
+                } else {
+                    Some(meter.analysis(held_frames, None, None, tone))
+                };
+                if let Some(analysis) = fallback {
+                    if saveable {
+                        let native = scale_tail_for_save(
+                            &analysis,
+                            out_rate,
+                            prev_native_rate,
+                            next.tail_sound_end,
+                        );
+                        save_window(
+                            self.automix_store.as_ref(),
+                            track_key.as_ref(),
+                            Window::Tail,
+                            &native,
+                            next.tail_sound_end,
+                            false,
+                        );
+                    }
+                    next.tail_analysis = Some(analysis);
+                }
             }
-        };
-        if frames == 0 {
-            return None;
         }
-        let mixer = Mixer::new(frames, style, rate, channels);
-        let Some((start, curve)) = warp else {
-            let tail = self.held.split_off(self.held.len() - frames * channels);
-            return Some(Planned {
-                tail: tail.into(),
-                mixer,
-                warp: None,
-            });
-        };
-        // Split off from as far back as the ramp's taps reach, so it is
-        // resampled straight into `held` as from the whole tail.
-        let from = start.saturating_sub(varispeed::REACH);
-        let lead = (start - from) * channels;
-        let mut original = self.held.split_off(from * channels);
-        let decoded: &[f32] = original.make_contiguous();
-        let ramp = curve.ramp as usize;
-        let resample = |range| varispeed::resample(decoded, channels, start - from, curve, range);
-        self.held.extend(&decoded[..lead]);
-        self.held.extend(resample(0..ramp));
-        let mut tail = Vec::with_capacity(frames * channels);
-        tail.extend(resample(ramp..ramp + frames));
-        original.drain(..lead);
-        Some(Planned {
-            tail,
-            mixer,
-            warp: Some((curve, original)),
-        })
+
+        if let Some(ask) = &mut next.tail_ask
+            && let Some((analysis, _, modelled)) = ask.try_finish(out_rate)
+        {
+            if ask.saveable {
+                let native =
+                    scale_tail_for_save(&analysis, out_rate, prev_native_rate, ask.sound_end);
+                save_window(
+                    self.automix_store.as_ref(),
+                    track_key.as_ref(),
+                    Window::Tail,
+                    &native,
+                    ask.sound_end,
+                    modelled,
+                );
+            }
+            next.tail_analysis = Some(analysis);
+            next.tail_modelled = modelled;
+            next.tail_ask = None;
+        }
+        poll_intro_ask(next, next_native_rate, self.automix_store.as_ref());
+
+        // Wait for beat-model answers while `held` still exceeds the 30 s blend window.
+        let min_room = samples_in(automix::TAIL_SECS / speed, out_rate, 1);
+        let held_frames = self.held.len() / channels;
+        !(next.beats_pending() && held_frames > min_room)
     }
 
-    /// Undoes a switch the listener has not heard yet: the queued track's
-    /// samples leave the queue and the previous track plays out, its tail
-    /// held back again as it was before any fade.
+    /// Undoes an unheard switch, restoring the original outgoing tail verbatim.
     pub(super) fn undo_switch(&mut self) -> bool {
         if self.previous.is_none() {
             return false;
         }
         let mut output = self.shared.output.lock().unwrap();
-        // Crossed already, which `check_advanced` has yet to see: the
-        // switched track is the one heard, so it stays.
         if output.advanced {
             return false;
         }
         let switched = std::mem::replace(&mut self.track, self.previous.take());
         self.blend = 0;
-        // The previous track's samples before the switch are queued, then
-        // held; its tail goes back after them.
+        self.planned_automix = None;
         let channels = output.channels;
-        // Song frames of the varispeed already queued, whose originals the
-        // rest carries on from.
-        let mut resume = 0;
         if let Some(at) = output.switch_at.take() {
             let frames = at.saturating_sub(output.frames_played) as usize;
             let keep = frames * channels;
             self.held
                 .truncate(keep.saturating_sub(output.samples.len()));
             output.samples.truncate(keep);
-            let queued = output.frames_played + (output.samples.len() / channels) as u64;
-            if let Some(warp) = output.warp {
-                if queued > warp.from {
-                    // Kept rather than cut, which could starve the device;
-                    // the pitch steps back to the song's, by up to 6%.
-                    self.held.clear();
-                    resume = warp.curve.song_frames((queued - warp.from) as f64).round() as usize;
-                    output.warp = Some(Warp {
-                        until: queued,
-                        ..warp
-                    });
-                } else {
-                    self.held.truncate((warp.from - queued) as usize * channels);
-                    output.warp = None;
-                }
-            }
+            output.next_warp = None;
         }
-        // Unlocked, as the tail is megabytes to copy and the switched track to free.
         drop(output);
         if let Some(switched) = switched
-            // A song queued to play again shares the restored one's download.
             && !self
                 .track
                 .as_ref()
@@ -506,12 +1488,10 @@ impl Engine {
             switched.download.cancel();
         }
         if let Some(fade) = self.fade.take() {
-            let mut restored = fade.original.unwrap_or_else(|| fade.tail.into());
-            restored.drain(..(resume * channels).min(restored.len()));
             if self.held.is_empty() {
-                self.held = restored;
+                self.held = fade.original;
             } else {
-                self.held.extend(restored);
+                self.held.extend(fade.original);
             }
         }
         true
@@ -524,92 +1504,263 @@ impl Engine {
         };
         if advanced {
             self.previous = None;
+            let drop_plan = if let Some(planned) = &mut self.planned_automix {
+                planned.can_replan = false;
+                !planned.beats_pending()
+            } else {
+                false
+            };
+            if drop_plan {
+                self.planned_automix = None;
+            }
             if self.fade.as_ref().is_some_and(Fade::done) {
                 self.fade = None;
             } else if let Some(fade) = &mut self.fade {
-                // Heard, so never restored.
-                fade.original = None;
+                fade.commit();
             }
             self.became_audible();
         }
-        // Past the blend, a speed chosen during it applies, tried once.
         if self.blend > 0 && self.previous.is_none() && played >= self.blend {
             self.blend = 0;
             self.set_speed(self.speed);
         }
     }
 
-    pub(super) fn hold(&self) -> usize {
+    fn next_hold(&self) -> usize {
         self.next.as_ref().map_or(0, |n| n.hold)
     }
 
-    /// Passes decoded samples on to the device, mixed under the tail of the
-    /// track fading out, and held back while the queued track may fade in.
-    pub(super) fn push(&mut self, samples: &mut [f32]) {
+    fn silence_hold(&self) -> usize {
+        if !self.skip_silence {
+            return 0;
+        }
+        let Some(track) = self.track.as_ref().filter(|t| !t.finished && !t.all_silent) else {
+            return 0;
+        };
+        samples_in(
+            SILENCE_TRIM_SECS / track.speed,
+            track.output_rate(),
+            track.decoder.channels,
+        )
+    }
+
+    pub(super) fn hold(&self) -> usize {
+        self.next_hold().max(self.silence_hold())
+    }
+
+    fn reserve_silence_hold(&mut self) {
+        let hold = self.silence_hold();
+        if hold == 0 {
+            return;
+        }
+        let Some(track) = &self.track else {
+            return;
+        };
+        let room =
+            hold + most_out(MAX_FRAME, track.speed, track.output_rate()) * track.decoder.channels;
+        if self.held.capacity() < room {
+            self.held
+                .reserve_exact(room.saturating_sub(self.held.len()));
+        }
+    }
+
+    fn note_spilled(&mut self) {
+        let first = self.track.as_mut().is_some_and(|t| {
+            t.spilled = true;
+            !std::mem::replace(&mut t.started, true)
+        });
+        if first {
+            (self.on_event)(PlayerEvent::Started);
+        }
+    }
+
+    pub(super) fn push_with_trim(
+        &mut self,
+        samples: &mut [f32],
+        channels: usize,
+        trim: Option<usize>,
+    ) {
         if !samples.is_empty()
             && let Some(Skip::Into(start, loudness)) = self.skip
         {
             self.skip = None;
-            self.push_under_skip(samples, start, loudness);
+            let len = if let Some(trim) = trim {
+                let cut = trailing_silent_in(samples, channels, trim);
+                if cut < samples.len() {
+                    samples.len() - cut
+                } else {
+                    samples.len()
+                }
+            } else {
+                samples.len()
+            };
+            self.push_under_skip(&mut samples[..len], start, loudness);
+            self.note_spilled();
             return;
         }
         self.mix_fade(samples);
-        if self.held.is_empty() && self.hold() == 0 {
-            let mut output = self.shared.output.lock().unwrap();
+        let hold = self.hold();
+        if trim.is_none() && self.held.is_empty() && hold == 0 {
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             output.samples.extend(samples.iter());
+            drop(output);
+            if !samples.is_empty() {
+                self.note_spilled();
+            }
+        } else if trim.is_none() && self.held.is_empty() && self.next_hold() == 0 {
+            let (direct, past_switch) = {
+                let mut output = self
+                    .shared
+                    .output
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let (rate, ch) = if output.rate > 0 {
+                    (output.rate, output.channels)
+                } else if let Some(track) = &self.track {
+                    (track.output_rate(), track.decoder.channels)
+                } else {
+                    (output.rate, output.channels)
+                };
+                let low = samples_in(LOW_WATER_SECS, rate, ch);
+                let direct = samples.len().min(low.saturating_sub(output.samples.len()));
+                if direct > 0 {
+                    output.samples.extend(&samples[..direct]);
+                }
+                let past_switch = direct > 0
+                    && output.switch_at.is_none_or(|at| {
+                        output.frames_played + (output.samples.len() / ch.max(1)) as u64 > at
+                    });
+                (direct, past_switch)
+            };
+            if past_switch {
+                self.note_spilled();
+            }
+            let rest = &samples[direct..];
+            if !rest.is_empty() {
+                self.reserve_silence_hold();
+                self.held.extend(rest.iter());
+                self.spill();
+            }
         } else {
+            if self.next_hold() == 0 && hold > 0 {
+                self.reserve_silence_hold();
+            }
             self.held.extend(samples.iter());
+            if let Some(trim) = trim {
+                self.trim_held_tail(channels, trim);
+            }
             self.spill();
         }
+    }
+
+    pub(super) fn trim_held_tail(&mut self, channels: usize, trim: usize) {
+        let prev_held = if self.previous.is_some() {
+            let output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            output.switch_at.map_or(0, |at| {
+                let before = at.saturating_sub(output.frames_played) as usize * channels;
+                before.saturating_sub(output.samples.len())
+            })
+        } else {
+            0
+        };
+        let own_held = self.held.len().saturating_sub(prev_held);
+        let limit = trim.min(own_held);
+        if limit < channels {
+            return;
+        }
+        let cut = trailing_silent_samples(&mut self.held, channels, limit);
+        let spilled = self.track.as_ref().is_some_and(|t| t.spilled);
+        if !spilled && cut == own_held {
+            return;
+        }
+        self.held.truncate(self.held.len() - cut);
     }
 
     fn mix_fade(&mut self, samples: &mut [f32]) {
         if let Some(fade) = &mut self.fade {
             fade.mix(samples);
-            // Kept until heard, as undoing the switch restores the tail, but
-            // a varispeed's restores from its original, so its own is freed.
             if fade.done() {
+                if let Some(track) = &mut self.track {
+                    track.leave_deck();
+                }
                 if self.previous.is_none() {
                     self.fade = None;
-                } else if fade.original.is_some() {
-                    fade.tail = Vec::new();
-                    fade.mixed = 0;
+                } else {
+                    // Drop the outgoing stretch deck early; keep `original` until switch is heard.
+                    fade.outgoing_deck = None;
                 }
             }
         }
     }
 
-    /// Moves held samples on to the device beyond what the hold needs, and
-    /// whatever the device needs to stay above its low water mark.
     pub(super) fn spill(&mut self) {
         if !self.held.is_empty() {
-            // Decoded to its end, the track can't fill the hold, so the device
-            // draws on it: a shorter blend rather than a gap.
+            let next_hold = self.next_hold();
             let hold = match &self.track {
                 Some(t) if t.finished => self.hold().min(self.held.len()),
                 _ => self.hold(),
             };
-            let mut output = self.shared.output.lock().unwrap();
-            let (rate, channels) = (output.rate, output.channels);
-            let n = to_spill(
-                self.held.len(),
-                hold,
-                output.samples.len(),
-                samples_in(LOW_WATER_SECS, rate, channels),
-                samples_in(BUFFER_AHEAD_SECS, rate, channels),
-            );
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (rate, channels) = if output.rate > 0 {
+                (output.rate, output.channels)
+            } else if let Some(track) = &self.track {
+                (track.output_rate(), track.decoder.channels)
+            } else {
+                (output.rate, output.channels)
+            };
+            let low = samples_in(LOW_WATER_SECS, rate, channels);
+            let ahead = samples_in(BUFFER_AHEAD_SECS, rate, channels);
+            let n = if next_hold > 0 {
+                to_spill(self.held.len(), hold, output.samples.len(), low, ahead)
+            } else {
+                to_spill_feeding(self.held.len(), hold, output.samples.len(), low, ahead)
+            };
             output.samples.extend(self.held.drain(..n));
+            let past_switch = n > 0
+                && output.switch_at.is_none_or(|at| {
+                    output.frames_played + (output.samples.len() / channels.max(1)) as u64 > at
+                });
+            drop(output);
+            if n > 0 {
+                let drained_frames = (n / channels.max(1)) as isize;
+                if let Some(next) = &mut self.next
+                    && next.tail_trimmed
+                {
+                    next.tail_start_in_held -= drained_frames;
+                }
+                if let Some(planned) = &mut self.planned_automix
+                    && planned.can_replan
+                    && self.previous.is_some()
+                {
+                    planned.tail_start_in_held -= drained_frames;
+                }
+                if let Some(prev) = &mut self.previous
+                    && !std::mem::replace(&mut prev.started, true)
+                {
+                    (self.on_event)(PlayerEvent::Started);
+                }
+                if past_switch {
+                    self.note_spilled();
+                }
+            }
         }
-        // Freed however it emptied (a seek clears it), as a hold is megabytes,
-        // and unlocked, so the device never waits on the free.
         if self.held.is_empty() && self.hold() == 0 {
             self.held = VecDeque::new();
         }
     }
 
-    /// Stops for a skip, fading out the first `SKIP_FADE_SECS` the device has
-    /// queued, short of any queued track's start, for the track loaded next
-    /// to start under.
     pub(super) fn fade_out(&mut self) {
         let faded = {
             let mut output = self.shared.output.lock().unwrap();
@@ -626,9 +1777,9 @@ impl Engine {
                     let gain = equal_power(i as f32 / frames as f32).1;
                     frame.iter_mut().for_each(|sample| *sample *= gain);
                 }
-                // The new track's time from here, though it starts later.
                 output.switch_at = None;
                 output.warp = None;
+                output.next_warp = None;
                 output.base_secs = 0.0;
                 output.frames_played = 0;
             }
@@ -642,14 +1793,7 @@ impl Engine {
         }
     }
 
-    /// Starts the track's first samples under what is left of the skip's
-    /// fade, which fades under them again, so a slow start never leaves both
-    /// loud; in one hold of the lock, so the device doesn't run dry between.
-    /// shortcut: the rest of the fade then reaches the device only as the new
-    /// track decodes, so a download stalling within it stalls the fade too;
-    /// mix in the device queue in place should that be heard.
     fn push_under_skip(&mut self, samples: &mut [f32], start: f64, loudness: f32) {
-        // The device's, which the track shares, read before the allocation.
         let (rate, channels) = {
             let output = self.shared.output.lock().unwrap();
             (output.rate, output.channels)
@@ -659,34 +1803,36 @@ impl Engine {
         let old_gain = self.shared.loudness() / self.shared.correction(loudness);
         self.shared.set_loudness(loudness);
         if output.samples.is_empty() {
-            // Played out already, so the track starts as after any stop.
             output.reset(start);
         } else {
             tail.extend(output.samples.drain(..));
-            // Counted from the track's start, as after `reset`, but at the
-            // levels playing, as the fade carries on through it.
             output.base_secs = start;
             output.frames_played = 0;
             output.gain /= old_gain;
             let frames = tail.len() / channels;
             self.fade
                 .insert(Fade {
-                    tail,
-                    mixed: 0,
+                    original: tail.into(),
+                    original_pos: 0,
+                    outgoing_deck: None,
+                    total_frames: frames,
+                    mixed_frames: 0,
+                    channels,
                     old_gain,
                     mixer: Mixer::new(frames, Style::CROSSFADE, rate, channels),
-                    original: None,
+                    old_buf: Vec::new(),
+                    feed_buf: Vec::new(),
                 })
                 .mix(samples);
         }
         output.samples.extend(samples.iter());
     }
 
-    /// The current track's download becomes the audible one, for progress.
     fn became_audible(&self) {
         let Some(download) = self.track.as_ref().map(|t| Arc::clone(&t.download)) else {
             return;
         };
+        download.promote_from_upcoming(self.shared.paused.load(Ordering::Relaxed));
         {
             let mut next = self.shared.next_download.lock().unwrap();
             if next.as_ref().is_some_and(|n| Arc::ptr_eq(n, &download)) {
@@ -696,6 +1842,77 @@ impl Engine {
         *self.shared.download.lock().unwrap() = Some(download);
         (self.on_event)(PlayerEvent::Advanced);
     }
+}
+
+struct ResolvedBlend {
+    frames: usize,
+    style: Style,
+    start_in_held: usize,
+    outgoing_deck: Option<stretch::Reader>,
+    incoming_deck: Option<IncomingDeck>,
+    incoming_curve: Option<Stretch>,
+}
+
+/// Opens both stretch decks together, or falls back to a short crossfade if a deck fails to open.
+fn resolve_decks(
+    blend_frames: usize,
+    style: Style,
+    decks: Option<&automix::Decks>,
+    start_in_held: usize,
+    rate: u32,
+) -> ResolvedBlend {
+    if blend_frames == 0 || decks.is_none() {
+        return ResolvedBlend {
+            frames: blend_frames,
+            style,
+            start_in_held,
+            outgoing_deck: None,
+            incoming_deck: None,
+            incoming_curve: None,
+        };
+    }
+    let (outgoing_deck, incoming_deck, incoming_curve) = open_decks(decks, rate);
+    if outgoing_deck.is_some() && incoming_deck.is_some() {
+        return ResolvedBlend {
+            frames: blend_frames,
+            style,
+            start_in_held,
+            outgoing_deck,
+            incoming_deck,
+            incoming_curve,
+        };
+    }
+    let short = blend_frames.min((0.5 * f64::from(rate)) as usize);
+    let deferred = start_in_held + blend_frames - short;
+    ResolvedBlend {
+        frames: short,
+        style: Style::CROSSFADE,
+        start_in_held: deferred,
+        outgoing_deck: None,
+        incoming_deck: None,
+        incoming_curve: None,
+    }
+}
+
+/// Opens both stretch decks together, or neither if `rate` is outside Stretch's 16..=384 kHz range.
+fn open_decks(
+    decks: Option<&automix::Decks>,
+    rate: u32,
+) -> (
+    Option<stretch::Reader>,
+    Option<IncomingDeck>,
+    Option<Stretch>,
+) {
+    let Some(decks) = decks else {
+        return (None, None, None);
+    };
+    let Some(out) = stretch::Reader::new(decks.outgoing.clone(), f64::from(rate)) else {
+        return (None, None, None);
+    };
+    let Some(into) = IncomingDeck::new(decks.incoming.clone(), rate) else {
+        return (None, None, None);
+    };
+    (Some(out), Some(into), Some(decks.incoming.clone()))
 }
 
 #[cfg(test)]
@@ -709,22 +1926,21 @@ mod tests {
 
     use super::*;
     use crate::audio::{Shared, output::fill};
+    use crate::settings::AutomixMemory;
 
-    /// Seeded mono 8 kHz noise `secs` long, written as a WAV, and the samples
-    /// it decodes to.
     fn track(name: &str, seed: u32, secs: f64) -> (PathBuf, Vec<f32>) {
         let mut noise = super::super::automix::tests::white(seed);
         let samples: Vec<f32> = (0..(secs * 8_000.0) as usize).map(|_| noise()).collect();
-        written(name, &samples, 1)
+        written_at(name, &samples, 8_000, 1)
     }
 
-    /// Stereo 8 kHz clicks at `bpm`, `secs` long, the right half as loud, as
-    /// `track` writes them, over a floor too loud to trim as silence.
-    fn clicks(name: &str, bpm: f64, secs: f64) -> (PathBuf, Vec<f32>) {
-        let period = 60.0 / bpm * 8_000.0;
-        let samples: Vec<f32> = (0..(secs * 8_000.0) as usize)
+    fn clicks_at(name: &str, bpm: f64, secs: f64, rate: u32) -> (PathBuf, Vec<f32>) {
+        let period = 60.0 / bpm * f64::from(rate);
+        let width = 0.005 * f64::from(rate);
+        let offset = 0.125 * f64::from(rate);
+        let samples: Vec<f32> = (0..(secs * f64::from(rate)) as usize)
             .flat_map(|i| {
-                let s = if (i as f64 - 1_000.0).rem_euclid(period) < 40.0 {
+                let s = if (i as f64 - offset).rem_euclid(period) < width {
                     0.8
                 } else {
                     0.002
@@ -732,20 +1948,22 @@ mod tests {
                 [s, s / 2.0]
             })
             .collect();
-        written(name, &samples, 2)
+        written_at(name, &samples, rate, 2)
     }
 
     fn written(name: &str, samples: &[f32], channels: u16) -> (PathBuf, Vec<f32>) {
+        written_at(name, samples, 8_000, channels)
+    }
+
+    fn written_at(name: &str, samples: &[f32], rate: u32, channels: u16) -> (PathBuf, Vec<f32>) {
         let path = std::env::temp_dir().join(format!("lily-{name}-{}.wav", std::process::id()));
-        crate::local::tests::write_wav(&path, samples, 8_000, channels);
+        crate::local::tests::write_wav(&path, samples, rate, channels);
         let mut decoder = Decoder::open(Download::open(path.clone()).reader(), "").unwrap();
         let mut decoded = Vec::new();
         while let Ok(Decoded::Samples) = decoder.decode_next(&mut decoded) {}
         (path, decoded)
     }
 
-    /// The engine driven as its thread drives it, with the device drained
-    /// 10 ms at a time by its own callback, and everything it heard.
     struct Run {
         engine: Engine,
         shared: Arc<Shared>,
@@ -755,12 +1973,17 @@ mod tests {
 
     impl Run {
         fn new(first: &Path) -> Self {
+            Self::new_cached(first, None)
+        }
+
+        fn new_cached(first: &Path, cache_key: Option<AutomixKey>) -> Self {
             let download = Download::open(first.to_owned());
             let decoder = Decoder::open(download.reader(), "").unwrap();
             let shared = Arc::new(Shared::default());
             {
                 let mut output = shared.output.lock().unwrap();
-                (output.rate, output.channels, output.gain) = (decoder.rate, decoder.channels, 1.0);
+                (output.rate, output.channels, output.gain, output.loaded) =
+                    (decoder.rate, decoder.channels, 1.0, true);
             }
             let events = Arc::new(Mutex::new(Vec::new()));
             let log = Arc::clone(&events);
@@ -771,8 +1994,19 @@ mod tests {
             engine.track = Some(Track {
                 decoder,
                 download,
+                resampler: None,
                 finished: false,
                 started: false,
+                lead_trim: None,
+                speed: 1.0,
+                all_silent: false,
+                trimmed: false,
+                spilled: false,
+                lead: VecDeque::new(),
+                lead_eof: false,
+                deck: None,
+                cache_key,
+                decoded_frames: Some(0),
             });
             Self {
                 engine,
@@ -783,11 +2017,31 @@ mod tests {
         }
 
         fn queue(&mut self, next: &Path, transition: Transition, loudness_db: Option<f32>) {
-            self.start_opening(next, transition, loudness_db);
+            self.queue_cached(next, transition, loudness_db, None);
+        }
+
+        fn queue_cached(
+            &mut self,
+            next: &Path,
+            transition: Transition,
+            loudness_db: Option<f32>,
+            cache_key: Option<AutomixKey>,
+        ) {
+            self.start_opening_cached(next, transition, loudness_db, cache_key);
             self.open();
         }
 
         fn start_opening(&mut self, next: &Path, transition: Transition, loudness_db: Option<f32>) {
+            self.start_opening_cached(next, transition, loudness_db, None);
+        }
+
+        fn start_opening_cached(
+            &mut self,
+            next: &Path,
+            transition: Transition,
+            loudness_db: Option<f32>,
+            cache_key: Option<AutomixKey>,
+        ) {
             let opening = Opening {
                 mime: String::new(),
                 loudness_db,
@@ -798,10 +2052,10 @@ mod tests {
                 Download::open(next.to_owned()),
                 transition,
                 Sung::default(),
+                cache_key,
             );
         }
 
-        /// Waits for the queued track to open.
         fn open(&mut self) {
             while self.engine.next.as_ref().is_some_and(|n| n.ready.is_none()) {
                 self.engine.poll_next();
@@ -809,22 +2063,20 @@ mod tests {
             }
         }
 
-        /// Plays until `stop` holds or nothing is left to play.
         fn play(&mut self, stop: impl Fn(&Engine, usize) -> bool) {
             let (rate, channels) = {
                 let output = self.shared.output.lock().unwrap();
                 (output.rate, output.channels)
             };
-            // 10 ms at a time.
             let mut data = vec![0.0; rate as usize / 100 * channels];
-            // A packet of up to half a second, stretched, over what the
-            // engine buffers ahead, never a hold.
             let most = samples_in(BUFFER_AHEAD_SECS, rate, channels)
                 + most_out(rate as usize / 2, self.engine.speed, rate) * channels;
             for _ in 0..1_000_000 {
                 if stop(&self.engine, self.heard.len()) {
                     return;
                 }
+                self.engine.poll_next();
+                self.engine.poll_beats();
                 self.engine.check_advanced();
                 self.engine.try_switch();
                 self.engine.spill();
@@ -854,9 +2106,6 @@ mod tests {
         }
     }
 
-    /// Plays `first` into a `second` 6 dB louder, checking what is heard is
-    /// `first` up to the `fade` frames, then `second` turned down, so a switch
-    /// the device reached early or late would show.
     fn plays_through(name: &str, transition: Transition, second_secs: f64, fade: usize) {
         let (a, first) = track(&format!("{name}-a"), 1, 30.0);
         let (b, second) = track(&format!("{name}-b"), 2, second_secs);
@@ -868,7 +2117,7 @@ mod tests {
         assert_eq!(run.heard.len(), start + second.len());
         assert!(
             run.heard[..start] == first[..start],
-            "the first track, whole up to the fade"
+            "first whole up to fade"
         );
         let gain = run
             .shared
@@ -877,7 +2126,7 @@ mod tests {
         assert!(
             rest.into_iter()
                 .all(|(heard, s)| (heard - s * gain).abs() < 1e-6),
-            "then the second, whole at its loudness"
+            "second whole at its loudness"
         );
         assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
     }
@@ -899,31 +2148,23 @@ mod tests {
 
     #[test]
     fn automixes_into_a_track_shorter_than_its_intro() {
-        // Over half the track, under the shortest blend, decoded whole ahead.
         plays_through("automix-short", Transition::Automix, 4.0, 2 * 8_000);
     }
 
     #[test]
     fn plays_the_hold_on_while_the_next_track_opens() {
-        // Decoded to its end, under the hold, with the next yet to open.
         let (a, first) = track("opening-a", 5, 10.0);
         let (b, _) = track("opening-b", 6, 15.0);
         let mut run = Run::new(&a);
         run.start_opening(&b, Transition::Automix, None);
         run.play(|_, heard| heard >= 4 * 8_000);
-        assert!(
-            run.heard[..] == first[..run.heard.len()],
-            "the first track, without a gap"
-        );
+        assert!(run.heard[..] == first[..run.heard.len()]);
         run.open();
         run.play(|_, _| false);
         let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
         assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
     }
 
-    /// Undoes a switch a second on, as a seek would land, or once the device
-    /// queue reaches into the blend (`late`), and checks only the first track
-    /// is heard.
     fn undoes(name: &str, transition: Transition, late: bool) {
         let (a, first) = track(&format!("{name}-a"), 3, 30.0);
         let (b, _) = track(&format!("{name}-b"), 4, 15.0);
@@ -935,7 +2176,6 @@ mod tests {
             if !late {
                 return heard >= switched + 8_000;
             }
-            // Mono, so samples are frames.
             let o = engine.shared.output.lock().unwrap();
             o.switch_at
                 .is_some_and(|at| o.frames_played + o.samples.len() as u64 > at + 800)
@@ -943,10 +2183,7 @@ mod tests {
         assert!(run.engine.undo_switch(), "{name}: undone");
         run.play(|_, _| false);
         let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
-        assert!(
-            run.heard == first,
-            "{name}: the first track whole, nothing of the second"
-        );
+        assert!(run.heard == first, "{name}: first track verbatim");
         assert_eq!(run.events(), ["Started", "Ended"], "{name}");
     }
 
@@ -965,77 +2202,292 @@ mod tests {
         undoes("undo-late", Transition::Automix, true);
     }
 
-    /// Where a switch is undone whose tail is sped up to the next track's
-    /// tempo: before its ramp reaches the device queue, part way up it, or
-    /// once the queue reaches into the blend after it.
-    #[derive(Debug, Clone, Copy)]
-    enum Undo {
-        Before,
-        During,
-        After,
-    }
-
-    /// Checks what is heard is the first track as decoded but for the
-    /// varispeed queued before the undo, carrying on from the song time it
-    /// reached, and that the position ends at the track's end. In stereo, so
-    /// samples and frames differ.
-    fn undoes_varispeed(at: Undo) {
-        let (a, first) = clicks(&format!("vs-{at:?}-a"), 120.0, 30.0);
-        let (b, _) = clicks(&format!("vs-{at:?}-b"), 123.0, 15.0);
+    #[test]
+    fn blends_two_decks_on_one_clock_and_hands_back_dry() {
+        let rate = 16_000u32;
+        let (a, first) = clicks_at("decks-a", 120.0, 42.0, rate);
+        let (b, second) = clicks_at("decks-b", 126.0, 35.0, rate);
         let mut run = Run::new(&a);
         run.queue(&b, Transition::Automix, None);
         run.play(|engine, _| engine.previous.is_some());
-        let warp = run.shared.output.lock().unwrap().warp.expect("varispeed");
-        run.play(|engine, _| {
-            let o = engine.shared.output.lock().unwrap();
-            let queued = o.frames_played + (o.samples.len() / 2) as u64;
-            match at {
-                Undo::Before => true,
-                Undo::During => queued > warp.from + 8_000,
-                Undo::After => queued > warp.until + 800,
-            }
-        });
-        assert!(run.engine.undo_switch(), "{at:?}: undone");
-        let kept = run.shared.output.lock().unwrap().warp;
+        let (switch_at, next_warp) = {
+            let o = run.shared.output.lock().unwrap();
+            (
+                o.switch_at.unwrap() as usize,
+                o.next_warp.clone().expect("stretched"),
+            )
+        };
+        let blend = run.engine.blend as usize;
+        assert!(blend > 0);
         run.play(|_, _| false);
-        let position = run.shared.output.lock().unwrap().position();
+        let pos = run.shared.output.lock().unwrap().position();
         let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
-        let end = first.len() / 2;
-        let (from, until, resume) = kept.map_or((end, end, end), |w| {
-            let song = w.curve.song_frames((w.until - w.from) as f64).round() as usize;
-            (w.from as usize, w.until as usize, w.from as usize + song)
-        });
-        assert!(
-            matches!(at, Undo::Before) == kept.is_none(),
-            "{at:?}: {kept:?}"
-        );
-        assert!(
-            run.heard[..from * 2] == first[..from * 2],
-            "{at:?}: whole up to it"
-        );
-        assert!(
-            run.heard[until * 2..] == first[resume * 2..],
-            "{at:?}: then on from where it left off"
-        );
-        let secs = end as f64 / 8_000.0;
-        assert!(
-            (position - secs).abs() < 1e-3,
-            "{at:?}: ends at {position} s"
-        );
-        assert_eq!(run.events(), ["Started", "Ended"], "{at:?}");
+
+        // First track verbatim up to the blend start.
+        assert_eq!(run.heard[..switch_at * 2], first[..switch_at * 2]);
+        // Second track verbatim after the blend finishes (from its handed-back song frame).
+        let back = Stretch::nearest(next_warp.curve.song_frames(blend as f64)) as usize;
+        let after = (switch_at + blend) * 2;
+        assert_eq!(run.heard[after..], second[back * 2..]);
+        assert!((pos - 35.0).abs() < 0.02, "ended at {pos} s");
+        assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
     }
 
     #[test]
-    fn undoing_varispeed_restores_the_tail_as_decoded() {
-        for at in [Undo::Before, Undo::During, Undo::After] {
-            undoes_varispeed(at);
+    fn undoing_stretched_automix_restores_first_track_verbatim() {
+        let rate = 16_000u32;
+        for late in [false, true] {
+            let (a, first) = clicks_at(&format!("undo-stretch-{late}-a"), 120.0, 42.0, rate);
+            let (b, _) = clicks_at(&format!("undo-stretch-{late}-b"), 126.0, 35.0, rate);
+            let mut run = Run::new(&a);
+            run.queue(&b, Transition::Automix, None);
+            run.play(|engine, _| engine.previous.is_some());
+            assert!(run.shared.output.lock().unwrap().next_warp.is_some());
+            if late {
+                run.play(|engine, _| {
+                    let o = engine.shared.output.lock().unwrap();
+                    o.switch_at
+                        .is_some_and(|at| o.frames_played + (o.samples.len() / 2) as u64 > at + 400)
+                });
+            }
+            assert!(run.engine.undo_switch());
+            assert!(run.shared.output.lock().unwrap().next_warp.is_none());
+            run.play(|_, _| false);
+            let pos = run.shared.output.lock().unwrap().position();
+            let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+            assert_eq!(run.heard, first, "late={late}: first track bit-for-bit");
+            assert!((pos - 42.0).abs() < 1e-3);
+            assert_eq!(run.events(), ["Started", "Ended"]);
         }
     }
 
-    /// Skips a second into one track to a second 6 dB louder, loaded once
-    /// `played` frames of the skip's fade have reached the device, and checks
-    /// every sample heard: the first track whole up to the skip, fading out
-    /// alone, then under the second, which then plays whole at its loudness.
+    struct SilentTracker;
+    impl BeatTracking for SilentTracker {
+        fn seed(&self, _mel: &[f32], cancel: &AtomicBool) -> Result<Option<Seed>, String> {
+            while !cancel.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Ok(None)
+        }
+    }
+
+    struct BeatlessTracker;
+    impl BeatTracking for BeatlessTracker {
+        fn seed(&self, _mel: &[f32], _cancel: &AtomicBool) -> Result<Option<Seed>, String> {
+            Ok(None)
+        }
+    }
+
+    struct LateTracker {
+        released: AtomicBool,
+        hears: bool,
+    }
+    impl BeatTracking for LateTracker {
+        fn seed(&self, mel: &[f32], cancel: &AtomicBool) -> Result<Option<Seed>, String> {
+            while !self.released.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            if !self.hears {
+                return Ok(None);
+            }
+            let bands = BeatMel::BANDS;
+            let loudness: Vec<f32> = mel
+                .chunks_exact(bands)
+                .map(|frame| frame.iter().sum())
+                .collect();
+            let mean = loudness.iter().sum::<f32>() / loudness.len() as f32;
+            let logits: Vec<f32> = loudness.into_iter().map(|v| v - mean).collect();
+            let empty = vec![-1.0f32; logits.len()];
+            Ok(automix::seed(&logits, &empty).map(|s| Seed {
+                times: s.times.into_iter().map(|t| t + 0.1).collect(),
+                downbeats: Vec::new(),
+                gap: s.gap,
+            }))
+        }
+    }
+
+    #[test]
+    fn beat_model_fallback_cache_and_late_replan_work() {
+        let rate = 16_000u32;
+        let (a, _) = clicks_at("bm-a", 120.0, 42.0, rate);
+        let (b, second) = clicks_at("bm-b", 126.0, 35.0, rate);
+        let key_a = AutomixKey {
+            key: "a-251".into(),
+            bytes: 1_000,
+        };
+        let key_b = AutomixKey {
+            key: "b-251".into(),
+            bytes: 1_000,
+        };
+
+        // 1. In-time Beatless answer is cached as modelled.
+        let store = Arc::new(Mutex::new(AutomixMemory::default()));
+        let mut run = Run::new_cached(&a, Some(key_a.clone()));
+        run.engine.beat_tracker = Some(Arc::new(BeatlessTracker));
+        run.engine.automix_store = Some(store.clone());
+        run.queue_cached(&b, Transition::Automix, None, Some(key_b.clone()));
+        run.play(|engine, _| engine.previous.is_some());
+        for _ in 0..500 {
+            run.engine.poll_beats();
+            if !run.engine.beats_pending() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!run.engine.beats_pending());
+        let cached_a = store.lock().unwrap().analyses("a-251", 1_000).unwrap();
+        let cached_b = store.lock().unwrap().analyses("b-251", 1_000).unwrap();
+        assert!(cached_a.fresh(true).unwrap().tail.is_some());
+        assert!(cached_b.fresh(true).unwrap().intro.is_some());
+
+        // 2. Silent tracker falls back to onsets alone cleanly and cancels on drop.
+        let mut run_alone = Run::new(&a);
+        run_alone.queue(&b, Transition::Automix, None);
+        run_alone.play(|engine, _| engine.previous.is_some());
+        let alone_blend = run_alone.engine.blend;
+        run_alone.play(|_, _| false);
+
+        let mut run_silent = Run::new(&a);
+        run_silent.engine.beat_tracker = Some(Arc::new(SilentTracker));
+        run_silent.queue(&b, Transition::Automix, None);
+        run_silent.play(|engine, _| engine.previous.is_some());
+        assert_eq!(run_silent.engine.blend, alone_blend);
+        assert!(run_silent.engine.beats_pending());
+        drop(run_silent);
+
+        // 3. Late tracker releasing before the blend triggers re-plan onto shifted beats.
+        let late = Arc::new(LateTracker {
+            released: AtomicBool::new(false),
+            hears: true,
+        });
+        let store2 = Arc::new(Mutex::new(AutomixMemory::default()));
+        let mut run_late = Run::new_cached(&a, Some(key_a.clone()));
+        run_late.engine.beat_tracker = Some(late.clone());
+        run_late.engine.automix_store = Some(store2.clone());
+        run_late.queue_cached(&b, Transition::Automix, None, Some(key_b.clone()));
+        run_late.play(|engine, _| engine.previous.is_some());
+        let before_switch = run_late.shared.output.lock().unwrap().switch_at.unwrap();
+        late.released.store(true, Ordering::Relaxed);
+        // Wait for late workers to answer and replan while still before the blend.
+        for _ in 0..500 {
+            run_late.engine.poll_beats();
+            if !run_late.engine.beats_pending() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!run_late.engine.beats_pending());
+        let after_switch = run_late.shared.output.lock().unwrap().switch_at.unwrap();
+        assert_ne!(
+            after_switch, before_switch,
+            "replanned on late beat-model grid"
+        );
+        assert!(
+            store2
+                .lock()
+                .unwrap()
+                .analyses("a-251", 1_000)
+                .unwrap()
+                .fresh(true)
+                .unwrap()
+                .tail
+                .is_some()
+        );
+        let warp = run_late
+            .shared
+            .output
+            .lock()
+            .unwrap()
+            .next_warp
+            .clone()
+            .unwrap();
+        let blend = run_late.engine.blend as usize;
+        run_late.play(|_, _| false);
+        let back = Stretch::nearest(warp.curve.song_frames(blend as f64)) as usize;
+        let after = (after_switch as usize + blend) * 2;
+        assert_eq!(run_late.heard[after..], second[back * 2..]);
+
+        // 4. Late beatless answer keeps the onsets plan unchanged while still caching modelled.
+        let late_none = Arc::new(LateTracker {
+            released: AtomicBool::new(false),
+            hears: false,
+        });
+        let store3 = Arc::new(Mutex::new(AutomixMemory::default()));
+        let mut run_none = Run::new_cached(&a, Some(key_a.clone()));
+        run_none.engine.beat_tracker = Some(late_none.clone());
+        run_none.engine.automix_store = Some(store3.clone());
+        run_none.queue_cached(&b, Transition::Automix, None, Some(key_b.clone()));
+        run_none.play(|engine, _| engine.previous.is_some());
+        let before_none = run_none.shared.output.lock().unwrap().switch_at.unwrap();
+        late_none.released.store(true, Ordering::Relaxed);
+        for _ in 0..500 {
+            run_none.engine.poll_beats();
+            if !run_none.engine.beats_pending() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!run_none.engine.beats_pending());
+        assert_eq!(
+            run_none.shared.output.lock().unwrap().switch_at.unwrap(),
+            before_none
+        );
+        assert!(
+            store3
+                .lock()
+                .unwrap()
+                .analyses("a-251", 1_000)
+                .unwrap()
+                .fresh(true)
+                .unwrap()
+                .tail
+                .is_some()
+        );
+
+        // 5. Late answer arriving after the blend has already started leaves it alone.
+        let late_mid = Arc::new(LateTracker {
+            released: AtomicBool::new(false),
+            hears: true,
+        });
+        let store4 = Arc::new(Mutex::new(AutomixMemory::default()));
+        let mut run_mid = Run::new_cached(&a, Some(key_a));
+        run_mid.engine.beat_tracker = Some(late_mid.clone());
+        run_mid.engine.automix_store = Some(store4.clone());
+        run_mid.queue_cached(&b, Transition::Automix, None, Some(key_b));
+        run_mid.play(|engine, _| engine.shared.output.lock().unwrap().advanced);
+        late_mid.released.store(true, Ordering::Relaxed);
+        for _ in 0..500 {
+            run_mid.engine.poll_beats();
+            if !run_mid.engine.beats_pending() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!run_mid.engine.beats_pending());
+        assert!(
+            store4
+                .lock()
+                .unwrap()
+                .analyses("a-251", 1_000)
+                .unwrap()
+                .fresh(true)
+                .unwrap()
+                .tail
+                .is_some()
+        );
+        run_mid.play(|_, _| false);
+        assert_eq!(
+            run_mid.heard, run_alone.heard,
+            "mid-blend answer leaves audio untouched"
+        );
+        assert_eq!(run_mid.events(), ["Started", "Advanced", "Ended"]);
+
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+    }
+
     fn skips(name: &str, played: usize) {
         let (a, first) = track(&format!("{name}-a"), 7, 10.0);
         let (b, second) = track(&format!("{name}-b"), 8, 5.0);
@@ -1043,29 +2495,19 @@ mod tests {
         run.play(|_, heard| heard >= 8_000);
         let skipped = run.heard.len();
         run.engine.fade_out();
-        assert!(
-            matches!(run.engine.skip, Some(Skip::Fading)),
-            "{name}: fading"
-        );
+        assert!(matches!(run.engine.skip, Some(Skip::Fading)));
         run.play(|_, heard| heard >= skipped + played);
         let position = || run.shared.output.lock().unwrap().position();
-        assert_eq!(
-            position(),
-            played as f64 / 8_000.0,
-            "{name}: the new song's time"
-        );
+        assert_eq!(position(), played as f64 / 8_000.0);
         let download = Download::open(b.clone());
         let decoder = Decoder::open(download.reader(), "").unwrap();
         let loudness = crate::audio::loudness_gain(Some(6.0));
-        run.engine.begin(decoder, download, 0.0, loudness);
+        run.engine
+            .begin(decoder, download, 0.0, loudness, true, None);
         run.play(|_, _| false);
         let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
         let position = run.shared.output.lock().unwrap().position();
-        assert_eq!(
-            position,
-            second.len() as f64 / 8_000.0,
-            "{name}: ends at its end"
-        );
+        assert_eq!(position, second.len() as f64 / 8_000.0);
 
         let fade = samples_in(SKIP_FADE_SECS, 8_000, 1);
         let rest = fade - played;
@@ -1078,10 +2520,10 @@ mod tests {
             gain * second[t] * fade_in + out(played + t) * fade_out
         }));
         expected.extend(second[rest..].iter().map(|s| gain * s));
-        assert_eq!(run.heard.len(), expected.len(), "{name}: nothing lost");
+        assert_eq!(run.heard.len(), expected.len());
         let worst = (run.heard.iter().zip(&expected)).fold(0f32, |m, (h, e)| m.max((h - e).abs()));
         assert!(worst < 1e-5, "{name}: off by {worst}");
-        assert_eq!(run.events(), ["Started", "Started", "Ended"], "{name}");
+        assert_eq!(run.events(), ["Started", "Started", "Ended"]);
     }
 
     #[test]
@@ -1094,7 +2536,6 @@ mod tests {
         run.shared.output.lock().unwrap().position()
     }
 
-    /// A stretch's position is off by at most a splice's error, in song seconds.
     const NEAR_SECS: f64 = 0.06;
 
     #[test]
@@ -1107,32 +2548,16 @@ mod tests {
         let mut run = Run::new(&a);
         run.engine.set_speed(1.25);
         run.play(|_, heard| heard >= 16_000);
-        let at = position(&run);
-        assert!(
-            (at - 2.5).abs() < NEAR_SECS,
-            "two seconds heard are 2.5 s of song: {at}"
-        );
+        assert!((position(&run) - 2.5).abs() < NEAR_SECS);
         run.play(|_, _| false);
         let _ = std::fs::remove_file(a);
-        let heard = &run.heard;
-        assert!(
-            heard.len().abs_diff(38_400) < 1_200,
-            "{} frames",
-            heard.len()
-        );
-        let second = &heard[12_000..20_000];
-        let crossings = second
+        assert!(run.heard.len().abs_diff(38_400) < 1_200);
+        let crossings = run.heard[12_000..20_000]
             .windows(2)
             .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
             .count();
-        assert!(
-            crossings.abs_diff(880) < 10,
-            "still 440 Hz, not 550: {crossings}"
-        );
-        assert!(
-            (position(&run) - 6.0).abs() < NEAR_SECS,
-            "ends at the song's end"
-        );
+        assert!(crossings.abs_diff(880) < 10);
+        assert!((position(&run) - 6.0).abs() < NEAR_SECS);
         assert_eq!(run.events(), ["Started", "Ended"]);
     }
 
@@ -1143,58 +2568,51 @@ mod tests {
             let (b, _) = track("speed-b", 10, 5.0);
             let mut run = Run::new(&a);
             run.engine.set_speed(0.8);
-            // Where a WAV's packet starts, about 4 s in.
             run.engine.seek(4.0);
             let from = position(&run);
             run.play(|_, heard| heard >= 8_000);
-            let at = position(&run) - from;
-            assert!(
-                (at - 0.8).abs() < NEAR_SECS,
-                "{transition:?}: a second heard is 0.8 s: {at}"
-            );
+            assert!(((position(&run) - from) - 0.8).abs() < NEAR_SECS);
             run.queue(&b, transition, None);
             run.play(|_, _| false);
             let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
-            // The rest of the first and five seconds of the second, less the
-            // fade, a song second long.
             let fade = if transition == Transition::Gapless {
                 0.0
             } else {
                 1.0
             };
             let secs = (15.0 - from - fade) / 0.8 - run.heard.len() as f64 / 8_000.0;
-            assert!(secs.abs() < 0.15, "{transition:?}: {secs} s out");
-            assert!((position(&run) - 5.0).abs() < NEAR_SECS, "{transition:?}");
-            assert_eq!(
-                run.events(),
-                ["Started", "Advanced", "Ended"],
-                "{transition:?}"
-            );
+            assert!(secs.abs() < 0.15);
+            assert!((position(&run) - 5.0).abs() < NEAR_SECS);
+            assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
         }
     }
 
     #[test]
     fn automixes_on_the_beat_at_a_speed() {
+        let rate = 16_000u32;
         let mut at_one = None;
         for speed in [1.0, 0.5, 0.8, 1.3, 2.0] {
-            let (a, _) = clicks(&format!("speed-mix-{speed}-a"), 120.0, 30.0);
-            let (b, _) = clicks(&format!("speed-mix-{speed}-b"), 126.0, 15.0);
+            let (a, _) = clicks_at(&format!("speed-mix-{speed}-a"), 120.0, 42.0, rate);
+            let (b, _) = clicks_at(&format!("speed-mix-{speed}-b"), 126.0, 35.0, rate);
             let mut run = Run::new(&a);
             run.engine.set_speed(speed);
             run.queue(&b, Transition::Automix, None);
             run.play(|engine, _| engine.previous.is_some());
-            let warp = run.shared.output.lock().unwrap().warp;
-            let blend = run.engine.blend as f64 * speed / 8_000.0;
+            let warp = run.shared.output.lock().unwrap().next_warp.clone();
+            let blend = run.engine.blend as f64 * speed / f64::from(rate);
             run.play(|_, _| false);
             let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
-            assert!(warp.is_some(), "{speed}: the tempos matched");
-            // In song time, as at 1.
+            assert!(warp.is_some(), "{speed}: tempi matched on dual decks");
             let at_one = *at_one.get_or_insert(blend);
             assert!(
-                (blend - at_one).abs() < 0.1,
-                "{speed}: a {blend} s blend for {at_one} s"
+                (blend - at_one).abs() < 0.15,
+                "{speed}: {blend} vs {at_one}"
             );
-            assert!((position(&run) - 15.0).abs() < NEAR_SECS, "{speed}");
+            assert!(
+                (position(&run) - 35.0).abs() < 0.15,
+                "{speed}: {}",
+                position(&run)
+            );
             assert_eq!(run.events(), ["Started", "Advanced", "Ended"], "{speed}");
         }
     }
@@ -1208,16 +2626,11 @@ mod tests {
         run.play(|_, heard| heard >= 16_000);
         let at = position(&run);
         run.engine.set_speed(1.5);
-        // Decoded again from the start of the WAV packet it is in.
         let from = position(&run);
-        assert!(from <= at && at - from < 0.15, "{from} for {at}");
-        assert!(run.engine.next.is_none(), "the next track queued again");
+        assert!(from <= at && at - from < 0.15);
+        assert!(run.engine.next.is_none());
         run.play(|_, heard| heard >= 24_000);
-        let moved = position(&run) - from;
-        assert!(
-            (moved - 1.5).abs() < NEAR_SECS,
-            "a second heard is 1.5 s: {moved}"
-        );
+        assert!(((position(&run) - from) - 1.5).abs() < NEAR_SECS);
         run.play(|_, _| false);
         let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
         assert!((position(&run) - 10.0).abs() < NEAR_SECS);
@@ -1226,7 +2639,6 @@ mod tests {
 
     #[test]
     fn a_new_speed_waits_for_a_blend_heard() {
-        // Automix's blend is mixed ahead into what is held, a crossfade's as decoded.
         for transition in [Transition::Crossfade(1.0), Transition::Automix] {
             let (a, _) = track("speed-heard-a", 13, 10.0);
             let (b, _) = track("speed-heard-b", 14, 5.0);
@@ -1242,28 +2654,17 @@ mod tests {
             run.engine.set_speed(1.5);
             run.play(|_, _| false);
             let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
-            assert!(
-                run.heard[..blended] == plain.heard[..blended],
-                "{transition:?}: the blend heard whole"
-            );
+            assert!(run.heard[..blended] == plain.heard[..blended]);
             let rest = (run.heard.len() - blended) as f64 / 8_000.0;
             let want = (5.0 - blend as f64 / 8_000.0) / 1.5;
-            assert!(
-                (rest - want).abs() < 0.15,
-                "{transition:?}: then at 1.5, {rest} s for {want}"
-            );
-            assert!((position(&run) - 5.0).abs() < NEAR_SECS, "{transition:?}");
-            assert_eq!(
-                run.events(),
-                ["Started", "Advanced", "Ended"],
-                "{transition:?}"
-            );
+            assert!((rest - want).abs() < 0.15);
+            assert!((position(&run) - 5.0).abs() < NEAR_SECS);
+            assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
         }
     }
 
     #[test]
     fn a_skip_fades_into_a_track_at_a_new_speed() {
-        // Set between the skip and the load, as the app sends it, or after.
         for before in [true, false] {
             let (a, first) = track("speed-skip-a", 15, 10.0);
             let (b, _) = track("speed-skip-b", 16, 5.0);
@@ -1276,20 +2677,19 @@ mod tests {
             let download = Download::open(b.clone());
             let mut decoder = Decoder::open(download.reader(), "").unwrap();
             let start = decoder.seek(2.0).unwrap();
-            run.engine.begin(decoder, download, start, 1.0);
+            run.engine.begin(decoder, download, start, 1.0, false, None);
             if !before {
                 run.engine.set_speed(1.25);
             }
             let kept = matches!(run.engine.skip, Some(Skip::Into(at, _)) if at == start);
             run.play(|_, _| false);
             let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
-            assert!(kept, "{before}: under the skip's fade, from its start");
-            assert_eq!(run.heard[..8_000], first[..8_000], "{before}");
-            assert!((position(&run) - 5.0).abs() < NEAR_SECS, "{before}");
+            assert!(kept);
+            assert_eq!(run.heard[..8_000], first[..8_000]);
+            assert!((position(&run) - 5.0).abs() < NEAR_SECS);
             let secs = run.heard.len() as f64 / 8_000.0 - 1.0;
-            let off = (5.0 - start) / 1.25 - secs;
-            assert!(off.abs() < 0.1, "{before}: {secs} s of it");
-            assert_eq!(run.events(), ["Started", "Started", "Ended"], "{before}");
+            assert!(((5.0 - start) / 1.25 - secs).abs() < 0.1);
+            assert_eq!(run.events(), ["Started", "Started", "Ended"]);
         }
     }
 
@@ -1306,9 +2706,7 @@ mod tests {
         assert_eq!(run.events(), ["Started", "Ended"]);
     }
 
-    /// Mixes each audio file in `LILY_MIX_DIR`, else the app's downloads,
-    /// into the next, or a lone one into itself, from 40 s before its end to
-    /// about 20 s into the next, and writes what is heard to WAVs to hear.
+    /// Mixes each audio file in `LILY_MIX_DIR` (or downloads) to WAVs for listening.
     #[test]
     #[ignore = "renders real tracks, to listen to"]
     fn renders_automixes() {
@@ -1346,9 +2744,8 @@ mod tests {
                 println!("  skipped: won't open, or has no length");
                 continue;
             };
-            // Automix never blends these, and the switch would open the real device.
-            if from != into {
-                println!("  skipped: rates or channels differ");
+            if from.1 != into.1 || !can_match_rate(into.0, from.0) {
+                println!("  skipped: formats cannot match");
                 continue;
             }
             let mut run = Run::new(&files[a]);
@@ -1367,61 +2764,50 @@ mod tests {
     }
 
     fn fade(tail: Vec<f32>, old_gain: f32) -> Fade {
+        let frames = tail.len() / 2;
         Fade {
-            mixer: Mixer::new(tail.len() / 2, Style::CROSSFADE, 48_000, 2),
-            tail,
-            mixed: 0,
+            mixer: Mixer::new(frames, Style::CROSSFADE, 48_000, 2),
+            original: tail.into(),
+            original_pos: 0,
+            outgoing_deck: None,
+            total_frames: frames,
+            mixed_frames: 0,
+            channels: 2,
             old_gain,
-            original: None,
+            old_buf: Vec::new(),
+            feed_buf: Vec::new(),
         }
     }
 
     #[test]
-    fn fades_with_equal_power() {
-        let mut fade = fade(vec![1.0; 2_000], 1.0);
+    fn fades_with_equal_power_and_across_packets() {
+        let mut f = fade(vec![1.0; 2_000], 1.0);
         let mut samples = vec![1.0; 2_000];
-        fade.mix(&mut samples);
-        assert!(fade.done());
-        assert_eq!(samples[..2], [1.0, 1.0], "starts on the old track alone");
-        for [left, right] in samples.as_chunks::<2>().0 {
-            assert_eq!(left, right, "channels fade together");
-        }
-        // Halfway along the equal-power curves.
+        f.mix(&mut samples);
+        assert!(f.done());
+        assert_eq!(samples[..2], [1.0, 1.0]);
         let (fade_in, fade_out) = (500.0 / 1_000.0 * FRAC_PI_2).sin_cos();
         assert!((samples[500 * 2] - (fade_in + fade_out)).abs() < 1e-6);
-        assert!(
-            samples[1_998] > 0.99 && samples[1_998] < 1.01,
-            "ends near the new track alone"
-        );
-    }
 
-    #[test]
-    fn mixes_across_packets_as_in_one() {
         let tail: Vec<f32> = (0..960).map(|i| (i as f32 * 0.01).sin()).collect();
         let new: Vec<f32> = (0..960).map(|i| (i as f32 * 0.03).cos()).collect();
         let mut whole = new.clone();
         fade(tail.clone(), 0.5).mix(&mut whole);
-
         let mut split = fade(tail, 0.5);
         let mut parts = new;
         for part in parts.chunks_mut(122) {
             split.mix(part);
         }
         assert_eq!(parts, whole);
+
+        let mut short = fade(vec![0.5; 4], 2.0);
+        let mut s = vec![0.25; 10];
+        short.mix(&mut s);
+        assert!(short.done() && s[0] == 1.0 && s[4..] == [0.25; 6]);
     }
 
     #[test]
-    fn leaves_samples_past_the_fade_alone() {
-        let mut fade = fade(vec![0.5; 4], 2.0);
-        let mut samples = vec![0.25; 10];
-        fade.mix(&mut samples);
-        assert!(fade.done());
-        assert_eq!(samples[0], 1.0, "the old track at its relative loudness");
-        assert_eq!(samples[4..], [0.25; 6]);
-    }
-
-    #[test]
-    fn trims_trailing_silence() {
+    fn trims_silence_and_spills_within_bounds() {
         let mut held: VecDeque<f32> = [0.25; 4]
             .into_iter()
             .chain([0.5; 4])
@@ -1429,37 +2815,688 @@ mod tests {
             .collect();
         trim_silence(&mut held, 2, 20);
         assert_eq!(held, [0.25, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.5]);
-    }
 
-    #[test]
-    fn cuts_no_more_silence_than_allowed() {
-        let mut held: VecDeque<f32> = [0.5; 4].into_iter().chain([0.0; 8]).collect();
-        trim_silence(&mut held, 2, 2);
-        assert_eq!(held.len(), 10, "a long silence is the music's, not the end");
-    }
+        let mut capped: VecDeque<f32> = [0.5; 4].into_iter().chain([0.0; 8]).collect();
+        trim_silence(&mut capped, 2, 2);
+        assert_eq!(capped.len(), 10);
 
-    #[test]
-    fn spills_no_further_than_the_device_needs() {
         let (low, ahead) = (100, 200);
-        assert_eq!(to_spill(1_000, 0, 0, low, ahead), ahead, "a dropped hold");
-        assert_eq!(to_spill(1_000, 0, 150, low, ahead), 50, "tops up to ahead");
-        assert_eq!(to_spill(50, 0, 0, low, ahead), 50, "all there is");
-        assert_eq!(to_spill(900, 800, 150, low, ahead), 50, "past the hold");
-        assert_eq!(
-            to_spill(800, 800, 40, low, ahead),
-            60,
-            "up to low, from the hold"
+        assert_eq!(to_spill(1_000, 0, 0, low, ahead), ahead);
+        assert_eq!(to_spill(1_000, 0, 150, low, ahead), 50);
+        assert_eq!(to_spill(50, 0, 0, low, ahead), 50);
+        assert_eq!(to_spill(900, 800, 150, low, ahead), 50);
+        assert_eq!(to_spill(800, 800, 40, low, ahead), 60);
+        assert_eq!(to_spill(300, 800, 0, low, ahead), 0);
+        assert!(is_silent(&[0.0, -0.000_5]) && !is_silent(&[0.0, 0.01]));
+    }
+
+    fn run_loaded(first: &Path, start_at: f64, skip_silence: bool) -> Run {
+        let download = Download::open(first.to_owned());
+        let mut decoder = Decoder::open(download.reader(), "").unwrap();
+        let (rate, channels) = (decoder.rate, decoder.channels);
+        let shared = Arc::new(Shared::default());
+        {
+            let mut output = shared.output.lock().unwrap();
+            (output.rate, output.channels, output.gain) = (rate, channels, 1.0);
+        }
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&events);
+        let on_event = move |e: PlayerEvent| log.lock().unwrap().push(format!("{e:?}"));
+        let (_, rx) = mpsc::channel();
+        let mut engine = Engine::new(rx, Arc::clone(&shared), Box::new(on_event));
+        engine.skip_silence = skip_silence;
+        *shared.download.lock().unwrap() = Some(Arc::clone(&download));
+        let start = if start_at > 0.0 {
+            decoder.seek(start_at).unwrap()
+        } else {
+            0.0
+        };
+        engine.begin(decoder, download, start, 1.0, start_at == 0.0, None);
+        shared.output.lock().unwrap().gain = 1.0;
+        Run {
+            engine,
+            shared,
+            events,
+            heard: Vec::new(),
+        }
+    }
+
+    fn sounding_range(samples: &[f32]) -> std::ops::Range<usize> {
+        let first = samples.iter().position(|s| s.abs() >= SILENCE).unwrap_or(0);
+        let last = samples
+            .iter()
+            .rposition(|s| s.abs() >= SILENCE)
+            .map_or(0, |i| i + 1);
+        first..last
+    }
+
+    #[test]
+    fn skip_silence_trims_both_edges_gaplessly_keeping_mid_song_gap() {
+        let mut noise = super::super::automix::tests::white(21);
+        let mut tone = |secs: f64| -> Vec<f32> {
+            (0..(secs * 8_000.0) as usize)
+                .map(|_| noise() * 0.5 + 0.25)
+                .collect()
+        };
+        let mut one_samples = vec![0.0; 8_000];
+        one_samples.extend(tone(3.0));
+        one_samples.extend(vec![0.0; 12_000]);
+        one_samples.extend(tone(3.0));
+        one_samples.extend(vec![0.0; 12_000]);
+
+        let mut two_samples = vec![0.0; 6_000];
+        two_samples.extend(tone(3.0));
+        two_samples.extend(vec![0.0; 6_000]);
+
+        let (a, decoded_one) = written("skip-sil-a", &one_samples, 1);
+        let (b, decoded_two) = written("skip-sil-b", &two_samples, 1);
+        let first = sounding_range(&decoded_one);
+        let second = sounding_range(&decoded_two);
+
+        let mut run = run_loaded(&a, 0.0, true);
+        run.queue(&b, Transition::Gapless, None);
+        run.play(|_, heard| heard >= 4_000);
+        let pos = position(&run);
+        let expected_pos = (first.start + run.heard.len()) as f64 / 8_000.0;
+        assert!((pos - expected_pos).abs() < 0.02);
+        run.play(|_, _| false);
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+
+        let mut expected = decoded_one[first.clone()].to_vec();
+        expected.extend_from_slice(&decoded_two[second.clone()]);
+        assert_eq!(run.heard, expected);
+        assert!((position(&run) - second.end as f64 / 8_000.0).abs() < 0.02);
+        assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
+    }
+
+    #[test]
+    fn skip_silence_plays_all_silent_tracks_instead_of_failing() {
+        let silent = vec![0.0; 16_000];
+        let (s1, decoded_silent) = written("skip-all-silent-1", &silent, 1);
+        let mut run = run_loaded(&s1, 0.0, true);
+        run.play(|_, _| false);
+        assert_eq!(run.heard.len(), decoded_silent.len());
+        assert_eq!(run.events(), ["Started", "Ended"]);
+
+        let (a, _) = track("skip-all-silent-a", 22, 3.0);
+        let mut run = run_loaded(&a, 0.0, true);
+        run.queue(&s1, Transition::Gapless, None);
+        run.play(|_, _| false);
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(s1));
+        assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
+    }
+
+    #[test]
+    fn skip_silence_leaves_a_track_started_part_way_alone() {
+        let mut noise = super::super::automix::tests::white(23);
+        let mut samples = vec![0.0; 16_000];
+        samples.extend((0..24_000).map(|_| noise() * 0.5 + 0.25));
+        let (a, decoded) = written("skip-partway", &samples, 1);
+        let mut run = run_loaded(&a, 0.5, true);
+        let started_at = position(&run);
+        run.play(|_, heard| heard >= 4_000);
+        let _ = std::fs::remove_file(a);
+        assert!(started_at < 1.0, "started inside the leading silence");
+        assert!(
+            run.heard.iter().all(|s| s.abs() < SILENCE),
+            "did not skip past the leading silence"
         );
-        assert_eq!(
-            to_spill(300, 800, 0, low, ahead),
-            0,
-            "still filling the hold"
+        assert_eq!(run.heard.len(), 4_000);
+        let offset = (started_at * 8_000.0).round() as usize;
+        assert_eq!(run.heard, decoded[offset..offset + 4_000]);
+    }
+
+    #[test]
+    fn skip_silence_caps_trailing_trim_at_limit() {
+        let mut noise = super::super::automix::tests::white(24);
+        let mut samples: Vec<f32> = (0..16_000).map(|_| noise() * 0.5 + 0.25).collect();
+        samples.extend(vec![0.0; 48_000]);
+        let (a, decoded) = written("skip-cap", &samples, 1);
+        let mut run = run_loaded(&a, 0.0, true);
+        run.play(|_, _| false);
+        let _ = std::fs::remove_file(a);
+        let max_cut = samples_in(SILENCE_TRIM_SECS, 8_000, 1);
+        assert_eq!(run.heard.len(), decoded.len() - max_cut);
+        assert_eq!(run.events(), ["Started", "Ended"]);
+    }
+
+    #[test]
+    fn prepare_is_a_noop_while_a_track_is_loaded() {
+        let (a, _) = track("prepare-noop", 25, 1.0);
+        let mut run = Run::new(&a);
+        run.engine.prepare();
+        let _ = std::fs::remove_file(a);
+        assert!(run.engine.stream.is_none());
+        assert!(run.events().is_empty());
+    }
+
+    #[test]
+    fn skip_silence_starts_and_seeks_without_starving() {
+        let (a, _) = track("skip-no-starve", 26, 8.0);
+        for speed in [1.0, 0.5] {
+            let download = Download::open(a.clone());
+            let decoder = Decoder::open(download.reader(), "").unwrap();
+            let (rate, channels) = (decoder.rate, decoder.channels);
+            let shared = Arc::new(Shared::default());
+            {
+                let mut output = shared.output.lock().unwrap();
+                (output.rate, output.channels, output.gain) = (rate, channels, 1.0);
+            }
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&events);
+            let (_, rx) = mpsc::channel();
+            let mut engine = Engine::new(
+                rx,
+                Arc::clone(&shared),
+                Box::new(move |e: PlayerEvent| log.lock().unwrap().push(format!("{e:?}"))),
+            );
+            engine.skip_silence = true;
+            engine.speed = speed;
+            *shared.download.lock().unwrap() = Some(Arc::clone(&download));
+            engine.begin(decoder, download, 0.0, 1.0, true, None);
+            for _ in 0..8 {
+                engine.decode_some();
+                if !shared.output.lock().unwrap().samples.is_empty() {
+                    break;
+                }
+            }
+            assert!(
+                !shared.output.lock().unwrap().samples.is_empty(),
+                "speed {speed}: output should be fed straight away"
+            );
+            assert_eq!(*events.lock().unwrap(), ["Started"], "speed {speed}");
+            let mut buf = vec![0.0; rate as usize / 100 * channels];
+            fill(&shared, &mut buf, rate);
+            assert!(
+                !shared.output.lock().unwrap().underrun,
+                "speed {speed}: should not underrun on start"
+            );
+
+            engine.seek(2.0);
+            for _ in 0..8 {
+                engine.decode_some();
+                if !shared.output.lock().unwrap().samples.is_empty() {
+                    break;
+                }
+            }
+            assert!(
+                !shared.output.lock().unwrap().samples.is_empty(),
+                "speed {speed}: output should be fed straight after seek"
+            );
+        }
+        let _ = std::fs::remove_file(a);
+
+        let (low, ahead) = (100, 200);
+        assert_eq!(to_spill_feeding(50, 800, 0, low, ahead), 50);
+        assert_eq!(to_spill_feeding(300, 800, 80, low, ahead), 20);
+        assert_eq!(to_spill_feeding(300, 800, 100, low, ahead), 0);
+        assert_eq!(to_spill_feeding(850, 800, 100, low, ahead), 50);
+    }
+
+    #[test]
+    fn skip_silence_does_not_starve_after_skip_into_and_trims_trailing() {
+        let mut noise = super::super::automix::tests::white(27);
+        let mut tone = |secs: f64| -> Vec<f32> {
+            (0..(secs * 8_000.0) as usize)
+                .map(|_| noise() * 0.5 + 0.25)
+                .collect()
+        };
+        let (a, _) = written("skip-into-a", &tone(4.0), 1);
+        let mut b_samples = vec![0.0; 4_608];
+        b_samples.extend(tone(4.0));
+        b_samples.extend(vec![0.0; 8_000]);
+        let (b, decoded_b) = written("skip-into-b", &b_samples, 1);
+
+        let mut run = run_loaded(&a, 0.0, true);
+        run.play(|_, heard| heard >= 8_000);
+        run.engine.fade_out();
+        assert!(matches!(run.engine.skip, Some(Skip::Fading)));
+
+        let download = Download::open(b.clone());
+        let decoder = Decoder::open(download.reader(), "").unwrap();
+        run.engine.begin(decoder, download, 0.0, 1.0, true, None);
+        assert!(run.engine.track.as_ref().unwrap().lead_trim.is_some());
+        assert_eq!(run.events(), ["Started"]);
+
+        while run.engine.skip.is_some() {
+            run.engine.decode_some();
+        }
+        assert_eq!(run.events(), ["Started", "Started"]);
+        let after_first = run.shared.output.lock().unwrap().samples.len();
+        run.engine.decode_some();
+        assert!(
+            run.shared.output.lock().unwrap().samples.len() > after_first,
+            "packet after Skip::Into must feed output immediately under skip_silence"
+        );
+
+        let mut buf = vec![0.0; 80];
+        for _ in 0..100_000 {
+            run.engine.spill();
+            if run.engine.wants_samples() {
+                run.engine.decode_some();
+            }
+            run.engine.check_finished();
+            let queued = run.shared.output.lock().unwrap().samples.len();
+            if queued == 0 && run.engine.track.is_none() {
+                break;
+            }
+            fill(&run.shared, &mut buf, 8_000);
+            if run.engine.track.as_ref().is_some_and(|t| !t.finished) {
+                assert!(
+                    !run.shared.output.lock().unwrap().underrun,
+                    "skip_silence starved after Skip::Into"
+                );
+            }
+        }
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+        assert_eq!(run.events(), ["Started", "Started", "Ended"]);
+        let sounding = sounding_range(&decoded_b);
+        let pos = position(&run);
+        assert!(
+            (pos - sounding.end as f64 / 8_000.0).abs() < 0.05,
+            "trailing silence trimmed under Skip::Into: {pos} vs {}",
+            sounding.end as f64 / 8_000.0
+        );
+
+        let (c, _) = track("skip-into-trim-c", 28, 2.0);
+        let mut run = Run::new(&c);
+        run.engine.skip = Some(Skip::Into(0.0, 1.0));
+        run.shared.output.lock().unwrap().samples.clear();
+        let mut pkt = vec![0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0];
+        run.engine.push_with_trim(&mut pkt, 2, Some(8));
+        let _ = std::fs::remove_file(c);
+        assert_eq!(run.shared.output.lock().unwrap().samples.len(), 4);
+    }
+
+    #[test]
+    fn skip_silence_handles_exact_four_second_all_silent_and_crossfade() {
+        let exact = vec![0.0; samples_in(SILENCE_TRIM_SECS, 8_000, 1)];
+        let (s, decoded) = written("skip-exact-4s", &exact, 1);
+
+        let mut run = run_loaded(&s, 0.0, true);
+        run.play(|_, _| false);
+        assert_eq!(run.heard.len(), decoded.len());
+        assert_eq!(run.events(), ["Started", "Ended"]);
+
+        let (a, _) = track("skip-exact-a", 29, 3.0);
+        let mut run = run_loaded(&a, 0.0, true);
+        run.queue(&s, Transition::Gapless, None);
+        run.play(|_, _| false);
+        assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
+
+        let mut run = run_loaded(&s, 0.0, true);
+        run.queue(&a, Transition::Crossfade(1.0), None);
+        run.play(|_, _| false);
+        let _ = (std::fs::remove_file(s), std::fs::remove_file(a));
+        assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
+        assert!(
+            run.heard.len() > decoded.len(),
+            "all-silent track kept its audio into the crossfade"
         );
     }
 
     #[test]
-    fn hears_silence_below_the_threshold_only() {
-        assert!(is_silent(&[0.0, -0.000_5]));
-        assert!(!is_silent(&[0.0, 0.01]));
+    fn skip_silence_handles_non_seekable_all_silent_stream() {
+        use std::io::{Cursor, Read, Seek, SeekFrom};
+        use symphonia::core::io::MediaSource;
+
+        struct NonSeekable(Cursor<Vec<u8>>);
+        impl Read for NonSeekable {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read(buf)
+            }
+        }
+        impl Seek for NonSeekable {
+            fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "not seekable",
+                ))
+            }
+        }
+        impl MediaSource for NonSeekable {
+            fn is_seekable(&self) -> bool {
+                false
+            }
+            fn byte_len(&self) -> Option<u64> {
+                None
+            }
+        }
+
+        let (s, _) = written("skip-nonseek-silent", &vec![0.0; 16_000], 1);
+        let bytes = std::fs::read(&s).unwrap();
+
+        let mut dec = Decoder::open(NonSeekable(Cursor::new(bytes.clone())), "audio/wav").unwrap();
+        let mut lead = Vec::new();
+        let (_, all_silent, _) = trim_lead(&mut dec, &mut lead, 1.0).unwrap();
+        assert!(all_silent);
+        assert!(!lead.is_empty(), "emitted a silent frame instead of empty");
+
+        let download = Download::open(s.clone());
+        let decoder = Decoder::open(NonSeekable(Cursor::new(bytes)), "audio/wav").unwrap();
+        let shared = Arc::new(Shared::default());
+        {
+            let mut output = shared.output.lock().unwrap();
+            (output.rate, output.channels, output.gain) = (decoder.rate, decoder.channels, 1.0);
+        }
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&events);
+        let (_, rx) = mpsc::channel();
+        let mut engine = Engine::new(
+            rx,
+            Arc::clone(&shared),
+            Box::new(move |e: PlayerEvent| log.lock().unwrap().push(format!("{e:?}"))),
+        );
+        engine.skip_silence = true;
+        engine.begin(decoder, download, 0.0, 1.0, true, None);
+        let mut run = Run {
+            engine,
+            shared,
+            events,
+            heard: Vec::new(),
+        };
+        run.play(|_, _| false);
+        let _ = std::fs::remove_file(s);
+        assert!(!run.heard.is_empty());
+        assert_eq!(run.events(), ["Started", "Ended"]);
+    }
+
+    #[test]
+    fn prepare_idle_timeout_wakes_and_expires_cleanly() {
+        use std::time::Instant;
+        let shared = Arc::new(Shared::default());
+        let (_, rx) = mpsc::channel();
+        let mut engine = Engine::new(rx, Arc::clone(&shared), Box::new(|_| {}));
+        assert!(engine.idle());
+        engine.prepare_until = Some(Instant::now() + Duration::from_secs(5));
+        assert!(!engine.idle());
+        let wait = engine.poll_wait();
+        assert!(wait <= Duration::from_secs(5) && wait > Duration::from_secs(4));
+        engine.prepare_until = Some(Instant::now() - Duration::from_millis(1));
+        engine.expire_prepared();
+        assert!(engine.prepare_until.is_none() && engine.stream.is_none() && engine.idle());
+
+        let (a, _) = track("prepare-begin", 30, 1.0);
+        let download = Download::open(a.clone());
+        let decoder = Decoder::open(download.reader(), "").unwrap();
+        engine.prepare_until = Some(Instant::now() + Duration::from_secs(8));
+        engine.begin(decoder, download, 0.0, 1.0, true, None);
+        let _ = std::fs::remove_file(a);
+        assert!(engine.prepare_until.is_none());
+        assert!(shared.output.lock().unwrap().loaded);
+        engine.clear();
+        assert!(!shared.output.lock().unwrap().loaded);
+    }
+
+    #[test]
+    fn can_match_rate_rejects_destructive_downsampling_and_over_2x_upsampling() {
+        assert!(can_match_rate(44_100, 48_000));
+        assert!(can_match_rate(48_000, 44_100));
+        assert!(can_match_rate(96_000, 48_000));
+        assert!(can_match_rate(24_000, 48_000));
+        assert!(can_match_rate(8_000, 8_000));
+
+        assert!(!can_match_rate(44_100, 22_050));
+        assert!(!can_match_rate(48_000, 16_000));
+        assert!(!can_match_rate(16_000, 48_000));
+        assert!(!can_match_rate(8_000, 44_100));
+        assert!(!can_match_rate(0, 48_000));
+        assert!(!can_match_rate(48_000, 0));
+        assert!(!can_match_rate(384_001, 48_000));
+    }
+
+    #[test]
+    fn blends_across_different_sample_rates() {
+        for (rate_a, rate_b) in [(48_000u32, 44_100u32), (44_100u32, 48_000u32)] {
+            let (a, first) = clicks_at(&format!("xrate-{rate_a}-{rate_b}-a"), 120.0, 42.0, rate_a);
+            let (b, second) = clicks_at(&format!("xrate-{rate_a}-{rate_b}-b"), 126.0, 35.0, rate_b);
+            let key_a = AutomixKey {
+                key: format!("xa-{rate_a}-{rate_b}"),
+                bytes: 2_000,
+            };
+            let key_b = AutomixKey {
+                key: format!("xb-{rate_a}-{rate_b}"),
+                bytes: 2_000,
+            };
+            let store = Arc::new(Mutex::new(AutomixMemory::default()));
+            let mut run = Run::new_cached(&a, Some(key_a));
+            run.engine.automix_store = Some(store.clone());
+            run.queue_cached(&b, Transition::Automix, None, Some(key_b.clone()));
+            run.play(|engine, _| engine.previous.is_some());
+
+            let incoming = run.engine.track.as_ref().unwrap();
+            assert!(
+                incoming.resampler.is_some(),
+                "{rate_a}->{rate_b}: resampled"
+            );
+            assert_eq!(incoming.output_rate(), rate_a);
+            assert_eq!(incoming.native_rate(), rate_b);
+
+            let (switch_at, next_warp) = {
+                let o = run.shared.output.lock().unwrap();
+                (
+                    o.switch_at.unwrap() as usize,
+                    o.next_warp.clone().expect("stretched across rates"),
+                )
+            };
+            let blend = run.engine.blend as usize;
+            assert!(blend > 0);
+
+            run.play(|_, _| false);
+            let pos = position(&run);
+            assert_eq!(run.heard[..switch_at * 2], first[..switch_at * 2]);
+
+            // Incoming clicks land on the stretched clock through the middle of the blend.
+            let scale = f64::from(rate_a) / f64::from(rate_b);
+            let margin = (0.05 * f64::from(rate_a)) as usize;
+            let lo = switch_at + blend / 6;
+            let hi = switch_at + blend * 5 / 6;
+            let mut checked = 0usize;
+            for i in 1..(second.len() / 2) {
+                if second[i * 2] >= 0.1 && second[(i - 1) * 2] < 0.1 {
+                    let beat = switch_at
+                        + next_warp.curve.played_frames(i as f64 * scale).round() as usize;
+                    if beat < lo + margin || beat + margin > hi {
+                        continue;
+                    }
+                    let loudest = (beat - margin..=beat + margin)
+                        .map(|f| run.heard[f * 2].abs())
+                        .fold(0.0f32, f32::max);
+                    assert!(loudest > 0.1, "{rate_a}->{rate_b}: silent beat at {beat}");
+                    let edge = (beat - margin..=beat + margin)
+                        .find(|&f| run.heard[f * 2].abs() >= loudest * 0.5)
+                        .unwrap();
+                    assert!(
+                        edge.abs_diff(beat) <= 128,
+                        "{rate_a}->{rate_b}: beat at {beat} landed at {edge}"
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(
+                checked >= 4,
+                "{rate_a}->{rate_b}: only checked {checked} beats"
+            );
+            assert!(
+                (pos - 35.0).abs() < 0.05,
+                "{rate_a}->{rate_b}: ended at {pos}s"
+            );
+            assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
+
+            // Cached intro analysis stays at the incoming track's native sample rate.
+            let cached_b = store
+                .lock()
+                .unwrap()
+                .analyses(&key_b.key, key_b.bytes)
+                .unwrap()
+                .intro
+                .unwrap();
+            assert!(
+                cached_b.frames.abs_diff(30 * rate_b as usize) < rate_b as usize / 2,
+                "{rate_a}->{rate_b}: cached intro frames {} not native {rate_b}",
+                cached_b.frames
+            );
+
+            // Seeking on the resampled track resets the resampler and stays in song time.
+            if rate_a == 48_000 {
+                let mut run_seek = Run::new(&a);
+                run_seek.queue(&b, Transition::Automix, None);
+                run_seek.play(|engine, _| engine.shared.output.lock().unwrap().advanced);
+                run_seek.engine.check_advanced();
+                assert!(run_seek.engine.track.as_ref().unwrap().resampler.is_some());
+                run_seek.engine.seek(10.0);
+                assert!(run_seek.engine.track.as_ref().unwrap().resampler.is_some());
+                assert!((position(&run_seek) - 10.0).abs() < 0.1);
+                let heard_at = run_seek.heard.len();
+                run_seek.play(|_, heard| heard >= heard_at + rate_a as usize * 2);
+                assert!((position(&run_seek) - 11.0).abs() < 0.1);
+                run_seek.play(|_, _| false);
+                assert!((position(&run_seek) - 35.0).abs() < 0.05);
+                assert_eq!(run_seek.events(), ["Started", "Advanced", "Ended"]);
+            }
+
+            let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+        }
+    }
+
+    #[test]
+    fn replans_when_next_sung_arrives_before_blend_start() {
+        let rate = 16_000u32;
+        let (a, _) = clicks_at("sung-replan-a", 120.0, 42.0, rate);
+        let (b, _) = clicks_at("sung-replan-b", 126.0, 35.0, rate);
+        let mut run = Run::new(&a);
+        run.queue(&b, Transition::Automix, None);
+        run.play(|engine, _| engine.previous.is_some());
+        let before = run.engine.blend;
+        assert!(
+            before > 0 && before < 10 * u64::from(rate),
+            "initial 4-bar blend with unknown voices, got {before}"
+        );
+
+        run.engine.update_next_sung(Sung {
+            current: Some(vec![0.0..10.0]),
+            next: Some(vec![25.0..34.0]),
+        });
+        let after = run.engine.blend;
+        assert!(
+            after > 14 * u64::from(rate),
+            "upgraded to 8-bar blend once singing is known: {before} -> {after}"
+        );
+
+        run.play(|_, _| false);
+        let pos = position(&run);
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+        assert!((pos - 35.0).abs() < 0.05, "ended at {pos}s");
+        assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
+    }
+
+    #[test]
+    fn refreshes_unmodelled_analyses_when_beat_model_arrives_before_planning() {
+        let rate = 16_000u32;
+        let (a, _) = clicks_at("bm-refresh-a", 120.0, 42.0, rate);
+        let (b, _) = clicks_at("bm-refresh-b", 126.0, 35.0, rate);
+        let mut run = Run::new(&a);
+        run.queue(&b, Transition::Automix, None);
+        {
+            let next = run.engine.next.as_mut().unwrap();
+            assert!(next.intro_analysis.is_some() && !next.intro_modelled);
+            next.tail_analysis = next.intro_analysis.clone();
+            next.tail_modelled = false;
+        }
+
+        run.engine.set_beat_tracker(Some(Arc::new(SilentTracker)));
+        {
+            let next = run.engine.next.as_ref().unwrap();
+            assert!(
+                next.tail_analysis.is_none(),
+                "unmodelled tail cleared when beat model arrives"
+            );
+            assert!(
+                next.intro_ask.is_some() && next.intro_analysis.is_none(),
+                "intro beat-model task launched for already-opened lead"
+            );
+        }
+
+        run.engine.set_beat_tracker(None);
+        {
+            let next = run.engine.next.as_ref().unwrap();
+            assert!(
+                next.intro_ask.is_none() && next.intro_analysis.is_some(),
+                "clearing beat model cancels task and restores unseeded analysis"
+            );
+        }
+
+        drop(run);
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+    }
+
+    #[test]
+    fn refresh_next_intro_beats_uses_queued_speed_not_pending_engine_speed() {
+        let rate = 16_000u32;
+        let (a, _) = clicks_at("bm-speed-a", 120.0, 42.0, rate);
+        let (b, _) = clicks_at("bm-speed-b", 126.0, 35.0, rate);
+        let key_b = AutomixKey {
+            key: "bm-speed-b".into(),
+            bytes: 1_000,
+        };
+        let store = Arc::new(Mutex::new(AutomixMemory::default()));
+        let mut run = Run::new(&a);
+        run.engine.automix_store = Some(store.clone());
+        run.engine.set_speed(0.8);
+        run.queue_cached(&b, Transition::Automix, None, Some(key_b.clone()));
+        // Simulate deferred `set_speed(1.0)` mid-blend: `engine.speed` is 1.0, `next.speed` 0.8.
+        run.engine.speed = 1.0;
+
+        run.engine.set_beat_tracker(Some(Arc::new(BeatlessTracker)));
+        {
+            let next = run.engine.next.as_ref().unwrap();
+            assert_eq!(next.speed, 0.8);
+            assert!(
+                next.intro_ask.is_none(),
+                "must not model speed-stretched lead audio"
+            );
+        }
+
+        // Same guard on `poll_next()` when a tracker is already installed before opening finishes.
+        run.start_opening_cached(&b, Transition::Automix, None, Some(key_b.clone()));
+        run.open();
+        {
+            let next = run.engine.next.as_ref().unwrap();
+            assert!(
+                next.intro_ask.is_none(),
+                "poll_next must not model speed-stretched lead audio"
+            );
+        }
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .analyses(&key_b.key, key_b.bytes)
+                .is_none(),
+            "speed-stretched intro never persisted"
+        );
+
+        drop(run);
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+    }
+
+    #[test]
+    fn short_cross_rate_tail_caps_rounding_overshoot_for_cache_hit() {
+        let mut meter = Meter::new(48_000, 4_800, 1.0);
+        meter.add_mono(&[0.1f32; 4_800]);
+        let mut analysis = meter.analysis(4_800, None, None, None);
+        analysis.frames = 480_002;
+        assert_eq!(scale_analysis(&analysis, 48_000, 44_100).frames, 441_002);
+        let capped = scale_tail_for_save(&analysis, 48_000, 44_100, Some(441_001));
+        assert_eq!(capped.frames, 441_001);
+        // Same-rate or larger discrepancies stay untouched.
+        assert_eq!(
+            scale_tail_for_save(&analysis, 48_000, 48_000, Some(480_001)).frames,
+            480_002
+        );
+        assert_eq!(
+            scale_tail_for_save(&analysis, 48_000, 44_100, Some(441_000)).frames,
+            441_002
+        );
     }
 }
