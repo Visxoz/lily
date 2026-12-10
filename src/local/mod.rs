@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::Track;
 
+pub mod cache;
 mod matches;
 mod tags;
 mod watcher;
 
 pub use matches::Matches;
-pub use tags::artwork;
 use tags::{Tags, is_audio, read_song, song};
+pub use tags::{artwork, lyrics};
 pub use watcher::{Watcher, watch};
 
 /// `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM`, both set on folders such
@@ -90,9 +91,9 @@ fn library_path() -> PathBuf {
     crate::settings::data_dir().join("local.json")
 }
 
-/// Raised as files are read for more, so those read before are read again:
-/// 1, a FLAC's length as it plays and its ReplayGain.
-const VERSION: u32 = 1;
+/// Bumped when scans read new tags, forcing older entries to be re-read:
+/// 1 adds FLAC play length/gain; 2 adds `.m4a` codec, gapless length and gain.
+const VERSION: u32 = 2;
 
 /// A file as read, with what its track sorts and shares a cover by.
 #[derive(Serialize, Deserialize)]
@@ -102,6 +103,9 @@ struct Song {
     by: String,
     disc: u16,
     cover: bool,
+    /// Lossless codec (FLAC or ALAC), preferred over lossy AAC when matching.
+    #[serde(default)]
+    lossless: bool,
     /// Its ReplayGain track gain, in dB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gain: Option<f32>,
@@ -135,8 +139,11 @@ impl Library {
 
     /// Without the files an older version read, so they're read again.
     fn upgraded(mut self) -> Self {
-        if self.version < VERSION {
+        if self.version < 1 {
             self.files.retain(|path, _| !tags::is_flac(path));
+        }
+        if self.version < VERSION {
+            self.files.retain(|path, _| !tags::is_m4a(path));
             self.version = VERSION;
         }
         self
@@ -203,7 +210,7 @@ impl Library {
                 let song = match self.files.remove(&path) {
                     Some((at, song)) if at == modified => song,
                     _ if metadata.file_attributes() & ONLINE_ONLY != 0 => {
-                        online.extend(song(&path, Tags::default(), false, None));
+                        online.extend(song(&path, Tags::default(), false, false, None));
                         continue;
                     }
                     _ => match read_song(&path) {
@@ -377,6 +384,7 @@ pub(crate) mod tests {
             by: by.into(),
             disc,
             cover,
+            lossless: false,
             gain: None,
         }
     }
@@ -454,10 +462,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_older_versions_flacs_are_read_again() {
+    fn an_older_versions_flacs_and_m4as_are_read_again() {
         let file = |name: &str| (PathBuf::from(name), (Duration::ZERO, None));
         let old = Library {
-            files: HashMap::from([file(r"C:\M\a.FLAC"), file(r"C:\M\b.mp3")]),
+            files: HashMap::from([
+                file(r"C:\M\a.FLAC"),
+                file(r"C:\M\b.mp3"),
+                file(r"C:\M\c.m4a"),
+            ]),
             ..Default::default()
         };
         let library = old.upgraded();
@@ -466,11 +478,22 @@ pub(crate) mod tests {
             library.files.keys().collect::<Vec<_>>(),
             [Path::new(r"C:\M\b.mp3")]
         );
+        // Upgrading from v1 keeps already-scanned FLACs and only re-reads .m4a files.
+        let v1 = Library {
+            version: 1,
+            files: HashMap::from([file(r"C:\M\a.flac"), file(r"C:\M\c.M4A")]),
+            ..Default::default()
+        }
+        .upgraded();
+        assert_eq!(
+            v1.files.keys().collect::<Vec<_>>(),
+            [Path::new(r"C:\M\a.flac")]
+        );
         let again = Library {
-            files: HashMap::from([file(r"C:\M\a.flac")]),
+            files: HashMap::from([file(r"C:\M\a.flac"), file(r"C:\M\c.m4a")]),
             ..library
         };
-        assert_eq!(again.upgraded().files.len(), 1, "read once");
+        assert_eq!(again.upgraded().files.len(), 2, "read once");
     }
 
     #[test]
