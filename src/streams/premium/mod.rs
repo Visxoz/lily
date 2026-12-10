@@ -1,11 +1,12 @@
 //! Premium audio (256 kbps Opus), offered only to signed-in web clients whose
 //! URLs the player JavaScript scrambles. The player is trimmed once per
-//! version (`trim`); each song is unscrambled in a throwaway QuickJS context.
+//! version (`trim`); songs are unscrambled on one warmed QuickJS solver thread.
 
 mod player;
 mod trim;
 
 use std::{
+    borrow::Cow,
     io::Write,
     sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -15,16 +16,25 @@ use serde_json::json;
 use sha1::{Digest, Sha1};
 
 use crate::{
-    http::FetchError,
+    http::{FetchError, percent_decode, percent_encode},
     streams::{self, ResolvedStream},
 };
 
-pub use player::{LoadError, Player, current_version, load_current, load_player, saved_player};
+#[cfg(test)]
+pub use player::load_current;
+pub use player::prepare_player;
+pub use player::{LoadError, Player, current_version, evict_solver, load_player, saved_player};
+pub(crate) use player::{cached_player, suspect_player};
 
 pub(crate) const WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+pub(crate) const WEB_REMIX_VERSION: &str = CLIENTS[0].version;
 /// Formats only Premium accounts get: 256 kbps Opus and AAC.
 const PREMIUM_ITAGS: &[u32] = &[774, 141];
+
+pub(crate) fn is_premium_itag(itag: u32) -> bool {
+    PREMIUM_ITAGS.contains(&itag)
+}
 const LOG_LIMIT: u64 = 256 * 1024;
 
 /// Web clients that skip PO tokens for Premium accounts, in order of trial.
@@ -39,7 +49,7 @@ const CLIENTS: &[Client] = &[
     Client {
         name: "WEB_REMIX",
         id: "67",
-        version: "1.20260707.12.00",
+        version: "1.20261110.04.00",
         host: "music.youtube.com",
     },
     Client {
@@ -52,7 +62,7 @@ const CLIENTS: &[Client] = &[
 
 pub enum Outcome {
     /// A Premium stream, or with `any_format` the best the web client has.
-    Stream(ResolvedStream),
+    Stream(Box<ResolvedStream>),
     /// No Premium version of this song: music videos and uploads often
     /// have none, so this says nothing about the account on its own.
     NoPremiumFormats,
@@ -121,6 +131,16 @@ pub(crate) fn authorization(cookie: &str, origin: &str, now: u64) -> Option<Stri
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+fn player_mask(signed_in: bool, keep_tracking: bool, client_name: &str) -> &'static str {
+    if !signed_in {
+        streams::response::SABR_FIELD_MASK
+    } else if keep_tracking && client_name == "WEB_REMIX" {
+        streams::response::PREMIUM_FIELD_MASK
+    } else {
+        streams::response::PREMIUM_FORMAT_MASK
+    }
+}
+
 async fn player_request(
     client: &Client,
     video_id: &str,
@@ -149,11 +169,13 @@ async fn player_request(
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
+    let mask = player_mask(cookie.is_some(), keep_tracking, client.name);
     let mut request = streams::player_post(
         &origin,
         WEB_USER_AGENT,
         (client.id, client.version),
         visitor_data,
+        mask,
     )
     .header("X-Origin", &origin);
     if let Some(cookie) = cookie {
@@ -178,52 +200,83 @@ async fn player_request(
     Ok(response)
 }
 
+/// Signed-out `WEB_REMIX` player call used by the PO-token stream path.
+pub(crate) async fn web_remix_player(
+    video_id: &str,
+    visitor_data: &str,
+    sts: u32,
+) -> Result<streams::PlayerResponse, FetchError> {
+    player_request(&CLIENTS[0], video_id, None, visitor_data, sts, false).await
+}
+
 /// Rewrites a stream URL with its unscrambled `n` and signature.
-fn unscramble(format: &streams::Format, player: &Player) -> Result<String, String> {
-    let (mut url, sig) = match (&format.url, &format.signature_cipher) {
-        (Some(url), _) => (url::Url::parse(url).map_err(|e| e.to_string())?, None),
+pub(crate) fn unscramble(format: &streams::Format, player: &Player) -> Result<String, String> {
+    match (&format.url, &format.signature_cipher) {
+        (Some(url), _) => unscramble_url(url, None, player),
         (None, Some(cipher)) => {
             let fields: std::collections::HashMap<String, String> =
                 url::form_urlencoded::parse(cipher.as_bytes())
                     .into_owned()
                     .collect();
             let url = fields.get("url").ok_or("cipher without URL")?;
-            let s = fields.get("s").ok_or("cipher without signature")?.clone();
-            let sp = fields
-                .get("sp")
-                .cloned()
-                .unwrap_or_else(|| "signature".into());
-            (
-                url::Url::parse(url).map_err(|e| e.to_string())?,
-                Some((s, sp)),
-            )
+            let s = fields.get("s").ok_or("cipher without signature")?;
+            let sp = fields.get("sp").map_or("signature", String::as_str);
+            unscramble_url(url, Some((s, sp)), player)
         }
-        (None, None) => return Err("format without URL".into()),
-    };
-    let n = url
-        .query_pairs()
-        .find(|(k, _)| k == "n")
-        .map(|(_, v)| v.into_owned());
-    let (solved_n, solved_sig) = match &n {
-        Some(n) => player.solve(n, sig.as_ref().map(|(s, _)| s.as_str()))?,
-        None => (String::new(), None),
-    };
-    let pairs: Vec<(String, String)> = url
-        .query_pairs()
-        .map(|(k, v)| {
-            let value = if k == "n" {
-                solved_n.clone()
-            } else {
-                v.into_owned()
-            };
-            (k.into_owned(), value)
-        })
-        .collect();
-    url.query_pairs_mut().clear().extend_pairs(pairs);
-    if let (Some((_, sp)), Some(signature)) = (sig, solved_sig) {
-        url.query_pairs_mut().append_pair(&sp, &signature);
+        (None, None) => Err("format without URL".into()),
     }
-    Ok(url.into())
+}
+
+/// Unscrambles `n` and optional `(sig, param)` without re-encoding other params.
+pub(crate) fn unscramble_url(
+    address: &str,
+    signature: Option<(&str, &str)>,
+    player: &Player,
+) -> Result<String, String> {
+    let _ = url::Url::parse(address).map_err(|e| e.to_string())?;
+    let (without_frag, frag) = match address.split_once('#') {
+        Some((before, f)) => (before, Some(f)),
+        None => (address, None),
+    };
+    let (base, query) = match without_frag.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (without_frag, None),
+    };
+    let mut pairs: Vec<Cow<'_, str>> = query
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .filter(|p| !p.is_empty())
+        .map(Cow::Borrowed)
+        .collect();
+    let n_pos = pairs.iter().position(|p| p.starts_with("n="));
+    let challenge = n_pos.map(|i| percent_decode(&pairs[i][2..], false));
+    if challenge.is_some() || signature.is_some() {
+        let (solved_n, solved_sig) =
+            player.solve_parts(challenge.as_deref(), signature.map(|(s, _)| s))?;
+        if let (Some(i), Some(value)) = (n_pos, solved_n) {
+            pairs[i] = Cow::Owned(format!("n={}", percent_encode(&value)));
+        }
+        if let (Some((_, sp)), Some(value)) = (signature, solved_sig) {
+            pairs.push(Cow::Owned(format!(
+                "{}={}",
+                percent_encode(sp),
+                percent_encode(&value)
+            )));
+        }
+    }
+    let mut out = if pairs.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}?{}", pairs.join("&"))
+    };
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(f);
+    }
+    if !crate::http::allowed(&out) {
+        return Err("unexpected stream host".into());
+    }
+    Ok(out)
 }
 
 /// `Err` when signed in without `any_format` and no Premium format plays,
@@ -240,10 +293,10 @@ fn choose(
         .filter(|f| PREMIUM_ITAGS.contains(&f.itag))
         .cloned()
         .collect();
-    match streams::best_audio(&premium, None) {
+    match streams::best_audio(&premium, None, false) {
         Some(format) if signed_in && max_kbps.is_none() => Ok(Some(format.clone())),
         _ if signed_in && !any_format => Err(()),
-        _ => Ok(streams::best_audio(formats, max_kbps).cloned()),
+        _ => Ok(streams::best_audio(formats, max_kbps, false).cloned()),
     }
 }
 
@@ -321,12 +374,12 @@ pub async fn resolve(
             solve_started.elapsed().as_millis()
         ));
         let is_premium = PREMIUM_ITAGS.contains(&format.itag);
-        return Ok(Outcome::Stream(response.stream(
+        return Ok(Outcome::Stream(Box::new(response.stream(
             &format,
             url,
             WEB_USER_AGENT,
             is_premium,
-        )));
+        ))));
     }
     Err(FetchError {
         message: last_error,
@@ -391,6 +444,54 @@ mod tests {
             itag(choose(&only_free, false, false, None)),
             Ok(Some(251)),
             "a dry run takes what there is"
+        );
+    }
+
+    #[test]
+    fn unscrambles_urls_preserving_signed_query_escaping() {
+        let player = Player {
+            id: "test".into(),
+            sts: 1,
+            code: Arc::from(trim::trim(trim::TEST_PLAYER).unwrap()),
+            checked_at: None,
+            iframe_etag: None,
+        };
+        let url = "https://rr1.googlevideo.com/videoplayback?sparams=a%2Cb&n=abc&sig0=x%2By%3D";
+        let solved = unscramble_url(url, Some(("x/y", "sig")), &player).unwrap();
+        assert_eq!(
+            solved,
+            "https://rr1.googlevideo.com/videoplayback?sparams=a%2Cb&n=cba&sig0=x%2By%3D&sig=y%2Fx"
+        );
+        // SABR URL unscrambles `n` alone with no signature.
+        let sabr = unscramble_url(url, None, &player).unwrap();
+        assert_eq!(
+            sabr,
+            "https://rr1.googlevideo.com/videoplayback?sparams=a%2Cb&n=cba&sig0=x%2By%3D"
+        );
+        assert!(unscramble_url("https://evil.example/v?n=abc", None, &player).is_err());
+    }
+
+    #[test]
+    fn selects_minimal_mask_for_web_client_and_tracking() {
+        assert_eq!(
+            player_mask(false, false, "WEB_REMIX"),
+            streams::response::SABR_FIELD_MASK
+        );
+        assert_eq!(
+            player_mask(false, true, "WEB_REMIX"),
+            streams::response::SABR_FIELD_MASK
+        );
+        assert_eq!(
+            player_mask(true, true, "WEB_REMIX"),
+            streams::response::PREMIUM_FIELD_MASK
+        );
+        assert_eq!(
+            player_mask(true, false, "WEB_REMIX"),
+            streams::response::PREMIUM_FORMAT_MASK
+        );
+        assert_eq!(
+            player_mask(true, true, "WEB_CREATOR"),
+            streams::response::PREMIUM_FORMAT_MASK
         );
     }
 }
