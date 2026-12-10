@@ -9,18 +9,23 @@ pub(super) mod sleep;
 pub(super) mod smart_shuffle;
 pub(super) mod soak;
 pub(super) mod song_version;
+pub(super) mod sponsorblock;
 mod transport;
 
 use std::{
+    cell::Cell,
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant, SystemTime},
 };
 
-use slint::{ComponentHandle, SharedString, Timer};
+use slint::{ComponentHandle, SharedString, Timer, TimerMode};
+use tokio::task::AbortHandle;
 
-use super::{App, SongVersion, State};
+use super::{App, State};
 use crate::{
     Api as ApiGlobal,
+    api::Track,
     audio_cache::AudioCache,
     i18n::tr,
     images,
@@ -31,8 +36,117 @@ use crate::{
 use premium_state::{PREMIUM_NO, PREMIUM_YES, premium_dry_run};
 use sleep::Sleep;
 
-/// Stream URLs last about six hours; refresh well before.
-pub(super) const PREFETCH_FRESH: Duration = Duration::from_secs(60 * 60);
+/// Longer ceiling while waiting on a network resolve so deferred requests don't crowd it.
+const INITIAL_DEFERRED_FALLBACK: Duration = Duration::from_millis(800);
+/// Tighter ceiling once prefetched, offline, or right after `load_stream` starts playback.
+pub(super) const DEFERRED_FALLBACK: Duration = Duration::from_millis(300);
+/// Settle delay before prefetching the next track so rapid skips stay quiet.
+const PREFETCH_DELAY: Duration = Duration::from_secs(4);
+/// Tracks with this much time left or less prefetch straight away for gapless hand-off.
+const PREFETCH_NEAR_END_SECS: f64 = 12.0;
+/// Autoplay radio starts once past halfway, within 45 s of the end, or 30 s heard if unmeasured.
+const AUTOPLAY_END_WINDOW_SECS: f64 = 45.0;
+const AUTOPLAY_UNKNOWN_HEARD_SECS: f64 = 30.0;
+
+/// Key in `prefetch_handles` for a video-to-song swap resolve; `\0` never appears in track IDs.
+pub(super) fn swap_prefetch_key(video_id: &str, song_id: &str) -> String {
+    format!("{video_id}\0{song_id}")
+}
+
+/// Splits a `prefetch_handles` key into `(swap_video_id, target_song_id)`.
+pub(super) fn parse_prefetch_key(key: &str) -> (Option<&str>, &str) {
+    match key.split_once('\0') {
+        Some((video_id, song_id)) => (Some(video_id), song_id),
+        None => (None, key),
+    }
+}
+
+/// Removes `key` from `map` only if its handle still matches `id`, guarding Slint callbacks.
+pub(super) fn take_matching_handle(
+    map: &mut HashMap<String, AbortHandle>,
+    key: &str,
+    id: Option<tokio::task::Id>,
+) -> bool {
+    if map.get(key).is_some_and(|handle| Some(handle.id()) == id) {
+        map.remove(key);
+        true
+    } else {
+        false
+    }
+}
+
+fn prefetch_delay(position: f64, duration: f64) -> Duration {
+    if duration > 0.0 && duration - position <= PREFETCH_NEAR_END_SECS {
+        Duration::ZERO
+    } else {
+        PREFETCH_DELAY
+    }
+}
+
+/// Past half the track, within 45 s of its end, or 30 s heard when the length is unknown.
+fn autoplay_threshold_met(position: f64, duration: f64, heard_secs: f64) -> bool {
+    if duration > 0.0 {
+        position >= duration * 0.5 || duration - position <= AUTOPLAY_END_WINDOW_SECS
+    } else {
+        heard_secs >= AUTOPLAY_UNKNOWN_HEARD_SECS
+    }
+}
+
+/// A deferred `track_radio` request from `play_with_radio`, flushed on sound, timeout, or skip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) struct DeferredRadio {
+    pub(in crate::app) seed: String,
+    pub(in crate::app) queue_generation: u64,
+    pub(in crate::app) radio_generation: u64,
+}
+
+/// Non-essential network requests held back on non-gapless starts so audio wins the connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) struct DeferredStart {
+    pub(in crate::app) generation: u64,
+    pub(in crate::app) track_id: String,
+    pub(in crate::app) radio: Option<DeferredRadio>,
+    pub(in crate::app) cover: bool,
+    pub(in crate::app) rating: bool,
+    pub(in crate::app) replays: bool,
+    pub(in crate::app) motion: bool,
+    pub(in crate::app) lyrics: bool,
+    pub(in crate::app) sponsor: bool,
+}
+
+impl DeferredStart {
+    pub(in crate::app) fn is_empty(&self) -> bool {
+        self.radio.is_none()
+            && !self.cover
+            && !self.rating
+            && !self.replays
+            && !self.motion
+            && !self.lyrics
+            && !self.sponsor
+    }
+
+    /// Carries unfinished work across a same-track retry (e.g. `force_free` or reopen).
+    pub(in crate::app) fn carry_or_replace(
+        previous: Option<Self>,
+        mut incoming: Self,
+    ) -> Option<Self> {
+        if let Some(prev) = previous
+            && prev.track_id == incoming.track_id
+        {
+            incoming.radio = incoming.radio.or(prev.radio);
+            incoming.cover |= prev.cover;
+            incoming.rating |= prev.rating;
+            incoming.replays |= prev.replays;
+            incoming.motion |= prev.motion;
+            incoming.lyrics |= prev.lyrics;
+            incoming.sponsor |= prev.sponsor;
+        }
+        (!incoming.is_empty()).then_some(incoming)
+    }
+}
+
+/// Stream URLs last about six hours; keeping them for three avoids repeat resolves.
+pub(super) const PREFETCH_FRESH: Duration = Duration::from_secs(3 * 60 * 60);
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// Opening a song again after its connection dropped, each try waiting
 /// `REOPEN_AFTER` longer than the last.
@@ -47,10 +161,26 @@ const IDLE_TICKS: u8 = 4;
 
 impl App {
     pub(super) fn start_current(self: &Rc<Self>) {
+        self.start_current_with_radio(None);
+    }
+
+    pub(in crate::app) fn start_current_with_radio(self: &Rc<Self>, radio: Option<DeferredRadio>) {
         let Some(track) = self.state.borrow().queue.current().cloned() else {
             self.stop();
             return;
         };
+        let track = self.with_picked_version(track);
+        self.forget_guess();
+        self.cancel_prefetches(Some(&track.id));
+        self.cancel_now_playing_scrobble();
+        // A different song starting never drops a previous song's pending radio if same queue.
+        let previous_deferred = self.deferred_start.borrow_mut().take();
+        if let Some(prev) = &previous_deferred
+            && prev.track_id != track.id
+            && let Some(old_radio) = prev.radio.clone()
+        {
+            self.fetch_deferred_radio(old_radio);
+        }
         self.forget_carry_on();
         let (generation, fades) = {
             let mut state = self.state.borrow_mut();
@@ -67,6 +197,9 @@ impl App {
             playback.started = false;
             playback.duration = track.seconds();
             playback.requested_at = Some(Instant::now());
+            if playback.exhausted_autoplay_seed.as_deref() != Some(track.id.as_str()) {
+                playback.exhausted_autoplay_seed = None;
+            }
             // A skip to the track queued in the player plays its stream,
             // unless that is a Premium one being retried on the free path.
             if playback
@@ -104,11 +237,33 @@ impl App {
             self.player.stop();
         }
         self.player.set_paused(false);
+        if !self.player.is_paused() {
+            self.player.prepare();
+        }
         // Once the last sound is stopped or fading, so none is decoded again
         // at the new speed.
         self.apply_speed();
 
-        self.present(&track, self.resume_position());
+        let fast = prefetched.is_some()
+            || track.is_local()
+            || self.state.borrow().downloads.contains(&track.id)
+            || self.has_own_flac(&track);
+        let mut deferred = self.present_deferred(&track, self.resume_position());
+        deferred.generation = generation;
+        deferred.radio = radio;
+        let carried = DeferredStart::carry_or_replace(previous_deferred, deferred);
+        *self.deferred_start.borrow_mut() = carried;
+        if self.deferred_start.borrow().is_some() {
+            let delay = if fast {
+                DEFERRED_FALLBACK
+            } else {
+                INITIAL_DEFERRED_FALLBACK
+            };
+            self.arm_deferred_timer(generation, delay);
+        } else {
+            self.deferred_timer.stop();
+        }
+
         let ui = self.ui();
         ui.set_np_loading(true);
         ui.set_np_quality(SharedString::new());
@@ -116,14 +271,19 @@ impl App {
 
         let resolved_at = prefetched.as_ref().map_or_else(Instant::now, |(_, at)| *at);
         let prefetched = prefetched.map(|(stream, _)| stream);
-        let resolve = self.resolve_future(track.id.clone(), prefetched, false);
+        let resolve = self.resolve_future(&track, prefetched, false);
         self.spawn(resolve, move |app, result| {
             if app.state.borrow().playback.generation != generation {
                 return;
             }
             let reopening = app.state.borrow().playback.reopening(&track.id);
             match result {
-                Ok(stream) => app.load_stream(&track.id, stream, resolved_at),
+                Ok(stream) => {
+                    app.load_stream(&track.id, stream, resolved_at);
+                    if !fast {
+                        app.tighten_deferred_fallback(generation);
+                    }
+                }
                 // Still offline.
                 Err(e) if reopening => app.connection_lost(&e),
                 Err(e) => app.playback_failed(&track.title, &e),
@@ -131,11 +291,120 @@ impl App {
         });
     }
 
+    pub(super) fn arm_deferred_timer(self: &Rc<Self>, generation: u64, delay: Duration) {
+        let weak = Rc::downgrade(self);
+        self.deferred_timer
+            .start(TimerMode::SingleShot, delay, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.flush_deferred(Some(generation));
+                }
+            });
+    }
+
+    /// Shortens the deferred fallback to 300 ms once a network-resolved stream begins loading.
+    pub(super) fn tighten_deferred_fallback(self: &Rc<Self>, generation: u64) {
+        let matches = self
+            .deferred_start
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.generation == generation);
+        if matches && !self.player.is_paused() {
+            self.arm_deferred_timer(generation, DEFERRED_FALLBACK);
+        }
+    }
+
+    /// Launches any deferred `track_radio` right away so skips never lose it.
+    pub(in crate::app) fn flush_pending_radio(self: &Rc<Self>) {
+        let radio = self
+            .deferred_start
+            .borrow_mut()
+            .as_mut()
+            .and_then(|d| d.radio.take());
+        if let Some(radio) = radio {
+            self.fetch_deferred_radio(radio);
+        }
+    }
+
+    /// Cancels deferred tap-time UI fetches without dropping a pending radio.
+    pub(in crate::app) fn clear_deferred(self: &Rc<Self>) {
+        self.deferred_timer.stop();
+        let Some(mut deferred) = self.deferred_start.borrow_mut().take() else {
+            return;
+        };
+        if let Some(radio) = deferred.radio.take() {
+            self.fetch_deferred_radio(radio);
+        }
+        self.clear_deferred_lyrics(&deferred);
+    }
+
+    fn clear_deferred_lyrics(&self, deferred: &DeferredStart) {
+        if !deferred.lyrics {
+            return;
+        }
+        let fetching = {
+            let lyrics = &self.state.borrow().lyrics;
+            lyrics.is_shown_for(&deferred.track_id) && lyrics.is_fetching(&deferred.track_id)
+        };
+        if !fetching {
+            self.ui().set_lyrics_loading(false);
+        }
+    }
+
+    /// Runs every deferred tap-time request once sound starts or the 300 ms fallback fires.
+    pub(in crate::app) fn flush_deferred(self: &Rc<Self>, only_generation: Option<u64>) {
+        let deferred = {
+            let mut slot = self.deferred_start.borrow_mut();
+            if let Some(expected) = only_generation
+                && slot.as_ref().is_some_and(|d| d.generation != expected)
+            {
+                return;
+            }
+            slot.take()
+        };
+        self.deferred_timer.stop();
+        let Some(mut deferred) = deferred else {
+            return;
+        };
+        if let Some(radio) = deferred.radio.take() {
+            self.fetch_deferred_radio(radio);
+        }
+        let still_current = self.state.borrow().playback.generation == deferred.generation
+            && self
+                .state
+                .borrow()
+                .queue
+                .current()
+                .is_some_and(|t| t.id == deferred.track_id);
+        if !still_current {
+            self.clear_deferred_lyrics(&deferred);
+            return;
+        }
+        if deferred.cover {
+            self.load_cover();
+        }
+        if deferred.rating {
+            self.load_rating(deferred.track_id.clone());
+        }
+        if deferred.replays {
+            self.load_replays();
+        }
+        if deferred.motion {
+            self.refresh_motion();
+        }
+        if deferred.lyrics {
+            self.load_lyrics();
+        }
+        if deferred.sponsor {
+            self.load_sponsorblock();
+        }
+    }
+
     fn load_stream(self: &Rc<Self>, id: &str, stream: ResolvedStream, resolved_at: Instant) {
         self.show_stream(&stream);
         let start_at = self.resume_position();
+        let cache_key = resolve::automix_key(id, &stream);
         self.player
-            .load(self.stream_spec(id, stream.clone(), start_at));
+            .load_cached(self.stream_spec(id, stream.clone(), start_at), cache_key);
         (self.state.borrow_mut().playback).set_playing(id.to_owned(), stream, resolved_at);
     }
 
@@ -373,9 +642,20 @@ impl App {
                     }
                 }
                 self.ui().set_np_loading(false);
+                self.flush_deferred(None);
+                // Restored paused songs or early deferred flushes still need motion and replays.
+                if !self.player.is_paused() {
+                    if !self.motion_busy() {
+                        self.refresh_motion();
+                    }
+                    self.load_replays();
+                }
                 self.report_playback();
-                self.extend_with_radio_if_ending();
-                self.prefetch_next();
+                self.maybe_schedule_automix_save();
+                if !self.player.is_paused() {
+                    self.check_sponsorblock(self.position());
+                }
+                self.schedule_prefetch_next();
             }
             "advanced" => self.advance_gapless(),
             "next-dropped" => self.state.borrow_mut().playback.unqueue(),
@@ -398,6 +678,7 @@ impl App {
             }
             "ended" => {
                 self.state.borrow_mut().playback.failures = 0;
+                self.mark_episode_ended();
                 if !self.sleep_at_end() {
                     self.next(false);
                 }
@@ -431,19 +712,66 @@ impl App {
         }
     }
 
-    /// Resolves the next track's stream ahead of time to skip the wait.
+    /// Schedules the next track's prefetch after the settle delay.
     pub(super) fn prefetch_next(self: &Rc<Self>) {
-        // A skip that stopped for a radio on its way carries on into it, as
-        // it would had the radio landed first.
-        let (skipped, started) = {
+        self.schedule_prefetch_next();
+    }
+
+    /// Cancels the pending prefetch timer and aborts every in-flight prefetch except `keep`.
+    pub(in crate::app) fn cancel_prefetches(&self, keep: Option<&str>) {
+        self.prefetch_timer.stop();
+        self.prefetch_pending.set(false);
+        self.abort_stale_prefetches(&[keep], None);
+        self.cancel_song_version_lookups(keep);
+    }
+
+    fn abort_stale_prefetches(&self, keep: &[Option<&str>], keep_swap: Option<(&str, &str)>) {
+        let mut handles = self.prefetch_handles.borrow_mut();
+        let mut aborted = Vec::new();
+        handles.retain(|key, handle| {
+            let (swap_video, song_id) = parse_prefetch_key(key);
+            let retain = match swap_video {
+                Some(video_id) => keep_swap == Some((video_id, song_id)),
+                None => keep.contains(&Some(song_id)),
+            };
+            if !retain {
+                handle.abort();
+                aborted.push(song_id.to_owned());
+            }
+            retain
+        });
+        drop(handles);
+        if !aborted.is_empty() {
+            let prefetching = &mut self.state.borrow_mut().playback.prefetching;
+            for id in aborted {
+                prefetching.remove(&id);
+            }
+        }
+    }
+
+    /// Arms a 4 s settle delay (or 0 s near track end) before prefetching the next track.
+    pub(super) fn schedule_prefetch_next(self: &Rc<Self>) {
+        // A skip that stopped for a radio on its way carries on into it immediately.
+        let (skipped, started, generation, duration) = {
             let state = &mut *self.state.borrow_mut();
             let due = state.playback.skip_due();
             let blocked = &state.settings.blocked_artists;
             let skipped = (state.queue.current().filter(|_| due)).map(|t| {
-                let uid = state.queue.current_uid().filter(|_| blocked.has(t));
+                let uid = state
+                    .queue
+                    .current_uid()
+                    .filter(|_| blocked.has(t) || state.settings.blocked_songs.has(t));
                 (t.id.clone(), uid)
             });
-            (skipped, state.playback.started)
+            if state.queue.peek_next().is_some() {
+                state.playback.exhausted_autoplay_seed = None;
+            }
+            (
+                skipped,
+                state.playback.started,
+                state.playback.generation,
+                state.playback.duration,
+            )
         };
         if let Some((id, blocked_uid)) = skipped {
             self.skip_past(&id);
@@ -452,73 +780,203 @@ impl App {
             self.queue_remove(row.into_iter().collect());
             return;
         }
+        self.prefetch_timer.stop();
         // Let the current song have the network until it sounds.
+        if !started {
+            self.prefetch_pending.set(false);
+            let current_id = self.state.borrow().queue.current().map(|t| t.id.clone());
+            self.abort_stale_prefetches(&[current_id.as_deref()], None);
+            self.cancel_song_version_lookups(None);
+            self.prefetch_sung();
+            return;
+        }
+        // Smart Shuffle places its recommendations first, as the next track may be one of them.
+        self.smart_top_up();
+        let (current_id, next_id, known_song_id) = {
+            let state = self.state.borrow();
+            let next_id = state.queue.peek_next().map(|t| t.id.clone());
+            let known_song = next_id
+                .as_deref()
+                .and_then(|id| state.song_versions.peek(id).flatten().map(|s| s.id.clone()));
+            (
+                state.queue.current().map(|t| t.id.clone()),
+                next_id,
+                known_song,
+            )
+        };
+        let keep_swap = match (next_id.as_deref(), known_song_id.as_deref()) {
+            (Some(video), Some(song))
+                if !self.skips_prefetch() && current_id.as_deref() != Some(video) =>
+            {
+                Some((video, song))
+            }
+            _ => None,
+        };
+        self.abort_stale_prefetches(&[current_id.as_deref(), next_id.as_deref()], keep_swap);
+        let keep_lookup = (!self.skips_prefetch())
+            .then_some(next_id.as_deref())
+            .flatten();
+        self.cancel_song_version_lookups(keep_lookup);
+        if next_id.is_none() {
+            self.prefetch_pending.set(false);
+            self.prefetch_sung();
+            return;
+        }
+        // Defer while paused; unpausing re-arms the settle timer.
+        if self.player.is_paused() {
+            self.prefetch_pending.set(true);
+            self.prefetch_sung();
+            return;
+        }
+        let delay = prefetch_delay(self.player.position(), duration);
+        if delay.is_zero() {
+            self.prefetch_pending.set(false);
+            self.run_prefetch_next();
+            return;
+        }
+        self.prefetch_pending.set(true);
+        let weak = Rc::downgrade(self);
+        self.prefetch_timer
+            .start(TimerMode::SingleShot, delay, move || {
+                let Some(app) = weak.upgrade() else { return };
+                let ready = {
+                    let playback = &app.state.borrow().playback;
+                    playback.generation == generation && playback.started
+                };
+                if !ready || app.player.is_paused() {
+                    return;
+                }
+                app.prefetch_pending.set(false);
+                app.run_prefetch_next();
+            });
+        self.prefetch_sung();
+    }
+
+    /// Runs once the settle timer fires: swaps picked/video versions first, then prefetches.
+    fn run_prefetch_next(self: &Rc<Self>) {
+        let (started, peeked, current_id) = {
+            let state = self.state.borrow();
+            (
+                state.playback.started,
+                state.queue.peek_next().cloned(),
+                state.queue.current().map(|t| t.id.clone()),
+            )
+        };
         if !started {
             return;
         }
-        // Smart Shuffle places its recommendations first, as the next track
-        // may be one of them.
-        self.smart_top_up();
-        // Never waits: a music video is looked up alongside, and its song
-        // version swapped in once found and prefetched.
-        let video = self
-            .state
-            .borrow()
-            .queue
-            .peek_next()
-            .filter(|t| t.video)
-            .cloned();
-        if let Some(video) = video {
-            self.swap_in_song_version(&video);
-        }
-        // At the sizes `present` shows the moment the track starts; the
-        // queue panel loads its own while open.
-        let art = self
-            .state
-            .borrow()
-            .queue
-            .peek_next()
-            .and_then(|t| t.thumb.clone());
-        if self.ui().get_full_player() && !self.art_hidden.get() {
-            self.load_image(art.clone(), images::COVER, |_, _| {});
-        }
-        self.load_image(art, images::PLAYER, |_, _| {});
-        self.prefetch_lyrics();
-        self.prefetch_sung();
-        let next = {
-            let state = self.state.borrow();
-            let Some(next) = state.queue.peek_next().cloned() else {
-                return;
-            };
-            // A video whose song version is known has that resolving in its
-            // place. One still being looked up resolves too, for a quick skip.
-            // The one playing, as on repeat-one, plays again from its download.
-            let replaced = matches!(
-                state.song_versions.get(&next.id),
-                Some(SongVersion::Known(Some(_)))
-            );
-            if replaced
-                || state.queue.current().is_some_and(|t| t.id == next.id)
-                || state.playback.has_prefetched(&next.id)
-                || state.playback.prefetching.contains(&next.id)
-            {
-                return;
-            }
-            next
+        let Some(peeked) = peeked else {
+            self.prefetch_sung();
+            return;
         };
-        self.resolve_ahead(next.id, None);
+        // Never swap the song currently playing (as on repeat-one).
+        let next = if current_id.as_deref() == Some(peeked.id.as_str()) {
+            peeked
+        } else {
+            self.with_picked_version(peeked)
+        };
+        if next.video && current_id.as_deref() != Some(next.id.as_str()) {
+            let (eligible, cached) = {
+                let mut state = self.state.borrow_mut();
+                let eligible = !state.downloads.contains(&next.id)
+                    && !state.versions.is_picked(&next.id)
+                    && !self.has_own_flac(&next);
+                let cached = if eligible {
+                    let entry = state.song_versions.get(&next.id).map(|o| o.cloned());
+                    entry.map(|song| song.filter(|s| !state.leaves_out(s)))
+                } else {
+                    None
+                };
+                (eligible, cached)
+            };
+            if eligible {
+                match cached {
+                    // Unknown video: wait for the song-version lookup before prefetching the video.
+                    None if !self.skips_prefetch() => {
+                        self.swap_in_song_version(&next);
+                        return;
+                    }
+                    // Known song version: swap or resolve the song in the video's place.
+                    Some(Some(song)) => {
+                        let song_ready =
+                            self.has_own_flac(&song) || self.held_stream(&song.id).is_some() || {
+                                let state = self.state.borrow();
+                                state.downloads.contains(&song.id)
+                                    || state.playback.has_prefetched(&song.id)
+                            };
+                        if !self.skips_prefetch() || song_ready {
+                            self.swap_in_song_version(&next);
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.prefetch_resolved_next();
     }
 
-    /// Resolves `id`'s stream and warms its first bytes; with `generation`,
-    /// kept only if nothing started since.
-    pub(super) fn resolve_ahead(self: &Rc<Self>, id: String, generation: Option<u64>) {
+    /// Prefetches artwork, lyrics, SponsorBlock, sung spans, and stream for the confirmed next track.
+    pub(super) fn prefetch_resolved_next(self: &Rc<Self>) {
+        let (started, next) = {
+            let state = self.state.borrow();
+            (state.playback.started, state.queue.peek_next().cloned())
+        };
+        if !started {
+            return;
+        }
+        let Some(next) = next else {
+            self.prefetch_sung();
+            return;
+        };
+        let skips = self.skips_prefetch();
+        if !skips {
+            // At the sizes `present` shows the moment the track starts; the
+            // queue panel loads its own while open.
+            let art = next.thumb.clone();
+            if self.ui().get_full_player() && !self.art_hidden.get() {
+                self.load_image(art.clone(), images::COVER, |_, _| {});
+            }
+            self.load_image(art, images::PLAYER, |_, _| {});
+            self.prefetch_lyrics();
+            self.prefetch_sponsorblock(next.clone());
+        }
+        // Disk/download/panel sung spans still apply even when background network is barred.
+        self.prefetch_sung();
+        if skips {
+            return;
+        }
+        let should_resolve = {
+            let state = self.state.borrow();
+            !state.queue.current().is_some_and(|t| t.id == next.id)
+                && !state.playback.has_prefetched(&next.id)
+                && !state.playback.prefetching.contains(&next.id)
+                && !self.has_own_flac(&next)
+                && !state.downloads.contains(&next.id)
+                && !next.is_local()
+        };
+        if should_resolve {
+            self.resolve_ahead(&next);
+        }
+    }
+
+    /// Resolves `track`'s stream and warms its first bytes ahead of gapless hand-off.
+    fn resolve_ahead(self: &Rc<Self>, track: &Track) {
+        let id = track.id.clone();
         (self.state.borrow_mut().playback.prefetching).insert(id.clone());
-        let resolve = self.resolve_future(id.clone(), None, false);
-        self.spawn(resolve, move |app, result| {
+        let resolve = self.resolve_future(track, None, false);
+        let task_id = Rc::new(Cell::new(None));
+        let my_id = Rc::clone(&task_id);
+        let key = id.clone();
+        let handle = self.spawn(resolve, move |app, result| {
+            let active =
+                take_matching_handle(&mut app.prefetch_handles.borrow_mut(), &id, my_id.get());
+            if !active {
+                return;
+            }
             let mut state = app.state.borrow_mut();
             state.playback.prefetching.remove(&id);
             match result {
-                Ok(_) if generation.is_some_and(|g| g != state.playback.generation) => {}
                 Ok(stream) => {
                     app.warm_stream(&stream);
                     state.playback.store_prefetched(id, stream, None);
@@ -526,12 +984,16 @@ impl App {
                 Err(e) => log::debug!("prefetch failed: {e}"),
             }
         });
+        task_id.set(Some(handle.id()));
+        if let Some(old) = self.prefetch_handles.borrow_mut().insert(key, handle) {
+            old.abort();
+        }
     }
 
     /// Fetches a prefetched stream's first bytes on Tokio's blocking pool,
     /// as the download's blocking client must never run on its workers.
     pub(super) fn warm_stream(&self, stream: &ResolvedStream) {
-        if stream.file.is_some() {
+        if stream.file.is_some() || self.skips_prefetch() {
             return;
         }
         let stream = stream.clone();
@@ -539,7 +1001,45 @@ impl App {
             .spawn_blocking(move || crate::streams::warm(&stream));
     }
 
-    /// Queues a radio when the last track starts, so playback carries on.
+    /// Starts autoplay radio from `on_tick` once the last track passes halfway or nears its end.
+    fn maybe_extend_autoplay(self: &Rc<Self>, position: f64, duration: f64) {
+        if self.player.is_paused() {
+            return;
+        }
+        let due = {
+            let mut state = self.state.borrow_mut();
+            let State {
+                settings,
+                queue,
+                playback,
+                ..
+            } = &mut *state;
+            let eligible = playback.started
+                && settings.autoplay
+                && queue.repeat == Repeat::Off
+                && queue.peek_next().is_none()
+                && !playback.extending
+                && playback.autoplay_tried_gen != Some(playback.generation)
+                && queue.current().is_some_and(|t| {
+                    t.seeds_radio()
+                        && playback.exhausted_autoplay_seed.as_deref() != Some(t.id.as_str())
+                })
+                && autoplay_threshold_met(
+                    position,
+                    duration,
+                    playback.listening.heard().as_secs_f64(),
+                );
+            if eligible {
+                playback.autoplay_tried_gen = Some(playback.generation);
+            }
+            eligible
+        };
+        if due {
+            self.extend_with_radio_if_ending();
+        }
+    }
+
+    /// Queues a radio at the end of the queue so playback carries on.
     pub(super) fn extend_with_radio_if_ending(self: &Rc<Self>) {
         // Never from a song skipped past, whose radio failed to land.
         if self.state.borrow_mut().playback.skip_due() {
@@ -555,7 +1055,10 @@ impl App {
                 return;
             }
             // A local file, upload or episode has no radio to carry on with.
-            let Some(current) = state.queue.current().filter(|t| t.seeds_radio()) else {
+            let Some(current) = state.queue.current().filter(|t| {
+                t.seeds_radio()
+                    && state.playback.exhausted_autoplay_seed.as_deref() != Some(t.id.as_str())
+            }) else {
                 return;
             };
             (
@@ -589,6 +1092,9 @@ impl App {
                         app.append_unique(tracks);
                         let mut state = app.state.borrow_mut();
                         let end = state.queue.uid_mark();
+                        if end == first {
+                            state.playback.exhausted_autoplay_seed = Some(seed.clone());
+                        }
                         // Should it still be this song's radio.
                         if let Some((song, entries)) = &mut state.playback.autoplayed
                             && *song == seed
@@ -607,6 +1113,9 @@ impl App {
     /// Drops the radio on its way to carry the queue on, so the queue's end
     /// may ask for one again.
     pub(super) fn cancel_extending(&self) {
+        if let Some(deferred) = self.deferred_start.borrow_mut().as_mut() {
+            deferred.radio = None;
+        }
         let playback = &mut self.state.borrow_mut().playback;
         playback.radio_generation += 1;
         playback.extending = false;
@@ -656,31 +1165,36 @@ impl App {
                 });
             }
         }
-        let started = self.state.borrow().playback.started;
+        let (started, duration) = {
+            let playback = &self.state.borrow().playback;
+            (playback.started, playback.duration)
+        };
         let mut filling = false;
-        let mut buffered = 0.0;
         if ui.get_has_track() && started {
             let position = self.player.position();
             ui.set_np_position(position as f32);
             self.show_lyric_line(position);
+            self.update_active_chapter(position);
             self.listened(position);
-            buffered = self.player.buffered();
+            if !self.player.is_paused() {
+                self.check_sponsorblock(position);
+            }
+            let buffered = self.player.buffered();
             // Only while it moves, as a long stream's or a stalled one's never fills.
             filling = buffered < 1.0 && buffered != ui.get_np_buffered();
             ui.set_np_buffered(buffered);
             let stalled = self.player.is_buffering() && !self.player.is_paused();
             ui.set_np_loading(stalled && filling);
             self.update_gapless(position);
+            self.maybe_extend_autoplay(position, duration);
         }
-        self.read_ahead(buffered);
+        self.maybe_schedule_automix_save();
         self.check_sleep();
         self.sync_mini();
         // Paused, the bar still fills as the download goes on; Settings shows
         // the Premium status, which changes off the UI thread.
-        // A read ahead goes on through a pause, and the queue may change meanwhile.
         let busy = ui.global::<ApiGlobal>().get_is_playing()
             || filling
-            || self.player.reading_ahead()
             || matches!(self.state.borrow().sleep, Some(Sleep::At(_)))
             || self.mini.borrow().is_some()
             || ui.get_settings_open();
@@ -715,5 +1229,126 @@ fn toast_reason(error: &str) -> &str {
         tr!("YouTube refused the stream")
     } else {
         error
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty(generation: u64, track_id: &str) -> DeferredStart {
+        DeferredStart {
+            generation,
+            track_id: track_id.into(),
+            radio: None,
+            cover: false,
+            rating: false,
+            replays: false,
+            motion: false,
+            lyrics: false,
+            sponsor: false,
+        }
+    }
+
+    #[test]
+    fn deferred_start_carries_across_same_track_retry_and_replaces_on_new_track() {
+        let radio = DeferredRadio {
+            seed: "song-a".into(),
+            queue_generation: 3,
+            radio_generation: 7,
+        };
+        let initial = DeferredStart {
+            radio: Some(radio.clone()),
+            rating: true,
+            replays: true,
+            motion: true,
+            lyrics: true,
+            sponsor: true,
+            ..empty(1, "song-a")
+        };
+        // Free-path retry on the same song carries deferred radio and unfinished flags.
+        let retry = DeferredStart {
+            cover: true,
+            ..empty(2, "song-a")
+        };
+        let carried = DeferredStart::carry_or_replace(Some(initial), retry).unwrap();
+        assert_eq!(carried.generation, 2);
+        assert_eq!(carried.radio, Some(radio));
+        assert!(carried.cover && carried.rating && carried.replays && carried.motion);
+        assert!(carried.lyrics && carried.sponsor);
+
+        // Switching to a different track does not carry the previous track's flags.
+        let next = DeferredStart {
+            lyrics: true,
+            ..empty(3, "song-b")
+        };
+        let replaced = DeferredStart::carry_or_replace(Some(carried), next).unwrap();
+        assert_eq!(replaced.track_id, "song-b");
+        assert_eq!(replaced.radio, None);
+        assert!(replaced.lyrics && !replaced.rating && !replaced.motion);
+
+        // An empty entry collapses to None so no fallback timer is armed.
+        assert_eq!(
+            DeferredStart::carry_or_replace(None, empty(4, "song-c")),
+            None
+        );
+    }
+
+    #[test]
+    fn prefetch_delay_fires_immediately_near_track_end() {
+        assert_eq!(prefetch_delay(10.0, 200.0), PREFETCH_DELAY);
+        assert_eq!(prefetch_delay(187.9, 200.0), PREFETCH_DELAY);
+        assert_eq!(prefetch_delay(188.0, 200.0), Duration::ZERO);
+        assert_eq!(prefetch_delay(195.0, 200.0), Duration::ZERO);
+        // Unknown duration keeps the 4 s settle delay.
+        assert_eq!(prefetch_delay(0.0, 0.0), PREFETCH_DELAY);
+    }
+
+    #[test]
+    fn autoplay_threshold_triggers_at_halfway_end_window_or_unknown_duration_heard() {
+        // Normal 3-minute track: fires at 50% (90 s), not before.
+        assert!(!autoplay_threshold_met(89.0, 180.0, 89.0));
+        assert!(autoplay_threshold_met(90.0, 180.0, 10.0));
+        // Long 10-minute track: 45 s window still fires past halfway, and short 40 s track fires immediately.
+        assert!(autoplay_threshold_met(556.0, 600.0, 5.0));
+        assert!(autoplay_threshold_met(0.0, 40.0, 0.0));
+        // Unknown duration requires 30 s actually heard.
+        assert!(!autoplay_threshold_met(50.0, 0.0, 29.9));
+        assert!(autoplay_threshold_met(0.0, 0.0, 30.0));
+    }
+
+    #[test]
+    fn take_matching_handle_guards_aborted_and_superseded_tasks() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let first = rt.spawn(std::future::pending::<()>());
+        let first_h = first.abort_handle();
+        let first_id = first_h.id();
+        let second = rt.spawn(std::future::pending::<()>());
+        let second_h = second.abort_handle();
+        let second_id = second_h.id();
+
+        let mut handles = HashMap::from([("v1".to_owned(), first_h)]);
+        // Superseded entry rejects the older handle id without dropping the newer one.
+        handles.insert("v1".to_owned(), second_h);
+        assert!(!take_matching_handle(&mut handles, "v1", Some(first_id)));
+        assert!(handles.contains_key("v1"));
+
+        // Matching handle removes cleanly and a second check returns false.
+        assert!(take_matching_handle(&mut handles, "v1", Some(second_id)));
+        assert!(!handles.contains_key("v1"));
+        assert!(!take_matching_handle(&mut handles, "v1", Some(second_id)));
+
+        first.abort();
+        second.abort();
+    }
+
+    #[test]
+    fn parses_plain_and_swap_prefetch_keys_distinctly() {
+        assert_eq!(parse_prefetch_key("song1"), (None, "song1"));
+        let key = swap_prefetch_key("vid1", "song1");
+        assert_ne!(key, "song1");
+        assert_eq!(parse_prefetch_key(&key), (Some("vid1"), "song1"));
     }
 }
