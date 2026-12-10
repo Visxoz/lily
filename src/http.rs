@@ -260,7 +260,7 @@ pub fn motion_allowed(url: &Url) -> bool {
 
 /// For sites besides YouTube: read timeouts rather than a whole one, as
 /// their answers stream in or run to megabytes, and redirects kept to `hosts`.
-fn site_client(
+pub fn site_client(
     user_agent: &str,
     connect: Duration,
     read: Duration,
@@ -331,6 +331,77 @@ pub fn translate_client() -> &'static reqwest::Client {
             Duration::from_secs(10),
             TRANSLATE_HOSTS,
         )
+    })
+}
+
+/// SponsorBlock's skip-segment API, exact host only.
+const SPONSORBLOCK_HOSTS: &[&str] = &["sponsor.ajay.app"];
+
+/// For SponsorBlock, asked ahead of play for music videos and episodes.
+pub fn sponsorblock_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        site_client(
+            concat!("Lily/", env!("CARGO_PKG_VERSION")),
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            SPONSORBLOCK_HOSTS,
+        )
+    })
+}
+
+/// Fixed release prefix and signed asset host for the Beat This! weights.
+const BEAT_MODEL_RELEASE: &str = "/Visxoz/Lily-ios/releases/download/models-v1/";
+const BEAT_MODEL_ASSET_HOST: &str = "release-assets.githubusercontent.com";
+
+/// Whether `url` points at the pinned Beat This! release on github.com.
+pub fn is_beat_model_release(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    let Some(file) = url.path().strip_prefix(BEAT_MODEL_RELEASE) else {
+        return false;
+    };
+    !file.is_empty() && !file.contains(['/', '\\', '%'])
+}
+
+/// One hop only, from the pinned release to GitHub's signed asset host.
+pub fn may_redirect_beat_model(from: &Url, to: &Url) -> bool {
+    is_beat_model_release(from)
+        && to.scheme() == "https"
+        && to.host_str() == Some(BEAT_MODEL_ASSET_HOST)
+        && to.port().is_none()
+        && to.username().is_empty()
+        && to.password().is_none()
+}
+
+/// For the beat model weights: one redirect hop to GitHub's asset host only.
+pub fn beat_model_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        proxied(keep_alive(reqwest::Client::builder()))
+            .user_agent(concat!("Lily/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
+            .no_gzip()
+            .no_brotli()
+            .redirect(redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() != 1 {
+                    attempt.error("too many redirects")
+                } else if may_redirect_beat_model(&attempt.previous()[0], attempt.url()) {
+                    attempt.follow()
+                } else {
+                    let origin = attempt.url().origin().ascii_serialization();
+                    attempt.error(format!("blocked a redirect to {origin}"))
+                }
+            }))
+            .build()
+            .expect("beat model HTTP client builds")
     })
 }
 
@@ -411,19 +482,166 @@ pub async fn send_unless_busy(
 /// Where the AI music list and AutoEq's corrections are kept.
 const GITHUB_HOSTS: &[&str] = &["raw.githubusercontent.com"];
 
-/// A file from `GITHUB_HOSTS`, refused past `limit` bytes. Errors leave out
-/// the URL.
-pub async fn github_file(url: impl reqwest::IntoUrl, limit: usize) -> Result<Vec<u8>, String> {
+/// Whether `url` is one of Google's BotGuard interpreter scripts.
+pub fn is_botguard_script(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("www.google.com")
+        && url.port().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url
+            .path()
+            .strip_prefix("/js/th/")
+            .and_then(|rest| rest.strip_suffix(".js"))
+            .is_some_and(|id| {
+                (20..=256).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+}
+
+/// Fetches a BotGuard script from `www.google.com/js/th/`, with no redirects.
+pub async fn botguard_script(
+    url: &Url,
+    user_agent: &str,
+    limit: usize,
+) -> Result<String, FetchError> {
+    if !is_botguard_script(url) {
+        return Err(FetchError::from("unexpected BotGuard script URL"));
+    }
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     let client = CLIENT.get_or_init(|| {
+        proxied(keep_alive(reqwest::Client::builder()))
+            .timeout(Duration::from_secs(15))
+            .redirect(redirect::Policy::none())
+            .build()
+            .expect("HTTP client builds")
+    });
+    let response = client
+        .get(url.clone())
+        .header(reqwest::header::USER_AGENT, user_agent)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(FetchError::from)?;
+    let bytes = body(response, limit).await.map_err(FetchError::from)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Replaces or appends `name=raw_value` on a raw URL without re-encoding signed params.
+pub fn set_raw_query_param(url: &str, name: &str, raw_value: &str) -> String {
+    let (without_frag, frag) = match url.split_once('#') {
+        Some((before, after)) => (before, Some(after)),
+        None => (url, None),
+    };
+    let mut out = String::with_capacity(url.len() + name.len() + raw_value.len() + 2);
+    match without_frag.split_once('?') {
+        Some((base, query)) => {
+            out.push_str(base);
+            out.push('?');
+            let mut first = true;
+            for part in query.split('&') {
+                if part.is_empty() {
+                    continue;
+                }
+                let key = part.split_once('=').map_or(part, |(k, _)| k);
+                if key == name {
+                    continue;
+                }
+                if !first {
+                    out.push('&');
+                }
+                out.push_str(part);
+                first = false;
+            }
+            if !first {
+                out.push('&');
+            }
+        }
+        None => {
+            out.push_str(without_frag);
+            out.push('?');
+        }
+    }
+    out.push_str(name);
+    out.push('=');
+    out.push_str(raw_value);
+    if let Some(frag) = frag {
+        out.push('#');
+        out.push_str(frag);
+    }
+    out
+}
+
+/// Percent-encodes everything outside RFC 3986 unreserved characters.
+pub fn percent_encode(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0xf) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Decodes `%XX` escapes (and `+` as space when `plus_space` is true).
+pub fn percent_decode(text: &str, plus_space: bool) -> String {
+    let mut out = Vec::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(if plus_space && bytes[i] == b'+' {
+            b' '
+        } else {
+            bytes[i]
+        });
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+pub fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Shared client for `raw.githubusercontent.com` community lists and profiles.
+pub fn github_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
         site_client(
             crate::scrobbling::USER_AGENT,
             Duration::from_secs(10),
             Duration::from_secs(10),
             GITHUB_HOSTS,
         )
-    });
-    let response = (client.get(url).send().await)
+    })
+}
+
+/// A file from `GITHUB_HOSTS`, refused past `limit` bytes. Errors leave out
+/// the URL.
+pub async fn github_file(url: impl reqwest::IntoUrl, limit: usize) -> Result<Vec<u8>, String> {
+    let response = (github_client().get(url).send().await)
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| e.without_url().to_string())?;
     body(response, limit).await
@@ -554,17 +772,77 @@ pub async fn each_chunk(
     Ok(())
 }
 
+/// Answer from `conditional_get`: either unchanged (HTTP 304) or fresh bytes.
+pub enum ConditionalReply {
+    NotModified {
+        etag: Option<String>,
+    },
+    Modified {
+        bytes: Vec<u8>,
+        etag: Option<String>,
+    },
+}
+
+/// Sends `request` with `If-None-Match` when `etag` is valid, handling 304 and capping the body.
+pub async fn conditional_get(
+    mut request: reqwest::RequestBuilder,
+    etag: Option<&str>,
+    limit: usize,
+) -> Result<ConditionalReply, FetchError> {
+    if let Some(tag) = etag.filter(|e| crate::settings::etag_is_valid(e)) {
+        request = request.header(reqwest::header::IF_NONE_MATCH, tag);
+    }
+    let response = request.send().await.map_err(FetchError::from)?;
+    let reply_etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .filter(|e| crate::settings::etag_is_valid(e))
+        .map(str::to_owned);
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(ConditionalReply::NotModified { etag: reply_etag });
+    }
+    let response = response.error_for_status().map_err(FetchError::from)?;
+    let bytes = body(response, limit).await.map_err(FetchError::from)?;
+    Ok(ConditionalReply::Modified {
+        bytes,
+        etag: reply_etag,
+    })
+}
+
+/// Gzip-compresses JSON payloads when doing so saves bytes past the header overhead.
+pub fn gzip_body(raw: &[u8]) -> Option<Vec<u8>> {
+    const MIN_BYTES: usize = 512;
+    const HEADER_OVERHEAD: usize = 24;
+    const MAX_BYTES: usize = 64 << 20;
+    if raw.len() < MIN_BYTES || raw.len() > MAX_BYTES {
+        return None;
+    }
+    use std::io::Write;
+    let mut enc = flate2::write::GzEncoder::new(
+        Vec::with_capacity(raw.len() / 2),
+        flate2::Compression::default(),
+    );
+    enc.write_all(raw).ok()?;
+    let compressed = enc.finish().ok()?;
+    (compressed.len() + HEADER_OVERHEAD < raw.len()).then_some(compressed)
+}
+
+fn proxied_blocking() -> reqwest::blocking::ClientBuilder {
+    match PROXY.get() {
+        Some((_, proxy)) => reqwest::blocking::Client::builder().proxy(proxy.clone()),
+        None => reqwest::blocking::Client::builder(),
+    }
+}
+
 /// For the audio download thread. No compression, as byte ranges must be the
 /// bytes on the wire; the long idle pool keeps the warm-up's connection.
 pub fn blocking_client() -> &'static reqwest::blocking::Client {
     static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        let builder = match PROXY.get() {
-            Some((_, proxy)) => reqwest::blocking::Client::builder().proxy(proxy.clone()),
-            None => reqwest::blocking::Client::builder(),
-        };
-        builder
+        proxied_blocking()
             .pool_idle_timeout(POOL_IDLE)
+            .tcp_keepalive(KEEP_ALIVE_EVERY)
             // So a stream soon leaves a host that won't answer; room for a slow proxy.
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
@@ -573,6 +851,41 @@ pub fn blocking_client() -> &'static reqwest::blocking::Client {
             .redirect(redirects(ALLOWED_DOMAINS))
             .build()
             .expect("HTTP client builds")
+    })
+}
+
+/// Blocking client with redirects off so ranged and SABR fetches verify
+/// `googlevideo.com` hops and keep `&range=` manually.
+pub fn googlevideo_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        proxied_blocking()
+            .pool_idle_timeout(POOL_IDLE)
+            .tcp_keepalive(KEEP_ALIVE_EVERY)
+            .http2_adaptive_window(true)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .no_gzip()
+            .no_brotli()
+            .redirect(redirect::Policy::none())
+            .build()
+            .expect("googlevideo HTTP client builds")
+    })
+}
+
+/// Blocking client for resumable song uploads: strictly `youtube.com` redirects
+/// and `.timeout(None)` so large files aren't cut off at 30 s.
+pub fn upload_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        proxied_blocking()
+            .pool_idle_timeout(POOL_IDLE)
+            .tcp_keepalive(KEEP_ALIVE_EVERY)
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(None)
+            .redirect(redirects(&["youtube.com"]))
+            .build()
+            .expect("upload HTTP client builds")
     })
 }
 
@@ -628,6 +941,25 @@ mod tests {
         assert!(!allowed("http://translate.googleapis.com/"), "plain HTTP");
         assert!(!allowed("https://translate.google.com/"));
         assert!(!allowed("https://betterlyrics.org/"));
+    }
+
+    #[test]
+    fn sponsorblock_keeps_to_its_host() {
+        let allowed = |url: &str| on_host(&Url::parse(url).unwrap(), SPONSORBLOCK_HOSTS);
+        assert!(allowed("https://sponsor.ajay.app/api/skipSegments/abcd"));
+        assert!(!allowed("http://sponsor.ajay.app/api/skipSegments/abcd"));
+        assert!(!allowed("https://sub.sponsor.ajay.app/"));
+        assert!(!allowed("https://sponsor.ajay.app.evil.com/"));
+    }
+
+    #[test]
+    fn upload_hosts_stay_strictly_on_youtube_com() {
+        let ok = |u: &str| within(&Url::parse(u).unwrap(), &["youtube.com"]);
+        assert!(ok("https://upload.youtube.com/upload/usermusic/http"));
+        assert!(ok("https://music.youtube.com/"));
+        assert!(!ok("http://upload.youtube.com/upload"));
+        assert!(!ok("https://rr1.googlevideo.com/upload"));
+        assert!(!ok("https://lh3.googleusercontent.com/upload"));
     }
 
     #[test]
@@ -718,6 +1050,25 @@ mod tests {
     }
 
     #[test]
+    fn allows_only_google_botguard_scripts() {
+        let ok = |s: &str| is_botguard_script(&Url::parse(s).unwrap());
+        let id = "aB3_4-5678901234567890";
+        assert!(ok(&format!("https://www.google.com/js/th/{id}.js")));
+        assert!(!ok(&format!("http://www.google.com/js/th/{id}.js")));
+        assert!(!ok(&format!("https://google.com/js/th/{id}.js")));
+        assert!(!ok(&format!(
+            "https://www.google.com.evil.com/js/th/{id}.js"
+        )));
+        assert!(!ok(&format!("https://www.google.com:8443/js/th/{id}.js")));
+        assert!(!ok(&format!("https://www.google.com/js/th/{id}.js?x=1")));
+        assert!(!ok(&format!("https://www.google.com/js/th/{id}.js#x")));
+        assert!(!ok("https://www.google.com/js/th/short.js"));
+        assert!(!ok(&format!("https://www.google.com/js/th/sub/{id}.js")));
+        assert!(!ok("https://www.google.com/search?q=test"));
+        assert!(!allowed(&format!("https://www.google.com/js/th/{id}.js")));
+    }
+
+    #[test]
     fn opens_only_plain_web_links() {
         let browsable = |s: &str| browsable(&Url::parse(s).unwrap());
         assert!(browsable("https://www.last.fm/api/auth/?api_key=k&token=t"));
@@ -726,5 +1077,57 @@ mod tests {
         assert!(!browsable("file:///C:/Windows/System32/calc.exe"));
         assert!(!browsable("ms-settings:privacy"));
         assert!(!browsable("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn beat_model_allows_only_the_pinned_release() {
+        let ok = |s: &str| is_beat_model_release(&Url::parse(s).unwrap());
+        assert!(ok(
+            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/BeatThis-final0-int8.weight.bin"
+        ));
+        for refused in [
+            "http://github.com/Visxoz/Lily-ios/releases/download/models-v1/x",
+            "https://github.com.example.com/Visxoz/Lily-ios/releases/download/models-v1/x",
+            "https://www.github.com/Visxoz/Lily-ios/releases/download/models-v1/x",
+            "https://github.com/Visxoz/Other/releases/download/models-v1/x",
+            "https://github.com/Visxoz/Lily-ios/releases/latest/download/Lily.ipa",
+            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/../v9/x",
+            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/%2e%2e/v9/x",
+            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/",
+            "https://github.com:8443/Visxoz/Lily-ios/releases/download/models-v1/x",
+        ] {
+            assert!(!ok(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn beat_model_redirects_one_hop_to_github_assets_only() {
+        let release = Url::parse(
+            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/BeatThis-final0-int8.weight.bin",
+        )
+        .unwrap();
+        let assets = Url::parse(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=x",
+        )
+        .unwrap();
+        assert!(may_redirect_beat_model(&release, &assets));
+        for refused in [
+            "https://objects.githubusercontent.com/x",
+            "https://raw.githubusercontent.com/x",
+            "https://a.release-assets.githubusercontent.com/x",
+            "https://release-assets.githubusercontent.com.example.com/x",
+            "http://release-assets.githubusercontent.com/x",
+            "https://release-assets.githubusercontent.com:8443/x",
+        ] {
+            assert!(
+                !may_redirect_beat_model(&release, &Url::parse(refused).unwrap()),
+                "{refused}"
+            );
+        }
+        assert!(!may_redirect_beat_model(&assets, &assets), "no onward hop");
+        assert!(!may_redirect_beat_model(
+            &Url::parse("https://github.com/Visxoz/Lily-ios/releases/latest/download/x").unwrap(),
+            &assets
+        ));
     }
 }
