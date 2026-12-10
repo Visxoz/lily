@@ -1,4 +1,4 @@
-use std::ptr;
+use std::{borrow::Cow, ptr};
 
 use windows_sys::Win32::Globalization::{
     LCMAP_SORTKEY, LCMapStringEx, LINGUISTIC_IGNORECASE, LINGUISTIC_IGNOREDIACRITIC,
@@ -6,13 +6,111 @@ use windows_sys::Win32::Globalization::{
 };
 
 use super::{
-    ArtistRef, Card, CardKind, CardLayout, QueueMode, Section, Track,
-    parse::{DOT, is_year},
+    ArtistRef, Card, CardKind, CardLayout, QueueMode, Section, Track, format::year, parse::DOT,
 };
 
 pub const ROW_THUMB: u32 = 120;
 pub const CARD_THUMB: u32 = 240;
 pub const HEADER_THUMB: u32 = 544;
+
+/// Canonical square artwork tiers shared across rows, cards, headers and Now Playing.
+pub const SMALL_TIER: u32 = 128;
+pub const CARD_TIER: u32 = 384;
+pub const PLAYER_TIER: u32 = 800;
+pub const ARTWORK_TIERS: [u32; 3] = [SMALL_TIER, CARD_TIER, PLAYER_TIER];
+
+/// Quality 80 trims high-edge wire bytes sharply with no visible loss.
+const FIFE_QUALITY: &str = "l80";
+const BANNER_STEP: u32 = 64;
+const BANNER_MAX: u32 = 2048;
+
+/// Snaps a physical square pixel edge into one of the three canonical artwork tiers.
+pub fn snap_artwork_tier(physical_px: u32) -> u32 {
+    if physical_px <= 168 {
+        SMALL_TIER
+    } else if physical_px <= 480 {
+        CARD_TIER
+    } else {
+        PLAYER_TIER
+    }
+}
+
+fn quantise_banner(pixels: u32) -> u32 {
+    pixels.clamp(BANNER_STEP, BANNER_MAX).div_ceil(BANNER_STEP) * BANNER_STEP
+}
+
+fn normalise_scheme(url: &str) -> Cow<'_, str> {
+    if url.starts_with("//") {
+        Cow::Owned(format!("https:{url}"))
+    } else {
+        Cow::Borrowed(url)
+    }
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    if host.len() < domain.len() {
+        return false;
+    }
+    let split = host.len() - domain.len();
+    host.is_char_boundary(split)
+        && host[split..].eq_ignore_ascii_case(domain)
+        && (split == 0 || (split > 1 && host.as_bytes()[split - 1] == b'.'))
+}
+
+fn is_fife_host(host: &str) -> bool {
+    host_matches_domain(host, "googleusercontent.com") || host_matches_domain(host, "ggpht.com")
+}
+
+/// Byte index of the trailing `=...` FIFE suffix in the final path segment on an HTTPS Google host.
+fn fife_index(url: &str) -> Option<usize> {
+    let bytes = url.as_bytes();
+    let eq = {
+        let mut idx = bytes.len();
+        let mut found = None;
+        while idx > 0 {
+            idx -= 1;
+            match bytes[idx] {
+                b'=' => {
+                    found = Some(idx);
+                    break;
+                }
+                b'/' | b'?' | b'#' => return None,
+                _ => {}
+            }
+        }
+        found?
+    };
+    if eq + 1 >= bytes.len() {
+        return None;
+    }
+    let scheme = url.get(..8)?;
+    if !scheme.eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    let authority_end = (8..eq).find(|&i| matches!(bytes[i], b'/' | b'?' | b'#'))?;
+    if bytes[authority_end] != b'/' {
+        return None;
+    }
+    let authority = &url[8..authority_end];
+    if authority.contains('@') {
+        return None;
+    }
+    let host = authority.split(':').next()?;
+    if host.is_empty() || !is_fife_host(host) {
+        return None;
+    }
+    if bytes[authority_end..eq]
+        .iter()
+        .any(|&b| b == b'?' || b == b'#')
+    {
+        return None;
+    }
+    Some(eq)
+}
+
+fn has_crop_flag(suffix: &str) -> bool {
+    suffix.split('-').any(|token| token == "c")
+}
 
 pub fn join_artists(artists: &[ArtistRef]) -> String {
     let mut names = String::new();
@@ -39,24 +137,53 @@ pub fn fit_thumb<'a>(
     Some(resize_thumb(url, edge))
 }
 
-/// googleusercontent thumbnails render at any size given in the URL suffix.
+/// Rewrites `=w...` and `=s...` Google FIFE thumbnails to `edge` at quality 80, preserving `-c`.
 pub fn resize_thumb(url: &str, edge: u32) -> String {
-    sized(url, &format!("w{edge}-h{edge}"))
+    let url = normalise_scheme(url);
+    let Some(eq) = fife_index(&url) else {
+        return url.into_owned();
+    };
+    let suffix = &url[eq + 1..];
+    let bytes = suffix.as_bytes();
+    if bytes.len() >= 2 && matches!(bytes[0], b'w' | b's') && bytes[1].is_ascii_digit() {
+        let crop = bytes[0] == b's' || has_crop_flag(suffix);
+        return if crop {
+            format!("{}=w{edge}-h{edge}-c-{FIFE_QUALITY}-rj", &url[..eq])
+        } else {
+            format!("{}=w{edge}-h{edge}-{FIFE_QUALITY}-rj", &url[..eq])
+        };
+    }
+    url.into_owned()
+}
+
+/// Rewrites a Google FIFE thumbnail to a face-aware crop quantised to 64 px steps (max 2048).
+pub fn cropped(url: &str, width: u32, height: u32) -> String {
+    let url = normalise_scheme(url);
+    let Some(eq) = fife_index(&url) else {
+        return url.into_owned();
+    };
+    let suffix = &url[eq + 1..];
+    let bytes = suffix.as_bytes();
+    if bytes.len() >= 2 && matches!(bytes[0], b'w' | b'h' | b's') && bytes[1].is_ascii_digit() {
+        let w = quantise_banner(width);
+        let h = quantise_banner(height);
+        return format!("{}=w{w}-h{h}-p-{FIFE_QUALITY}-rj", &url[..eq]);
+    }
+    url.into_owned()
 }
 
 /// An artist's picture cut to the shape of their page's banner.
 pub fn banner_thumb(url: &str) -> String {
-    sized(url, "w1440-h600-p")
+    cropped(url, 1440, 600)
 }
 
-fn sized(url: &str, size: &str) -> String {
-    if url.contains("googleusercontent.com")
-        && let Some(eq) = url.rfind('=')
-        && url[eq + 1..].starts_with('w')
-    {
-        return format!("{}={size}-l90-rj", &url[..eq]);
+/// Normalises `//` and strips the FIFE suffix on Google hosts so all size tiers share one identity.
+pub fn canonical_key(url: &str) -> String {
+    let url = normalise_scheme(url);
+    match fife_index(&url) {
+        Some(eq) => url[..eq].to_owned(),
+        None => url.into_owned(),
     }
-    url.to_owned()
 }
 
 /// Library's cards of `kind`. Each kind only ever has one section there.
@@ -82,7 +209,7 @@ pub fn sort_by_artist(sections: &mut [Section]) {
 
 /// `text`'s sort key for the user's language, whose bytes compare as Windows
 /// compares the text; empty should Windows refuse it.
-fn sort_key(text: &str) -> Vec<u8> {
+pub fn sort_key(text: &str) -> Vec<u8> {
     let flags = LCMAP_SORTKEY
         | LINGUISTIC_IGNORECASE
         | LINGUISTIC_IGNOREDIACRITIC
@@ -145,13 +272,13 @@ pub(super) fn map_string<T: MapUnit>(text: &str, flags: u32, invariant: bool) ->
 
 /// The artist in an album card's "Album • Artist • 2024", between type and year.
 // shortcut: a four-digit artist without a year reads as one; Card has no artist.
-fn album_artist(subtitle: &str) -> &str {
+pub fn album_artist(subtitle: &str) -> &str {
     let Some((_, rest)) = subtitle.split_once(DOT) else {
         return "";
     };
     match rest.rsplit_once(DOT) {
-        Some((artist, year)) if is_year(year) => artist,
-        None if is_year(rest) => "",
+        Some((artist, tail)) if year(tail).is_some() => artist,
+        None if year(rest).is_some() => "",
         _ => rest,
     }
 }
@@ -186,13 +313,90 @@ mod tests {
     }
 
     #[test]
-    fn resizes_googleusercontent_thumbnails() {
+    fn resizes_googleusercontent_and_ggpht_at_l80() {
         assert_eq!(
             resize_thumb("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj", 360),
-            "https://lh3.googleusercontent.com/abc=w360-h360-l90-rj"
+            "https://lh3.googleusercontent.com/abc=w360-h360-l80-rj"
         );
-        let ytimg = "https://i.ytimg.com/vi/x/hqdefault.jpg";
-        assert_eq!(resize_thumb(ytimg, 360), ytimg);
+        assert_eq!(
+            resize_thumb("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj", 544),
+            "https://lh3.googleusercontent.com/abc=w544-h544-l80-rj"
+        );
+        assert_eq!(
+            resize_thumb("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj", 1080),
+            "https://lh3.googleusercontent.com/abc=w1080-h1080-l80-rj"
+        );
+        assert_eq!(
+            resize_thumb("https://yt3.ggpht.com/abc=s88", 512),
+            "https://yt3.ggpht.com/abc=w512-h512-c-l80-rj"
+        );
+        assert_eq!(
+            resize_thumb(
+                "https://lh3.googleusercontent.com/abc=w120-h120-c-l90-rj",
+                384
+            ),
+            "https://lh3.googleusercontent.com/abc=w384-h384-c-l80-rj"
+        );
+        assert_eq!(
+            resize_thumb("//yt3.googleusercontent.com/abc=w60-h60-l90-rj", 128),
+            "https://yt3.googleusercontent.com/abc=w128-h128-l80-rj"
+        );
+        for unchanged in [
+            "https://i.ytimg.com/vi/x/hqdefault.jpg",
+            "http://lh3.googleusercontent.com/abc=w60-h60",
+            "https://evilgoogleusercontent.com/abc=w60-h60",
+            "https://evilggpht.com/abc=s88",
+            "https://lh3.googleusercontent.com/abc?size=w60",
+            "https://lh3.googleusercontent.com/abc#frag=w60",
+            "https://lh3.googleusercontent.com/abc=wide",
+        ] {
+            assert_eq!(resize_thumb(unchanged, 360), unchanged);
+        }
+    }
+
+    #[test]
+    fn canonical_key_strips_fife_suffix_only_on_fife_hosts() {
+        assert_eq!(
+            canonical_key("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj"),
+            "https://lh3.googleusercontent.com/abc"
+        );
+        assert_eq!(
+            canonical_key("//yt3.ggpht.com/abc=s88-c-k-no"),
+            "https://yt3.ggpht.com/abc"
+        );
+        assert_eq!(
+            canonical_key("https://i.ytimg.com/vi/x/hqdefault.jpg?sqp=abc=1"),
+            "https://i.ytimg.com/vi/x/hqdefault.jpg?sqp=abc=1"
+        );
+        assert_eq!(
+            canonical_key("https://lh3.googleusercontent.com/abc?q=1"),
+            "https://lh3.googleusercontent.com/abc?q=1"
+        );
+    }
+
+    #[test]
+    fn cropped_quantises_to_64px_max_2048_and_tiers_snap_cleanly() {
+        assert_eq!(
+            cropped(
+                "https://yt3.googleusercontent.com/x=w120-h120-p-l90-rj",
+                1440,
+                600
+            ),
+            "https://yt3.googleusercontent.com/x=w1472-h640-p-l80-rj"
+        );
+        assert_eq!(
+            cropped("https://yt3.ggpht.com/x=s176", 10, 5000),
+            "https://yt3.ggpht.com/x=w64-h2048-p-l80-rj"
+        );
+        assert_eq!(
+            cropped("https://lh3.googleusercontent.com/x=h500", 640, 256),
+            "https://lh3.googleusercontent.com/x=w640-h256-p-l80-rj"
+        );
+        assert_eq!(snap_artwork_tier(48), SMALL_TIER);
+        assert_eq!(snap_artwork_tier(168), SMALL_TIER);
+        assert_eq!(snap_artwork_tier(169), CARD_TIER);
+        assert_eq!(snap_artwork_tier(480), CARD_TIER);
+        assert_eq!(snap_artwork_tier(481), PLAYER_TIER);
     }
 
     #[test]
