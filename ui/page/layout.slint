@@ -1,3 +1,4 @@
+import { Icons } from "../theme.slint";
 import { RowItem, RowKind } from "../types.slint";
 
 export global Layout {
@@ -5,6 +6,13 @@ export global Layout {
     out property <length> card-padding: 12px;
     out property <length> card-text: 52px;
     out property <length> card-gap: 4px;
+    out property <length> compact-card-width: 132px;
+    out property <length> compact-card-padding: 8px;
+    out property <length> compact-card-text: 44px;
+    out property <length> card-list-height: 56px;
+    out property <length> nav-chips-height: 48px;
+    out property <length> empty-note-height: 72px;
+    out property <length> header-description-height: 84px;
     out property <length> chip-min-width: 190px;
     out property <length> chip-height: 96px;
     out property <length> chip-gap: 16px;
@@ -45,6 +53,18 @@ export global Layout {
         return (width + 2 * self.card-padding - (self.card-columns(width) - 1) * self.card-gap) / self.card-columns(width);
     }
 
+    public pure function compact-card-height(width: length) -> length {
+        return width + self.compact-card-text;
+    }
+
+    public pure function compact-card-columns(width: length) -> int {
+        return max(1, floor((width + self.card-gap) / (self.compact-card-width + self.card-gap)));
+    }
+
+    public pure function compact-card-cell(width: length) -> length {
+        return (width + 2 * self.compact-card-padding - (self.compact-card-columns(width) - 1) * self.card-gap) / self.compact-card-columns(width);
+    }
+
     public pure function chip-columns(width: length) -> int {
         return max(1, floor((width + self.chip-gap) / (self.chip-min-width + self.chip-gap)));
     }
@@ -61,17 +81,41 @@ export global Layout {
     }
 
     public pure function header-buttons(row: RowItem) -> bool {
-        return row.can-play || row.can-radio || row.can-story || row.can-clear || row.can-share || row.can-save || row.can-subscribe;
+        return row.can-play || row.can-radio || row.can-story || row.can-clear || row.can-share
+            || row.can-save || row.can-subscribe || row.can-dedup || row.can-upload
+            || row.can-create-playlist || row.can-save-to-youtube || row.can-manage-folder
+            || row.can-manage-local || row.is-podcast-show;
     }
 
     // Whether a page header's buttons fit under the title, beside the artwork.
     public pure function header-inline(row: RowItem, inner: length) -> bool {
-        return self.header-buttons(row) && self.has-art(row) && inner >= self.inline-actions-from;
+        return self.header-buttons(row) && self.has-art(row)
+            && inner >= (row.is-podcast-show || row.can-save-to-youtube ? 920px : self.inline-actions-from);
     }
 
     // Whether a page header has its row of buttons beneath it.
     public pure function header-actions(row: RowItem, inner: length) -> bool {
         return self.header-buttons(row) && !self.header-inline(row, inner);
+    }
+
+    /// Resolves a symbolic icon name, SVG path, or fallback card kind to a path.
+    public pure function icon-for(icon: string, kind: string) -> string {
+        if icon == "folder" { return Icons.folder; }
+        if icon == "heart" { return Icons.heart; }
+        if icon == "sparkle" || icon == "radar" { return Icons.sparkle; }
+        if icon == "trending-up" || icon == "replay" { return Icons.trending-up; }
+        if icon == "upload" || icon == "uploads" { return Icons.upload; }
+        if icon == "cloud-upload" { return Icons.cloud-upload; }
+        if icon == "podcast" { return Icons.podcast; }
+        if icon == "library" || icon == "playlist" { return Icons.library; }
+        if icon == "album" { return Icons.album; }
+        if icon == "artist" || icon == "account" { return Icons.account; }
+        if icon == "note" || icon == "song" { return Icons.note; }
+        if icon == "history" { return Icons.history; }
+        if icon == "downloads" { return Icons.download; }
+        if icon != "" { return icon; }
+        if kind == "folder" { return Icons.folder; }
+        return "";
     }
 }
 
@@ -82,7 +126,9 @@ export global Rows {
             return Layout.greeting-height;
         }
         if row.kind == RowKind.header {
-            return Layout.header-art-height(row) + (Layout.header-actions(row, inner) ? Layout.actions-height : 8px);
+            return Layout.header-art-height(row)
+                + (Layout.header-actions(row, inner) ? Layout.actions-height : 8px)
+                + (row.description != "" ? Layout.header-description-height : 0px);
         }
         if row.kind == RowKind.title {
             return 68px;
@@ -106,7 +152,19 @@ export global Rows {
             return Layout.top-height;
         }
         if row.kind == RowKind.grid {
+            if row.compact-grid {
+                return ceil(row.cards.length / Layout.compact-card-columns(inner)) * (Layout.compact-card-height(Layout.compact-card-cell(inner)) + Layout.card-gap);
+            }
             return ceil(row.cards.length / Layout.card-columns(inner)) * (Layout.card-height(Layout.card-cell(inner)) + Layout.card-gap);
+        }
+        if row.kind == RowKind.nav-chips {
+            return Layout.nav-chips-height;
+        }
+        if row.kind == RowKind.card-list {
+            return row.cards.length * Layout.card-list-height;
+        }
+        if row.kind == RowKind.empty-note {
+            return Layout.empty-note-height;
         }
         return ceil(row.cards.length / Layout.chip-columns(inner)) * (Layout.chip-height + Layout.chip-gap);
     }

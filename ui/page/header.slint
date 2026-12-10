@@ -123,7 +123,55 @@ component HeaderActions inherits HorizontalLayout {
         primary: !root.data.subscribed;
         clicked => { Api.header-action("subscribe"); }
     }
-    if root.data.can-share: HeaderIcon {
+    if root.data.can-upload: ActionPill {
+        primary: !root.data.can-play;
+        icon: Icons.upload;
+        text: @tr("Upload songs");
+        clicked => { Api.header-action("upload"); }
+    }
+    if root.data.can-create-playlist: ActionPill {
+        primary: !root.data.can-play;
+        icon: Icons.add;
+        text: @tr("New playlist");
+        clicked => { Api.header-action("new-playlist"); }
+    }
+    if root.data.can-save-to-youtube: ActionPill {
+        icon: Icons.cloud-upload;
+        text: @tr("Save to YouTube");
+        clicked => { Api.header-action("save-to-youtube"); }
+    }
+    if root.data.can-manage-folder: ActionPill {
+        primary: true;
+        icon: Icons.add;
+        text: @tr("Add playlists");
+        clicked => { Api.header-action("folder-fill"); }
+    }
+    if root.data.can-manage-folder: HeaderIcon {
+        icon: Icons.edit;
+        accessible-role: button;
+        accessible-label: @tr("Rename");
+        accessible-action-default => { Api.header-action("folder-rename"); }
+        clicked => { Api.header-action("folder-rename"); }
+    }
+    if root.data.can-manage-folder: HeaderIcon {
+        icon: Icons.delete;
+        accessible-role: button;
+        accessible-label: @tr("Delete folder");
+        accessible-action-default => { Api.header-action("folder-delete"); }
+        clicked => { Api.header-action("folder-delete"); }
+    }
+    if root.data.is-podcast-show && root.data.can-sort-oldest: PillButton {
+        small: true;
+        text: root.data.oldest-first ? @tr("Oldest first") : @tr("Newest first");
+        clicked => { Api.header-action("podcast-order"); }
+    }
+    if root.data.is-podcast-show: PillButton {
+        small: true;
+        text: @tr("Hide listened");
+        primary: root.data.hides-listened;
+        clicked => { Api.header-action("podcast-hide-listened"); }
+    }
+    if root.data.can-share || root.data.can-dedup || Api.local-playlist: HeaderIcon {
         icon: Icons.more;
         clicked => { root.more({ x: self.absolute-position.x, y: self.absolute-position.y + self.height }); }
     }
@@ -145,11 +193,13 @@ export component PageHeader {
     property <Point> menu-at;
     property <string> block-label;
     property <string> pin-label;
+    property <string> folder-label;
 
     function open-menu(at: Point) {
         root.menu-at = at;
         root.block-label = Api.block-label("header", "");
         root.pin-label = Api.pin-label("header", "");
+        root.folder-label = Api.folder-label("header", "");
         menu.show();
     }
 
@@ -162,7 +212,13 @@ export component PageHeader {
             activated => { Api.header-action("pin"); }
         }
 
-        MenuEntry {
+        if root.folder-label != "": MenuEntry {
+            text: root.folder-label;
+            icon: Icons.folder;
+            activated => { Api.header-action("add-to-folder"); }
+        }
+
+        if root.data.can-share: MenuEntry {
             text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.header-action("copy-link"); }
@@ -172,6 +228,12 @@ export component PageHeader {
             text: root.block-label;
             icon: Icons.block;
             activated => { Api.header-action("block"); }
+        }
+
+        if root.data.can-dedup: MenuEntry {
+            text: @tr("Remove duplicates");
+            icon: Icons.checklist;
+            activated => { Api.header-action("dedup"); }
         }
 
         if Api.own-playlist: MenuEntry {
@@ -200,6 +262,22 @@ export component PageHeader {
         }
         if Api.own-playlist: MenuDivider { }
         if Api.own-playlist: MenuEntry {
+            text: @tr("Delete playlist");
+            icon: Icons.delete;
+            activated => { Api.header-action("delete"); }
+        }
+        if Api.local-playlist: MenuEntry {
+            text: @tr("Rename");
+            icon: Icons.edit;
+            activated => { Api.header-action("rename"); }
+        }
+        if Api.local-playlist && root.data.can-save-to-youtube: MenuEntry {
+            text: @tr("Save to YouTube");
+            icon: Icons.cloud-upload;
+            activated => { Api.header-action("save-to-youtube"); }
+        }
+        if Api.local-playlist: MenuDivider { }
+        if Api.local-playlist: MenuEntry {
             text: @tr("Delete playlist");
             icon: Icons.delete;
             activated => { Api.header-action("delete"); }
@@ -270,8 +348,7 @@ export component PageHeader {
             width: Layout.header-art;
             height: Layout.header-art;
             source: root.data.art;
-            icon: root.data.icon == "history" ? Icons.history : root.data.icon == "downloads" ? Icons.download
-                : root.data.icon == "replay" ? Icons.trending-up : "";
+            icon: Layout.icon-for(root.data.icon, "");
             round: root.data.round;
             radius: 8px;
             drop-shadow-blur: 48px;
@@ -335,5 +412,44 @@ export component PageHeader {
         height: Layout.actions-height;
         data: root.data;
         more(at) => { root.open-menu(at); }
+    }
+
+    // Collapsible three-line bio or playlist description, opening the full text on More.
+    if root.data.description != "": Rectangle {
+        x: 0;
+        y: root.art-height + (Layout.header-actions(root.data, root.width) ? Layout.actions-height : 0px);
+        width: min(root.width, 760px);
+        height: Layout.header-description-height;
+        clip: true;
+
+        VerticalLayout {
+            alignment: start;
+            spacing: 4px;
+            Text {
+                text: root.data.description;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 57px;
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                Text {
+                    text: @tr("More");
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: desc-more.has-hover ? Theme.text : Theme.accent;
+                    accessible-role: button;
+                    accessible-label: @tr("More");
+                    accessible-action-default => { Api.open-about(); }
+                    desc-more := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Api.open-about(); }
+                    }
+                }
+            }
+        }
     }
 }

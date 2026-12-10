@@ -1,5 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, TrackItem } from "../types.slint";
+import { Api, PageSelection, TrackItem } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { Icon } from "../widgets/buttons.slint";
 import { MenuDivider, MenuEntry, PopupMenu, SongAccountEntries } from "../widgets/menu.slint";
@@ -82,22 +82,30 @@ export component TrackRow inherits Rectangle {
         }
     }
     property <length> pressed-y;
+    property <bool> pressed-ctrl;
+    property <bool> pressed-shift;
     /// YouTube's own actions, which a local file has none of.
     property <bool> youtube: Api.signed-in && !root.track.local;
     height: 56px;
     border-radius: 6px;
-    background: root.dragged ? Theme.highlight : root.hot ? Theme.hover : transparent;
+    background: root.dragged ? Theme.highlight
+        : root.track.selected ? Theme.accent.with-alpha(root.hot ? 0.24 : 0.18)
+        : root.hot ? Theme.hover : transparent;
     animate background { duration: Theme.fast; }
 
     /// Where the menu was asked for, in window coordinates.
     property <Point> menu-at;
     property <string> block-label;
+    property <string> song-block-label;
+    property <string> listened-label;
     property <string> pin-label;
 
     function open-menu(x: length, y: length) {
         root.menu-at = { x: x, y: y };
         // By where the row is, as its action goes.
         root.block-label = Api.track-block-label(root.section, root.index);
+        root.song-block-label = Api.track-song-block-label(root.section, root.index);
+        root.listened-label = Api.track-listened-label(root.section, root.index);
         root.pin-label = Api.pin-label("song", root.track.id);
         menu.show();
     }
@@ -117,6 +125,12 @@ export component TrackRow inherits Rectangle {
             activated => { Api.track-action("queue", root.section, root.index); }
         }
 
+        MenuEntry {
+            text: @tr("Select");
+            icon: Icons.checklist;
+            activated => { Api.track-action("select", root.section, root.index); }
+        }
+
         if root.track.radio: MenuEntry {
             text: @tr("Start radio");
             icon: Icons.radio;
@@ -131,13 +145,25 @@ export component TrackRow inherits Rectangle {
             }
         }
 
+        if root.listened-label != "": MenuEntry {
+            text: root.listened-label;
+            icon: Icons.check;
+            activated => { Api.track-action("listened", root.section, root.index); }
+        }
+
         if root.youtube: SongAccountEntries {
             song: root.track.id;
             can-clear-rating: root.track.id != Api.playing-id;
             pin-label: root.pin-label;
         }
 
-        if Api.own-playlist && root.section == 0: MenuEntry {
+        if !Api.signed-in && !root.track.episode: MenuEntry {
+            text: @tr("Save to playlist");
+            icon: Icons.save-to-playlist;
+            activated => { Api.save-to-playlist(root.track.id); }
+        }
+
+        if (Api.own-playlist || Api.local-playlist) && root.section == 0: MenuEntry {
             text: @tr("Remove from playlist");
             icon: Icons.close;
             activated => { Api.track-action("remove-from-playlist", root.section, root.index); }
@@ -171,6 +197,24 @@ export component TrackRow inherits Rectangle {
             activated => { Api.track-action("album", root.section, root.index); }
         }
 
+        if !root.track.local && !root.track.episode: MenuEntry {
+            text: @tr("View song credits");
+            icon: Icons.info;
+            activated => { Api.track-action("credits", root.section, root.index); }
+        }
+
+        if !root.track.local && !root.track.episode: MenuEntry {
+            text: @tr("Other versions");
+            icon: Icons.swap;
+            activated => { Api.track-action("versions", root.section, root.index); }
+        }
+
+        if root.track.local: MenuEntry {
+            text: @tr("Match to YouTube song");
+            icon: Icons.swap;
+            activated => { Api.track-action("match-local", root.section, root.index); }
+        }
+
         if !root.track.local: MenuEntry {
             text: @tr("Copy link");
             icon: Icons.link;
@@ -182,6 +226,12 @@ export component TrackRow inherits Rectangle {
             icon: Icons.block;
             activated => { Api.track-action("block", root.section, root.index); }
         }
+
+        if root.song-block-label != "": MenuEntry {
+            text: root.song-block-label;
+            icon: Icons.block;
+            activated => { Api.track-action("block-song", root.section, root.index); }
+        }
     }
 
     // A drag past a few pixels, on the account's own playlist, moves the song.
@@ -190,7 +240,11 @@ export component TrackRow inherits Rectangle {
         // Called before the release's pointer-event, so `dragging` still holds.
         clicked => {
             if !root.dragging {
-                Api.play-track(root.section, root.index);
+                if PageSelection.active || root.pressed-ctrl || root.pressed-shift {
+                    Api.track-select(root.section, root.index, root.pressed-ctrl, root.pressed-shift);
+                } else {
+                    Api.play-track(root.section, root.index);
+                }
             }
         }
         pointer-event(ev) => {
@@ -209,13 +263,15 @@ export component TrackRow inherits Rectangle {
             }
             if ev.kind == PointerEventKind.down {
                 root.pressed-y = self.mouse-y;
+                root.pressed-ctrl = ev.modifiers.control;
+                root.pressed-shift = ev.modifiers.shift;
             } else if ev.kind == PointerEventKind.up && root.dragging {
                 root.dragging = false;
                 PageDrag.drop();
             }
         }
         moved => {
-            if !root.dragging && self.pressed && Api.own-playlist && root.section == 0 && abs(self.mouse-y - root.pressed-y) > 6px {
+            if !root.dragging && !PageSelection.active && self.pressed && Api.own-playlist && root.section == 0 && abs(self.mouse-y - root.pressed-y) > 6px {
                 root.dragging = true;
                 PageDrag.target = root.index;
                 PageDrag.song = root.track.id;
@@ -237,16 +293,30 @@ export component TrackRow inherits Rectangle {
 
         if !root.compact: Rectangle {
             width: 24px;
-            if root.playing && !root.hot: Equalizer {
+            if PageSelection.active: Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: root.track.selected ? Theme.accent : transparent;
+                border-width: root.track.selected ? 0 : 1.5px;
+                border-color: root.hot ? Theme.text : Theme.text-secondary;
+                animate background, border-color { duration: Theme.fast; }
+                if root.track.selected: Icon {
+                    path: Icons.check;
+                    size: 13px;
+                    color: Theme.on-colour;
+                }
+            }
+            if !PageSelection.active && root.playing && !root.hot: Equalizer {
                 active: Api.is-playing;
             }
             // No touch area of its own: one would steal the row's hover and
             // make the row flicker between states. The row click plays.
-            if root.hot: Icon {
+            if !PageSelection.active && root.hot: Icon {
                 path: root.playing && Api.is-playing ? Icons.pause : Icons.play;
                 size: 18px;
             }
-            if !root.playing && !root.hot: Text {
+            if !PageSelection.active && !root.playing && !root.hot: Text {
                 text: root.track.number;
                 font-size: 15px;
                 color: Theme.text-secondary;
@@ -279,14 +349,45 @@ export component TrackRow inherits Rectangle {
                 }
             }
             VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
                 alignment: center;
                 spacing: 2px;
-                Text {
-                    text: root.track.title;
-                    overflow: elide;
-                    font-size: 15px;
-                    font-weight: 500;
-                    color: root.playing ? Theme.accent : Theme.text;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Text {
+                        max-width: self.preferred-width;
+                        min-width: 0px;
+                        text: root.track.title;
+                        overflow: elide;
+                        font-size: 15px;
+                        font-weight: 500;
+                        color: root.playing ? Theme.accent : root.track.listened ? Theme.text-secondary : Theme.text;
+                    }
+                    if root.track.explicit: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 3px;
+                        background: Theme.ink.with-alpha(0.14);
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "E";
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.track.listened: Icon {
+                        y: (parent.height - self.height) / 2;
+                        path: Icons.check;
+                        size: 14px;
+                        color: Theme.accent;
+                    }
                 }
                 // Only the text is a link, so the rest of the row still plays.
                 HorizontalLayout {
@@ -301,7 +402,7 @@ export component TrackRow inherits Rectangle {
                     Link {
                         max-width: self.preferred-width;
                         text: root.track.artists;
-                        enabled: root.track.has-artist;
+                        enabled: !PageSelection.active && root.track.has-artist;
                         clicked => { Api.track-action("artist", root.section, root.index); }
                         right-clicked(x, y) => { root.open-menu(x, y); }
                     }
@@ -319,7 +420,7 @@ export component TrackRow inherits Rectangle {
                 max-width: self.preferred-width;
                 text: root.track.album;
                 font-size: 14px;
-                enabled: root.track.has-album;
+                enabled: !PageSelection.active && root.track.has-album;
                 clicked => { Api.track-action("album", root.section, root.index); }
                 right-clicked(x, y) => { root.open-menu(x, y); }
             }
@@ -349,6 +450,24 @@ export component TrackRow inherits Rectangle {
             horizontal-alignment: right;
             vertical-alignment: center;
             font-size: 14px;
+        }
+    }
+
+    // Partial podcast episode progress along the row's foot.
+    if root.track.episode-progress >= 0 && !root.track.listened: Rectangle {
+        x: root.compact ? 12px : 16px;
+        y: root.height - 4px;
+        width: root.width - (root.compact ? 36px : 32px);
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.ink.with-alpha(0.12);
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.track.episode-progress, 0, 1);
+            height: 100%;
+            border-radius: 1.5px;
+            background: Theme.accent;
         }
     }
 

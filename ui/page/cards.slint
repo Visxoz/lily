@@ -5,66 +5,204 @@ import { Icon, PlayButton } from "../widgets/buttons.slint";
 import { MenuEntry, PopupMenu } from "../widgets/menu.slint";
 import { Layout } from "layout.slint";
 
+/// Artwork, or a rounded icon tile for folders and icon cards without art.
+component CardArt {
+    in property <CardItem> card;
+    in property <length> icon-size: 40px;
+    in property <length> radius: 6px;
+    in property <bool> hot;
+    in property <bool> shadow;
+    property <bool> icon-tile: root.card.art.width == 0 && (root.card.kind == "folder" || root.card.icon != "");
+
+    if !root.icon-tile: Art {
+        width: 100%;
+        height: 100%;
+        source: root.card.art;
+        round: root.card.round;
+        radius: root.radius;
+        drop-shadow-blur: root.shadow ? 16px : 0px;
+        drop-shadow-offset-y: root.shadow ? 6px : 0px;
+        drop-shadow-color: root.shadow ? #00000060 : transparent;
+    }
+
+    if root.icon-tile: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.card.round ? min(self.width, self.height) / 2 : root.radius;
+        background: root.hot ? Theme.highlight : Theme.elevated;
+        border-width: 1px;
+        border-color: Theme.divider;
+        drop-shadow-blur: root.shadow ? 16px : 0px;
+        drop-shadow-offset-y: root.shadow ? 6px : 0px;
+        drop-shadow-color: root.shadow ? #00000040 : transparent;
+        animate background { duration: Theme.fast; }
+        Icon {
+            path: Layout.icon-for(root.card.icon, root.card.kind);
+            size: root.icon-size;
+            color: Theme.accent;
+        }
+    }
+}
+
+/// Shared right-click menu entries for card tiles and list rows.
+component CardMenuEntries inherits VerticalLayout {
+    in property <CardItem> card;
+    in property <string> block-label;
+    in property <string> song-block-label;
+    in property <string> song-listened-label;
+    in property <string> pin-label;
+    in property <string> folder-label;
+    property <bool> is-folder: root.card.kind == "folder";
+    property <bool> is-local-playlist: root.card.kind == "local-playlist";
+    property <bool> standard: !self.is-folder && !self.is-local-playlist;
+
+    if root.is-folder: MenuEntry {
+        text: @tr("Add playlists");
+        icon: Icons.add;
+        activated => { Api.card-action("folder-fill", root.card.kind, root.card.id); }
+    }
+
+    if root.is-folder: MenuEntry {
+        text: @tr("Rename");
+        icon: Icons.edit;
+        activated => { Api.card-action("rename-folder", root.card.kind, root.card.id); }
+    }
+
+    if root.is-folder: MenuEntry {
+        text: @tr("Delete folder");
+        icon: Icons.delete;
+        activated => { Api.card-action("delete-folder", root.card.kind, root.card.id); }
+    }
+
+    if root.is-local-playlist: MenuEntry {
+        text: @tr("Play");
+        icon: Icons.play;
+        activated => { Api.play-card(root.card.kind, root.card.id); }
+    }
+
+    if root.is-local-playlist: MenuEntry {
+        text: @tr("Rename");
+        icon: Icons.edit;
+        activated => { Api.card-action("rename-local-playlist", root.card.kind, root.card.id); }
+    }
+
+    if root.is-local-playlist && Api.signed-in: MenuEntry {
+        text: @tr("Save to YouTube");
+        icon: Icons.cloud-upload;
+        activated => { Api.card-action("save-to-youtube", root.card.kind, root.card.id); }
+    }
+
+    if root.is-local-playlist: MenuEntry {
+        text: @tr("Delete playlist");
+        icon: Icons.delete;
+        activated => { Api.card-action("delete-local-playlist", root.card.kind, root.card.id); }
+    }
+
+    if root.standard: MenuEntry {
+        text: @tr("Play");
+        icon: Icons.play;
+        activated => { Api.play-card(root.card.kind, root.card.id); }
+    }
+
+    // A show starts no radio.
+    if root.standard && root.card.kind != "podcast": MenuEntry {
+        text: @tr("Start radio");
+        icon: Icons.radio;
+        activated => { Api.card-radio(root.card.kind, root.card.id); }
+    }
+
+    if root.standard && (root.card.kind == "song" || root.card.kind == "album" || root.card.kind == "playlist"): MenuEntry {
+        text: @tr("Download");
+        icon: Icons.download;
+        activated => { Api.card-download(root.card.kind, root.card.id); }
+    }
+
+    if root.song-listened-label != "": MenuEntry {
+        text: root.song-listened-label;
+        icon: Icons.check;
+        activated => { Api.card-action("listened", root.card.kind, root.card.id); }
+    }
+
+    if root.card.kind == "song": MenuEntry {
+        text: @tr("Save to playlist");
+        icon: Icons.save-to-playlist;
+        activated => { Api.save-to-playlist(root.card.id); }
+    }
+
+    if root.standard && root.folder-label != "": MenuEntry {
+        text: root.folder-label;
+        icon: Icons.folder;
+        activated => { Api.card-action("folder", root.card.kind, root.card.id); }
+    }
+
+    if root.standard && root.pin-label != "": MenuEntry {
+        text: root.pin-label;
+        icon: Icons.pin;
+        activated => { Api.card-action("pin", root.card.kind, root.card.id); }
+    }
+
+    if root.card.kind == "song" && root.song-listened-label == "": MenuEntry {
+        text: @tr("View song credits");
+        icon: Icons.info;
+        activated => { Api.card-action("credits", root.card.kind, root.card.id); }
+    }
+
+    if root.card.kind == "song" && root.song-listened-label == "": MenuEntry {
+        text: @tr("Other versions");
+        icon: Icons.swap;
+        activated => { Api.card-action("versions", root.card.kind, root.card.id); }
+    }
+
+    if root.standard && root.card.kind != "genre": MenuEntry {
+        text: @tr("Copy link");
+        icon: Icons.link;
+        activated => { Api.card-action("copy-link", root.card.kind, root.card.id); }
+    }
+
+    if root.standard && root.block-label != "": MenuEntry {
+        text: root.block-label;
+        icon: Icons.block;
+        activated => { Api.card-action("block", root.card.kind, root.card.id); }
+    }
+
+    if root.song-block-label != "": MenuEntry {
+        text: root.song-block-label;
+        icon: Icons.block;
+        activated => { Api.card-action("block-song", root.card.kind, root.card.id); }
+    }
+}
+
 export component Card {
     in property <CardItem> card;
+    in property <bool> compact;
     /// The pointer dragged sideways by `dx` since it pressed, for a carousel
     /// to scroll by; a release after a drag is not a click.
     callback dragged(dx: length);
     callback drag-ended();
-    width: Layout.card-width;
-    height: Layout.card-height(self.width);
-    property <length> art-size: root.width - 2 * Layout.card-padding;
-    property <bool> hot: touch.has-hover || play-button.has-hover;
+    property <length> pad: root.compact ? Layout.compact-card-padding : Layout.card-padding;
+    width: root.compact ? Layout.compact-card-width : Layout.card-width;
+    height: root.compact ? Layout.compact-card-height(self.width) : Layout.card-height(self.width);
+    property <length> art-size: root.width - 2 * root.pad;
+    property <bool> hot: touch.has-hover || (root.card.kind != "folder" && play-button.has-hover);
 
     /// Where the menu was asked for, in window coordinates.
     property <Point> menu-at;
     property <string> block-label;
+    property <string> song-block-label;
+    property <string> song-listened-label;
     property <string> pin-label;
+    property <string> folder-label;
 
     menu := PopupMenu {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
-        MenuEntry {
-            text: @tr("Play");
-            icon: Icons.play;
-            activated => { Api.play-card(root.card.kind, root.card.id); }
-        }
-
-        // A show starts no radio.
-        if root.card.kind != "podcast": MenuEntry {
-            text: @tr("Start radio");
-            icon: Icons.radio;
-            activated => { Api.card-radio(root.card.kind, root.card.id); }
-        }
-
-        if root.card.kind == "song" || root.card.kind == "album" || root.card.kind == "playlist": MenuEntry {
-            text: @tr("Download");
-            icon: Icons.download;
-            activated => { Api.card-download(root.card.kind, root.card.id); }
-        }
-
-        if Api.signed-in && root.card.kind == "song": MenuEntry {
-            text: @tr("Save to playlist");
-            icon: Icons.save-to-playlist;
-            activated => { Api.save-to-playlist(root.card.id); }
-        }
-
-        if root.pin-label != "": MenuEntry {
-            text: root.pin-label;
-            icon: Icons.pin;
-            activated => { Api.card-action("pin", root.card.kind, root.card.id); }
-        }
-
-        if root.card.kind != "genre": MenuEntry {
-            text: @tr("Copy link");
-            icon: Icons.link;
-            activated => { Api.card-action("copy-link", root.card.kind, root.card.id); }
-        }
-
-        if root.block-label != "": MenuEntry {
-            text: root.block-label;
-            icon: Icons.block;
-            activated => { Api.card-action("block", root.card.kind, root.card.id); }
+        CardMenuEntries {
+            card: root.card;
+            block-label: root.block-label;
+            song-block-label: root.song-block-label;
+            song-listened-label: root.song-listened-label;
+            pin-label: root.pin-label;
+            folder-label: root.folder-label;
         }
     }
 
@@ -87,7 +225,10 @@ export component Card {
             if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up && !self.dragging {
                 root.menu-at = { x: self.pointer-x, y: self.absolute-position.y + self.mouse-y };
                 root.block-label = Api.block-label(root.card.kind, root.card.id);
+                root.song-block-label = root.card.kind == "song" ? Api.song-block-label(root.card.id) : "";
+                root.song-listened-label = root.card.kind == "song" ? Api.song-listened-label(root.card.id) : "";
                 root.pin-label = Api.pin-label(root.card.kind, root.card.id);
+                root.folder-label = Api.folder-label(root.card.kind, root.card.id);
                 menu.show();
             }
             if ev.button != PointerEventButton.left {
@@ -114,46 +255,46 @@ export component Card {
         }
     }
 
-    Art {
-        x: Layout.card-padding;
-        y: Layout.card-padding;
+    CardArt {
+        x: root.pad;
+        y: root.pad;
         width: root.art-size;
         height: root.art-size;
-        source: root.card.art;
-        round: root.card.round;
+        card: root.card;
+        icon-size: root.compact ? 28px : 40px;
         radius: 6px;
-        drop-shadow-blur: 16px;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-color: #00000060;
+        hot: root.hot;
+        shadow: true;
     }
 
     Rectangle {
-        x: Layout.card-padding + root.art-size - self.width - 8px;
-        y: Layout.card-padding + root.art-size - self.height - (root.hot ? 8px : 0px);
-        width: 48px;
-        height: 48px;
+        visible: root.card.kind != "folder";
+        x: root.pad + root.art-size - self.width - (root.compact ? 6px : 8px);
+        y: root.pad + root.art-size - self.height - (root.hot ? (root.compact ? 6px : 8px) : 0px);
+        width: root.compact ? 36px : 48px;
+        height: root.compact ? 36px : 48px;
         opacity: root.hot ? 1 : 0;
         animate y, opacity {
             duration: Theme.normal;
             easing: ease-out;
         }
         play-button := PlayButton {
-            size: 48px;
+            size: root.compact ? 36px : 48px;
             clicked => { Api.play-card(root.card.kind, root.card.id); }
         }
     }
 
     VerticalLayout {
-        x: Layout.card-padding;
-        y: Layout.card-padding + root.art-size + 8px;
+        x: root.pad;
+        y: root.pad + root.art-size + (root.compact ? 6px : 8px);
         width: root.art-size;
-        height: Layout.card-text - 4px;
-        spacing: 4px;
+        height: (root.compact ? Layout.compact-card-text : Layout.card-text) - 4px;
+        spacing: root.compact ? 2px : 4px;
         alignment: start;
         Text {
             text: root.card.title;
             overflow: elide;
-            font-size: 15px;
+            font-size: root.compact ? 13px : 15px;
             font-weight: 600;
             color: Theme.text;
         }
@@ -163,16 +304,140 @@ export component Card {
             if root.card.pinned: Icon {
                 y: (parent.height - self.height) / 2;
                 path: Icons.pin;
-                size: 14px;
+                size: root.compact ? 12px : 14px;
                 color: Theme.accent;
             }
             Text {
                 text: root.card.subtitle;
                 overflow: elide;
-                font-size: 13px;
+                font-size: root.compact ? 12px : 13px;
                 color: Theme.text-secondary;
             }
         }
+    }
+}
+
+export component CardListRow inherits Rectangle {
+    in property <CardItem> card;
+    property <bool> hot: touch.has-hover || more.has-hover;
+    height: Layout.card-list-height;
+    border-radius: 6px;
+    background: root.hot ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; }
+
+    /// Where the menu was asked for, in window coordinates.
+    property <Point> menu-at;
+    property <string> block-label;
+    property <string> song-block-label;
+    property <string> song-listened-label;
+    property <string> pin-label;
+    property <string> folder-label;
+
+    function open-menu(x: length, y: length) {
+        root.menu-at = { x: x, y: y };
+        root.block-label = Api.block-label(root.card.kind, root.card.id);
+        root.song-block-label = root.card.kind == "song" ? Api.song-block-label(root.card.id) : "";
+        root.song-listened-label = root.card.kind == "song" ? Api.song-listened-label(root.card.id) : "";
+        root.pin-label = Api.pin-label(root.card.kind, root.card.id);
+        root.folder-label = Api.folder-label(root.card.kind, root.card.id);
+        menu.show();
+    }
+
+    menu := PopupMenu {
+        x: root.menu-at.x - root.absolute-position.x;
+        y: root.menu-at.y - root.absolute-position.y;
+        CardMenuEntries {
+            card: root.card;
+            block-label: root.block-label;
+            song-block-label: root.song-block-label;
+            song-listened-label: root.song-listened-label;
+            pin-label: root.pin-label;
+            folder-label: root.folder-label;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Api.navigate(root.card.kind, root.card.id); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 12px;
+
+        CardArt {
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            card: root.card;
+            icon-size: 20px;
+            radius: 4px;
+            hot: root.hot;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.card.title;
+                overflow: elide;
+                font-size: 15px;
+                font-weight: 500;
+                color: Theme.text;
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                if root.card.pinned: Icon {
+                    y: (parent.height - self.height) / 2;
+                    path: Icons.pin;
+                    size: 13px;
+                    color: Theme.accent;
+                }
+                Text {
+                    text: root.card.subtitle;
+                    overflow: elide;
+                    font-size: 13px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+
+        more := Rectangle {
+            width: 32px;
+            property <bool> has-hover: more-touch.has-hover;
+            opacity: root.hot ? 1 : 0;
+            animate opacity { duration: Theme.fast; }
+            Icon {
+                path: Icons.more;
+                size: 20px;
+                color: more-touch.has-hover ? Theme.text : Theme.text-secondary;
+            }
+
+            more-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-menu(self.absolute-position.x, self.absolute-position.y + self.height - 8px); }
+            }
+        }
+    }
+}
+
+export component CardList {
+    in property <[CardItem]> cards;
+    height: root.cards.length * Layout.card-list-height;
+    for card[i] in root.cards: CardListRow {
+        y: i * Layout.card-list-height;
+        width: root.width;
+        card: card;
     }
 }
 
@@ -233,14 +498,16 @@ export component GenreTile inherits Rectangle {
 
 export component CardGrid {
     in property <[CardItem]> cards;
+    in property <bool> compact;
     /// Its page row, and if lazy, the part on screen from `view-top` down.
     in property <int> page-row;
     in property <bool> lazy;
     in property <length> view-top;
     in property <length> view-height;
-    out property <int> columns: Layout.card-columns(root.width);
-    property <length> cell: Layout.card-cell(root.width);
-    property <length> line: Layout.card-height(root.cell) + Layout.card-gap;
+    property <length> pad: root.compact ? Layout.compact-card-padding : Layout.card-padding;
+    out property <int> columns: root.compact ? Layout.compact-card-columns(root.width) : Layout.card-columns(root.width);
+    property <length> cell: root.compact ? Layout.compact-card-cell(root.width) : Layout.card-cell(root.width);
+    property <length> line: (root.compact ? Layout.compact-card-height(root.cell) : Layout.card-height(root.cell)) + Layout.card-gap;
     // Half a screen either side, so art is in by the time it shows.
     if root.lazy: Rectangle {
         width: 0;
@@ -252,9 +519,10 @@ export component CardGrid {
         changed end => { Api.grid-lines(root.page-row, self.first, self.end); }
     }
     for card[i] in root.cards: Card {
-        x: -Layout.card-padding + mod(i, root.columns) * (root.cell + Layout.card-gap);
+        x: -root.pad + mod(i, root.columns) * (root.cell + Layout.card-gap);
         y: floor(i / root.columns) * root.line;
         width: root.cell;
+        compact: root.compact;
         card: card;
     }
 }

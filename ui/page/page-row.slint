@@ -1,10 +1,198 @@
-import { Theme } from "../theme.slint";
-import { Api, RowItem, RowKind } from "../types.slint";
-import { CardGrid, GenreGrid } from "cards.slint";
+import { Icons, Theme } from "../theme.slint";
+import { Api, CardItem, RowItem, RowKind } from "../types.slint";
+import { Icon, IconButton, PillButton } from "../widgets/buttons.slint";
+import { MenuEntry, PopupMenu } from "../widgets/menu.slint";
+import { CardGrid, CardList, GenreGrid } from "cards.slint";
 import { Carousel, SongShelf, TileShelf } from "carousel.slint";
 import { PageHeader, TopResult } from "header.slint";
-import { Rows } from "layout.slint";
+import { Layout, Rows } from "layout.slint";
+import { ReplayExtras, ReplayExtrasView } from "replay.slint";
 import { Columns, TrackRow } from "track-row.slint";
+
+/// Section heading with optional action buttons, sort menu and More link.
+component SectionTitle inherits Rectangle {
+    in property <RowItem> data;
+    in property <bool> home;
+    height: 68px;
+
+    property <Point> sort-at;
+    property <Point> import-at;
+
+    sort-menu := PopupMenu {
+        x: root.sort-at.x - root.absolute-position.x;
+        y: root.sort-at.y - root.absolute-position.y;
+        for label[i] in root.data.sort-labels: MenuEntry {
+            text: label;
+            icon: i == root.data.sort-index ? Icons.check : "";
+            active: i == root.data.sort-index;
+            activated => { Api.section-sort(root.data.sort-target, i); }
+        }
+    }
+
+    import-menu := PopupMenu {
+        x: root.import-at.x - root.absolute-position.x;
+        y: root.import-at.y - root.absolute-position.y;
+        MenuEntry {
+            text: @tr("Import playlist from a file");
+            icon: Icons.save-to-playlist;
+            activated => { Api.section-more("import-file"); }
+        }
+
+        if Api.spotify-signed-in: MenuEntry {
+            text: @tr("Import playlist from Spotify");
+            icon: Icons.save-to-playlist;
+            activated => { Api.section-more("import-spotify"); }
+        }
+    }
+
+    HorizontalLayout {
+        y: root.home ? 24px : 20px;
+        height: 40px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.data.title;
+            font-size: root.home ? 20px : 24px;
+            font-weight: root.home ? 700 : 800;
+            font-family: Theme.display-font;
+            color: Theme.text;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        if root.data.action-bar: IconButton {
+            icon: Icons.add;
+            size: 32px;
+            icon-size: 20px;
+            accessible-role: button;
+            accessible-label: @tr("New playlist");
+            accessible-action-default => { Api.header-action("new-playlist"); }
+            clicked => { Api.header-action("new-playlist"); }
+        }
+
+        if root.data.action-bar: IconButton {
+            icon: Icons.folder;
+            size: 32px;
+            icon-size: 20px;
+            accessible-role: button;
+            accessible-label: @tr("New folder");
+            accessible-action-default => { Api.header-action("new-folder"); }
+            clicked => { Api.header-action("new-folder"); }
+        }
+
+        if root.data.action-bar: PillButton {
+            small: true;
+            text: @tr("Import");
+            clicked => {
+                root.import-at = {
+                    x: max(8px, self.absolute-position.x + self.width - 240px),
+                    y: self.absolute-position.y + self.height + 4px,
+                };
+                import-menu.show();
+            }
+        }
+
+        if root.data.can-create-playlist && !root.data.action-bar: IconButton {
+            icon: Icons.add;
+            size: 32px;
+            icon-size: 20px;
+            accessible-role: button;
+            accessible-label: @tr("New playlist");
+            accessible-action-default => { Api.header-action("new-playlist"); }
+            clicked => { Api.header-action("new-playlist"); }
+        }
+
+        if root.data.sort-labels.length > 0 && root.data.sort-index >= 0 && root.data.sort-index < root.data.sort-labels.length: PillButton {
+            small: true;
+            text: root.data.sort-labels[root.data.sort-index];
+            clicked => {
+                root.sort-at = {
+                    x: max(8px, self.absolute-position.x + self.width - 240px),
+                    y: self.absolute-position.y + self.height + 4px,
+                };
+                sort-menu.show();
+            }
+        }
+
+        if root.data.more-route != "": PillButton {
+            small: true;
+            text: @tr("More");
+            clicked => { Api.section-more(root.data.more-route); }
+        }
+    }
+}
+
+/// Horizontal scrollable strip of Library jump and shortcut pill chips.
+component NavChipsStrip inherits Rectangle {
+    in property <[CardItem]> cards;
+    height: Layout.nav-chips-height;
+    clip: true;
+
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: max(self.width, strip.preferred-width);
+        content-height: self.height;
+
+        strip := HorizontalLayout {
+            y: (flick.height - 34px) / 2;
+            height: 34px;
+            spacing: 8px;
+            alignment: start;
+
+            for card[i] in root.cards: chip := Rectangle {
+                property <string> icon-path: Layout.icon-for(card.icon, "");
+                width: inner.preferred-width;
+                height: 34px;
+                border-radius: 17px;
+                background: chip-touch.has-hover ? Theme.ink.with-alpha(0.15) : Theme.hover;
+                animate background { duration: Theme.fast; }
+                accessible-role: button;
+                accessible-label: card.title;
+                accessible-action-default => {
+                    if card.kind == "jump" {
+                        Api.jump-section(i);
+                    } else {
+                        Api.navigate(card.kind, card.id);
+                    }
+                }
+
+                inner := HorizontalLayout {
+                    padding-left: chip.icon-path != "" ? 12px : 14px;
+                    padding-right: 14px;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+                    if chip.icon-path != "": Icon {
+                        path: chip.icon-path;
+                        size: 16px;
+                        color: card.id == "LM" ? Theme.accent : Theme.text-secondary;
+                    }
+                    Text {
+                        text: card.title;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                }
+
+                chip-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if card.kind == "jump" {
+                            Api.jump-section(i);
+                        } else {
+                            Api.navigate(card.kind, card.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 export component PageRow {
     in property <RowItem> data;
@@ -23,7 +211,7 @@ export component PageRow {
     property <string> art-key: root.data.kind == RowKind.track && !root.data.numbered && (!root.has-art || Api.more-paused)
         ? "\{root.index}/\{root.data.track.id}" + (root.has-art ? "/art" : "") : "";
     width: root.content-width;
-    height: Rows.height(root.data, root.inner);
+    height: root.data.kind == RowKind.replay-stats ? ReplayExtras.height(root.inner) : Rows.height(root.data, root.inner);
 
     function ask-art() {
         if root.art-key != "" {
@@ -90,16 +278,12 @@ export component PageRow {
         full-width: root.content-width;
         data: root.data;
     }
-    if root.data.kind == RowKind.title: Text {
+    if root.data.kind == RowKind.title: SectionTitle {
         x: Theme.page-padding;
-        y: root.home ? 32px : 28px;
+        y: 0;
         width: root.inner;
-        text: root.data.title;
-        font-size: root.home ? 20px : 24px;
-        font-weight: root.home ? 700 : 800;
-        font-family: Theme.display-font;
-        color: Theme.text;
-        overflow: elide;
+        data: root.data;
+        home: root.home;
     }
     if root.data.kind == RowKind.columns: Columns {
         x: Theme.page-padding;
@@ -134,6 +318,7 @@ export component PageRow {
         width: root.inner;
         height: root.height;
         cards: root.data.cards;
+        compact: root.data.compact-grid;
         page-row: root.index;
         lazy: root.data.lazy-art;
         view-top: root.view-top;
@@ -157,5 +342,38 @@ export component PageRow {
         y: 12px;
         width: min(root.inner, 520px);
         card: root.data.cards[0];
+    }
+    if root.data.kind == RowKind.replay-stats: ReplayExtrasView {
+        x: Theme.page-padding;
+        y: 0;
+        width: root.inner;
+        height: root.height;
+    }
+    if root.data.kind == RowKind.nav-chips: NavChipsStrip {
+        x: Theme.page-padding;
+        y: 0;
+        width: root.index == 0 && Api.signed-in ? max(0px, root.inner - 44px) : root.inner;
+        cards: root.data.cards;
+    }
+    if root.data.kind == RowKind.card-list: CardList {
+        x: Theme.page-padding;
+        y: 0;
+        width: root.inner;
+        cards: root.data.cards;
+    }
+    if root.data.kind == RowKind.empty-note: Rectangle {
+        x: Theme.page-padding;
+        y: 0;
+        width: root.inner;
+        height: Layout.empty-note-height;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.data.title;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
     }
 }
