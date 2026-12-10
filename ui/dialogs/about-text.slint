@@ -1,0 +1,50 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { AboutTextState } from "../types.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { Dialog } from "dialog.slint";
+
+/// Full scrollable artist bio or playlist/show description with a copy button.
+export component AboutTextDialog inherits Dialog {
+    title: AboutTextState.title != "" ? AboutTextState.title : @tr("About");
+    dialog-width: 540px;
+    open: AboutTextState.open;
+    close => { AboutTextState.close(); }
+
+    box := Rectangle {
+        height: min(400px, body-box.preferred-height);
+        ScrollView {
+            width: box.width + 14px;
+            height: box.height;
+            content-width: self.visible-width;
+            content-height: body-box.preferred-height;
+            body-box := VerticalLayout {
+                width: box.width;
+                alignment: start;
+                Text {
+                    text: AboutTextState.text;
+                    wrap: word-wrap;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: 12px;
+        PillButton {
+            text: @tr("Copy");
+            small: true;
+            clicked => { AboutTextState.copy(); }
+        }
+
+        PillButton {
+            text: @tr("Close");
+            primary: true;
+            small: true;
+            clicked => { AboutTextState.close(); }
+        }
+    }
+}
