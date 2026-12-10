@@ -93,6 +93,23 @@ impl App {
             Action::Previous => self.previous(),
             Action::Quit => self.quit(),
             Action::SettingChanged => self.follow_system_look(),
+            Action::PowerChanged => self.power_changed(),
+        }
+    }
+
+    fn power_changed(self: &Rc<Self>) {
+        let saving = crate::platform::battery_saver();
+        if self.saving_power.replace(saving) == saving {
+            return;
+        }
+        if saving {
+            self.stop_motion();
+            self.forget_guess();
+            self.cancel_prefetches(None);
+        } else {
+            self.refresh_motion();
+            self.prefetch_sung();
+            self.load_replays();
         }
     }
 
@@ -153,7 +170,7 @@ impl App {
                 app.cancel_hide();
             } else if app.hide_pending.take() {
                 let _ = ui.hide();
-                app.hide_art(true);
+                app.trim_hidden();
             }
         });
     }
@@ -181,7 +198,7 @@ impl App {
             self.art_trim_timer
                 .start(TimerMode::SingleShot, TRIM_ARTWORK_AFTER, move || {
                     if let Some(app) = weak.upgrade() {
-                        app.hide_art(true);
+                        app.trim_hidden();
                     }
                 });
             return;
@@ -205,6 +222,14 @@ impl App {
                     ui.window().request_redraw();
                 }
             });
+        }
+    }
+
+    /// Drops cached art and any idle QuickJS solver once the window stays hidden.
+    fn trim_hidden(self: &Rc<Self>) {
+        self.hide_art(true);
+        if !self.ui().global::<ApiGlobal>().get_is_playing() {
+            crate::streams::evict_solver();
         }
     }
 
