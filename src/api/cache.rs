@@ -1,0 +1,660 @@
+//! Session LRU caches and in-flight request coalescing for InnerTube calls.
+
+use std::{
+    collections::HashMap,
+    future::Future,
+    hash::Hash,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use tokio::sync::watch;
+
+use super::{Credit, Lyrics, Page, Rating, Result, SearchKind, lyrics::AndroidLyricsOutcome};
+use crate::lru::LruCache;
+
+const LYRICS_BROWSE_LIMIT: usize = 256;
+const TIMED_LYRICS_LIMIT: usize = 32;
+const CREDITS_LIMIT: usize = 64;
+const SUGGESTIONS_LIMIT: usize = 64;
+const SEARCH_SHELVES_LIMIT: usize = 32;
+const SEARCH_SHELF_TTL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SearchShelfKey {
+    query: String,
+    kind: SearchKind,
+    hl: String,
+    gl: String,
+}
+
+fn normalise_query(query: &str) -> String {
+    query.trim().to_lowercase()
+}
+
+/// Deduplicates concurrent async lookups by key; if the leader is cancelled, followers retry.
+struct Coalescer<K, V> {
+    inflight: Mutex<HashMap<K, watch::Receiver<Option<V>>>>,
+}
+
+impl<K, V> Coalescer<K, V>
+where
+    K: Eq + Hash + Clone,
+    V: Clone,
+{
+    fn new() -> Self {
+        Self {
+            inflight: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Joins an already-running fetch without starting a new one.
+    async fn join_existing(&self, key: &K) -> Option<V> {
+        let mut rx = {
+            let map = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
+            map.get(key).cloned()?
+        };
+        rx.wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|val| (*val).clone())
+    }
+
+    async fn run<F, Fut>(&self, key: K, mut fetch: F) -> V
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = V>,
+    {
+        loop {
+            enum Role<V> {
+                Leader(watch::Sender<Option<V>>),
+                Follower(watch::Receiver<Option<V>>),
+            }
+            let role = {
+                let mut map = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(rx) = map.get(&key) {
+                    Role::Follower(rx.clone())
+                } else {
+                    let (tx, rx) = watch::channel(None);
+                    map.insert(key.clone(), rx);
+                    Role::Leader(tx)
+                }
+            };
+            match role {
+                Role::Follower(mut rx) => {
+                    if let Ok(val) = rx.wait_for(Option::is_some).await
+                        && let Some(result) = (*val).clone()
+                    {
+                        return result;
+                    }
+                    // Leader dropped before sending; loop to elect a new one.
+                }
+                Role::Leader(tx) => {
+                    // Declared after `tx` so on cancel or panic the map entry leaves first,
+                    // before `tx` drops and wakes waiting followers.
+                    struct RemoveOnDrop<'a, K: Eq + Hash, V> {
+                        map: &'a Mutex<HashMap<K, watch::Receiver<Option<V>>>>,
+                        key: Option<K>,
+                    }
+                    impl<K: Eq + Hash, V> Drop for RemoveOnDrop<'_, K, V> {
+                        fn drop(&mut self) {
+                            if let Some(key) = self.key.take() {
+                                self.map
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .remove(&key);
+                            }
+                        }
+                    }
+                    let mut guard = RemoveOnDrop {
+                        map: &self.inflight,
+                        key: Some(key.clone()),
+                    };
+                    let result = fetch().await;
+                    if let Some(k) = guard.key.take() {
+                        self.inflight
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&k);
+                    }
+                    let _ = tx.send(Some(result.clone()));
+                    return result;
+                }
+            }
+        }
+    }
+}
+
+/// Rating plus optional lyrics tab result (`Some(None)` = confirmed no lyrics, `None` = no tabs).
+pub(super) type RatingResult = (Rating, Option<Option<String>>);
+
+pub(super) struct ApiCache {
+    /// Bumped on `clear()` so in-flight work from an older account or locale never pollutes caches.
+    generation: AtomicU64,
+    lyrics_browse_ids: Mutex<LruCache<String, Option<String>>>,
+    timed_lyrics: Mutex<LruCache<String, Option<Lyrics>>>,
+    credits: Mutex<LruCache<(String, String), Vec<Credit>>>,
+    suggestions: Mutex<LruCache<(String, String, String), Vec<String>>>,
+    search_shelves: Mutex<LruCache<SearchShelfKey, (Page, Instant)>>,
+    rating_inflight: Coalescer<(u64, String), Result<RatingResult>>,
+    lyrics_browse_inflight: Coalescer<(u64, String), Result<Option<String>>>,
+    android_lyrics_inflight: Coalescer<(u64, String), Result<AndroidLyricsOutcome>>,
+}
+
+impl ApiCache {
+    pub fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            lyrics_browse_ids: Mutex::new(LruCache::new(LYRICS_BROWSE_LIMIT)),
+            timed_lyrics: Mutex::new(LruCache::new(TIMED_LYRICS_LIMIT)),
+            credits: Mutex::new(LruCache::new(CREDITS_LIMIT)),
+            suggestions: Mutex::new(LruCache::new(SUGGESTIONS_LIMIT)),
+            search_shelves: Mutex::new(LruCache::new(SEARCH_SHELVES_LIMIT)),
+            rating_inflight: Coalescer::new(),
+            lyrics_browse_inflight: Coalescer::new(),
+            android_lyrics_inflight: Coalescer::new(),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Clears all session caches and invalidates in-flight coalescing keys.
+    pub fn clear(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.lyrics_browse_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.timed_lyrics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.credits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.suggestions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.search_shelves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Cached Lyrics tab browse ID: `None` = uncached, `Some(None)` = confirmed unavailable.
+    pub fn lyrics_browse_id(&self, video_id: &str) -> Option<Option<String>> {
+        self.lyrics_browse_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(video_id)
+            .cloned()
+    }
+
+    pub fn store_lyrics_browse_id(
+        &self,
+        video_id: &str,
+        browse_id: Option<String>,
+        expected_gen: u64,
+    ) {
+        if self.generation() != expected_gen {
+            return;
+        }
+        self.lyrics_browse_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(video_id.to_owned(), browse_id);
+    }
+
+    /// Cached YouTube lyrics by browse ID: `None` = uncached, `Some(None)` = confirmed unavailable.
+    pub fn timed_lyrics(&self, browse_id: &str) -> Option<Option<Lyrics>> {
+        self.timed_lyrics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(browse_id)
+            .cloned()
+    }
+
+    pub fn store_timed_lyrics(&self, browse_id: &str, lyrics: Option<Lyrics>, expected_gen: u64) {
+        if self.generation() != expected_gen {
+            return;
+        }
+        self.timed_lyrics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(browse_id.to_owned(), lyrics);
+    }
+
+    pub fn credits(&self, hl: &str, video_id: &str) -> Option<Vec<Credit>> {
+        let key = (hl.to_owned(), video_id.to_owned());
+        self.credits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+    }
+
+    pub fn store_credits(&self, hl: &str, video_id: &str, credits: Vec<Credit>, expected_gen: u64) {
+        if self.generation() != expected_gen {
+            return;
+        }
+        self.credits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set((hl.to_owned(), video_id.to_owned()), credits);
+    }
+
+    pub fn suggestions(&self, hl: &str, gl: &str, query: &str) -> Option<Vec<String>> {
+        let key = (hl.to_owned(), gl.to_owned(), normalise_query(query));
+        self.suggestions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+    }
+
+    pub fn store_suggestions(
+        &self,
+        hl: &str,
+        gl: &str,
+        query: &str,
+        items: Vec<String>,
+        expected_gen: u64,
+    ) {
+        if self.generation() != expected_gen {
+            return;
+        }
+        let key = (hl.to_owned(), gl.to_owned(), normalise_query(query));
+        self.suggestions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(key, items);
+    }
+
+    pub fn search_shelf(&self, query: &str, kind: SearchKind, hl: &str, gl: &str) -> Option<Page> {
+        self.search_shelf_at(query, kind, hl, gl, Instant::now())
+    }
+
+    fn search_shelf_at(
+        &self,
+        query: &str,
+        kind: SearchKind,
+        hl: &str,
+        gl: &str,
+        now: Instant,
+    ) -> Option<Page> {
+        let key = SearchShelfKey {
+            query: normalise_query(query),
+            kind,
+            hl: hl.to_owned(),
+            gl: gl.to_owned(),
+        };
+        let mut cache = self
+            .search_shelves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let expired = match cache.get(&key) {
+            Some((page, stored_at))
+                if now.saturating_duration_since(*stored_at) < SEARCH_SHELF_TTL =>
+            {
+                return Some(page.clone());
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if expired {
+            cache.remove(&key);
+        }
+        None
+    }
+
+    pub fn store_search_shelf(
+        &self,
+        query: &str,
+        kind: SearchKind,
+        hl: &str,
+        gl: &str,
+        page: Page,
+        expected_gen: u64,
+    ) {
+        self.store_search_shelf_at(query, kind, hl, gl, page, expected_gen, Instant::now());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_search_shelf_at(
+        &self,
+        query: &str,
+        kind: SearchKind,
+        hl: &str,
+        gl: &str,
+        page: Page,
+        expected_gen: u64,
+        now: Instant,
+    ) {
+        if self.generation() != expected_gen {
+            return;
+        }
+        let key = SearchShelfKey {
+            query: normalise_query(query),
+            kind,
+            hl: hl.to_owned(),
+            gl: gl.to_owned(),
+        };
+        self.search_shelves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(key, (page, now));
+    }
+
+    /// Coalesces `/next` (`RATING` mask) and warms `lyrics_browse_ids` from the reply.
+    pub async fn coalesce_rating<F, Fut>(&self, video_id: &str, fetch: F) -> Result<Rating>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<RatingResult>>,
+    {
+        let generation = self.generation();
+        let result = self
+            .rating_inflight
+            .run((generation, video_id.to_owned()), fetch)
+            .await?;
+        if let Some(lyrics_id) = result.1 {
+            self.store_lyrics_browse_id(video_id, lyrics_id, generation);
+        }
+        Ok(result.0)
+    }
+
+    /// Waits on an already-running `rating` request to reuse its harvested lyrics browse ID.
+    pub async fn join_rating_lyrics_id(&self, video_id: &str) -> Option<Option<String>> {
+        let generation = self.generation();
+        match self
+            .rating_inflight
+            .join_existing(&(generation, video_id.to_owned()))
+            .await
+        {
+            Some(Ok((_, Some(lyrics_id)))) => {
+                self.store_lyrics_browse_id(video_id, lyrics_id.clone(), generation);
+                Some(lyrics_id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Coalesces `/next` (`LYRICS_NEXT` mask) for the same video ID and caches confirmed answers.
+    pub async fn coalesce_lyrics_browse_id<F, Fut>(
+        &self,
+        video_id: &str,
+        fetch: F,
+    ) -> Result<Option<String>>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<Option<String>>>,
+    {
+        let generation = self.generation();
+        let browse_id = self
+            .lyrics_browse_inflight
+            .run((generation, video_id.to_owned()), fetch)
+            .await?;
+        self.store_lyrics_browse_id(video_id, browse_id.clone(), generation);
+        Ok(browse_id)
+    }
+
+    /// Coalesces `ANDROID_MUSIC /browse` across the lyrics panel and Automix `sung()`.
+    pub async fn coalesce_android_lyrics<F, Fut>(
+        &self,
+        browse_id: &str,
+        fetch: F,
+    ) -> Result<AndroidLyricsOutcome>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<AndroidLyricsOutcome>>,
+    {
+        let generation = self.generation();
+        let outcome = self
+            .android_lyrics_inflight
+            .run((generation, browse_id.to_owned()), fetch)
+            .await?;
+        if let AndroidLyricsOutcome::Resolved(ref lyrics) = outcome {
+            self.store_timed_lyrics(browse_id, lyrics.as_deref().cloned(), generation);
+        }
+        Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::*;
+    use crate::api::{QueueMode, Section, Track};
+
+    fn dummy_page(id: &str) -> Page {
+        Page {
+            sections: vec![Section::Tracks {
+                title: String::new(),
+                tracks: vec![Track {
+                    id: id.into(),
+                    ..Track::default()
+                }],
+                mode: QueueMode::Radio,
+                numbered: false,
+            }],
+            ..Page::default()
+        }
+    }
+
+    #[test]
+    fn caches_enforce_limits_normalise_queries_and_clear() {
+        let cache = ApiCache::new();
+        let g = cache.generation();
+
+        // Lyrics browse ID distinguishes uncached (`None`) from confirmed missing (`Some(None)`).
+        assert_eq!(cache.lyrics_browse_id("v1"), None);
+        cache.store_lyrics_browse_id("v1", None, g);
+        assert_eq!(cache.lyrics_browse_id("v1"), Some(None));
+        cache.store_lyrics_browse_id("v2", Some("MPLYt_2".into()), g);
+        assert_eq!(cache.lyrics_browse_id("v2"), Some(Some("MPLYt_2".into())));
+
+        // LRU eviction at 256 for lyrics_browse_ids.
+        for i in 0..LYRICS_BROWSE_LIMIT {
+            cache.store_lyrics_browse_id(&format!("k{i}"), Some(format!("MPLYt_{i}")), g);
+        }
+        assert_eq!(cache.lyrics_browse_id("v1"), None);
+        assert_eq!(cache.lyrics_browse_id("k0"), Some(Some("MPLYt_0".into())));
+
+        // Timed lyrics caches both hits and confirmed misses.
+        let lyr = Lyrics::plain("Hello", "Source: YouTube".into());
+        cache.store_timed_lyrics("MPLYt_a", Some(lyr.clone()), g);
+        cache.store_timed_lyrics("MPLYt_b", None, g);
+        assert_eq!(cache.timed_lyrics("MPLYt_a"), Some(Some(lyr)));
+        assert_eq!(cache.timed_lyrics("MPLYt_b"), Some(None));
+
+        // Credits key includes language and caches empty 404 results.
+        let creds = vec![Credit {
+            role: "Written by".into(),
+            names: vec!["Alex".into()],
+        }];
+        cache.store_credits("en", "vid1", creds.clone(), g);
+        cache.store_credits("en", "vid404", Vec::new(), g);
+        assert_eq!(cache.credits("en", "vid1"), Some(creds));
+        assert_eq!(cache.credits("ja", "vid1"), None);
+        assert_eq!(cache.credits("en", "vid404"), Some(Vec::new()));
+
+        // Suggestions normalise query case and whitespace.
+        cache.store_suggestions("en", "GB", "  RadioHead  ", vec!["radiohead".into()], g);
+        assert_eq!(
+            cache.suggestions("en", "GB", "radiohead"),
+            Some(vec!["radiohead".into()])
+        );
+        assert_eq!(cache.suggestions("en", "US", "radiohead"), None);
+
+        // Clear wipes everything and bumps generation so stale writes are ignored.
+        cache.clear();
+        assert_ne!(cache.generation(), g);
+        assert_eq!(cache.lyrics_browse_id("k0"), None);
+        assert_eq!(cache.timed_lyrics("MPLYt_a"), None);
+        assert_eq!(cache.credits("en", "vid1"), None);
+        assert_eq!(cache.suggestions("en", "GB", "radiohead"), None);
+
+        cache.store_lyrics_browse_id("stale", Some("MPLYt_old".into()), g);
+        assert_eq!(cache.lyrics_browse_id("stale"), None);
+    }
+
+    #[test]
+    fn search_shelves_honour_five_minute_ttl_and_normalisation() {
+        let cache = ApiCache::new();
+        let g = cache.generation();
+        let start = Instant::now();
+        cache.store_search_shelf_at(
+            "  Aespa ",
+            SearchKind::Songs,
+            "en",
+            "",
+            dummy_page("s1"),
+            g,
+            start,
+        );
+        assert!(
+            cache
+                .search_shelf_at(
+                    "aespa",
+                    SearchKind::Songs,
+                    "en",
+                    "",
+                    start + SEARCH_SHELF_TTL - Duration::from_secs(1)
+                )
+                .is_some()
+        );
+        assert!(
+            cache
+                .search_shelf_at("aespa", SearchKind::Albums, "en", "", start)
+                .is_none()
+        );
+        assert!(
+            cache
+                .search_shelf_at(
+                    "aespa",
+                    SearchKind::Songs,
+                    "en",
+                    "",
+                    start + SEARCH_SHELF_TTL
+                )
+                .is_none(),
+            "expired after 5 minutes"
+        );
+    }
+
+    #[tokio::test]
+    async fn coalesces_concurrent_rating_and_hands_lyrics_id_to_waiter() {
+        let cache = Arc::new(ApiCache::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Notify::new());
+
+        let c1 = Arc::clone(&cache);
+        let n1 = Arc::clone(&calls);
+        let b1 = Arc::clone(&barrier);
+        let first = tokio::spawn(async move {
+            c1.coalesce_rating("vid12345678", || {
+                let n = Arc::clone(&n1);
+                let b = Arc::clone(&b1);
+                async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    b.notified().await;
+                    Ok((Rating::Like, Some(Some("MPLYt_warm".into()))))
+                }
+            })
+            .await
+        });
+
+        // Give the leader a moment to register in-flight.
+        tokio::task::yield_now().await;
+        let c2 = Arc::clone(&cache);
+        let n2 = Arc::clone(&calls);
+        let second = tokio::spawn(async move {
+            c2.coalesce_rating("vid12345678", || {
+                let n = Arc::clone(&n2);
+                async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    Ok((Rating::Dislike, None))
+                }
+            })
+            .await
+        });
+
+        let c3 = Arc::clone(&cache);
+        let joined_lyrics =
+            tokio::spawn(async move { c3.join_rating_lyrics_id("vid12345678").await });
+
+        tokio::task::yield_now().await;
+        barrier.notify_waiters();
+
+        assert_eq!(first.await.unwrap().unwrap(), Rating::Like);
+        assert_eq!(second.await.unwrap().unwrap(), Rating::Like);
+        assert_eq!(
+            joined_lyrics.await.unwrap(),
+            Some(Some("MPLYt_warm".into()))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "shared one /next call");
+        assert_eq!(
+            cache.lyrics_browse_id("vid12345678"),
+            Some(Some("MPLYt_warm".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn coalesces_android_lyrics_and_retries_if_leader_cancels() {
+        let cache = Arc::new(ApiCache::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let c1 = Arc::clone(&cache);
+        let n1 = Arc::clone(&calls);
+        let leader = tokio::spawn(async move {
+            c1.coalesce_android_lyrics("MPLYt_1", || {
+                let n = Arc::clone(&n1);
+                async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<Result<AndroidLyricsOutcome>>().await
+                }
+            })
+            .await
+        });
+
+        tokio::task::yield_now().await;
+        let c2 = Arc::clone(&cache);
+        let n2 = Arc::clone(&calls);
+        let follower = tokio::spawn(async move {
+            c2.coalesce_android_lyrics("MPLYt_1", || {
+                let n = Arc::clone(&n2);
+                async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    Ok(AndroidLyricsOutcome::Resolved(Some(Box::new(
+                        Lyrics::plain("Recovered", "Source: YouTube".into()),
+                    ))))
+                }
+            })
+            .await
+        });
+
+        tokio::task::yield_now().await;
+        leader.abort();
+
+        let outcome = follower.await.unwrap().unwrap();
+        assert_eq!(
+            outcome,
+            AndroidLyricsOutcome::Resolved(Some(Box::new(Lyrics::plain(
+                "Recovered",
+                "Source: YouTube".into(),
+            ))))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "follower retried cleanly");
+        assert!(cache.timed_lyrics("MPLYt_1").is_some());
+    }
+}
