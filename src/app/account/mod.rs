@@ -23,6 +23,8 @@ const SIGN_IN_RECHECK_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Less often than an open YouTube tab, as a cookie found stale is renewed
 /// when YouTube answers signed out.
 const ROTATE_COOKIES_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How long a saved account picture stands in before asking YouTube again.
+const ACCOUNT_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl App {
     pub(super) fn sign_in(self: &Rc<Self>, cookie: String) {
@@ -53,6 +55,8 @@ impl App {
                             state.account += 1;
                             state.page_cache.clear();
                         }
+                        // Cancel any upload started under the previous account.
+                        app.cancel_upload();
                         // Its token would go with this account's cookie.
                         app.drop_history_removal();
                         // It may be another account's.
@@ -60,7 +64,7 @@ impl App {
                         // Fresh, so a restart within the hour renews them no sooner.
                         settings::save_renewal();
                         app.load_library();
-                        app.load_account_photo();
+                        app.load_account_photo(true);
                         app.premium.reset();
                         app.update_settings(|s| {
                             s.premium_account = false;
@@ -249,23 +253,59 @@ impl App {
         self.list_library();
     }
 
-    /// Lists the playlists kept, the pinned ones first.
+    /// Lists the playlists kept: pinned first, folders, unfiled YouTube playlists, then PC playlists.
     pub(super) fn list_library(self: &Rc<Self>) {
-        let (items, art): (Vec<CardItem>, Vec<_>) = {
+        use crate::app::browse::items::{
+            folder_card_item, local_playlist_card_item, local_playlist_thumb,
+        };
+        let (items, art) = {
             let state = self.state.borrow();
-            pinned_first(&state.library, &state.settings.pinned)
-                .into_iter()
-                .map(|(card, pin)| {
+            let mut items = Vec::new();
+            let mut art = Vec::new();
+            if state.signed_in {
+                let mut filed = std::collections::HashSet::new();
+                for folder in &state.settings.folders {
+                    for card in &folder.playlists {
+                        filed.insert(card.id.as_str());
+                    }
+                }
+                let ordered = pinned_first(&state.library, &state.settings.pinned);
+                for &(card, pin) in &ordered {
+                    if pin.is_none() {
+                        break;
+                    }
                     let item = CardItem {
-                        pinned: pin.is_some(),
+                        pinned: true,
                         ..card_item(card, images::ROW)
                     };
-                    // Art the cache already held is in the item.
-                    let art =
+                    let need =
                         (item.art.size().width == 0).then(|| (card.thumb.clone(), item.id.clone()));
-                    (item, art)
-                })
-                .unzip()
+                    items.push(item);
+                    art.push(need);
+                }
+                for folder in &state.settings.folders {
+                    items.push(folder_card_item(folder));
+                    art.push(None);
+                }
+                for (card, pin) in ordered {
+                    if pin.is_some() || filed.contains(card.id.as_str()) {
+                        continue;
+                    }
+                    let item = card_item(card, images::ROW);
+                    let need =
+                        (item.art.size().width == 0).then(|| (card.thumb.clone(), item.id.clone()));
+                    items.push(item);
+                    art.push(need);
+                }
+            }
+            for playlist in state.local_library.playlists() {
+                let item = local_playlist_card_item(playlist);
+                let need = (item.art.size().width == 0)
+                    .then(|| (local_playlist_thumb(playlist), item.id.clone()));
+                items.push(item);
+                art.push(need);
+            }
+            (items, art)
         };
         self.library.set_vec(items);
         for (i, art) in art.into_iter().enumerate() {
@@ -355,7 +395,8 @@ impl App {
         });
     }
 
-    fn show_signed_out(&self) {
+    fn show_signed_out(self: &Rc<Self>) {
+        self.cancel_upload();
         {
             let mut state = self.state.borrow_mut();
             state.signed_in = false;
@@ -366,7 +407,7 @@ impl App {
         // Its token would go with the next account's cookie.
         self.drop_history_removal();
         settings::remove_account_data();
-        self.library.set_vec(Vec::new());
+        self.list_library();
         let ui = self.ui();
         ui.global::<ApiGlobal>().set_signed_in(false);
         self.offer_edits();
@@ -379,22 +420,41 @@ impl App {
         });
     }
 
-    pub(super) fn load_account_photo(self: &Rc<Self>) {
-        let api = self.api.clone();
+    /// Refreshes the account's picture at most once a day unless forced (as on sign-in).
+    pub(in crate::app) fn load_account_photo(self: &Rc<Self>, force: bool) {
         // Signing in or out meanwhile makes the photo another account's.
-        let account = self.state.borrow().account;
+        let (account, has_photo) = {
+            let state = self.state.borrow();
+            (state.account, state.settings.account_photo.is_some())
+        };
+        let api = self.api.clone();
         self.spawn(
-            async move { api.account_photo().await },
-            move |app, result| match result {
-                Ok(Some(url)) if app.state.borrow().account == account => {
-                    // Kept for the next start, written only as it changes.
-                    if app.state.borrow().settings.account_photo.as_ref() != Some(&url) {
-                        app.update_settings(|s| s.account_photo = Some(url.clone()));
+            async move {
+                if !force && has_photo {
+                    let due = tokio::task::spawn_blocking(|| {
+                        settings::account_check_due(ACCOUNT_CHECK_EVERY)
+                    })
+                    .await
+                    .unwrap_or(true);
+                    if !due {
+                        return None;
                     }
-                    app.show_account_photo(url);
                 }
-                Ok(_) => {}
-                Err(e) => log::warn!("could not load the account's picture: {e}"),
+                Some(api.account_photo().await)
+            },
+            move |app, result| match result {
+                Some(Ok(found)) if app.state.borrow().account == account => {
+                    app.rt.spawn_blocking(settings::save_account_checked);
+                    if let Some(url) = found {
+                        // Kept for the next start, written only as it changes.
+                        if app.state.borrow().settings.account_photo.as_ref() != Some(&url) {
+                            app.update_settings(|s| s.account_photo = Some(url.clone()));
+                        }
+                        app.show_account_photo(url);
+                    }
+                }
+                Some(Ok(_)) | None => {}
+                Some(Err(e)) => log::warn!("could not load the account's picture: {e}"),
             },
         );
     }
