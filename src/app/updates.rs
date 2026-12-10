@@ -19,10 +19,27 @@ pub(super) fn up_to_date_status(checking: bool) -> String {
 
 impl App {
     pub(super) fn check_for_update(self: &Rc<Self>) {
-        if !self.state.borrow().settings.check_updates || self.update.borrow().is_some() {
+        self.check_for_update_with(false);
+    }
+
+    /// Bypasses the 24-hour cache and metered skip for user-triggered checks.
+    pub(super) fn check_for_update_now(self: &Rc<Self>) {
+        self.check_for_update_with(true);
+    }
+
+    fn check_for_update_with(self: &Rc<Self>, force: bool) {
+        if (!force && !self.state.borrow().settings.check_updates) || self.update.borrow().is_some()
+        {
             return;
         }
-        self.spawn(update::check(), |app, result| match result {
+        let check = async move {
+            if force {
+                update::check_with(true).await
+            } else {
+                update::check().await
+            }
+        };
+        self.spawn(check, |app, result| match result {
             Ok(Some(found)) => {
                 log::info!("Lily {} is available", found.version);
                 let ui = app.ui();
