@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::api::{
     Result, err,
-    innertube::{Query, WEB},
+    innertube::{Query, WEB, masks},
     video_id,
 };
 
@@ -18,9 +18,6 @@ const INTRO_SHARE: f64 = 0.05;
 /// How far above the dip before it the best part must rise, on YouTube's
 /// scale of 0 to 1.
 const RISE: f64 = 0.1;
-/// Trims YouTube's answer of some 450 KB to the heat map's 10 KB.
-const MASK: &str =
-    "frameworkUpdates.entityBatchUpdate.mutations.payload.macroMarkersListEntity.markersList";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Replays {
@@ -31,12 +28,38 @@ pub struct Replays {
     pub best: Option<f32>,
 }
 
-/// None for a song YouTube has no heat map for, as one with few plays.
-pub(super) async fn replays(q: &Query, id: &str) -> Result<Option<Replays>> {
+/// A named chapter in an episode or video, running until the next chapter's start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    pub title: String,
+    pub start: f64,
+}
+
+/// The heat map and chapters from one masked `WEB` `next` request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Markers {
+    pub replays: Option<Replays>,
+    /// Strictly ordered; empty unless YouTube gives at least two valid chapters.
+    pub chapters: Vec<Chapter>,
+}
+
+/// Index of the chapter playing at `time` seconds, or none before the first.
+pub fn chapter_at(chapters: &[Chapter], time: f64) -> Option<usize> {
+    chapters.iter().rposition(|c| c.start <= time)
+}
+
+async fn fetch(q: &Query, id: &str, include_chapters: bool) -> Result<String> {
     let body = json!({ "videoId": video_id(id)? });
-    let q = q.clone().field_mask(MASK);
-    let json = q.post_as(WEB, "next", body).await.map_err(err)?;
-    Ok(read(&json))
+    let q = q
+        .clone()
+        .field_mask(masks::replays_markers(include_chapters))
+        .no_retries();
+    q.post_as(WEB, "next", body).await.map_err(err)
+}
+
+/// Fetches replays and optionally chapters; unretried as it's asked again when shown.
+pub(super) async fn markers(q: &Query, id: &str, include_chapters: bool) -> Result<Markers> {
+    Ok(read_markers(&fetch(q, id, include_chapters).await?))
 }
 
 /// A marker's start and end in seconds, and its intensity.
@@ -50,8 +73,85 @@ fn marker(m: &Value) -> Option<(f64, f64, f64)> {
         .then(|| (start, end, value.clamp(0.0, 1.0)))
 }
 
+fn read_markers(json: &str) -> Markers {
+    let Ok(answer) = serde_json::from_str::<Value>(json) else {
+        return Markers::default();
+    };
+    Markers {
+        replays: read_replays(&answer),
+        chapters: read_chapters(&answer),
+    }
+}
+
+fn read_chapters(answer: &Value) -> Vec<Chapter> {
+    let Some(maps) = answer
+        .pointer("/playerOverlays/playerOverlayRenderer/decoratedPlayerBarRenderer/decoratedPlayerBarRenderer/playerBar/multiMarkersPlayerBarRenderer/markersMap")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    // Uploader chapters beat YouTube's auto-generated ones.
+    let map = maps
+        .iter()
+        .find(|m| m["key"] == "DESCRIPTION_CHAPTERS")
+        .or_else(|| maps.iter().find(|m| m["key"] == "AUTO_CHAPTERS"));
+    let Some(items) = map
+        .and_then(|m| m.pointer("/value/chapters"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let chapters: Vec<Chapter> = items
+        .iter()
+        .filter_map(|item| {
+            let chapter = &item["chapterRenderer"];
+            let title = chapter_title(&chapter["title"])?;
+            let ms = chapter_millis(&chapter["timeRangeStartMillis"])?;
+            if !(0.0..i64::MAX as f64).contains(&ms) {
+                return None;
+            }
+            Some(Chapter {
+                title,
+                start: ms / 1000.0,
+            })
+        })
+        .collect();
+    let ordered = chapters.windows(2).all(|w| w[1].start > w[0].start);
+    if chapters.len() > 1 && ordered {
+        chapters
+    } else {
+        Vec::new()
+    }
+}
+
+fn chapter_title(value: &Value) -> Option<String> {
+    let raw = value["simpleText"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| {
+            value["runs"].as_array().map(|runs| {
+                runs.iter()
+                    .filter_map(|r| r["text"].as_str())
+                    .collect::<String>()
+            })
+        })?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn chapter_millis(value: &Value) -> Option<f64> {
+    value
+        .as_str()
+        .map_or_else(|| value.as_f64(), |s| s.parse().ok())
+}
+
+#[cfg(test)]
 fn read(json: &str) -> Option<Replays> {
-    let answer: Value = serde_json::from_str(json).ok()?;
+    let answer = serde_json::from_str::<Value>(json).ok()?;
+    read_replays(&answer)
+}
+
+fn read_replays(answer: &Value) -> Option<Replays> {
     let mutations = answer.pointer("/frameworkUpdates/entityBatchUpdate/mutations")?;
     let list = (mutations.as_array()?.iter())
         .filter_map(|m| m.pointer("/payload/macroMarkersListEntity/markersList"))
@@ -163,5 +263,64 @@ mod tests {
         );
         assert_eq!(read(&answer(&[])), None);
         assert_eq!(read("not json"), None);
+    }
+
+    #[test]
+    fn reads_chapters_preferring_description_over_auto() {
+        let mk_chap = |title: &str, ms: u64| json!({"chapterRenderer": {"title": {"simpleText": title}, "timeRangeStartMillis": ms}});
+        let payload = json!({
+            "playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"decoratedPlayerBarRenderer": {
+                "playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [
+                    {"key": "AUTO_CHAPTERS", "value": {"chapters": [mk_chap("Auto 1", 0), mk_chap("Auto 2", 30_000)]}},
+                    {"key": "DESCRIPTION_CHAPTERS", "value": {"chapters": [mk_chap("Intro", 0), mk_chap("Topic A", 60_000), mk_chap("Outro", 180_000)]}}
+                ]}}
+            }}}}
+        });
+        let markers = read_markers(&payload.to_string());
+        assert!(markers.replays.is_none());
+        assert_eq!(
+            markers.chapters,
+            [
+                Chapter {
+                    title: "Intro".into(),
+                    start: 0.0
+                },
+                Chapter {
+                    title: "Topic A".into(),
+                    start: 60.0
+                },
+                Chapter {
+                    title: "Outro".into(),
+                    start: 180.0
+                },
+            ]
+        );
+        assert_eq!(chapter_at(&markers.chapters, 0.0), Some(0));
+        assert_eq!(chapter_at(&markers.chapters, 65.0), Some(1));
+        assert_eq!(chapter_at(&markers.chapters, 200.0), Some(2));
+        assert_eq!(chapter_at(&markers.chapters, -1.0), None);
+
+        // Single or out-of-order chapters are discarded.
+        let bad = json!({
+            "playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"decoratedPlayerBarRenderer": {
+                "playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [
+                    {"key": "AUTO_CHAPTERS", "value": {"chapters": [mk_chap("Late", 60_000), mk_chap("Early", 10_000)]}}
+                ]}}
+            }}}}
+        });
+        assert!(read_markers(&bad.to_string()).chapters.is_empty());
+    }
+
+    #[test]
+    fn heatmap_mask_omits_chapters_when_not_requested() {
+        let plain = masks::replays_markers(false);
+        let with_chapters = masks::replays_markers(true);
+        assert!(plain.contains("macroMarkersListEntity.markersList("));
+        assert!(!plain.contains("multiMarkersPlayerBarRenderer"));
+        assert!(with_chapters.starts_with(plain));
+        assert!(
+            with_chapters
+                .contains("chapterRenderer(title(simpleText,runs.text),timeRangeStartMillis)")
+        );
     }
 }
