@@ -1,0 +1,27 @@
+name: Bug report
+description: Something in Lily doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what Lily did instead. Steps to make it happen again help most.
+    validations:
+      required: true
+  - type: textarea
+    id: self-test
+    attributes:
+      label: Is playback working? results
+      description: |
+        In Lily, open **Settings** → **About**, then click **Test** beside **Is playback working?**. Once every row has finished, click **Copy** and paste it here. It holds no account details.
+
+        If you don't see **Is playback working?**, update Lily first, as the bug may already be fixed. If you can't run the test, say why and give your Lily and Windows versions.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: "If Lily crashed, froze or logged an error, open **Settings** → **About** → **Open folder** (or `%APPDATA%\\Lily\\`) and attach `lily.log`. If it isn't relevant, skip this."
