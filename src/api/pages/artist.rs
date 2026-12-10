@@ -1,16 +1,21 @@
 //! An artist's page, with the whole discography asked for beside it.
 
+use std::collections::HashSet;
+
 use serde::Deserialize;
 
 use crate::api::{
     ArtistRef, Card, CardKind, CardLayout, Header, Page, QueueMode, Result, Track,
     convert::{card_section, track_section},
     err,
-    format::compact,
-    innertube::{Query, logged_in},
+    format::{self, compact},
+    innertube::{Query, logged_in, masks},
     parse::{
         Browse, Browsed, Columns, DOT, Item, List, MoreButton, Run, Runs, ThumbnailRenderer,
-        TwoRow, continued, count, describe, is_year, parts, proto::text_field, release_type,
+        TwoRow, continued, count_in, describe_in,
+        locale::{self, AlbumType},
+        parts,
+        proto::text_field,
     },
 };
 use crate::http::FetchError;
@@ -18,27 +23,34 @@ use crate::i18n::{tr, tr_noop};
 
 /// The discography's params: every kind of release, newest first.
 const NEWEST_FIRST: &str = "ggMIegYQARoCAQI%3D";
+/// Stable `moreContentButton` params identifying Singles & EPs vs Albums shelves in any language.
+const SINGLES_PARAMS: &str = "ggMIegYIAhoCAQI%3D";
+const ALBUMS_PARAMS: &str = "ggMIegYIARoCAQI%3D";
 
-/// The page signed in, for the subscription, beside the discography signed out.
+/// Resolves the artist page (following aliases) first, then asks `MPAD` only when
+/// a release carousel actually has a "More" button.
 pub(super) async fn artist(q: &Query, id: &str) -> Result<Page> {
-    let (artist, all) = tokio::join!(
-        q.as_user(|q| async move { fetch(&q, id).await }),
-        discography(q, id),
-    );
-    let mut artist = artist?;
-    let shown = artist.releases.len();
-    // An alias's is already the artist's; asked again should it fail or add nothing.
-    let all = match all {
-        Ok(all) if all.len() > shown => Ok(all),
-        _ if artist.id != id => discography(q, &artist.id).await,
-        other => other,
-    };
-    match all {
-        Ok(all) if all.len() > shown => artist.releases = all,
-        Ok(_) => {}
-        Err(e) => log::warn!("could not load the artist's discography: {e}"),
+    let q = q.pinned();
+    let mut artist = q.as_user(|q| async move { fetch(&q, id).await }).await?;
+    if artist.has_more_releases {
+        match discography(&q, &artist.id).await {
+            Ok(all) => artist.releases = merged_releases(all, artist.releases),
+            Err(e) => log::warn!("could not load the artist's discography: {e}"),
+        }
     }
     Ok(artist.into_page())
+}
+
+/// Discography releases in order, followed by any page releases missing from it.
+fn merged_releases(discography: Vec<Release>, shown: Vec<Release>) -> Vec<Release> {
+    let mut seen: HashSet<String> = HashSet::with_capacity(discography.len() + shown.len());
+    let mut merged = Vec::with_capacity(discography.len() + shown.len());
+    for release in discography.into_iter().chain(shown) {
+        if seen.insert(release.card.id.clone()) {
+            merged.push(release);
+        }
+    }
+    merged
 }
 
 /// The page's songs alone, without the discography.
@@ -48,21 +60,33 @@ pub(super) async fn top_songs(q: &Query, id: &str) -> Result<Vec<Track>> {
 
 /// The albums and singles the page shows, in one request: no discography,
 /// nor an alias's page asked again.
-pub(super) async fn releases(q: &Query, id: &str) -> std::result::Result<Vec<Card>, FetchError> {
-    let artist = read(&q.browse(id, None).await?)?.artist(id.to_owned());
-    Ok(artist.releases.into_iter().map(|r| r.card).collect())
+pub(super) async fn releases(
+    q: &Query,
+    id: &str,
+) -> std::result::Result<Vec<(Card, AlbumType)>, FetchError> {
+    let q = q.pinned().field_mask(masks::ARTIST_RELEASES);
+    let lang = q.hl();
+    let artist = read(&q.browse(id, None).await?)?.artist(id.to_owned(), &lang);
+    Ok(artist
+        .releases
+        .into_iter()
+        .map(|r| (r.card, r.kind))
+        .collect())
 }
 
 /// Asked again by the artist's own ID should `id` be an alias (a secondary channel).
 async fn fetch(q: &Query, id: &str) -> Result<Artist> {
-    let answer = ask(q, id).await?;
+    let q = q.pinned();
+    let lang = q.hl();
+    let answer = ask(&q, id).await?;
     Ok(match answer.own_id().filter(|own| own != id) {
-        Some(own) => ask(q, &own).await?.artist(own),
-        None => answer.artist(id.to_owned()),
+        Some(own) => ask(&q, &own).await?.artist(own, &lang),
+        None => answer.artist(id.to_owned(), &lang),
     })
 }
 
 async fn ask(q: &Query, id: &str) -> Result<ArtistAnswer> {
+    let q = q.clone().field_mask(masks::artist(q.is_signed_in()));
     read(&q.browse(id, None).await.map_err(err)?)
 }
 
@@ -83,7 +107,11 @@ fn read(body: &str) -> Result<ArtistAnswer> {
 
 /// Every album and single, a page at a time.
 async fn discography(q: &Query, id: &str) -> Result<Vec<Release>> {
+    let q = q.pinned();
+    let lang = q.hl();
     let body = q
+        .clone()
+        .field_mask(masks::ARTIST_DISCOGRAPHY)
         .browse(&format!("MPAD{id}"), Some(NEWEST_FIRST))
         .await
         .map_err(err)?;
@@ -92,14 +120,15 @@ async fn discography(q: &Query, id: &str) -> Result<Vec<Release>> {
     let mut releases = Vec::new();
     let mut token = None;
     for grid in answer.sections()?.lists() {
-        add_releases(&mut releases, &grid, &artist);
+        add_releases(&mut releases, &grid, &artist, &lang);
         token = token.or_else(|| grid.next());
     }
+    let next_q = q.clone().field_mask(masks::next_batch(false));
     while let Some(asked) = token {
-        let body = q.continuation("browse", &asked).await.map_err(err)?;
+        let body = next_q.continuation("browse", &asked).await.map_err(err)?;
         let grid = continued(&body)?.unwrap_or_default();
         let before = releases.len();
-        add_releases(&mut releases, &grid, &artist);
+        add_releases(&mut releases, &grid, &artist, &lang);
         // A page adding nothing or pointing back at itself would ask for ever.
         token = grid
             .next()
@@ -108,13 +137,15 @@ async fn discography(q: &Query, id: &str) -> Result<Vec<Release>> {
     Ok(releases)
 }
 
-fn add_releases(releases: &mut Vec<Release>, grid: &List, artist: &str) {
+fn add_releases(releases: &mut Vec<Release>, grid: &List, artist: &str, language: &str) {
     let tiles = grid
         .items()
-        .filter_map(|item| tile_card(item.music_two_row_item_renderer?));
+        .filter_map(|item| tile_card(item.music_two_row_item_renderer?, language));
     let albums = tiles.filter(|(card, _)| card.kind == CardKind::Album);
     // A tile without a label is a single.
-    releases.extend(albums.map(|(card, runs)| release(card, &runs, "Single", artist)));
+    releases.extend(
+        albums.map(|(card, runs)| release(card, &runs, AlbumType::Single, artist, language)),
+    );
 }
 
 /// An artist's page as read, before it becomes a `Page`.
@@ -125,47 +156,53 @@ struct Artist {
     /// The top songs, then the shelves' videos and other songs.
     songs: Vec<Track>,
     releases: Vec<Release>,
+    /// True when at least one release carousel offers a "More" discography button.
+    has_more_releases: bool,
     playlists: Vec<Card>,
     similar: Vec<Card>,
 }
 
 struct Release {
     card: Card,
-    /// A single or EP rather than an album.
-    single: bool,
+    kind: AlbumType,
 }
 
 impl Artist {
-    fn add(&mut self, mut item: Item, shelf_type: &'static str, by: &ArtistRef) {
+    fn add(&mut self, mut item: Item, shelf_type: AlbumType, by: &ArtistRef, language: &str) {
         // A tile that plays nothing opens a release, playlist or artist.
         if item.music_responsive_list_item_renderer.is_none()
             && let Some(tile) = (item.music_two_row_item_renderer)
                 .take_if(|t| t.navigation_endpoint.watch_endpoint.is_none())
         {
-            return self.add_tile(tile, shelf_type, &by.name);
+            return self.add_tile(tile, shelf_type, &by.name, language);
         }
         // Episodes aren't top songs.
-        self.songs
-            .extend(item.track().filter(|t| !t.is_episode()).map(|mut t| {
-                if t.artists.is_empty() {
-                    t.artists.push(by.clone());
-                }
-                t
-            }));
+        self.songs.extend(
+            item.track_in(language)
+                .filter(|t| !t.is_episode())
+                .map(|mut t| {
+                    if t.artists.is_empty() {
+                        t.artists.push(by.clone());
+                    }
+                    t
+                }),
+        );
     }
 
-    fn add_tile(&mut self, tile: TwoRow, shelf_type: &'static str, artist: &str) {
-        let Some((mut card, runs)) = tile_card(tile) else {
+    fn add_tile(&mut self, tile: TwoRow, shelf_type: AlbumType, artist: &str, language: &str) {
+        let Some((mut card, runs)) = tile_card(tile, language) else {
             return;
         };
         match card.kind {
-            CardKind::Album => self.releases.push(release(card, &runs, shelf_type, artist)),
+            CardKind::Album => self
+                .releases
+                .push(release(card, &runs, shelf_type, artist, language)),
             CardKind::Artist => {
-                card.subtitle = describe(card.kind, &runs);
+                card.subtitle = describe_in(card.kind, &runs, language);
                 self.similar.push(card);
             }
             CardKind::Playlist | CardKind::Podcast => {
-                card.subtitle = describe(card.kind, &runs);
+                card.subtitle = describe_in(card.kind, &runs, language);
                 self.playlists.push(card);
             }
             CardKind::Genre | CardKind::Song => {}
@@ -173,7 +210,10 @@ impl Artist {
     }
 
     fn into_page(self) -> Page {
-        let (singles, albums): (Vec<_>, Vec<_>) = self.releases.into_iter().partition(|r| r.single);
+        let (singles, albums): (Vec<_>, Vec<_>) = self
+            .releases
+            .into_iter()
+            .partition(|r| r.kind.is_single_or_ep());
         let cards = |releases: Vec<Release>| -> Vec<Card> {
             releases.into_iter().map(|r| r.card).collect()
         };
@@ -197,32 +237,37 @@ impl Artist {
 }
 
 /// A tile's card, with its subtitle's runs to word it from.
-fn tile_card(mut tile: TwoRow) -> Option<(Card, Vec<Run>)> {
+fn tile_card(mut tile: TwoRow, language: &str) -> Option<(Card, Vec<Run>)> {
     let runs = std::mem::take(&mut tile.subtitle.runs);
-    Some((tile.card()?, runs))
+    Some((tile.card_in(language)?, runs))
 }
 
 /// "Single • 2024", or a year alone under a shelf named for its kind; the
 /// page's artist stands in for the tile's.
-fn release(mut card: Card, runs: &[Run], default: &'static str, artist: &str) -> Release {
+fn release(
+    mut card: Card,
+    runs: &[Run],
+    default: AlbumType,
+    artist: &str,
+    language: &str,
+) -> Release {
     let words = || parts(runs).filter_map(|p| Some(p.first()?.text.as_str()));
-    let kind = words().find_map(release_type).unwrap_or(default);
-    let year = words().rfind(|t| is_year(t));
+    let kind = words()
+        .find_map(|w| locale::album_type(w, language))
+        .unwrap_or(default);
+    let year = words().rev().find_map(format::year).map(|y| y.to_string());
     let by = (!artist.is_empty()).then_some(artist);
-    card.subtitle = [Some(crate::i18n::text(kind)), by, year]
+    card.subtitle = [Some(kind.label()), by, year.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(DOT);
-    Release {
-        card,
-        single: matches!(kind, "Single" | "EP"),
-    }
+    Release { card, kind }
 }
 
-/// "59.3M" as "59.3M subscribers", in the app's wording.
-fn subscribers(text: &str) -> Option<String> {
-    count(text).map(|n| tr!("{} subscribers", compact(n)))
+/// "59.3M" or "5930万" as "59.3M subscribers", in the app's wording.
+fn subscribers(text: &str, language: &str) -> Option<String> {
+    count_in(text, language).map(|n| tr!("{} subscribers", compact(n)))
 }
 
 #[derive(Deserialize, Default)]
@@ -241,9 +286,14 @@ impl ArtistAnswer {
         text_field(&share.share_entity_endpoint.serialized_share_entity, 3)
     }
 
-    fn artist(self, id: String) -> Artist {
+    fn artist(self, id: String, language: &str) -> Artist {
         let header = self.header.music_immersive_header_renderer;
         let name = header.title.text();
+        let description = {
+            let text = header.description.text();
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
         let subscription = header.subscription_button.subscribe_button_renderer;
         let radio = header
             .start_radio_button
@@ -258,8 +308,9 @@ impl ArtistAnswer {
                 label: tr!("Artist").to_owned(),
                 title: name,
                 subtitle: (subscription.as_ref())
-                    .and_then(|s| subscribers(&s.subscriber_count_text.text()))
+                    .and_then(|s| subscribers(&s.subscriber_count_text.text(), language))
                     .unwrap_or_default(),
+                description,
                 // Wide banners must keep their aspect, so the largest as is.
                 thumb: header
                     .thumbnail
@@ -285,6 +336,7 @@ impl ArtistAnswer {
             id,
             songs: Vec::new(),
             releases: Vec::new(),
+            has_more_releases: false,
             playlists: Vec::new(),
             similar: Vec::new(),
         };
@@ -303,9 +355,28 @@ impl ArtistAnswer {
                 artist.header.shuffle_playlist =
                     all.and_then(|(kind, id)| (kind == CardKind::Playlist).then_some(id));
             }
-            let shelf_type = release_type(&shelf.title()).unwrap_or("Album");
+            let has_more = shelf.more().is_some();
+            // Prefer YouTube's stable More button params over title matching.
+            let shelf_type = match shelf.more().map(|b| b.params.as_str()) {
+                Some(SINGLES_PARAMS) => AlbumType::Single,
+                Some(ALBUMS_PARAMS) => AlbumType::Album,
+                _ => {
+                    let title = shelf.title();
+                    locale::album_type(&title, language).unwrap_or_else(|| {
+                        if locale::is_singles_shelf(&title) {
+                            AlbumType::Single
+                        } else {
+                            AlbumType::Album
+                        }
+                    })
+                }
+            };
+            let before_releases = artist.releases.len();
             for item in shelf.items() {
-                artist.add(item, shelf_type, &by);
+                artist.add(item, shelf_type, &by, language);
+            }
+            if artist.releases.len() > before_releases && has_more {
+                artist.has_more_releases = true;
             }
         }
         artist
@@ -323,6 +394,7 @@ struct ArtistHeaderWrap {
 #[serde(default, rename_all = "camelCase")]
 struct ArtistHeader {
     title: Runs,
+    description: Runs,
     subscription_button: SubscriptionButton,
     thumbnail: ThumbnailRenderer,
     share_endpoint: ShareEndpoint,
@@ -480,6 +552,7 @@ mod tests {
         format!(
             r#"{{"responseContext":{{"serviceTrackingParams":[{{"params":[{{"key":"logged_in","value":"{logged_in}"}}]}}]}},
             "header":{{"musicImmersiveHeaderRenderer":{{"title":{{"runs":[{{"text":"Ed Sheeran"}}]}},
+              "description":{{"runs":[{{"text":"  English singer-songwriter.  "}}]}},
               "subscriptionButton":{{"subscribeButtonRenderer":{{"subscriberCountText":{{"runs":[{{"text":"59.3M"}}]}},"subscribed":true,"channelId":"UC0C-alias"}}}},
               "thumbnail":{{"musicThumbnailRenderer":{{"thumbnail":{{"thumbnails":[{{"url":"small","width":540}},{{"url":"wide","width":2880}},{{"url":"mid","width":1440}}]}}}}}},
               "shareEndpoint":{{"shareEntityEndpoint":{{"serializedShareEntity":"{share}"}}}},
@@ -492,7 +565,7 @@ mod tests {
     fn built(logged_in: &str) -> Page {
         read(&page(logged_in, SHARED))
             .unwrap()
-            .artist(OWN.to_owned())
+            .artist(OWN.to_owned(), "en")
             .into_page()
     }
 
@@ -519,6 +592,10 @@ mod tests {
         let header = page.header.as_ref().unwrap();
         assert_eq!(header.title, "Ed Sheeran");
         assert_eq!(header.subtitle, "59.3M subscribers");
+        assert_eq!(
+            header.description.as_deref(),
+            Some("English singer-songwriter.")
+        );
         assert_eq!(
             header.thumb.as_deref(),
             Some("wide"),
@@ -621,17 +698,60 @@ mod tests {
         )
         .unwrap();
         let mut releases = Vec::new();
-        add_releases(&mut releases, &grid, "Ed Sheeran");
+        add_releases(&mut releases, &grid, "Ed Sheeran", "en");
         let read: Vec<_> = releases
             .iter()
-            .map(|r| (r.card.subtitle.as_str(), r.single))
+            .map(|r| (r.card.subtitle.as_str(), r.kind))
             .collect();
         assert_eq!(
             read,
             [
-                ("Album • Ed Sheeran • 2025", false),
-                ("Single • Ed Sheeran • 2020", true)
+                ("Album • Ed Sheeran • 2025", AlbumType::Album),
+                ("Single • Ed Sheeran • 2020", AlbumType::Single)
             ]
         );
+    }
+
+    #[test]
+    fn params_classify_non_english_release_shelves() {
+        let json = format!(
+            r#"{{"header":{{"musicImmersiveHeaderRenderer":{{"title":{{"runs":[{{"text":"米津玄師"}}]}}}}}},
+            "contents":{{"singleColumnBrowseResultsRenderer":{{"tabs":[{{"tabRenderer":{{"content":{{"sectionListRenderer":{{"contents":[
+                {{"musicCarouselShelfRenderer":{{"header":{{"musicCarouselShelfBasicHeaderRenderer":{{"title":{{"runs":[{{"text":"謎の棚"}}]}},
+                  "moreContentButton":{{"buttonRenderer":{{"navigationEndpoint":{{"browseEndpoint":{{"browseId":"MPAD1","params":"{SINGLES_PARAMS}"}}}}}}}}}}}},
+                  "contents":[{{"musicTwoRowItemRenderer":{{"title":{{"runs":[{{"text":"Lemon"}}]}},"subtitle":{{"runs":[{{"text":"2018年"}}]}},
+                    "navigationEndpoint":{{"browseEndpoint":{{"browseId":"MPREb_l","browseEndpointContextSupportedConfigs":{{"browseEndpointContextMusicConfig":{{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}}}}}}}}}}}}]}}}}
+            ]}}}}}}}}]}}}}}}"#
+        );
+        let parsed = read(&json).unwrap().artist("UCy".into(), "ja");
+        assert_eq!(parsed.releases.len(), 1);
+        assert_eq!(parsed.releases[0].kind, AlbumType::Single);
+        assert_eq!(parsed.releases[0].card.subtitle, "Single • 米津玄師 • 2018");
+        assert!(parsed.has_more_releases);
+    }
+
+    #[test]
+    fn merged_releases_dedupes_preserving_order() {
+        let mk = |id: &str, kind: AlbumType| Release {
+            card: Card::bare(CardKind::Album, id, id),
+            kind,
+        };
+        let discography = vec![
+            mk("MPREb_1", AlbumType::Album),
+            mk("MPREb_2", AlbumType::Single),
+            mk("MPREb_1", AlbumType::Album),
+        ];
+        let shown = vec![
+            mk("MPREb_2", AlbumType::Single),
+            mk("MPREb_3", AlbumType::Ep),
+        ];
+        let merged = merged_releases(discography, shown);
+        let ids: Vec<&str> = merged.iter().map(|r| r.card.id.as_str()).collect();
+        assert_eq!(ids, ["MPREb_1", "MPREb_2", "MPREb_3"]);
+        // A page without any release carousel "More" button skips `MPAD`.
+        let small = read(&page("0", SHARED))
+            .unwrap()
+            .artist(OWN.to_owned(), "en");
+        assert!(!small.has_more_releases);
     }
 }
