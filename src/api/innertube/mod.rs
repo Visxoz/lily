@@ -1,30 +1,74 @@
 //! YouTube Music's InnerTube API, asked as its web player asks it.
 
 mod auth;
+pub mod masks;
 
 use std::{
+    borrow::Cow,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use reqwest::header::{CONTENT_TYPE, COOKIE, HeaderMap, SET_COOKIE, USER_AGENT};
+use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, COOKIE, HeaderMap, SET_COOKIE, USER_AGENT};
 use serde_json::{Value, json};
 
-use auth::{Login, Store};
-pub use auth::{answered_signed_out, logged_in};
+pub(in crate::api) use auth::Login;
+use auth::Store;
+pub use auth::{answered_signed_out, logged_in, prune_cookies};
 
-use crate::{http::FetchError, streams::premium::WEB_USER_AGENT};
+use crate::{http::FetchError, i18n, streams::premium::WEB_USER_AGENT};
+
+/// Language and region sent in InnerTube's client context.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ContentLocale {
+    pub language: Option<Cow<'static, str>>,
+    pub region: Option<Cow<'static, str>>,
+}
+
+impl ContentLocale {
+    /// Strict English with no region override, for stream/tracking/date endpoints.
+    pub const ENGLISH: Self = Self {
+        language: Some(Cow::Borrowed("en")),
+        region: None,
+    };
+
+    pub fn new(language: Option<String>, region: Option<String>) -> Self {
+        Self {
+            language: language.map(Cow::Owned),
+            region: region.map(Cow::Owned),
+        }
+    }
+
+    /// Valid YouTube `hl` code, falling back to the app language.
+    pub fn hl(&self) -> &str {
+        match self
+            .language
+            .as_deref()
+            .filter(|code| i18n::is_valid_content_language(code))
+        {
+            Some(code) => code,
+            None => i18n::youtube_language(),
+        }
+    }
+
+    /// Valid ISO-3166-1 alpha-2 `gl` code, or none for automatic IP region.
+    pub fn gl(&self) -> Option<&str> {
+        self.region
+            .as_deref()
+            .filter(|code| i18n::is_valid_content_region(code))
+    }
+}
 
 /// A web client YouTube answers pages to.
 #[derive(Clone, Copy)]
 pub struct Client {
-    name: &'static str,
-    id: &'static str,
-    version: &'static str,
-    origin: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) id: &'static str,
+    pub(crate) version: &'static str,
+    pub(crate) origin: &'static str,
 }
 
 /// YouTube Music's own, as of November 2026.
@@ -110,12 +154,22 @@ fn refusal_pause(run: u32) -> Option<Duration> {
     (run >= REFUSAL_RUN).then(|| Duration::from_secs(5 << (run - REFUSAL_RUN).min(3)))
 }
 
+#[derive(Default)]
+struct VisitorState {
+    id: Option<String>,
+    /// Bumped on sign-in, sign-out or forget so stale responses can't re-seed it.
+    generation: u64,
+}
+
 struct Inner {
     store: Store,
     refusals: Mutex<Refusals>,
     /// Woken by a signed-in request answered as signed out.
     signed_out: tokio::sync::Notify,
-    visitor: Mutex<Option<String>>,
+    visitor: Mutex<VisitorState>,
+    /// Serialises `visitor.txt` writes and deletes off the async threads.
+    visitor_io: Mutex<()>,
+    locale: RwLock<ContentLocale>,
     /// Held while fetching a visitor ID, so callers together share one; holds
     /// its error for those that waited.
     fetching: tokio::sync::Mutex<Option<Error>>,
@@ -133,18 +187,44 @@ impl InnerTube {
             refusals: Mutex::default(),
             signed_out: tokio::sync::Notify::new(),
             visitor: Mutex::default(),
+            visitor_io: Mutex::default(),
+            locale: RwLock::default(),
             fetching: tokio::sync::Mutex::default(),
             fetches: AtomicU32::default(),
         }))
     }
 
-    /// Requests sent signed out, without a set visitor ID.
+    pub fn current_locale(&self) -> ContentLocale {
+        self.0
+            .locale
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Updates the default content locale; reports whether `hl` or `gl` changed.
+    pub fn set_locale(&self, locale: ContentLocale) -> (bool, bool) {
+        let mut current = self
+            .0
+            .locale
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let lang_changed = current.hl() != locale.hl();
+        let region_changed = current.gl() != locale.gl();
+        *current = locale;
+        (lang_changed, region_changed)
+    }
+
+    /// Requests sent signed out.
     pub fn query(&self) -> Query {
         Query {
             tube: self.clone(),
             signed_in: false,
-            visitor: None,
             field_mask: None,
+            locale: None,
+            retries: RETRIES,
+            needs_visitor: true,
+            watches_session: true,
         }
     }
 
@@ -154,6 +234,10 @@ impl InnerTube {
 
     pub fn cookie(&self) -> Option<String> {
         self.0.store.get().map(|login| login.cookie.clone())
+    }
+
+    pub(in crate::api) fn login(&self) -> Option<Arc<Login>> {
+        self.0.store.get()
     }
 
     pub fn is_primary(&self) -> bool {
@@ -167,19 +251,13 @@ impl InnerTube {
             .await?
             .ok_or_else(|| Error::Failed("the cookies don't sign in to YouTube".into()))?;
         self.0.store.set(Some(login));
+        self.clear_visitor();
         Ok(())
     }
 
     pub fn sign_out(&self) {
         self.0.store.set(None);
-    }
-
-    /// Whether YouTube still takes the stored cookie; a page load.
-    pub async fn login_valid(&self) -> Result<bool, Error> {
-        match self.0.store.get() {
-            Some(login) => Ok(auth::session(login.cookie.clone()).await?.is_some()),
-            None => Ok(false),
-        }
+        self.clear_visitor();
     }
 
     /// Takes in the `Set-Cookie`s of `headers`, answered to a request that sent `sent`.
@@ -205,10 +283,131 @@ impl InnerTube {
         self.0.signed_out.notified().await;
     }
 
+    /// Seeds the kept visitor ID at launch from disk, skipping a serial fetch.
+    pub fn seed_visitor(&self, id: String) {
+        if !usable_visitor(&id) {
+            return;
+        }
+        let mut state = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.id.get_or_insert(id);
+    }
+
+    /// Drops the kept visitor ID and bumps its generation on account switches.
+    pub fn clear_visitor(&self) {
+        let mut state = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.id = None;
+        state.generation = state.generation.wrapping_add(1);
+        drop(state);
+        self.remove_visitor_async();
+    }
+
+    /// Current cached visitor ID and its generation, without hitting the network.
+    fn cached_visitor(&self) -> (Option<String>, u64) {
+        let state = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (state.id.clone(), state.generation)
+    }
+
+    /// Keeps a visitor ID harvested from a response when none is held and generation matches.
+    fn adopt_visitor(&self, id: &str, expected_generation: u64) -> bool {
+        if !usable_visitor(id) {
+            return false;
+        }
+        let mut state = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.id.is_none() && state.generation == expected_generation {
+            state.id = Some(id.to_owned());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Runs `write` under the visitor I/O lock only if `generation` is still current.
+    fn write_visitor_if_current(&self, id: &str, generation: u64, write: impl FnOnce(&str)) {
+        let _io = self
+            .0
+            .visitor_io
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let state = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = state.generation == generation && state.id.as_deref() == Some(id);
+        drop(state);
+        if current {
+            write(id);
+        }
+    }
+
+    /// Runs `remove` under the visitor I/O lock if no newer visitor ID has been kept since.
+    fn remove_visitor_if_empty(&self, remove: impl FnOnce()) {
+        let _io = self
+            .0
+            .visitor_io
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let empty = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .id
+            .is_none();
+        if empty {
+            remove();
+        }
+    }
+
+    /// Saves `visitor.txt` off the async worker while its generation still matches.
+    fn save_visitor_async(&self, id: String, generation: u64) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let tube = self.clone();
+        rt.spawn_blocking(move || {
+            tube.write_visitor_if_current(&id, generation, crate::settings::save_visitor);
+        });
+    }
+
+    /// Removes `visitor.txt` off the async worker while no replacement ID is held.
+    fn remove_visitor_async(&self) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let tube = self.clone();
+        rt.spawn_blocking(move || {
+            tube.remove_visitor_if_empty(crate::settings::remove_visitor);
+        });
+    }
+
     /// The visitor ID requests send, fetched once and kept; with `fresh`, a
     /// new one, kept only if none is.
     pub async fn visitor(&self, fresh: bool) -> Result<String, Error> {
-        let kept = || self.0.visitor.lock().unwrap().clone();
+        let kept = || {
+            self.0
+                .visitor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .id
+                .clone()
+        };
         if !fresh && let Some(id) = kept() {
             return Ok(id);
         }
@@ -225,30 +424,53 @@ impl InnerTube {
                 return Err(e.clone());
             }
         }
+        let generation = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .generation;
         let result = fetch_visitor().await;
         self.0.fetches.fetch_add(1, Ordering::Relaxed);
         *failure = result.as_ref().err().cloned();
         if let Ok(id) = &result {
-            self.0
+            let mut state = self
+                .0
                 .visitor
                 .lock()
-                .unwrap()
-                .get_or_insert_with(|| id.clone());
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.generation == generation && state.id.is_none() {
+                state.id = Some(id.clone());
+                drop(state);
+                self.save_visitor_async(id.clone(), generation);
+            }
         }
         result
     }
 
     /// Drops a visitor ID YouTube refused, so the next request fetches another.
     pub fn forget_visitor(&self, id: &str) {
-        let mut kept = self.0.visitor.lock().unwrap();
-        if kept.as_deref() == Some(id) {
-            *kept = None;
+        let mut state = self
+            .0
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.id.as_deref() == Some(id) {
+            state.id = None;
+            state.generation = state.generation.wrapping_add(1);
+            drop(state);
+            self.remove_visitor_async();
         }
     }
 
     /// Waits out a pause in signed-in requests, saying whether there was one.
     async fn wait_for_turn(&self) -> bool {
-        let until = self.0.refusals.lock().unwrap().paused_until;
+        let until = self
+            .0
+            .refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .paused_until;
         let wait = until.map_or(Duration::ZERO, |u| {
             u.saturating_duration_since(Instant::now())
         });
@@ -260,7 +482,11 @@ impl InnerTube {
     }
 
     fn answered(&self, refused: bool) {
-        let mut refusals = self.0.refusals.lock().unwrap();
+        let mut refusals = self
+            .0
+            .refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         refusals.run = if refused {
             refusals.run.saturating_add(1)
         } else {
@@ -277,13 +503,16 @@ impl InnerTube {
     }
 }
 
-/// How requests are sent: signed in or not, and with which visitor ID.
+/// How requests are sent: signed in or not, with which locale and retry policy.
 #[derive(Clone)]
 pub struct Query {
     tube: InnerTube,
     signed_in: bool,
-    visitor: Option<Arc<str>>,
     field_mask: Option<&'static str>,
+    locale: Option<ContentLocale>,
+    retries: u32,
+    needs_visitor: bool,
+    watches_session: bool,
 }
 
 impl Query {
@@ -315,29 +544,80 @@ impl Query {
         }
     }
 
-    /// Sends `visitor` in place of the kept one.
-    pub fn visitor(mut self, visitor: Option<&str>) -> Self {
-        self.visitor = visitor.map(Arc::from);
-        self
-    }
-
     /// Asks YouTube to answer with these fields alone, a fraction of the whole.
     pub fn field_mask(mut self, mask: &'static str) -> Self {
         self.field_mask = Some(mask);
         self
     }
 
+    /// Overrides the content language and region for this request.
+    pub fn locale(mut self, locale: ContentLocale) -> Self {
+        self.locale = Some(locale);
+        self
+    }
+
+    /// Sends once without retrying transient errors.
+    pub fn no_retries(mut self) -> Self {
+        self.retries = 0;
+        self
+    }
+
+    /// Lets the request omit `visitorData` if none is held and harvest it from the reply.
+    pub fn without_visitor(mut self) -> Self {
+        self.needs_visitor = false;
+        self
+    }
+
+    /// Skips sign-out alerts and refusal pauses while still taking renewed cookies.
+    pub fn no_session_watch(mut self) -> Self {
+        self.watches_session = false;
+        self
+    }
+
+    /// The effective locale this query will send.
+    pub fn resolved_locale(&self) -> ContentLocale {
+        self.locale
+            .clone()
+            .unwrap_or_else(|| self.tube.current_locale())
+    }
+
+    /// Fixes today's locale, so a change mid-flight can't ask in one and parse in another.
+    pub fn pinned(&self) -> Self {
+        self.clone().locale(self.resolved_locale())
+    }
+
+    /// The effective YouTube `hl` code for parsing this query's response.
+    pub fn hl(&self) -> String {
+        self.resolved_locale().hl().to_owned()
+    }
+
     pub async fn browse(&self, id: &str, params: Option<&str>) -> Result<String, Error> {
+        self.browse_with_form(id, params, None).await
+    }
+
+    /// Browse with optional `params` and `formData`, harvesting visitor data if missing.
+    pub async fn browse_with_form(
+        &self,
+        id: &str,
+        params: Option<&str>,
+        form_data: Option<Value>,
+    ) -> Result<String, Error> {
         let mut body = json!({ "browseId": id });
         if let Some(params) = params {
             body["params"] = params.into();
         }
-        self.post("browse", body).await
+        if let Some(form) = form_data {
+            body["formData"] = form;
+        }
+        self.clone().without_visitor().post("browse", body).await
     }
 
     /// A list's next part, from `endpoint`, `browse` or `search`.
     pub async fn continuation(&self, endpoint: &str, token: &str) -> Result<String, Error> {
-        self.post(endpoint, json!({ "continuation": token })).await
+        self.clone()
+            .without_visitor()
+            .post(endpoint, json!({ "continuation": token }))
+            .await
     }
 
     pub async fn post(&self, endpoint: &str, body: Value) -> Result<String, Error> {
@@ -350,40 +630,68 @@ impl Query {
         endpoint: &str,
         mut body: Value,
     ) -> Result<String, Error> {
-        let visitor = match &self.visitor {
-            Some(id) => id.to_string(),
-            None => self.tube.visitor(false).await?,
+        // Signed-in calls already carry cookies, so don't stall on a serial visitor fetch.
+        let (visitor, visitor_gen) = if self.needs_visitor && !self.signed_in {
+            (Some(self.tube.visitor(false).await?), None)
+        } else {
+            let (id, generation) = self.tube.cached_visitor();
+            (id, Some(generation))
         };
-        // No `gl`, so YouTube goes by the IP address, refusing countries it doesn't serve.
-        body["context"] = json!({ "client": {
+        let locale = self.resolved_locale();
+        let mut client_ctx = json!({
             "clientName": client.name,
             "clientVersion": client.version,
-            "hl": "en",
-            "visitorData": visitor,
-        }});
-        let body = body.to_string();
+            "hl": locale.hl(),
+        });
+        if let Some(gl) = locale.gl() {
+            client_ctx["gl"] = gl.into();
+        }
+        if let Some(ref visitor) = visitor {
+            client_ctx["visitorData"] = visitor.as_str().into();
+        }
+        body["context"] = json!({ "client": client_ctx });
+        let raw = body.to_string();
+        let (payload, gzipped) = match crate::http::gzip_body(raw.as_bytes()) {
+            Some(gz) => (gz, true),
+            None => (raw.into_bytes(), false),
+        };
+        let watched = self.signed_in && self.watches_session;
         let mut attempt = 0;
         loop {
-            let paused = self.signed_in && self.tube.wait_for_turn().await;
+            let paused = watched && self.tube.wait_for_turn().await;
             // Signed each attempt, as the hash carries the time.
             let login = self.signed_in.then(|| self.tube.0.store.get()).flatten();
             let result = self
-                .send(client, endpoint, &visitor, &body, login.as_deref())
+                .send(
+                    client,
+                    endpoint,
+                    visitor.as_deref(),
+                    &payload,
+                    gzipped,
+                    login.as_deref(),
+                )
                 .await;
             let refused = matches!(&result, Err(e) if e.stray_refusal());
-            if self.signed_in && !matches!(result, Err(Error::Failed(_))) {
+            if watched && !matches!(result, Err(Error::Failed(_))) {
                 self.tube.answered(refused);
             }
-            if login.is_some()
-                && let Ok(text) = &result
-                && answered_signed_out(text)
-            {
-                log::warn!("YouTube answered a signed-in request as signed out");
-                self.tube.0.signed_out.notify_one();
+            if let Ok(text) = &result {
+                if login.is_some() && answered_signed_out(text) {
+                    if watched {
+                        log::warn!("YouTube answered a signed-in request as signed out");
+                        self.tube.0.signed_out.notify_one();
+                    }
+                } else if visitor.is_none()
+                    && let Some(generation) = visitor_gen
+                    && let Some(harvested) = extract_visitor(text)
+                    && self.tube.adopt_visitor(&harvested, generation)
+                {
+                    self.tube.save_visitor_async(harvested, generation);
+                }
             }
             // Refused again after a pause: fail rather than hold the caller through another.
             let again = matches!(&result, Err(e) if e.retries()) && !(paused && refused);
-            if !again || attempt == RETRIES {
+            if !again || attempt >= self.retries {
                 return result;
             }
             tokio::time::sleep(Duration::from_secs(3u64.pow(attempt))).await;
@@ -395,16 +703,22 @@ impl Query {
         &self,
         client: Client,
         endpoint: &str,
-        visitor: &str,
-        body: &str,
+        visitor: Option<&str>,
+        body: &[u8],
+        gzipped: bool,
         login: Option<&Login>,
     ) -> Result<String, Error> {
         let mut request = request(client, endpoint)
             .header("X-Origin", client.origin)
             .header("X-YouTube-Client-Name", client.id)
             .header("X-YouTube-Client-Version", client.version)
-            .header("X-Goog-Visitor-Id", visitor)
-            .body(body.to_owned());
+            .body(body.to_vec());
+        if gzipped {
+            request = request.header(CONTENT_ENCODING, "gzip");
+        }
+        if let Some(visitor) = visitor {
+            request = request.header("X-Goog-Visitor-Id", visitor);
+        }
         if let Some(mask) = self.field_mask {
             request = request.header("X-Goog-FieldMask", mask);
         }
@@ -461,6 +775,13 @@ fn usable_visitor(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-%=".contains(&b))
 }
 
+/// Pulls a quoted `"visitorData"` value straight from JSON or HTML without parsing it.
+fn extract_visitor(text: &str) -> Option<String> {
+    auth::quoted(text, "\"visitorData\":\"")
+        .filter(|id| usable_visitor(id))
+        .map(str::to_owned)
+}
+
 /// From the small `visitor_id` answer, or YouTube's home page should it come
 /// in another shape; never after a refusal, as the page would be refused too
 /// and repeated loads lead to google.com/sorry.
@@ -480,6 +801,8 @@ async fn fetch_visitor() -> Result<String, Error> {
         "clientVersion": REMIX.version,
     }}});
     let response = request(REMIX, "visitor_id")
+        .header(COOKIE, "SOCS=CAISAiAD")
+        .header("X-Goog-FieldMask", "responseContext.visitorData")
         .body(body.to_string())
         .send()
         .await
@@ -504,10 +827,7 @@ async fn fetch_visitor() -> Result<String, Error> {
         // A dismissed consent banner's, so Europe gets the page.
         .header(COOKIE, "SOCS=CAISAiAD");
     let html = crate::http::text(page, "YouTube Music's page").await?;
-    auth::quoted(&html, "\"visitorData\":\"")
-        .filter(|id| usable_visitor(id))
-        .map(str::to_owned)
-        .ok_or_else(|| Error::Failed("YouTube gave no visitor ID".into()))
+    extract_visitor(&html).ok_or_else(|| Error::Failed("YouTube gave no visitor ID".into()))
 }
 
 #[cfg(test)]
@@ -558,5 +878,123 @@ mod tests {
         assert!(usable_visitor("CgtZbW9fVm5kZDRrNCiA%3D%3D"));
         assert!(!usable_visitor(""));
         assert!(!usable_visitor("a\r\nb"));
+    }
+
+    #[test]
+    fn harvests_visitor_id_with_generation_guard() {
+        let dir = std::env::temp_dir().join(format!("lily-visitor-gen-{}", std::process::id()));
+        let tube = InnerTube::new(&dir);
+        let (initial, gen0) = tube.cached_visitor();
+        assert_eq!(initial, None);
+        assert!(!tube.adopt_visitor("bad\r\nid", gen0));
+        assert!(tube.adopt_visitor("harvested_1", gen0));
+        assert_eq!(tube.cached_visitor().0.as_deref(), Some("harvested_1"));
+        assert!(
+            !tube.adopt_visitor("harvested_2", gen0),
+            "keeps the first valid ID"
+        );
+
+        tube.clear_visitor();
+        let (after_clear, gen1) = tube.cached_visitor();
+        assert_eq!(after_clear, None);
+        assert_ne!(gen0, gen1);
+        assert!(
+            !tube.adopt_visitor("stale_id", gen0),
+            "earlier generation ignored"
+        );
+        assert!(tube.adopt_visitor("fresh_id", gen1));
+        assert_eq!(tube.cached_visitor().0.as_deref(), Some("fresh_id"));
+
+        tube.forget_visitor("fresh_id");
+        assert_eq!(tube.cached_visitor().0, None);
+        assert!(!tube.adopt_visitor("stale_again", gen1));
+    }
+
+    #[test]
+    fn visitor_disk_persistence_honours_generation_and_forget() {
+        let dir = std::env::temp_dir().join(format!("lily-visitor-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("visitor.txt");
+        let write = |id: &str| std::fs::write(&file, id).unwrap();
+        let remove = || {
+            let _ = std::fs::remove_file(&file);
+        };
+
+        let tube = InnerTube::new(&dir);
+        let (_, gen0) = tube.cached_visitor();
+        assert!(tube.adopt_visitor("visitor_a", gen0));
+        tube.write_visitor_if_current("visitor_a", gen0, write);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "visitor_a");
+
+        // Signing out / clearing bumps the generation so a late write can't resurrect it.
+        tube.clear_visitor();
+        tube.remove_visitor_if_empty(remove);
+        assert!(!file.exists());
+        tube.write_visitor_if_current("visitor_a", gen0, write);
+        assert!(
+            !file.exists(),
+            "stale generation must not resurrect visitor.txt"
+        );
+
+        // Forgetting a refused visitor removes it from disk too.
+        let (_, gen1) = tube.cached_visitor();
+        assert!(tube.adopt_visitor("visitor_b", gen1));
+        tube.write_visitor_if_current("visitor_b", gen1, write);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "visitor_b");
+        tube.forget_visitor("visitor_b");
+        tube.remove_visitor_if_empty(remove);
+        assert!(!file.exists());
+
+        // A queued remove must not wipe out a replacement ID adopted since.
+        let (_, gen2) = tube.cached_visitor();
+        assert!(tube.adopt_visitor("visitor_c", gen2));
+        tube.write_visitor_if_current("visitor_c", gen2, write);
+        tube.remove_visitor_if_empty(remove);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "visitor_c");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_visitor_from_response_context() {
+        let ok = r#"{"responseContext":{"visitorData":"CgtZbW9f%3D%3D"},"contents":{}}"#;
+        assert_eq!(extract_visitor(ok).as_deref(), Some("CgtZbW9f%3D%3D"));
+        // Leading scan skips parsing the rest of the body.
+        let truncated =
+            r#"{"responseContext":{"visitorData":"CgtAbc_1-2%3D"},"contents":{not json"#;
+        assert_eq!(extract_visitor(truncated).as_deref(), Some("CgtAbc_1-2%3D"));
+        let html = r#"<script>ytcfg.set({"visitorData":"CgtHtml99%3D"});</script>"#;
+        assert_eq!(extract_visitor(html).as_deref(), Some("CgtHtml99%3D"));
+        let bad = r#"{"responseContext":{"visitorData":"a\r\nb"}}"#;
+        assert_eq!(extract_visitor(bad), None);
+        let empty = r#"{"responseContext":{"visitorData":""}}"#;
+        assert_eq!(extract_visitor(empty), None);
+        assert_eq!(extract_visitor("{}"), None);
+    }
+
+    #[test]
+    fn content_locale_validates_hl_and_gl() {
+        assert_eq!(ContentLocale::ENGLISH.hl(), "en");
+        assert_eq!(ContentLocale::ENGLISH.gl(), None);
+        let ja_jp = ContentLocale::new(Some("ja".into()), Some("JP".into()));
+        assert_eq!(ja_jp.hl(), "ja");
+        assert_eq!(ja_jp.gl(), Some("JP"));
+        let invalid = ContentLocale::new(Some("xx".into()), Some("ZZ".into()));
+        assert_eq!(invalid.hl(), i18n::youtube_language());
+        assert_eq!(invalid.gl(), None);
+        assert_eq!(i18n::youtube_language_for("zh-CN"), "zh-Hans");
+        assert_eq!(i18n::youtube_language_for("es"), "es-419");
+        assert!(!i18n::content_language_name("ja").is_empty());
+        assert!(!i18n::content_region_name("JP").is_empty());
+    }
+
+    #[test]
+    fn no_session_watch_disables_watching_without_dropping_flags() {
+        let dir = std::env::temp_dir().join(format!("lily-watch-flag-{}", std::process::id()));
+        let tube = InnerTube::new(&dir);
+        let q = tube.query();
+        assert!(q.watches_session);
+        let unwatched = q.no_session_watch();
+        assert!(!unwatched.watches_session);
     }
 }
