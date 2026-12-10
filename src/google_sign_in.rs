@@ -2,6 +2,12 @@
 //! Google's reaches YouTube Music signed in, its cookies sign the app in as
 //! pasted ones do; Spotify's hands over the web player's session cookie.
 
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
 use raw_window_handle::HasWindowHandle;
 use slint::ComponentHandle;
 use url::Url;
@@ -165,20 +171,120 @@ fn open_in_browser(url: &str) {
     }
 }
 
+fn build_web_view<'a>(
+    context: &'a mut WebContext,
+    url: &str,
+    incognito: bool,
+) -> WebViewBuilder<'a> {
+    WebViewBuilder::new_with_web_context(context)
+        .with_url(url)
+        .with_incognito(incognito)
+        .with_additional_browser_args(browser_args())
+        .with_download_started_handler(|_, _| false)
+}
+
 /// In private mode a page's cookies stay in memory; the folder only keeps
 /// WebView2's own files out of the exe's directory.
 pub fn web_context() -> WebContext {
     WebContext::new(Some(crate::settings::data_dir().join("webview")))
 }
 
-/// Every WebView2 in the app: private, without downloads, and with the same
-/// arguments, as WebView2 opens the shared folder only with those it began with.
+/// Sign-in WebView2: private, without downloads, and with consistent Chromium flags.
 pub fn web_view<'a>(context: &'a mut WebContext, url: &str) -> WebViewBuilder<'a> {
-    WebViewBuilder::new_with_web_context(context)
-        .with_url(url)
-        .with_incognito(true)
-        .with_additional_browser_args(browser_args())
-        .with_download_started_handler(|_, _| false)
+    build_web_view(context, url, true)
+}
+
+const LYRICS_PASS_STORAGE: &[&str] = &[
+    "Local Storage",
+    "Session Storage",
+    "IndexedDB",
+    "Service Worker",
+];
+/// Bumped on every Turnstile launch so a prior drop's background sweep stops early.
+static LYRICS_PASS_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Dedicated profile folder for Cloudflare Turnstile so HTTP assets stay cached on disk.
+fn lyrics_pass_dir() -> PathBuf {
+    crate::settings::data_dir().join("webview-lyrics-pass")
+}
+
+/// Removes Turnstile cookies and DOM storage while keeping `Cache` and `Code Cache`;
+/// returns `true` when no target files or folders remain.
+pub fn clear_lyrics_pass_site_data(dir: &Path) -> bool {
+    let default = dir.join("EBWebView").join("Default");
+    let mut clean = true;
+    for cookie_dir in [default.join("Network"), default.clone()] {
+        let Ok(entries) = std::fs::read_dir(&cookie_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with("Cookies")
+                && entry.file_type().is_ok_and(|t| t.is_file())
+                && let Err(e) = std::fs::remove_file(entry.path())
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                clean = false;
+            }
+        }
+    }
+    for folder in LYRICS_PASS_STORAGE {
+        if let Err(e) = std::fs::remove_dir_all(default.join(folder))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            clean = false;
+        }
+    }
+    clean
+}
+
+/// Retries `clear_lyrics_pass_site_data` after brief settle delays while `still_current` holds.
+fn clear_lyrics_pass_with_retries(
+    dir: &Path,
+    delays: &[Duration],
+    mut still_current: impl FnMut() -> bool,
+) {
+    for &delay in delays {
+        std::thread::sleep(delay);
+        if !still_current() || clear_lyrics_pass_site_data(dir) {
+            return;
+        }
+    }
+}
+
+/// Sweeps Turnstile cookies and storage off the UI thread once WebView2 releases file locks.
+pub fn clear_lyrics_pass_site_data_async() {
+    let dir = lyrics_pass_dir();
+    let generation = LYRICS_PASS_GEN.load(Ordering::Acquire);
+    let _ = std::thread::Builder::new()
+        .name("lyrics-pass-clean".into())
+        .spawn(move || {
+            clear_lyrics_pass_with_retries(
+                &dir,
+                &[
+                    Duration::from_millis(150),
+                    Duration::from_millis(500),
+                    Duration::from_millis(1000),
+                ],
+                || LYRICS_PASS_GEN.load(Ordering::Acquire) == generation,
+            );
+        });
+}
+
+/// Dedicated non-incognito context for Turnstile, cleared of cookies/storage before launch.
+pub fn lyrics_pass_context() -> WebContext {
+    LYRICS_PASS_GEN.fetch_add(1, Ordering::AcqRel);
+    let dir = lyrics_pass_dir();
+    clear_lyrics_pass_site_data(&dir);
+    WebContext::new(Some(dir))
+}
+
+/// Turnstile WebView2 sharing the persistent HTTP disk cache with downloads disabled.
+pub fn lyrics_pass_view<'a>(context: &'a mut WebContext, url: &str) -> WebViewBuilder<'a> {
+    build_web_view(context, url, false)
 }
 
 pub struct SignIn {
@@ -265,13 +371,19 @@ fn google_session(webview: &WebView) -> Option<String> {
         // override). Kept rather than refused, as it works for a while.
         log::warn!("Google bound the sign-in to the sign-in window, so it will lapse");
     }
-    Some(
-        cookies
-            .iter()
-            .map(|c| format!("{}={}", c.name(), c.value()))
-            .collect::<Vec<_>>()
-            .join("; "),
-    )
+    Some(format_google_cookies(
+        cookies.iter().map(|c| (c.name(), c.value())),
+    ))
+}
+
+/// Joins and prunes captured YouTube Music cookies to the essential session set.
+fn format_google_cookies<'a>(cookies: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let raw = cookies
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    crate::api::prune_cookies(&raw)
 }
 
 /// The `sp_dc` cookie's value, once the page is on the web player.
@@ -352,5 +464,84 @@ mod tests {
         assert!(!allowed("https://spotify.com/"));
         assert!(!allowed("https://music.youtube.com/"));
         assert!(!allowed("https://www.spotify.com.evil.com/"));
+    }
+
+    #[test]
+    fn prunes_captured_google_cookies_to_essential_names() {
+        let header = format_google_cookies([
+            ("SAPISID", "s1"),
+            ("VISITOR_INFO1_LIVE", "bloat"),
+            ("SID", "a1"),
+            ("YSC", "drop"),
+            ("__Secure-3PAPISID", "s3"),
+            ("PREF", "tz=UTC"),
+        ]);
+        assert_eq!(header, "SAPISID=s1; SID=a1; __Secure-3PAPISID=s3");
+    }
+
+    #[test]
+    fn clears_turnstile_cookies_and_storage_while_preserving_http_caches() {
+        let dir = std::env::temp_dir().join(format!("lily-turnstile-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let default = dir.join("EBWebView").join("Default");
+
+        // Safe no-op before the profile exists.
+        assert!(clear_lyrics_pass_site_data(&dir));
+
+        let files = [
+            "Network/Cookies",
+            "Network/Cookies-journal",
+            "Local Storage/leveldb/000001.ldb",
+            "Session Storage/000001.ldb",
+            "IndexedDB/https_lyrics/000001.ldb",
+            "Service Worker/ScriptCache/item",
+            "Cache/Cache_Data/f_000001",
+            "Code Cache/js/turnstile",
+            "Code Cache/wasm/module",
+        ];
+        for rel in files {
+            let path = default.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"data").unwrap();
+        }
+
+        assert!(clear_lyrics_pass_site_data(&dir));
+
+        assert!(!default.join("Network/Cookies").exists());
+        assert!(!default.join("Network/Cookies-journal").exists());
+        assert!(!default.join("Local Storage").exists());
+        assert!(!default.join("Session Storage").exists());
+        assert!(!default.join("IndexedDB").exists());
+        assert!(!default.join("Service Worker").exists());
+        assert!(default.join("Cache/Cache_Data/f_000001").exists());
+        assert!(default.join("Code Cache/js/turnstile").exists());
+        assert!(default.join("Code Cache/wasm/module").exists());
+
+        // Superseded background sweep leaves a new Turnstile session untouched.
+        let cookies = default.join("Network/Cookies");
+        std::fs::write(&cookies, b"fresh").unwrap();
+        clear_lyrics_pass_with_retries(&dir, &[Duration::ZERO], || false);
+        assert!(cookies.exists());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(&cookies)
+                .unwrap();
+            assert!(
+                !clear_lyrics_pass_site_data(&dir),
+                "locked file reports incomplete"
+            );
+            drop(lock);
+            clear_lyrics_pass_with_retries(&dir, &[Duration::ZERO], || true);
+            assert!(!cookies.exists(), "retry sweeps once lock releases");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
