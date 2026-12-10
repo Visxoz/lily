@@ -1,52 +1,172 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { PillButton } from "../widgets/buttons.slint";
+import { PillButton, PillGroup } from "../widgets/buttons.slint";
+import { Toggle } from "../widgets/toggle.slint";
 import { Dialog } from "dialog.slint";
 
-/// Lines of the song shown, picked to share as a picture; taken as the card
-/// opens, so a song changing underneath leaves it be.
-export global LyricShare {
-    /// The lyrics shown can be shared.
-    in property <bool> available;
-    in-out property <bool> open;
-    in property <string> title;
-    in property <string> artists;
-    /// The sung lines, breaks left out.
-    in property <[string]> lines;
-    /// The line sung as it opened, else the first, which the list shows.
-    in property <int> start;
-    /// The run picked, `first` to `last`, and its lines.
-    in property <int> first;
-    in property <int> last;
-    in property <[string]> picked;
-    in property <image> cover;
-    in property <image> backdrop;
-    callback share();
-    callback pick(index: int);
-    callback save();
-    callback copy();
-    /// Gone from the screen, so what it held can go.
-    callback closed();
+/// A word or syllable as sung, its text keeping any space after it.
+export struct LyricWord {
+    text: string,
+    start: float,
+    end: float,
 }
 
-/// The lines at one size.
-component Lines inherits VerticalLayout {
-    in property <[string]> lines;
+/// A line's text, or its words filling in as sung. Word-timed lines always
+/// wrap as words, so a line keeps its height as it starts and ends.
+export component Sung inherits VerticalLayout {
+    in property <string> text;
+    in property <[LyricWord]> words;
+    in property <bool> trailing;
+    in property <float> time;
+    in property <bool> current;
+    /// The line's opacity; the current line's unsung words take `rest`.
+    in property <float> line-alpha: 1;
+    in property <float> rest: 0.5;
     in property <length> size;
-    spacing: root.size / 2;
-    for line in root.lines: Text {
-        text: line;
+    in property <color> colour;
+    /// Fading out under the lyrics' top edge, in the colour so it doesn't lag
+    /// behind the scroll as the animated opacity would.
+    in property <float> edge: 1;
+    property <color> shown: root.colour.transparentize(1 - root.edge);
+    if root.words.length == 0: Text {
+        text: root.text;
         wrap: word-wrap;
+        horizontal-alignment: root.trailing ? right : left;
         font-size: root.size;
         font-weight: 700;
         font-family: Theme.display-font;
-        color: Theme.on-colour;
+        color: root.shown;
+        opacity: root.line-alpha;
+        animate opacity { duration: Theme.normal; }
+    }
+    if root.words.length > 0: FlexboxLayout {
+        alignment: root.trailing ? end : start;
+        for word in root.words: Text {
+            // How much has been sung, 0 to 1; zero-length words light as soon as they start.
+            property <float> sung: root.current
+                ? (word.end > word.start ? clamp((root.time - word.start) / (word.end - word.start), 0, 1) : root.time >= word.start ? 1 : 0)
+                : 0;
+            property <color> dim: root.colour.with-alpha((root.current ? root.rest : root.line-alpha) * root.edge);
+            text: word.text;
+            font-size: root.size;
+            font-weight: 700;
+            font-family: Theme.display-font;
+            // A hard stop where the singing has got to.
+            color: self.sung <= 0 ? self.dim
+                : self.sung >= 1 ? root.shown
+                : @linear-gradient(90deg, root.shown 0%, root.shown self.sung * 100%, self.dim self.sung * 100%, self.dim 100%);
+        }
+    }
+}
+
+/// Picked lyric lines and share dialog state; snapshotted when the dialog opens,
+/// so a song changing underneath leaves it be.
+export global LyricShare {
+    /// The lyrics shown can be shared.
+    in property <bool> available;
+    /// Panel line-picking mode is active.
+    in property <bool> picking;
+    /// Picked range in the panel's original line indices, -1 when not picking.
+    in property <int> pick-first: -1;
+    in property <int> pick-last: -1;
+    /// Picked non-break line count (1 to 5).
+    in property <int> pick-count;
+
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> artists;
+    /// Picked lines and their word timings.
+    in property <[string]> picked;
+    in property <[[LyricWord]]> picked-words;
+    in property <image> cover;
+    in property <image> backdrop;
+    in property <image> frosted;
+    in property <float> frost-scrim: 0.4;
+    in property <color> solid-colour: #121212;
+    in property <bool> has-look;
+    /// Synced selection can export as video.
+    in property <bool> has-clip;
+    /// 0 Video, 1 Image.
+    in-out property <int> format: 1;
+    /// 0 Glow, 1 Frost, 2 Solid.
+    in-out property <int> style: 0;
+    /// 0 Card (4:5), 1 Story (9:16).
+    in-out property <int> shape: 0;
+    in-out property <bool> show-brand: true;
+    /// Song time shown in the 30 fps Video preview.
+    in property <float> preview-time;
+    /// Video export is running.
+    in property <bool> saving;
+
+    callback toggle-picking();
+    callback cancel-picking();
+    callback pick(index: int);
+    callback share();
+    callback set-format(format: int);
+    callback save();
+    callback copy();
+    /// Dialog started closing, so preview and any video export stop at once.
+    callback closing();
+    /// Gone from the screen after fade-out, so what it held can go.
+    callback closed();
+}
+
+/// Shared card background for both the card itself and the style swatches.
+component CardBackground inherits Rectangle {
+    in property <int> style;
+    in property <bool> has-look: true;
+    in property <image> backdrop;
+    in property <image> frosted;
+    in property <float> frost-scrim: 0.4;
+    in property <color> solid-colour: #121212;
+    background: !root.has-look ? #121212 : root.style == 2 ? root.solid-colour : #000000;
+    clip: true;
+
+    // Glow: artwork B-spline mesh; also fallback when Frost has no blurred cover.
+    if root.has-look && (root.style == 0 || (root.style == 1 && root.frosted.width == 0)): Image {
+        width: 100%;
+        height: 100%;
+        source: root.backdrop;
+        image-fit: fill;
+    }
+    // Frost: blurred square cover + adaptive dark scrim so white text reads.
+    if root.has-look && root.style == 1 && root.frosted.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.frosted;
+        image-fit: cover;
+    }
+    if root.has-look && root.style == 1 && root.frosted.width > 0: Rectangle {
+        background: #000000.with-alpha(root.frost-scrim);
+    }
+    // Darker towards the foot where the track title sits.
+    if root.has-look && root.style != 2: Rectangle {
+        background: @linear-gradient(180deg, #00000000 50%, #00000099 100%);
+    }
+}
+
+/// The card's lines at one size, word-swept when `timed` is true.
+component CardLines inherits VerticalLayout {
+    in property <[string]> lines;
+    in property <[[LyricWord]]> words;
+    in property <length> size;
+    in property <float> time;
+    in property <bool> timed;
+    spacing: root.size / 2;
+    for line[i] in root.lines: Sung {
+        text: line;
+        words: root.words[i];
+        time: root.time;
+        current: root.timed;
+        line-alpha: 1;
+        rest: 0.5;
+        size: root.size;
+        colour: Theme.on-colour;
     }
 }
 
 /// Unseen, the lines measured at `size`: `fit` is it should they fit
 /// `room`, else `otherwise`, which is measured only then.
-component Fit inherits Lines {
+component Fit inherits CardLines {
     in property <length> room;
     in property <length> otherwise;
     out property <length> fit: self.preferred-height <= root.room ? root.size : root.otherwise;
@@ -75,22 +195,74 @@ export component ShareCard inherits Rectangle {
     @children
 }
 
-export component LyricCard inherits ShareCard {
+/// Shared lyric card: 3 styles (Glow/Frost/Solid), 2 shapes (Card 4:5 / Story 9:16),
+/// and 3 layers (`0` All, `1` Still, `2` Lines) for two-layer video encoding.
+export component LyricCard inherits Rectangle {
+    in property <length> unit: 1px;
     in property <string> title;
     in property <string> artists;
     in property <[string]> lines;
+    in property <[[LyricWord]]> words;
     in property <image> cover;
+    in property <image> backdrop;
+    in property <image> frosted;
+    in property <float> frost-scrim: 0.4;
+    in property <color> solid-colour: #121212;
+    in property <bool> has-look: true;
+    in property <int> style: 0;
+    in property <int> shape: 0;
+    in property <bool> show-brand: true;
+    in property <bool> timed: false;
+    in property <float> time: 0;
+    /// 0 All, 1 Still (background + brand + footer), 2 Lines (transparent + lines only).
+    in property <int> layer: 0;
+
+    property <length> pad: 28 * root.unit;
     property <length> gap: 20 * root.unit;
-    property <length> cover-size: 48 * root.unit;
-    // What the lines have, once the header and the name are in.
-    property <length> room: root.height - 2 * root.pad - root.cover-size - 2 * root.gap - name.preferred-height;
+    property <length> cover-size: 44 * root.unit;
+    property <color> secondary: Theme.on-colour.with-alpha(0.7);
+    property <length> brand-h: root.show-brand ? brand-measure.preferred-height + root.gap : 0px;
+    property <length> room: root.height - 2 * root.pad - root.cover-size - root.gap - root.brand-h;
     property <length> inner: root.width - 2 * root.pad;
-    // Smaller type only where five long lines won't fit, clipped past 8.
-    property <length> size: at-26.fit;
+    // Story starts at 30pt; smaller type only where long lines won't fit, invariant across frames.
+    property <length> size: root.shape == 1 ? at-30.fit : at-26.fit;
+
+    width: 360 * root.unit;
+    height: (root.shape == 1 ? 640 : 450) * root.unit;
+    clip: true;
+    background: transparent;
+
+    if root.layer != 2: CardBackground {
+        width: 100%;
+        height: 100%;
+        style: root.style;
+        has-look: root.has-look;
+        backdrop: root.backdrop;
+        frosted: root.frosted;
+        frost-scrim: root.frost-scrim;
+        solid-colour: root.solid-colour;
+    }
+
+    brand-measure := Text {
+        visible: false;
+        text: "Lily";
+        font-size: 13 * root.unit;
+        font-weight: 700;
+    }
+
+    at-30 := Fit {
+        width: root.inner;
+        lines: root.lines;
+        words: root.words;
+        room: root.room;
+        size: 30 * root.unit;
+        otherwise: at-26.fit;
+    }
 
     at-26 := Fit {
         width: root.inner;
         lines: root.lines;
+        words: root.words;
         room: root.room;
         size: 26 * root.unit;
         otherwise: at-22.fit;
@@ -99,6 +271,7 @@ export component LyricCard inherits ShareCard {
     at-22 := Fit {
         width: root.inner;
         lines: root.lines;
+        words: root.words;
         room: root.room;
         size: 22 * root.unit;
         otherwise: at-19.fit;
@@ -107,6 +280,7 @@ export component LyricCard inherits ShareCard {
     at-19 := Fit {
         width: root.inner;
         lines: root.lines;
+        words: root.words;
         room: root.room;
         size: 19 * root.unit;
         otherwise: at-16.fit;
@@ -115,6 +289,7 @@ export component LyricCard inherits ShareCard {
     at-16 := Fit {
         width: root.inner;
         lines: root.lines;
+        words: root.words;
         room: root.room;
         size: 16 * root.unit;
         otherwise: at-13.fit;
@@ -123,6 +298,7 @@ export component LyricCard inherits ShareCard {
     at-13 := Fit {
         width: root.inner;
         lines: root.lines;
+        words: root.words;
         room: root.room;
         size: 13 * root.unit;
         otherwise: at-10.fit;
@@ -131,6 +307,7 @@ export component LyricCard inherits ShareCard {
     at-10 := Fit {
         width: root.inner;
         lines: root.lines;
+        words: root.words;
         room: root.room;
         size: 10 * root.unit;
         otherwise: 8 * root.unit;
@@ -139,9 +316,35 @@ export component LyricCard inherits ShareCard {
     VerticalLayout {
         padding: root.pad;
         spacing: root.gap;
+
+        if root.show-brand: Text {
+            text: "Lily";
+            horizontal-alignment: right;
+            font-size: 13 * root.unit;
+            font-weight: 700;
+            color: root.layer == 2 ? transparent : root.secondary;
+        }
+
+        Rectangle {
+            height: root.room;
+            clip: true;
+            visible: root.layer != 1;
+            CardLines {
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                lines: root.lines;
+                words: root.words;
+                size: root.size;
+                time: root.time;
+                timed: root.timed;
+            }
+        }
+
         HorizontalLayout {
             height: root.cover-size;
             spacing: 12 * root.unit;
+            visible: root.layer != 2;
             if root.cover.width > 0: Rectangle {
                 width: root.cover-size;
                 border-radius: 4 * root.unit;
@@ -174,145 +377,226 @@ export component LyricCard inherits ShareCard {
                 }
             }
         }
-
-        Rectangle {
-            height: root.room;
-            clip: true;
-            Lines {
-                y: 0;
-                width: parent.width;
-                height: self.preferred-height;
-                lines: root.lines;
-                size: root.size;
-            }
-        }
-
-        name := Text {
-            text: "Lily";
-            font-size: 13 * root.unit;
-            font-weight: 700;
-            color: root.secondary;
-        }
     }
 }
 
-/// The card drawn off screen to save or copy, never shown; Rust sets its
+/// The card drawn off screen to save, copy or render video layers; Rust sets its
 /// size and scale.
 export component LyricCardWindow inherits Window {
     // The window's own `title` is taken.
     in property <string> song;
     in property <string> artists;
     in property <[string]> lines;
+    in property <[[LyricWord]]> words;
     in property <image> cover;
     in property <image> backdrop;
+    in property <image> frosted;
+    in property <float> frost-scrim: 0.4;
+    in property <color> solid-colour: #121212;
+    in property <bool> has-look: true;
+    in property <int> style: 0;
+    in property <int> shape: 0;
+    in property <bool> show-brand: true;
+    in property <bool> timed: false;
+    in property <float> time: 0;
+    in property <int> layer: 0;
     default-font-family: "Segoe UI Variable Text";
+    background: root.layer == 2 ? transparent : #000000;
     LyricCard {
         title: root.song;
         artists: root.artists;
         lines: root.lines;
+        words: root.words;
         cover: root.cover;
         backdrop: root.backdrop;
+        frosted: root.frosted;
+        frost-scrim: root.frost-scrim;
+        solid-colour: root.solid-colour;
+        has-look: root.has-look;
+        style: root.style;
+        shape: root.shape;
+        show-brand: root.show-brand;
+        timed: root.timed;
+        time: root.time;
+        layer: root.layer;
     }
 }
 
-/// Lines are picked as one run, so the card reads as sung.
-export component ShareLyricsDialog inherits Dialog {
-    // The card's size at the preview's scale.
-    property <length> preview-unit: 0.8px;
+/// Circular 30px style swatch with an active border ring.
+component StyleSwatch inherits Rectangle {
+    in property <int> style;
+    in property <bool> active;
+    in property <string> label;
+    callback clicked();
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    border-width: 2px;
+    border-color: root.active ? Theme.text : Theme.divider;
+    animate border-color { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
 
-    /// Puts the line the card opened on in the middle of the list.
-    function centre(y: length, height: length) {
-        scroll.content-y = clamp(scroll.visible-height / 2 - y - height / 2, min(0px, scroll.visible-height - scroll.content-height), 0px);
+    CardBackground {
+        x: 4px;
+        y: 4px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        style: root.style;
+        has-look: LyricShare.has-look;
+        backdrop: LyricShare.backdrop;
+        frosted: LyricShare.frosted;
+        frost-scrim: LyricShare.frost-scrim;
+        solid-colour: LyricShare.solid-colour;
+        transform-scale: touch.pressed ? 0.92 : 1.0;
+        animate transform-scale { duration: Theme.fast; }
     }
 
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Share dialog with full-height uniformly scaled preview and 2 compact option rows.
+export component ShareLyricsDialog inherits Dialog {
+    property <bool> is-video: LyricShare.has-clip && LyricShare.format == 0;
+    property <length> preview-area-h: clamp(root.height - 320px, 240px, 500px);
+    property <float> card-h: LyricShare.shape == 1 ? 640 : 450;
+    property <length> preview-unit: min(1px, min(404px / 360, root.preview-area-h / root.card-h));
+
     title: @tr("Share lyrics");
-    dialog-width: 720px;
+    dialog-width: 460px;
     open: LyricShare.open;
     close => { LyricShare.open = false; }
-    HorizontalLayout {
-        height: 450 * root.preview-unit;
-        spacing: 24px;
+    changed open => {
+        if !self.open {
+            LyricShare.closing();
+        }
+    }
+
+    VerticalLayout {
+        spacing: 14px;
+
+        // Uniformly scaled preview centred in a steady-height frame.
         Rectangle {
-            width: card.width;
-            border-radius: Theme.panel-radius;
-            clip: true;
-            card := LyricCard {
-                unit: root.preview-unit;
-                title: LyricShare.title;
-                artists: LyricShare.artists;
-                lines: LyricShare.picked;
-                cover: LyricShare.cover;
-                backdrop: LyricShare.backdrop;
+            height: root.preview-area-h;
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: card.width;
+                height: card.height;
+                border-radius: Theme.panel-radius;
+                clip: true;
+                card := LyricCard {
+                    unit: root.preview-unit;
+                    title: LyricShare.title;
+                    artists: LyricShare.artists;
+                    lines: LyricShare.picked;
+                    words: LyricShare.picked-words;
+                    cover: LyricShare.cover;
+                    backdrop: LyricShare.backdrop;
+                    frosted: LyricShare.frosted;
+                    frost-scrim: LyricShare.frost-scrim;
+                    solid-colour: LyricShare.solid-colour;
+                    has-look: LyricShare.has-look;
+                    style: LyricShare.style;
+                    shape: LyricShare.shape;
+                    show-brand: LyricShare.show-brand;
+                    timed: root.is-video;
+                    time: LyricShare.preview-time;
+                }
             }
         }
 
-        VerticalLayout {
-            spacing: 12px;
-            Text {
-                text: @tr("Pick up to five lines");
-                font-size: 13px;
-                color: Theme.text-secondary;
-            }
+        // Compact 2-row controls, locked while a video export runs.
+        Rectangle {
+            height: controls.preferred-height;
+            opacity: LyricShare.saving ? 0.5 : 1;
+            controls := VerticalLayout {
+                spacing: 12px;
 
-            scroll := ScrollView {
-                vertical-stretch: 1;
-                content-width: self.visible-width;
-                content-height: list.preferred-height;
-                list := VerticalLayout {
-                    width: scroll.visible-width;
-                    spacing: 2px;
-                    for line[i] in LyricShare.lines: row := TouchArea {
-                        property <bool> picked: i >= LyricShare.first && i <= LyricShare.last;
-                        mouse-cursor: pointer;
-                        accessible-role: checkbox;
-                        accessible-label: line;
-                        accessible-checkable: true;
-                        accessible-checked: self.picked;
-                        accessible-action-default => { LyricShare.pick(i); }
-                        clicked => { LyricShare.pick(i); }
-                        function centre-if-start() {
-                            if i == LyricShare.start {
-                                root.centre(self.y, self.height);
-                            }
+                if LyricShare.has-clip || LyricShare.has-look: HorizontalLayout {
+                    spacing: 12px;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+                    if LyricShare.has-clip: PillGroup {
+                        labels: [@tr("Video"), @tr("Image")];
+                        current: LyricShare.format;
+                        picked(i) => { LyricShare.set-format(i); }
+                    }
+                    if !LyricShare.has-clip: Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    if LyricShare.has-look: HorizontalLayout {
+                        spacing: 6px;
+                        StyleSwatch {
+                            style: 0;
+                            active: LyricShare.style == 0;
+                            label: @tr("Glow");
+                            clicked => { LyricShare.style = 0; }
                         }
-                        // Rows above it settle their wrapped heights after.
-                        init => { self.centre-if-start(); }
-                        changed y => { self.centre-if-start(); }
-                        changed height => { self.centre-if-start(); }
-                        Rectangle {
-                            border-radius: Theme.panel-radius;
-                            background: row.picked ? Theme.accent.with-alpha(0.18) : row.has-hover ? Theme.hover : transparent;
+                        if LyricShare.frosted.width > 0: StyleSwatch {
+                            style: 1;
+                            active: LyricShare.style == 1;
+                            label: @tr("Frost");
+                            clicked => { LyricShare.style = 1; }
                         }
+                        StyleSwatch {
+                            style: 2;
+                            active: LyricShare.style == 2;
+                            label: @tr("Solid");
+                            clicked => { LyricShare.style = 2; }
+                        }
+                    }
+                }
 
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            padding-top: 6px;
-                            padding-bottom: 6px;
-                            Text {
-                                text: line;
-                                wrap: word-wrap;
-                                font-size: 15px;
-                                font-weight: 600;
-                                color: row.picked ? Theme.text : Theme.text-secondary;
-                            }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: space-between;
+                    PillGroup {
+                        labels: [@tr("Card"), @tr("Story")];
+                        current: LyricShare.shape;
+                        picked(i) => { LyricShare.shape = i; }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: @tr("Show Lily name");
+                            vertical-alignment: center;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.text;
+                        }
+                        Toggle {
+                            y: (parent.height - self.height) / 2;
+                            checked <=> LyricShare.show-brand;
                         }
                     }
                 }
             }
+            if LyricShare.saving: TouchArea { }
+        }
 
-            HorizontalLayout {
-                alignment: end;
-                spacing: 12px;
-                PillButton {
-                    text: @tr("Copy");
-                    clicked => { LyricShare.copy(); }
-                }
-
-                PillButton {
-                    text: @tr("Save");
-                    primary: true;
-                    clicked => { LyricShare.save(); }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 12px;
+            if !root.is-video: PillButton {
+                text: @tr("Copy");
+                clicked => { LyricShare.copy(); }
+            }
+            PillButton {
+                text: root.is-video && LyricShare.saving ? @tr("Saving…") : @tr("Save");
+                primary: true;
+                opacity: root.is-video && LyricShare.saving ? 0.55 : 1;
+                clicked => {
+                    if !LyricShare.saving {
+                        LyricShare.save();
+                    }
                 }
             }
         }

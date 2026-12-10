@@ -1,27 +1,133 @@
+import { LineEdit } from "std-widgets.slint";
 import { Icons, Theme } from "../theme.slint";
-import { PlaylistChoice } from "../types.slint";
-import { Icon } from "../widgets/buttons.slint";
+import { PlaylistChoice, PlaylistPickerExtras } from "../types.slint";
+import { Icon, PillButton } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
 import { ListPlaceholder } from "../widgets/skeleton.slint";
+import { Spinner } from "../widgets/spinner.slint";
 import { Dialog } from "dialog.slint";
 
+/// Multi-select playlist picker with inline creation and Save/Cancel footer.
 export component PlaylistPicker inherits Dialog {
     in-out property <bool> picker-open;
     in property <bool> picker-loading;
     in property <[PlaylistChoice]> playlist-choices;
-    callback pick-playlist(index: int);
+
+    property <bool> adding;
+    property <string> new-name;
+
+    function reset-inline() {
+        root.adding = false;
+        root.new-name = "";
+    }
+
+    function submit-new() {
+        if !PlaylistPickerExtras.creating && root.new-name != "" {
+            PlaylistPickerExtras.create(root.new-name);
+            root.reset-inline();
+        }
+    }
+
+    function dismiss() {
+        root.reset-inline();
+        root.picker-open = false;
+        PlaylistPickerExtras.close();
+    }
 
     title: @tr("Save to playlist");
-    dialog-width: 420px;
+    dialog-width: 440px;
     open: root.picker-open;
-    close => { root.picker-open = false; }
-    if root.picker-loading: ListPlaceholder { }
-    if !root.picker-loading && root.playlist-choices.length == 0: Text {
-        text: @tr("You have no playlists of your own yet.");
+    opened => { root.reset-inline(); }
+    close => { root.dismiss(); }
+
+    if PlaylistPickerExtras.local: Text {
+        text: @tr("On this PC");
+        font-size: 13px;
         color: Theme.text-secondary;
     }
+
+    if !root.picker-loading && PlaylistPickerExtras.creating: HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        height: 40px;
+        Spinner {
+            y: (parent.height - self.height) / 2;
+            size: 16px;
+            color: Theme.text-secondary;
+        }
+
+        Text {
+            text: @tr("Creating playlist…");
+            vertical-alignment: center;
+            font-size: 13px;
+            color: Theme.text-secondary;
+        }
+    }
+
+    if !root.picker-loading && !PlaylistPickerExtras.creating && !root.adding: Rectangle {
+        height: 40px;
+        border-radius: 6px;
+        background: add-touch.has-hover ? Theme.hover : transparent;
+        add-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.new-name = "";
+                root.adding = true;
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 12px;
+            Icon {
+                y: (parent.height - self.height) / 2;
+                path: Icons.add;
+                size: 18px;
+                color: Theme.accent;
+            }
+
+            Text {
+                text: @tr("New playlist");
+                vertical-alignment: center;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+        }
+    }
+
+    if !root.picker-loading && !PlaylistPickerExtras.creating && root.adding: HorizontalLayout {
+        spacing: 8px;
+        init => { new-field.focus(); }
+        new-field := LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.new-name;
+            placeholder-text: @tr("Playlist name");
+            accepted => { root.submit-new(); }
+        }
+
+        PillButton {
+            y: (parent.height - self.height) / 2;
+            text: @tr("Add");
+            primary: true;
+            small: true;
+            opacity: root.new-name != "" ? 1 : 0.45;
+            clicked => { root.submit-new(); }
+        }
+    }
+
+    if root.picker-loading: ListPlaceholder { }
+
+    if !root.picker-loading && root.playlist-choices.length == 0: Text {
+        text: PlaylistPickerExtras.local ? @tr("You have no playlists on this PC yet.") : @tr("You have no playlists of your own yet.");
+        wrap: word-wrap;
+        color: Theme.text-secondary;
+    }
+
     if !root.picker-loading && root.playlist-choices.length > 0: picks := ListView {
-        height: min(360px, root.playlist-choices.length * 44px);
+        height: min(320px, root.playlist-choices.length * 44px);
         for choice[i] in root.playlist-choices: Rectangle {
             width: picks.visible-width;
             height: 44px;
@@ -29,26 +135,59 @@ export component PlaylistPicker inherits Dialog {
             background: pick.has-hover ? Theme.hover : transparent;
             pick := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.pick-playlist(i); }
+                clicked => { PlaylistPickerExtras.toggle(i); }
             }
 
             HorizontalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 12px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 4px;
+                    background: choice.contains ? Theme.accent : transparent;
+                    border-width: choice.contains ? 0px : 1.5px;
+                    border-color: Theme.ink.with-alpha(0.4);
+                    if choice.contains: Icon {
+                        path: Icons.check;
+                        size: 14px;
+                        color: Theme.on-colour;
+                    }
+                }
+
                 Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     text: choice.title;
                     vertical-alignment: center;
                     overflow: elide;
                     font-size: 14px;
                     color: Theme.text;
                 }
+            }
+        }
+    }
 
-                if choice.contains: Icon {
-                    y: (parent.height - self.height) / 2;
-                    path: Icons.check;
-                    size: 18px;
-                    color: Theme.text-secondary;
+    HorizontalLayout {
+        alignment: end;
+        spacing: 12px;
+        PillButton {
+            text: @tr("Cancel");
+            small: true;
+            clicked => { root.dismiss(); }
+        }
+
+        PillButton {
+            text: @tr("Save");
+            primary: true;
+            small: true;
+            opacity: PlaylistPickerExtras.dirty ? 1 : 0.45;
+            clicked => {
+                if PlaylistPickerExtras.dirty {
+                    root.reset-inline();
+                    PlaylistPickerExtras.save();
                 }
             }
         }

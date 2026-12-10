@@ -111,6 +111,8 @@ export component EqualiserDialog inherits Dialog {
     VerticalLayout {
         spacing: 8px;
         for band[i] in root.eq-bands: HorizontalLayout {
+            property <int> db: round(root.eq-gains[i]);
+            property <string> db-text: self.db > 0 ? @tr("+{} dB", self.db) : @tr("{} dB", self.db);
             spacing: 16px;
             Text {
                 width: 64px;
@@ -118,23 +120,28 @@ export component EqualiserDialog inherits Dialog {
                 vertical-alignment: center;
                 font-size: 13px;
                 color: Theme.text-secondary;
+                accessible-role: none;
             }
 
             Slider {
                 horizontal-stretch: 1;
                 enabled: root.equaliser;
                 value: (root.eq-gains[i] / root.eq-max-db + 1) / 2;
+                accessible-role: slider;
+                accessible-label: band;
+                accessible-value: parent.db-text;
                 changed(v) => { root.set-eq-band(i, v, false); }
                 seek(v) => { root.set-eq-band(i, v, true); }
             }
 
             Text {
                 width: 48px;
-                text: (root.eq-gains[i] > 0 ? "+" : "") + round(root.eq-gains[i]) + " dB";
+                text: parent.db-text;
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 font-size: 13px;
                 color: root.equaliser ? Theme.text : Theme.text-dim;
+                accessible-role: none;
             }
         }
     }

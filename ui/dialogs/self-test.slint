@@ -1,0 +1,138 @@
+import { ScrollView } from "std-widgets.slint";
+import { Icons, Theme } from "../theme.slint";
+import { Icon, PillButton } from "../widgets/buttons.slint";
+import { Spinner } from "../widgets/spinner.slint";
+import { Dialog } from "dialog.slint";
+
+/// One self-test probe's current state and outcome.
+export struct SelfTestRow {
+    title: string,
+    summary: string,
+    detail: string,
+    elapsed: string,
+    /// 0 testing, 1 passed, 2 failed.
+    status: int,
+}
+
+export global SelfTest {
+    in-out property <bool> open;
+    in property <[SelfTestRow]> rows;
+    in property <bool> done;
+    callback run();
+    callback copy();
+    callback close();
+    callback closed();
+}
+
+export component SelfTestDialog inherits Dialog {
+    title: @tr("Is playback working?");
+    dialog-width: 540px;
+    open: SelfTest.open;
+    close => { SelfTest.close(); }
+
+    Text {
+        text: @tr("Lily asks YouTube and the lyrics hub as a song would. Copy the results into a bug report.");
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+
+    box := Rectangle {
+        height: min(380px, rows-box.preferred-height);
+        ScrollView {
+            width: box.width + 14px;
+            height: box.height;
+            content-width: self.visible-width;
+            content-height: rows-box.preferred-height;
+            rows-box := VerticalLayout {
+                width: box.width;
+                spacing: 14px;
+                alignment: start;
+                for row in SelfTest.rows: HorizontalLayout {
+                    spacing: 16px;
+                    accessible-role: text;
+                    accessible-label: row.status == 0 ? "\{row.title}: \{row.summary}"
+                        : row.status == 1 ? @tr("{}: Passed. {}", row.title, row.summary)
+                        : @tr("{}: Failed. {}", row.title, row.summary);
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: row.title;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            text: row.summary;
+                            font-size: 13px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+
+                        if row.status != 0 && (row.detail != "" || row.elapsed != ""): Text {
+                            text: row.detail != "" && row.elapsed != "" ? "\{row.detail} · \{row.elapsed}"
+                                : row.detail != "" ? row.detail : row.elapsed;
+                            font-size: 12px;
+                            color: Theme.text-dim;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        if row.status == 0: Spinner {
+                            size: 20px;
+                            color: Theme.text-secondary;
+                        }
+                        if row.status == 1: Icon {
+                            path: Icons.check;
+                            size: 22px;
+                            color: Theme.accent;
+                        }
+                        if row.status == 2: Icon {
+                            path: Icons.close;
+                            size: 22px;
+                            color: Theme.text-secondary;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: 12px;
+        PillButton {
+            text: @tr("Run again");
+            small: true;
+            opacity: SelfTest.done ? 1 : 0.45;
+            clicked => {
+                if SelfTest.done {
+                    SelfTest.run();
+                }
+            }
+        }
+
+        PillButton {
+            text: @tr("Copy");
+            primary: true;
+            small: true;
+            opacity: SelfTest.done ? 1 : 0.45;
+            clicked => {
+                if SelfTest.done {
+                    SelfTest.copy();
+                }
+            }
+        }
+    }
+}

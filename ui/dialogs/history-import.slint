@@ -1,0 +1,230 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { ListView } from "../widgets/list.slint";
+import { Spinner } from "../widgets/spinner.slint";
+import { Dialog, SettingRow } from "dialog.slint";
+import { ImportItem } from "playlist-import.slint";
+
+export global HistoryImport {
+    in-out property <bool> open;
+    /// 0 choose source, 1 reading/fetching, 2 empty or error, 3 matching songs.
+    in property <int> phase;
+    in property <bool> lastfm-available;
+    in-out property <string> lastfm-user;
+    in property <string> status;
+    in property <string> note;
+    in property <float> progress;
+    in property <[ImportItem]> items;
+    in property <bool> done;
+    in property <bool> can-retry;
+    in property <bool> saving;
+
+    callback pick-files();
+    callback fetch-lastfm(user: string);
+    callback retry();
+    callback add();
+    callback back();
+    callback close();
+    callback closed();
+}
+
+export component HistoryImportDialog inherits Dialog {
+    property <length> row-height: 48px;
+    title: @tr("Import listening history");
+    dialog-width: 560px;
+    open: HistoryImport.open;
+    backdrop-closes: HistoryImport.phase == 0 || HistoryImport.phase == 2;
+    close => { HistoryImport.close(); }
+
+    if HistoryImport.phase == 0: VerticalLayout {
+        spacing: 18px;
+        SettingRow {
+            label: @tr("Spotify or Google Takeout");
+            detail: @tr("Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON.");
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Choose files");
+                primary: true;
+                small: true;
+                clicked => { HistoryImport.pick-files(); }
+            }
+        }
+
+        if HistoryImport.lastfm-available: Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+
+        if HistoryImport.lastfm-available: VerticalLayout {
+            spacing: 10px;
+            SettingRow {
+                label: "Last.fm";
+                detail: @tr("Reads recent scrobbles for a public Last.fm username, up to the oldest month Replay keeps.");
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    text <=> HistoryImport.lastfm-user;
+                    placeholder-text: @tr("Last.fm username");
+                    accepted(text) => { HistoryImport.fetch-lastfm(text); }
+                }
+
+                PillButton {
+                    y: (parent.height - self.height) / 2;
+                    text: @tr("Fetch");
+                    small: true;
+                    clicked => { HistoryImport.fetch-lastfm(HistoryImport.lastfm-user); }
+                }
+            }
+        }
+    }
+
+    if HistoryImport.phase == 1: VerticalLayout {
+        spacing: 16px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 24px;
+            Spinner {
+                size: 32px;
+            }
+        }
+
+        Text {
+            text: HistoryImport.status;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            padding-top: 12px;
+            PillButton {
+                text: @tr("Cancel");
+                clicked => { HistoryImport.close(); }
+            }
+        }
+    }
+
+    if HistoryImport.phase == 2: VerticalLayout {
+        spacing: 18px;
+        Text {
+            text: HistoryImport.status;
+            wrap: word-wrap;
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 12px;
+            PillButton {
+                text: @tr("Back");
+                clicked => { HistoryImport.back(); }
+            }
+
+            PillButton {
+                text: @tr("Close");
+                primary: true;
+                clicked => { HistoryImport.close(); }
+            }
+        }
+    }
+
+    if HistoryImport.phase == 3: VerticalLayout {
+        spacing: 12px;
+        Text {
+            text: HistoryImport.status;
+            wrap: word-wrap;
+            font-size: 13px;
+            color: Theme.text-secondary;
+        }
+
+        if HistoryImport.note != "": Text {
+            text: HistoryImport.note;
+            wrap: word-wrap;
+            font-size: 12px;
+            color: Theme.text-dim;
+        }
+
+        if !HistoryImport.done: Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.ink.with-alpha(0.15);
+            clip: true;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(HistoryImport.progress, 0, 1);
+                border-radius: 2px;
+                background: Theme.accent;
+            }
+        }
+
+        songs := ListView {
+            height: min(320px, HistoryImport.items.length * root.row-height);
+            for item in HistoryImport.items: Rectangle {
+                width: songs.visible-width;
+                height: root.row-height;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: item.title;
+                            overflow: elide;
+                            font-size: 14px;
+                            color: item.dim ? Theme.text-secondary : Theme.text;
+                        }
+
+                        Text {
+                            text: item.detail;
+                            overflow: elide;
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                        }
+                    }
+
+                    Text {
+                        text: item.note;
+                        vertical-alignment: center;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 12px;
+            if HistoryImport.can-retry: PillButton {
+                text: @tr("Retry");
+                clicked => { HistoryImport.retry(); }
+            }
+
+            PillButton {
+                text: @tr("Cancel");
+                clicked => { HistoryImport.close(); }
+            }
+
+            if HistoryImport.done: PillButton {
+                text: HistoryImport.saving ? @tr("Adding…") : @tr("Add");
+                primary: true;
+                opacity: HistoryImport.saving ? 0.5 : 1;
+                clicked => {
+                    if !HistoryImport.saving {
+                        HistoryImport.add();
+                    }
+                }
+            }
+        }
+    }
+}
