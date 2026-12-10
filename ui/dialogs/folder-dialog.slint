@@ -1,0 +1,303 @@
+import { LineEdit } from "std-widgets.slint";
+import { Icons, Theme } from "../theme.slint";
+import { FolderDialogState } from "../types.slint";
+import { Icon, PillButton } from "../widgets/buttons.slint";
+import { ListView } from "../widgets/list.slint";
+import { Dialog } from "dialog.slint";
+
+/// LineEdit wrapper that focuses once the dialog is visible, even across mode swaps.
+component FocusLineEdit inherits HorizontalLayout {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <bool> active;
+    in property <bool> select-on-focus;
+    callback edited(text: string);
+    callback accepted(text: string);
+
+    function take-focus() {
+        field.focus();
+        if root.select-on-focus {
+            field.select-all();
+        }
+    }
+
+    init => {
+        if root.active {
+            root.take-focus();
+        }
+    }
+    changed active => {
+        if root.active {
+            root.take-focus();
+        }
+    }
+
+    field := LineEdit {
+        horizontal-stretch: 1;
+        text <=> root.text;
+        placeholder-text: root.placeholder-text;
+        edited(t) => { root.edited(t); }
+        accepted(t) => { root.accepted(t); }
+    }
+}
+
+/// Shared modal for moving playlists into folders, filling folders and naming items.
+export component FolderDialog inherits Dialog {
+    property <string> draft-name;
+    property <bool> ready;
+    property <bool> is-open: FolderDialogState.open;
+    property <int> active-mode: FolderDialogState.mode;
+    property <string> seed-name: FolderDialogState.input-text;
+
+    changed is-open => {
+        if !root.is-open {
+            root.ready = false;
+        } else {
+            root.draft-name = FolderDialogState.input-text;
+        }
+    }
+    changed active-mode => {
+        root.draft-name = FolderDialogState.input-text;
+    }
+    changed seed-name => {
+        root.draft-name = root.seed-name;
+    }
+
+    title: FolderDialogState.title;
+    dialog-width: 460px;
+    open: FolderDialogState.open;
+    close => { FolderDialogState.close(); }
+    opened => {
+        root.draft-name = FolderDialogState.input-text;
+        root.ready = true;
+    }
+
+    // Mode 0: pick a folder for a playlist.
+    if FolderDialogState.mode == 0: VerticalLayout {
+        spacing: 12px;
+
+        if FolderDialogState.items.length == 0: Text {
+            text: @tr("No folders yet.");
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+
+        if FolderDialogState.items.length > 0: folders := ListView {
+            height: min(320px, FolderDialogState.items.length * 48px);
+            for item[i] in FolderDialogState.items: Rectangle {
+                width: folders.visible-width;
+                height: 48px;
+                border-radius: 8px;
+                background: folder-touch.has-hover ? Theme.hover : transparent;
+                folder-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { FolderDialogState.toggle(i); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        path: Icons.folder;
+                        size: 20px;
+                        color: item.checked ? Theme.accent : Theme.text-secondary;
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: item.name;
+                            overflow: elide;
+                            font-size: 14px;
+                            font-weight: item.checked ? 600 : 500;
+                            color: item.checked ? Theme.accent : Theme.text;
+                        }
+
+                        if item.subtitle != "": Text {
+                            text: item.subtitle;
+                            overflow: elide;
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                        }
+                    }
+
+                    if item.checked: Icon {
+                        y: (parent.height - self.height) / 2;
+                        path: Icons.check;
+                        size: 18px;
+                        color: Theme.accent;
+                    }
+                }
+            }
+        }
+
+        if FolderDialogState.current-folder-name != "": Rectangle {
+            height: 40px;
+            border-radius: 8px;
+            background: remove-touch.has-hover ? Theme.hover : transparent;
+            remove-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { FolderDialogState.remove-from-folder(); }
+            }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    path: Icons.close;
+                    size: 18px;
+                    color: Theme.text-secondary;
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    text: @tr("Remove from “{}”", FolderDialogState.current-folder-name);
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            PillButton {
+                text: @tr("New folder");
+                small: true;
+                clicked => { FolderDialogState.start-new-folder(); }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            PillButton {
+                text: @tr("Close");
+                small: true;
+                clicked => { FolderDialogState.close(); }
+            }
+        }
+    }
+
+    // Mode 1: fill a folder with playlists.
+    if FolderDialogState.mode == 1: VerticalLayout {
+        spacing: 12px;
+
+        FocusLineEdit {
+            text <=> FolderDialogState.filter;
+            placeholder-text: @tr("Filter playlists");
+            active: root.ready;
+            edited(text) => { FolderDialogState.filter-changed(text); }
+        }
+
+        if FolderDialogState.items.length == 0: Text {
+            text: FolderDialogState.filter != "" ? @tr("No matching playlists.") : @tr("No playlists available.");
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+
+        if FolderDialogState.items.length > 0: playlists := ListView {
+            height: min(340px, FolderDialogState.items.length * 52px);
+            for item[i] in FolderDialogState.items: Rectangle {
+                width: playlists.visible-width;
+                height: 52px;
+                border-radius: 8px;
+                background: playlist-touch.has-hover ? Theme.hover : transparent;
+                playlist-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { FolderDialogState.toggle(i); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 4px;
+                        background: item.checked ? Theme.accent : transparent;
+                        border-width: item.checked ? 0px : 1.5px;
+                        border-color: Theme.ink.with-alpha(0.4);
+                        if item.checked: Icon {
+                            path: Icons.check;
+                            size: 14px;
+                            color: Theme.on-colour;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: item.name;
+                            overflow: elide;
+                            font-size: 14px;
+                            font-weight: 500;
+                            color: Theme.text;
+                        }
+
+                        if item.subtitle != "": Text {
+                            text: item.subtitle;
+                            overflow: elide;
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            PillButton {
+                text: @tr("Done");
+                primary: true;
+                small: true;
+                clicked => { FolderDialogState.close(); }
+            }
+        }
+    }
+
+    // Modes 2 & 3: name input for new playlist, new folder or rename folder.
+    if FolderDialogState.mode == 2 || FolderDialogState.mode == 3: VerticalLayout {
+        spacing: 18px;
+
+        FocusLineEdit {
+            text <=> root.draft-name;
+            placeholder-text: FolderDialogState.mode == 2 ? @tr("Playlist name") : @tr("Folder name");
+            active: root.ready;
+            select-on-focus: true;
+            accepted(text) => { FolderDialogState.submit-name(text); }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 12px;
+            PillButton {
+                text: @tr("Cancel");
+                clicked => { FolderDialogState.close(); }
+            }
+
+            PillButton {
+                text: FolderDialogState.input-text != "" ? @tr("Save") : @tr("Create");
+                primary: true;
+                clicked => { FolderDialogState.submit-name(root.draft-name); }
+            }
+        }
+    }
+}

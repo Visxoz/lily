@@ -1,0 +1,62 @@
+import { LineEdit } from "std-widgets.slint";
+import { Icons, Theme } from "../theme.slint";
+import { ListView } from "../widgets/list.slint";
+import { MenuEntry } from "../widgets/menu.slint";
+import { Dialog } from "dialog.slint";
+
+/// One YouTube Music language or region choice.
+export struct LocaleOption {
+    /// Empty string means follow app language / follow Windows.
+    code: string,
+    name: string,
+    selected: bool,
+}
+
+export global LocalePicker {
+    in-out property <bool> open;
+    /// True for Music region, false for Music language.
+    in property <bool> region;
+    in property <string> title;
+    in property <string> placeholder;
+    in property <string> empty-note;
+    in property <[LocaleOption]> options;
+    callback search(query: string);
+    callback pick(code: string);
+    callback close();
+}
+
+export component LocalePickerDialog inherits Dialog {
+    title: LocalePicker.title;
+    dialog-width: 460px;
+    open: LocalePicker.open;
+    close => { LocalePicker.close(); }
+    opened => {
+        field.text = "";
+        LocalePicker.search("");
+        field.focus();
+    }
+
+    field := LineEdit {
+        placeholder-text: LocalePicker.placeholder;
+        edited(text) => { LocalePicker.search(text); }
+    }
+
+    if LocalePicker.options.length == 0 && LocalePicker.empty-note != "": Text {
+        text: LocalePicker.empty-note;
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+
+    // Fixed height so typing doesn't bounce the dialog card.
+    results := ListView {
+        height: 8 * 36px;
+        for option in LocalePicker.options: MenuEntry {
+            width: results.visible-width;
+            text: option.name;
+            icon: option.selected ? Icons.check : "";
+            active: option.selected;
+            activated => { LocalePicker.pick(option.code); }
+        }
+    }
+}

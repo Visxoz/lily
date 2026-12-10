@@ -1,0 +1,133 @@
+import { Icons, Theme } from "../theme.slint";
+import { VersionsDialogState } from "../types.slint";
+import { Art } from "../widgets/art.slint";
+import { Icon, PillButton } from "../widgets/buttons.slint";
+import { ListView } from "../widgets/list.slint";
+import { ListPlaceholder } from "../widgets/skeleton.slint";
+import { Dialog } from "dialog.slint";
+
+/// Picks an alternate song or video take to play in place of a track.
+export component VersionsDialog inherits Dialog {
+    title: @tr("Other versions");
+    dialog-width: 520px;
+    open: VersionsDialogState.open;
+    close => { VersionsDialogState.close(); }
+
+    if VersionsDialogState.title != "": Text {
+        text: VersionsDialogState.title;
+        font-size: 13px;
+        color: Theme.text-secondary;
+        overflow: elide;
+    }
+
+    if VersionsDialogState.loading: ListPlaceholder { }
+
+    if !VersionsDialogState.loading && VersionsDialogState.error != "": Text {
+        text: VersionsDialogState.error;
+        wrap: word-wrap;
+        font-size: 14px;
+        color: Theme.text-secondary;
+    }
+
+    if !VersionsDialogState.loading && VersionsDialogState.error == "" && VersionsDialogState.items.length == 0: Text {
+        text: @tr("No other versions found.");
+        wrap: word-wrap;
+        font-size: 14px;
+        color: Theme.text-secondary;
+    }
+
+    if !VersionsDialogState.loading && VersionsDialogState.error == "" && VersionsDialogState.items.length > 0: list := ListView {
+        height: min(360px, VersionsDialogState.items.length * 60px);
+        for item[i] in VersionsDialogState.items: Rectangle {
+            width: list.visible-width;
+            height: 60px;
+            border-radius: 8px;
+            background: touch.has-hover ? Theme.hover : transparent;
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { VersionsDialogState.pick(i); }
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 12px;
+
+                Art {
+                    y: (parent.height - self.height) / 2;
+                    width: 44px;
+                    height: 44px;
+                    source: item.art;
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: item.title;
+                        overflow: elide;
+                        font-size: 14px;
+                        font-weight: item.current ? 700 : 500;
+                        color: item.current ? Theme.accent : Theme.text;
+                    }
+
+                    if item.artists != "": Text {
+                        text: item.artists;
+                        overflow: elide;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                    }
+                }
+
+                if item.video: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: badge.preferred-width + 12px;
+                    height: 20px;
+                    border-radius: 4px;
+                    background: Theme.ink.with-alpha(0.12);
+                    badge := Text {
+                        text: @tr("Video");
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                    }
+                }
+
+                if item.duration != "": Text {
+                    text: item.duration;
+                    vertical-alignment: center;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                }
+
+                if item.current: Icon {
+                    y: (parent.height - self.height) / 2;
+                    path: Icons.check;
+                    size: 18px;
+                    color: Theme.accent;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        if VersionsDialogState.has-override: PillButton {
+            text: @tr("Use original");
+            small: true;
+            clicked => { VersionsDialogState.revert(); }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        PillButton {
+            text: @tr("Close");
+            small: true;
+            clicked => { VersionsDialogState.close(); }
+        }
+    }
+}

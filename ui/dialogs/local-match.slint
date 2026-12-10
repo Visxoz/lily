@@ -1,0 +1,148 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { LocalMatchState } from "../types.slint";
+import { Art } from "../widgets/art.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { ListView } from "../widgets/list.slint";
+import { ListPlaceholder } from "../widgets/skeleton.slint";
+import { Dialog } from "dialog.slint";
+
+/// Lets the user bind a local audio file to a YouTube Music song, or clear matching.
+export component LocalMatchDialog inherits Dialog {
+    title: @tr("Match to YouTube song");
+    dialog-width: 560px;
+    open: LocalMatchState.open;
+    close => { LocalMatchState.close(); }
+    opened => { field.focus(); }
+
+    if LocalMatchState.file-title != "" || LocalMatchState.current-match != "": VerticalLayout {
+        spacing: 2px;
+        if LocalMatchState.file-title != "": Text {
+            text: LocalMatchState.file-title;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+
+        if LocalMatchState.current-match != "": Text {
+            text: LocalMatchState.current-match;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        field := LineEdit {
+            horizontal-stretch: 1;
+            text <=> LocalMatchState.query;
+            placeholder-text: @tr("Search YouTube Music");
+            accepted(text) => { LocalMatchState.search(text); }
+        }
+
+        PillButton {
+            y: (parent.height - self.height) / 2;
+            text: @tr("Search");
+            small: true;
+            clicked => { LocalMatchState.search(LocalMatchState.query); }
+        }
+    }
+
+    if LocalMatchState.loading: ListPlaceholder { }
+
+    if !LocalMatchState.loading && LocalMatchState.error != "": Text {
+        text: LocalMatchState.error;
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+
+    if !LocalMatchState.loading && LocalMatchState.error == "" && LocalMatchState.results.length == 0: Text {
+        text: @tr("No matching songs found.");
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+
+    if !LocalMatchState.loading && LocalMatchState.error == "" && LocalMatchState.results.length > 0: list := ListView {
+        height: min(320px, LocalMatchState.results.length * 60px);
+        for item[i] in LocalMatchState.results: Rectangle {
+            width: list.visible-width;
+            height: 60px;
+            border-radius: 8px;
+            background: touch.has-hover ? Theme.hover : transparent;
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { LocalMatchState.pick(i); }
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 12px;
+
+                Art {
+                    y: (parent.height - self.height) / 2;
+                    width: 44px;
+                    height: 44px;
+                    source: item.art;
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: item.title;
+                        overflow: elide;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: Theme.text;
+                    }
+
+                    if item.artists != "": Text {
+                        text: item.artists;
+                        overflow: elide;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                    }
+                }
+
+                if item.duration != "": Text {
+                    text: item.duration;
+                    vertical-alignment: center;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        PillButton {
+            text: @tr("No YouTube match");
+            small: true;
+            clicked => { LocalMatchState.mark-unmatched(); }
+        }
+
+        if LocalMatchState.has-override: PillButton {
+            text: @tr("Use automatic match");
+            small: true;
+            clicked => { LocalMatchState.clear-override(); }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        PillButton {
+            text: @tr("Close");
+            small: true;
+            clicked => { LocalMatchState.close(); }
+        }
+    }
+}

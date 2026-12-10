@@ -1,0 +1,89 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { CreditsDialogState } from "../types.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { ListPlaceholder } from "../widgets/skeleton.slint";
+import { Dialog } from "dialog.slint";
+
+/// Displays a song's performers, writers and producers grouped by role.
+export component CreditsDialog inherits Dialog {
+    title: @tr("Song credits");
+    dialog-width: 480px;
+    open: CreditsDialogState.open;
+    close => { CreditsDialogState.close(); }
+
+    if CreditsDialogState.title != "": VerticalLayout {
+        spacing: 2px;
+        Text {
+            text: CreditsDialogState.title;
+            font-size: 15px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+
+        if CreditsDialogState.subtitle != "": Text {
+            text: CreditsDialogState.subtitle;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+
+    if CreditsDialogState.loading: ListPlaceholder { }
+
+    if !CreditsDialogState.loading && CreditsDialogState.error != "": Text {
+        text: CreditsDialogState.error;
+        wrap: word-wrap;
+        font-size: 14px;
+        color: Theme.text-secondary;
+    }
+
+    if !CreditsDialogState.loading && CreditsDialogState.error == "" && CreditsDialogState.items.length == 0: Text {
+        text: @tr("No credits listed for this song.");
+        wrap: word-wrap;
+        font-size: 14px;
+        color: Theme.text-secondary;
+    }
+
+    if !CreditsDialogState.loading && CreditsDialogState.error == "" && CreditsDialogState.items.length > 0: box := Rectangle {
+        height: min(380px, rows-box.preferred-height);
+        ScrollView {
+            width: box.width + 14px;
+            height: box.height;
+            content-width: self.visible-width;
+            content-height: rows-box.preferred-height;
+            rows-box := VerticalLayout {
+                width: box.width;
+                spacing: 14px;
+                alignment: start;
+                for item in CreditsDialogState.items: VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: item.role;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Theme.text-secondary;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: item.names;
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        PillButton {
+            text: @tr("Close");
+            small: true;
+            clicked => { CreditsDialogState.close(); }
+        }
+    }
+}
