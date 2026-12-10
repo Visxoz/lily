@@ -1,18 +1,27 @@
 use std::{
+    collections::{HashMap, HashSet, hash_map::RandomState},
     fs::File,
+    hash::{BuildHasher, Hasher},
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::i18n::tr;
 
 mod account;
+pub mod automix;
 mod blocked;
 mod episodes;
 mod files;
 mod history;
+mod library_artists;
+mod local_library;
+pub mod local_matches;
 mod lyrics_picks;
 mod pages;
 mod pins;
@@ -20,28 +29,41 @@ mod radar;
 mod replay;
 mod searches;
 mod session;
+mod song_versions;
+mod versions;
 
 pub use account::{
-    load_home, load_library, load_visitor, remove_account_data, renewal_due, save_home,
+    account_check_due, fresh_saved_home, load_home, load_library, load_visitor,
+    remove_account_data, remove_visitor, renewal_due, save_account_checked, save_home_for,
     save_library, save_renewal, save_visitor, time_left,
 };
-pub use blocked::{Blocked, Listed};
+pub use automix::AutomixMemory;
+pub use blocked::{Blocked, BlockedSongs, ExplicitFilter, Listed, leave_out_matching};
 pub use episodes::Episodes;
 pub use files::{
-    EPISODES_SAVES, HISTORY_SAVES, LYRICS_PICKS_SAVES, SESSION_SAVES, data_dir, move_data_dir,
-    partial, prune, remove_old_cookie, touch, write_atomic, write_atomic_parts,
+    AUTOMIX_SAVES, EPISODES_SAVES, HISTORY_SAVES, LIBRARY_ARTISTS_SAVES, LOCAL_LIBRARY_SAVES,
+    LOCAL_MATCHES_SAVES, LYRICS_PICKS_SAVES, SEGMENTS_SAVES, SESSION_SAVES, SONG_VERSIONS_SAVES,
+    VERSIONS_SAVES, data_dir, etag_is_valid, move_data_dir, partial, prune, read_etag,
+    remove_old_cookie, touch, write_atomic, write_atomic_parts, write_etag,
 };
 pub(crate) use files::{read_json, read_json_within, save_json};
 pub use history::History;
+pub use library_artists::LibraryArtistsDisk;
+pub use local_library::{LocalLibrary, LocalPlaylist};
 pub use lyrics_picks::{LyricsPicks, MAX_TENTHS, Pick};
 pub use pages::{
-    keeps_page, kept_alike, load_page, page_ticket, save_page, sweep_pages, worth_saving,
+    keeps_page, kept_alike, load_page_with_age, page_is_fresh, page_ticket, page_ttl, remove_pages,
+    save_page_with_flags, sweep_pages, worth_saving,
 };
 pub use pins::Pins;
 pub use radar::Radar;
-pub use replay::{Plays, Replay, Summary};
+#[cfg(test)]
+pub use replay::{MilestoneSong, MilestoneYear};
+pub use replay::{Milestones, Plays, Replay, Summary};
 pub use searches::Searches;
 pub use session::Session;
+pub use song_versions::SongVersionsCache;
+pub use versions::Versions;
 
 fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
@@ -250,6 +272,182 @@ fn each_read<T: serde::de::DeserializeOwned>(
         .filter_map(|entry| serde_json::from_value(entry).ok())
 }
 
+/// Trimmed name, or `None` when nothing is left.
+pub(super) fn trimmed_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Unique RFC 4122 UUID v4 string without pulling in a uuid crate.
+pub(super) fn new_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let r1 = RandomState::new().build_hasher().finish();
+    let r2 = RandomState::new().build_hasher().finish();
+    let mut sha = Sha256::new();
+    sha.update(r1.to_le_bytes());
+    sha.update(r2.to_le_bytes());
+    sha.update(nanos.to_le_bytes());
+    sha.update(seq.to_le_bytes());
+    sha.update(std::process::id().to_le_bytes());
+    let hash = sha.finalize();
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&hash[..16]);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+/// How Library draws its lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryLayout {
+    #[default]
+    Grid,
+    Compact,
+    List,
+}
+
+impl LibraryLayout {
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_index(i: i32) -> Self {
+        match i {
+            1 => Self::Compact,
+            2 => Self::List,
+            _ => Self::Grid,
+        }
+    }
+}
+
+/// Whose new releases Explore shows: everyone's or your artists' from Release Radar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NewReleases {
+    #[default]
+    Everyone,
+    #[serde(alias = "yourArtists")]
+    YourArtists,
+}
+
+impl NewReleases {
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_index(i: i32) -> Self {
+        match i {
+            1 => Self::YourArtists,
+            _ => Self::Everyone,
+        }
+    }
+}
+
+/// Where each lyric line shows its translation, in the order the pill cycles them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricsTranslation {
+    #[default]
+    Off,
+    Under,
+    Only,
+}
+
+impl LyricsTranslation {
+    pub fn is_on(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Under,
+            Self::Under => Self::Only,
+            Self::Only => Self::Off,
+        }
+    }
+}
+
+/// Which line Discord shows next to "Listening to" in the member list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscordDisplay {
+    #[default]
+    Song,
+    Artist,
+    App,
+}
+
+impl DiscordDisplay {
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_index(i: i32) -> Self {
+        match i {
+            1 => Self::Artist,
+            2 => Self::App,
+            _ => Self::Song,
+        }
+    }
+}
+
+/// Library playlists grouped locally, since YouTube Music has no folders.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlaylistFolder {
+    pub id: String,
+    pub name: String,
+    /// First filed first.
+    pub playlists: Vec<crate::api::Card>,
+}
+
+impl<'de> Deserialize<'de> for PlaylistFolder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            id: String,
+            name: String,
+            #[serde(default)]
+            playlists: Vec<serde_json::Value>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let id = raw.id.trim().to_owned();
+        if id.is_empty() {
+            return Err(serde::de::Error::custom("empty folder id"));
+        }
+        let name =
+            trimmed_name(&raw.name).ok_or_else(|| serde::de::Error::custom("empty folder name"))?;
+        let playlists = each_read(raw.playlists).collect();
+        Ok(Self {
+            id,
+            name,
+            playlists,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -258,6 +456,10 @@ pub struct Settings {
     #[serde(deserialize_with = "normalise_level")]
     pub normalise: crate::audio::Normalise,
     pub discord: bool,
+    pub discord_display: DiscordDisplay,
+    pub discord_show_paused: bool,
+    pub discord_show_button: bool,
+    pub discord_hide_episodes: bool,
     pub autoplay: bool,
     /// Radios and autoplay leave out longer songs; 0 for no limit.
     #[serde(deserialize_with = "radio_minutes")]
@@ -327,16 +529,45 @@ pub struct Settings {
     /// A language of `i18n::CODES` or "en", or empty to follow Windows; read
     /// at startup.
     pub language: String,
+    /// YouTube Music `hl` language override; `None` follows the app language.
+    #[serde(deserialize_with = "content_language_code")]
+    pub content_language: Option<String>,
+    /// YouTube Music `gl` region override; `None` follows Windows' region.
+    #[serde(deserialize_with = "content_region_code")]
+    pub content_region: Option<String>,
     /// Library's albums by artist rather than as YouTube Music sorts them.
     pub albums_by_artist: bool,
+    /// Per-section Library sort orders; defaults to `Added` when absent.
+    #[serde(deserialize_with = "library_sorts")]
+    pub library_sorts: HashMap<crate::api::LibraryList, crate::api::LibrarySort>,
+    pub library_layout: LibraryLayout,
+    pub new_releases: NewReleases,
+    /// Local playlist folders in Library, first created first.
+    #[serde(deserialize_with = "playlist_folders")]
+    pub folders: Vec<PlaylistFolder>,
+    /// Hides podcast shows and episodes across Home, Library and search.
+    pub hides_podcasts: bool,
+    /// Shows listed oldest-first by playlist ID; others list newest-first.
+    #[serde(deserialize_with = "string_set")]
+    pub oldest_first_shows: HashSet<String>,
+    /// Hides listened episodes on podcast show pages.
+    pub hides_listened: bool,
     /// The full player plays the song's Spotify Canvas or its album's Apple
     /// Music motion cover, where there is one.
     pub animated_art: bool,
     /// Asks the translation services for lyrics without their own; renamed
     /// from `lyrics_translation` so sending lines away is a fresh choice.
     pub lyrics_translations: bool,
+    /// How translated lyrics show: off, under each line, or replacing it.
+    #[serde(deserialize_with = "lyrics_translation_mode")]
+    pub lyrics_translation: LyricsTranslation,
     /// Likewise their romanisation.
     pub lyrics_romanisation: bool,
+    /// Trims leading and trailing silence from tracks.
+    pub skip_silence: bool,
+    /// SponsorBlock categories skipped in music videos and podcast episodes.
+    #[serde(deserialize_with = "sponsor_block_categories")]
+    pub sponsor_block: HashSet<crate::sponsorblock::SegmentCategory>,
     pub window: Option<WindowGeometry>,
     /// Where the mini player was last put, in physical pixels.
     pub mini_position: Option<(i32, i32)>,
@@ -354,8 +585,12 @@ pub struct Settings {
     /// Artists whose songs play only when chosen, for every account on this
     /// PC; YouTube is never told.
     pub blocked_artists: Blocked,
+    /// Individual songs that play only when chosen, never sent to YouTube.
+    pub blocked_songs: BlockedSongs,
     /// Leaves out the artists a community list names as making AI music.
     pub block_ai: bool,
+    /// Explicit track handling: off, skip in queues, or hide from pages too.
+    pub explicit_filter: ExplicitFilter,
 }
 
 /// Older versions kept `normalise` as on or off, which is Normal or Off.
@@ -373,6 +608,90 @@ fn normalise_level<'de, D: serde::Deserializer<'de>>(
         Stored::Old(false) => crate::audio::Normalise::Off,
         Stored::Level(level) => level,
     })
+}
+
+/// Legacy booleans map `true` -> `Under` and `false` -> `Off`.
+fn lyrics_translation_mode<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<LyricsTranslation, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Old(bool),
+        Mode(LyricsTranslation),
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Old(true) => LyricsTranslation::Under,
+        Stored::Old(false) => LyricsTranslation::Off,
+        Stored::Mode(mode) => mode,
+    })
+}
+
+fn content_language_code<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let code = Option::<String>::deserialize(d)?;
+    if let Some(ref c) = code
+        && !crate::i18n::is_valid_content_language(c)
+    {
+        return Err(serde::de::Error::custom("unsupported content language"));
+    }
+    Ok(code)
+}
+
+fn content_region_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let code = Option::<String>::deserialize(d)?;
+    if let Some(ref c) = code
+        && !crate::i18n::is_valid_content_region(c)
+    {
+        return Err(serde::de::Error::custom("unsupported content region"));
+    }
+    Ok(code)
+}
+
+/// Drops unknown lists or sorts not offered on their list, keeping the rest.
+fn library_sorts<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<HashMap<crate::api::LibraryList, crate::api::LibrarySort>, D::Error> {
+    let stored = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+    let mut kept = HashMap::new();
+    for (list_raw, sort_raw) in stored {
+        let Ok(list) =
+            serde_json::from_value::<crate::api::LibraryList>(serde_json::Value::String(list_raw))
+        else {
+            continue;
+        };
+        let Ok(sort) = serde_json::from_value::<crate::api::LibrarySort>(sort_raw) else {
+            continue;
+        };
+        if list.sorts().contains(&sort) {
+            kept.insert(list, sort);
+        }
+    }
+    Ok(kept)
+}
+
+/// Each folder read on its own, dropping duplicate IDs and unreadable entries.
+fn playlist_folders<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<PlaylistFolder>, D::Error> {
+    let mut seen = HashSet::new();
+    Ok(each_read::<PlaylistFolder>(Vec::deserialize(d)?)
+        .filter(|f| seen.insert(f.id.clone()))
+        .collect())
+}
+
+fn string_set<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashSet<String>, D::Error> {
+    Ok(each_read::<String>(Vec::deserialize(d)?)
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
+/// Unknown SponsorBlock categories from newer builds drop only themselves.
+fn sponsor_block_categories<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<HashSet<crate::sponsorblock::SegmentCategory>, D::Error> {
+    Ok(each_read(Vec::deserialize(d)?).collect())
 }
 
 /// A size Settings doesn't offer, as from a hand edit, is the default.
@@ -517,6 +836,10 @@ impl Default for Settings {
             muted: false,
             normalise: crate::audio::Normalise::Normal,
             discord: true,
+            discord_display: DiscordDisplay::Song,
+            discord_show_paused: true,
+            discord_show_button: true,
+            discord_hide_episodes: false,
             autoplay: true,
             radio_max_minutes: 0,
             radio_songs_only: false,
@@ -553,10 +876,22 @@ impl Default for Settings {
             look: Look::Black,
             accent: Accent::Lily,
             language: String::new(),
+            content_language: None,
+            content_region: None,
             albums_by_artist: false,
+            library_sorts: HashMap::new(),
+            library_layout: LibraryLayout::Grid,
+            new_releases: NewReleases::Everyone,
+            folders: Vec::new(),
+            hides_podcasts: false,
+            oldest_first_shows: HashSet::new(),
+            hides_listened: false,
             animated_art: false,
             lyrics_translations: false,
+            lyrics_translation: LyricsTranslation::Off,
             lyrics_romanisation: false,
+            skip_silence: false,
+            sponsor_block: crate::sponsorblock::SegmentCategory::defaults(),
             window: None,
             mini_position: None,
             local_folders: Vec::new(),
@@ -565,7 +900,9 @@ impl Default for Settings {
             account_photo: None,
             pinned: Pins::default(),
             blocked_artists: Blocked::default(),
+            blocked_songs: BlockedSongs::default(),
             block_ai: false,
+            explicit_filter: ExplicitFilter::Off,
         }
     }
 }
@@ -579,7 +916,10 @@ impl Settings {
 
     fn parse(json: &[u8]) -> Self {
         match serde_json::from_slice(json) {
-            Ok(serde_json::Value::Object(file)) => Self::read(file, &Fields::new()),
+            Ok(serde_json::Value::Object(file)) => {
+                let incoming = file.clone();
+                Self::read(file, &incoming, &Fields::new())
+            }
             _ => {
                 log::warn!("settings.json could not be read; using the defaults");
                 Self::default()
@@ -590,9 +930,10 @@ impl Settings {
     /// Each setting on its own, so one that won't read (a hand edit, a newer
     /// version's choice) falls back alone, to `base`'s value or the default,
     /// never taking an opt-out such as `youtube_history` with it.
-    fn read(mut file: Fields, base: &Fields) -> Self {
+    fn read(mut file: Fields, incoming: &Fields, base: &Fields) -> Self {
         // Before 0.1.5 there was only a Premium audio switch, whose off is Normal.
-        if !file.contains_key("quality") && file.get("premium_audio") == Some(&false.into()) {
+        if !incoming.contains_key("quality") && incoming.get("premium_audio") == Some(&false.into())
+        {
             file.insert("quality".into(), "normal".into());
         }
         // Each field reads on its own, so a whole file that reads is what the loop would keep.
@@ -610,6 +951,27 @@ impl Settings {
             }
             Self::deserialize(&kept).unwrap_or_default()
         });
+        // One-time migration: old `albums_by_artist` seeds Library's album sort when `library_sorts` is absent.
+        if !incoming.contains_key("library_sorts")
+            && incoming.get("albums_by_artist") == Some(&true.into())
+        {
+            settings.library_sorts.insert(
+                crate::api::LibraryList::Albums,
+                crate::api::LibrarySort::Artist,
+            );
+        }
+        // Migrate legacy boolean `lyrics_translations` when `lyrics_translation` isn't present.
+        if !incoming.contains_key("lyrics_translation") {
+            match incoming
+                .get("lyrics_translations")
+                .and_then(|v| v.as_bool())
+            {
+                Some(true) => settings.lyrics_translation = LyricsTranslation::Under,
+                Some(false) => settings.lyrics_translation = LyricsTranslation::Off,
+                None => {}
+            }
+        }
+        settings.lyrics_translations = settings.lyrics_translation.is_on();
         // The app divides by it, so it must agree with the player's.
         settings.speed = settings
             .speed
@@ -662,8 +1024,23 @@ impl Settings {
             _ => Fields::new(),
         };
         let mut file = base.clone();
-        file.extend(fields);
-        self.restoring(Self::read(file, &base))
+        for (key, value) in &fields {
+            file.insert(key.clone(), value.clone());
+        }
+        self.restoring(Self::read(file, &fields, &base))
+    }
+
+    /// True if `fields` names at least one key this version of Lily reads.
+    fn recognises_any(fields: &Fields) -> bool {
+        if fields.is_empty() {
+            return false;
+        }
+        let Ok(serde_json::Value::Object(known)) = serde_json::to_value(Settings::default()) else {
+            return false;
+        };
+        fields
+            .keys()
+            .any(|key| known.contains_key(key) || key == "premium_audio")
     }
 
     /// A backup file, with what `restoring` keeps at its defaults.
@@ -696,7 +1073,100 @@ impl Settings {
         if backup.version > BACKUP_VERSION {
             return Err(tr!("This backup is from a newer version of Lily."));
         }
+        if !Self::recognises_any(&backup.settings) {
+            return Err(tr!("This file isn't a Lily settings backup."));
+        }
         Ok(backup.settings)
+    }
+
+    pub fn library_sort(&self, list: crate::api::LibraryList) -> crate::api::LibrarySort {
+        self.library_sorts.get(&list).copied().unwrap_or_default()
+    }
+
+    pub fn translates_lyrics(&self) -> bool {
+        self.lyrics_translation.is_on()
+    }
+
+    /// Makes a folder named `name`, optionally moving `card` into it; `None` if `name` is empty.
+    pub fn create_folder(
+        &mut self,
+        name: &str,
+        card: Option<crate::api::Card>,
+    ) -> Option<PlaylistFolder> {
+        let name = trimmed_name(name)?;
+        if let Some(ref card) = card {
+            self.remove_from_folder(card.kind, &card.id);
+        }
+        let folder = PlaylistFolder {
+            id: new_id(),
+            name,
+            playlists: card.into_iter().collect(),
+        };
+        self.folders.push(folder.clone());
+        Some(folder)
+    }
+
+    /// Renames folder `id`, ignoring empty names; returns whether it changed.
+    pub fn rename_folder(&mut self, id: &str, name: &str) -> bool {
+        let Some(name) = trimmed_name(name) else {
+            return false;
+        };
+        let Some(folder) = self.folders.iter_mut().find(|f| f.id == id) else {
+            return false;
+        };
+        if folder.name == name {
+            return false;
+        }
+        folder.name = name;
+        true
+    }
+
+    /// Deletes folder `id`, sending its playlists back to Library.
+    pub fn delete_folder(&mut self, id: &str) -> bool {
+        let before = self.folders.len();
+        self.folders.retain(|f| f.id != id);
+        self.folders.len() != before
+    }
+
+    /// Moves `card` into folder `folder_id`, pulling it out of any other folder first.
+    pub fn add_to_folder(&mut self, folder_id: &str, card: crate::api::Card) -> bool {
+        if !self.folders.iter().any(|f| f.id == folder_id) {
+            return false;
+        }
+        self.remove_from_folder(card.kind, &card.id);
+        if let Some(folder) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            folder.playlists.push(card);
+        }
+        true
+    }
+
+    /// Removes `card` from whichever folder holds it, returning whether it was filed.
+    pub fn remove_from_folder(&mut self, kind: crate::api::CardKind, id: &str) -> bool {
+        let mut removed = false;
+        for folder in &mut self.folders {
+            let before = folder.playlists.len();
+            folder.playlists.retain(|c| c.kind != kind || c.id != id);
+            removed |= folder.playlists.len() != before;
+        }
+        removed
+    }
+
+    /// The folder holding `(kind, id)`, if any.
+    pub fn folder_of(&self, kind: crate::api::CardKind, id: &str) -> Option<&PlaylistFolder> {
+        self.folders
+            .iter()
+            .find(|f| f.playlists.iter().any(|c| c.kind == kind && c.id == id))
+    }
+
+    /// Keeps a renamed playlist's title fresh inside its folder.
+    pub fn retitle_in_folders(&mut self, playlist_id: &str, title: &str) {
+        for folder in &mut self.folders {
+            for card in &mut folder.playlists {
+                if card.kind == crate::api::CardKind::Playlist && card.id == playlist_id {
+                    card.title = title.to_owned();
+                }
+            }
+        }
     }
 
     pub fn set_quality(&mut self, quality: Quality) {
@@ -1201,5 +1671,251 @@ mod tests {
         for look in [Look::Dark, Look::Light, Look::Black] {
             assert_eq!(look.resolve(|| unreachable!()), look);
         }
+    }
+
+    #[test]
+    fn rejects_backups_with_zero_recognised_keys() {
+        for json in [
+            r#"{"app": "Lily", "version": 1, "settings": {}}"#,
+            r#"{"app": "Lily", "version": 1, "settings": {"unknown_key": 1, "other": true}}"#,
+        ] {
+            assert_eq!(
+                Settings::from_backup(json.as_bytes()),
+                Err(tr!("This file isn't a Lily settings backup.")),
+                "{json}"
+            );
+        }
+        assert_eq!(
+            Settings::from_backup(br#"{"app": "Lily", "version": 2, "settings": {}}"#),
+            Err(tr!("This backup is from a newer version of Lily.")),
+        );
+        assert!(
+            Settings::from_backup(
+                br#"{"app": "Lily", "version": 1, "settings": {"look": "dark"}}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            Settings::from_backup(
+                br#"{"app": "Lily", "version": 1, "settings": {"premium_audio": false}}"#
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn migrates_albums_by_artist_to_library_sorts_once() {
+        use crate::api::{LibraryList, LibrarySort};
+        let old = Settings::parse(br#"{"albums_by_artist": true}"#);
+        assert_eq!(old.library_sort(LibraryList::Albums), LibrarySort::Artist);
+
+        let explicit = Settings::parse(br#"{"albums_by_artist": true, "library_sorts": {}}"#);
+        assert_eq!(
+            explicit.library_sort(LibraryList::Albums),
+            LibrarySort::Added,
+            "explicit library_sorts suppresses migration"
+        );
+
+        let partial = Settings::parse(
+            br#"{"library_sorts": {"albums": "year", "playlists": "year", "bogus": "title"}}"#,
+        );
+        assert_eq!(partial.library_sort(LibraryList::Albums), LibrarySort::Year);
+        assert_eq!(
+            partial.library_sort(LibraryList::Playlists),
+            LibrarySort::Added,
+            "unsupported sort for a list drops only itself"
+        );
+
+        let old_backup = Settings::from_backup(
+            br#"{"app": "Lily", "version": 1, "settings": {"albums_by_artist": true}}"#,
+        )
+        .unwrap();
+        let restored = Settings::default().with_backup(old_backup);
+        assert_eq!(
+            restored.library_sort(LibraryList::Albums),
+            LibrarySort::Artist
+        );
+    }
+
+    #[test]
+    fn reads_lyrics_translation_from_booleans_and_modes() {
+        assert_eq!(
+            Settings::parse(b"{}").lyrics_translation,
+            LyricsTranslation::Off
+        );
+        assert_eq!(
+            Settings::parse(br#"{"lyrics_translation": true}"#).lyrics_translation,
+            LyricsTranslation::Under
+        );
+        assert_eq!(
+            Settings::parse(br#"{"lyrics_translation": false}"#).lyrics_translation,
+            LyricsTranslation::Off
+        );
+        assert_eq!(
+            Settings::parse(br#"{"lyrics_translation": "under"}"#).lyrics_translation,
+            LyricsTranslation::Under
+        );
+        let only = Settings::parse(br#"{"lyrics_translation": "only"}"#);
+        assert_eq!(only.lyrics_translation, LyricsTranslation::Only);
+        assert!(only.lyrics_translations && only.translates_lyrics());
+        let migrated = Settings::parse(br#"{"lyrics_translations": true}"#);
+        assert_eq!(
+            migrated.lyrics_translation,
+            LyricsTranslation::Under,
+            "legacy bool migrates when lyrics_translation is absent"
+        );
+        assert!(migrated.lyrics_translations && migrated.translates_lyrics());
+        let explicit_off =
+            Settings::parse(br#"{"lyrics_translations": true, "lyrics_translation": "off"}"#);
+        assert_eq!(
+            explicit_off.lyrics_translation,
+            LyricsTranslation::Off,
+            "explicit mode wins over legacy bool"
+        );
+        assert!(!explicit_off.lyrics_translations && !explicit_off.translates_lyrics());
+        assert_eq!(LyricsTranslation::Off.next(), LyricsTranslation::Under);
+        assert_eq!(LyricsTranslation::Under.next(), LyricsTranslation::Only);
+        assert_eq!(LyricsTranslation::Only.next(), LyricsTranslation::Off);
+    }
+
+    #[test]
+    fn validates_content_locale_and_sponsorblock_and_folders() {
+        use crate::api::{Card, CardKind};
+        use crate::sponsorblock::SegmentCategory;
+
+        // Content locale validation.
+        let ok = Settings::parse(br#"{"content_language": "ja", "content_region": "JP"}"#);
+        assert_eq!(ok.content_language.as_deref(), Some("ja"));
+        assert_eq!(ok.content_region.as_deref(), Some("JP"));
+
+        let bad_backup = Settings::from_backup(
+            br#"{"app": "Lily", "version": 1, "settings": {"content_language": "zz", "content_region": "AD"}}"#,
+        )
+        .unwrap();
+        let kept = ok.with_backup(bad_backup);
+        assert_eq!(kept.content_language.as_deref(), Some("ja"));
+        assert_eq!(kept.content_region.as_deref(), Some("JP"));
+
+        // SponsorBlock defaults, empty override, and resilient unknown drop.
+        assert_eq!(
+            Settings::parse(b"{}").sponsor_block,
+            HashSet::from([SegmentCategory::MusicOfftopic])
+        );
+        assert!(
+            Settings::parse(br#"{"sponsor_block": []}"#)
+                .sponsor_block
+                .is_empty()
+        );
+        assert_eq!(
+            Settings::parse(br#"{"sponsor_block": ["sponsor", "future_cat"]}"#).sponsor_block,
+            HashSet::from([SegmentCategory::Sponsor])
+        );
+
+        // Playlist folders CRUD and resilient parse.
+        let mut settings = Settings::default();
+        let mix = Card::bare(CardKind::Playlist, "PL1", "Mix");
+        assert!(settings.create_folder("  ", None).is_none());
+        let chill = settings
+            .create_folder(" Chill ", Some(mix.clone()))
+            .unwrap();
+        let gym = settings.create_folder("Gym", None).unwrap();
+        assert_ne!(chill.id, gym.id);
+        assert_eq!(
+            settings
+                .folder_of(CardKind::Playlist, "PL1")
+                .map(|f| f.id.as_str()),
+            Some(chill.id.as_str())
+        );
+        assert!(settings.add_to_folder(&gym.id, mix.clone()));
+        assert_eq!(
+            settings
+                .folder_of(CardKind::Playlist, "PL1")
+                .map(|f| f.id.as_str()),
+            Some(gym.id.as_str()),
+            "moved out of Chill into Gym"
+        );
+        assert!(settings.folders[0].playlists.is_empty());
+        assert!(settings.rename_folder(&gym.id, "Workout"));
+        assert_eq!(settings.folders[1].name, "Workout");
+        settings.retitle_in_folders("PL1", "Renamed Mix");
+        assert_eq!(settings.folders[1].playlists[0].title, "Renamed Mix");
+        assert!(settings.remove_from_folder(CardKind::Playlist, "PL1"));
+        assert!(settings.folder_of(CardKind::Playlist, "PL1").is_none());
+        assert!(settings.delete_folder(&chill.id));
+        assert_eq!(settings.folders.len(), 1);
+
+        let corrupt = br#"{"folders": [
+            {"id": "f1", "name": "Good", "playlists": [{"kind": "Playlist", "id": "PL1", "title": "Mix"}, {"kind": "Bogus"}]},
+            {"id": "", "name": "Bad"},
+            {"id": "f2", "name": "  "}
+        ]}"#;
+        let parsed = Settings::parse(corrupt);
+        assert_eq!(parsed.folders.len(), 1);
+        assert_eq!(parsed.folders[0].playlists.len(), 1);
+        assert_eq!(parsed.folders[0].playlists[0].id, "PL1");
+
+        // New preferences round-trip cleanly through backup.
+        let mut prefs = Settings {
+            content_language: Some("fr".into()),
+            content_region: Some("FR".into()),
+            library_layout: LibraryLayout::Compact,
+            new_releases: NewReleases::YourArtists,
+            hides_podcasts: true,
+            oldest_first_shows: HashSet::from(["PLshow".into()]),
+            hides_listened: true,
+            explicit_filter: ExplicitFilter::Skip,
+            lyrics_translations: true,
+            lyrics_translation: LyricsTranslation::Only,
+            skip_silence: true,
+            sponsor_block: HashSet::from([SegmentCategory::Sponsor, SegmentCategory::Intro]),
+            ..Default::default()
+        };
+        prefs.blocked_songs.block(&crate::api::Track {
+            id: "v1".into(),
+            title: "Skip Me".into(),
+            ..Default::default()
+        });
+        prefs.create_folder("Saved", Some(mix));
+        assert_eq!(round_trip(&prefs), prefs);
+    }
+
+    #[test]
+    fn discord_settings_default_parse_and_round_trip_through_backup() {
+        let defaults = Settings::parse(b"{}");
+        assert_eq!(defaults.discord_display, DiscordDisplay::Song);
+        assert!(defaults.discord_show_paused);
+        assert!(defaults.discord_show_button);
+        assert!(!defaults.discord_hide_episodes);
+
+        for (i, mode) in [
+            DiscordDisplay::Song,
+            DiscordDisplay::Artist,
+            DiscordDisplay::App,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(mode.index(), i as i32);
+            assert_eq!(DiscordDisplay::from_index(mode.index()), mode);
+        }
+        assert_eq!(DiscordDisplay::from_index(-1), DiscordDisplay::Song);
+        assert_eq!(DiscordDisplay::from_index(9), DiscordDisplay::Song);
+
+        let corrupt = Settings::parse(
+            br#"{"discord_display": "bogus", "discord_show_paused": false, "discord_show_button": false, "discord_hide_episodes": true}"#,
+        );
+        assert_eq!(corrupt.discord_display, DiscordDisplay::Song);
+        assert!(!corrupt.discord_show_paused);
+        assert!(!corrupt.discord_show_button);
+        assert!(corrupt.discord_hide_episodes);
+
+        let custom = Settings {
+            discord_display: DiscordDisplay::Artist,
+            discord_show_paused: false,
+            discord_show_button: false,
+            discord_hide_episodes: true,
+            ..Default::default()
+        };
+        assert_eq!(round_trip(&custom), custom);
     }
 }
