@@ -1,15 +1,54 @@
 //! Scrobbling to Last.fm. The key and secret are built in from
 //! `LASTFM_API_KEY` and `LASTFM_API_SECRET`; a build without them hides it.
 
+use std::{sync::OnceLock, time::Duration};
+
 use md5::{Digest, Md5};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::scrobbling::{Error, Play, Session, failed};
 
 const API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
+const API_HOSTS: &[&str] = &["ws.audioscrobbler.com"];
 const AUTH_URL: &str = "https://www.last.fm/api/auth/";
 const API_KEY: Option<&str> = option_env!("LASTFM_API_KEY");
 const API_SECRET: Option<&str> = option_env!("LASTFM_API_SECRET");
+const RECENT_MAX_LIMIT: u32 = 200;
+/// Retries per page for history imports, as long reads can hit passing refusals.
+const RECENT_ATTEMPTS: u32 = 3;
+/// Far past any 200-track page or scrobble reply.
+const MAX_BODY: usize = 4 << 20;
+
+/// One scrobbled track returned by `user.getRecentTracks`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentTrack {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Unix seconds when the track was scrobbled.
+    pub timestamp: i64,
+}
+
+/// One page of `user.getRecentTracks` results.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecentPage {
+    pub tracks: Vec<RecentTrack>,
+    #[cfg(test)]
+    pub page: u32,
+    pub total_pages: u32,
+}
+
+fn client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        crate::http::site_client(
+            crate::scrobbling::USER_AGENT,
+            crate::scrobbling::TIMEOUT,
+            crate::scrobbling::TIMEOUT,
+            API_HOSTS,
+        )
+    })
+}
 
 fn keys() -> Option<(&'static str, &'static str)> {
     let (key, secret) = (API_KEY?, API_SECRET?);
@@ -49,19 +88,20 @@ async fn call<T: DeserializeOwned>(method: &str, mut params: Params) -> Result<T
     sign(&mut params, secret);
     // Unsigned, as Last.fm leaves it out of the signature.
     params.push(("format".into(), "json".into()));
-    let response = crate::http::client()
+    let response = client()
         .post(API_URL)
-        .header(reqwest::header::USER_AGENT, crate::scrobbling::USER_AGENT)
         .form(&params)
         .timeout(crate::scrobbling::TIMEOUT)
         .send()
         .await
-        .map_err(failed)?;
+        .map_err(|e| failed(e.without_url()))?;
     let status = response.status();
-    let text = response.text().await.map_err(failed)?;
+    let bytes = crate::http::body(response, MAX_BODY)
+        .await
+        .map_err(failed)?;
     // Errors come as `{"error": code, "message": ...}`, usually on a 4xx
     // status but not always, so the body is read before the status.
-    if let Ok(failure) = serde_json::from_str::<Failure>(&text) {
+    if let Ok(failure) = serde_json::from_slice::<Failure>(&bytes) {
         let message = format!("Last.fm error {}: {}", failure.error, failure.message);
         return Err(match failure.error {
             // An invalid or expired token: connecting has to start again.
@@ -82,7 +122,7 @@ async fn call<T: DeserializeOwned>(method: &str, mut params: Params) -> Result<T
     if !status.is_success() {
         return Err(failed(format!("Last.fm answered {status}")));
     }
-    serde_json::from_str(&text).map_err(failed)
+    serde_json::from_slice(&bytes).map_err(failed)
 }
 
 /// Starts connecting an account, returning the page where the user allows
@@ -146,6 +186,99 @@ pub async fn scrobble(session: &Session, plays: &[Play]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Fetches one page of `user`'s scrobbles, optionally capped at `to` (Unix seconds),
+/// retrying passing failures.
+pub async fn recent_tracks_in(
+    user: &str,
+    from: Option<i64>,
+    to: Option<i64>,
+    page: u32,
+    limit: u32,
+) -> Result<RecentPage, Error> {
+    let page = page.max(1);
+    let limit = limit.clamp(1, RECENT_MAX_LIMIT);
+    let mut base = vec![
+        ("user".into(), user.into()),
+        ("page".into(), page.to_string()),
+        ("limit".into(), limit.to_string()),
+    ];
+    if let Some(from) = from {
+        base.push(("from".into(), from.to_string()));
+    }
+    if let Some(to) = to {
+        base.push(("to".into(), to.to_string()));
+    }
+    let mut attempt = 1;
+    loop {
+        match call::<serde_json::Value>("user.getRecentTracks", base.clone()).await {
+            Ok(reply) => return Ok(parse_recent_tracks(&reply)),
+            Err(Error::Failed(_)) if attempt < RECENT_ATTEMPTS => {
+                tokio::time::sleep(Duration::from_secs(u64::from(2 * attempt))).await;
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn json_u32(value: &serde_json::Value) -> Option<u32> {
+    match value {
+        serde_json::Value::String(s) => s.parse().ok(),
+        v => v.as_u64().and_then(|n| u32::try_from(n).ok()),
+    }
+}
+
+fn json_i64(value: &serde_json::Value) -> Option<i64> {
+    match value {
+        serde_json::Value::String(s) => s.parse().ok(),
+        v => v.as_i64(),
+    }
+}
+
+/// Parses a `user.getRecentTracks` reply, skipping any currently-playing entry without a date.
+fn parse_recent_tracks(reply: &serde_json::Value) -> RecentPage {
+    let recent = &reply["recenttracks"];
+    let attr = &recent["@attr"];
+    #[cfg(test)]
+    let page = json_u32(&attr["page"]).unwrap_or(1);
+    let total_pages = json_u32(&attr["totalPages"]).unwrap_or(0);
+    let raw = &recent["track"];
+    let items = match raw {
+        serde_json::Value::Array(list) => list.as_slice(),
+        serde_json::Value::Object(_) => std::slice::from_ref(raw),
+        _ => &[],
+    };
+    let tracks = items
+        .iter()
+        .filter_map(|item| {
+            // The song playing right now has no `date.uts` timestamp.
+            let timestamp = json_i64(&item["date"]["uts"])?;
+            let title = item["name"].as_str()?.trim().to_owned();
+            let artist = item["artist"]["#text"].as_str()?.trim().to_owned();
+            if title.is_empty() || artist.is_empty() {
+                return None;
+            }
+            let album = item["album"]["#text"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            Some(RecentTrack {
+                title,
+                artist,
+                album,
+                timestamp,
+            })
+        })
+        .collect();
+    RecentPage {
+        tracks,
+        #[cfg(test)]
+        page,
+        total_pages,
+    }
+}
+
 /// Why Last.fm ignored each play in a `track.scrobble` reply it ignored:
 /// an artist or track it filters, a timestamp too old or new, the daily
 /// limit. One play comes back as an object and more as a list, with the
@@ -206,5 +339,68 @@ mod tests {
         assert_eq!(ignored(&many), ["code 3: Timestamp too old"]);
 
         assert!(ignored(&serde_json::json!({})).is_empty(), "an odd reply");
+    }
+
+    #[test]
+    fn parses_recent_tracks_array_single_object_and_skips_now_playing() {
+        let many: serde_json::Value = serde_json::from_str(
+            r##"{
+                "recenttracks": {
+                    "@attr": {"page": "2", "totalPages": "5"},
+                    "track": [
+                        {
+                            "name": "Playing Now",
+                            "artist": {"#text": "Band"},
+                            "album": {"#text": "Record"},
+                            "@attr": {"nowplaying": "true"}
+                        },
+                        {
+                            "name": "Let It Happen",
+                            "artist": {"#text": "Tame Impala"},
+                            "album": {"#text": "Currents"},
+                            "date": {"uts": "1762776000"}
+                        }
+                    ]
+                }
+            }"##,
+        )
+        .unwrap();
+        let parsed = parse_recent_tracks(&many);
+        assert_eq!(parsed.page, 2);
+        assert_eq!(parsed.total_pages, 5);
+        assert_eq!(
+            parsed.tracks,
+            [RecentTrack {
+                title: "Let It Happen".into(),
+                artist: "Tame Impala".into(),
+                album: "Currents".into(),
+                timestamp: 1_762_776_000,
+            }]
+        );
+
+        let single: serde_json::Value = serde_json::from_str(
+            r##"{
+                "recenttracks": {
+                    "@attr": {"page": "1", "totalPages": "1"},
+                    "track": {
+                        "name": "Solo",
+                        "artist": {"#text": "Artist"},
+                        "album": {"#text": ""},
+                        "date": {"uts": 1762776100}
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+        let one = parse_recent_tracks(&single);
+        assert_eq!(one.tracks.len(), 1);
+        assert_eq!(one.tracks[0].title, "Solo");
+        assert_eq!(one.tracks[0].timestamp, 1_762_776_100);
+
+        assert!(
+            parse_recent_tracks(&serde_json::json!({}))
+                .tracks
+                .is_empty()
+        );
     }
 }
