@@ -1,8 +1,17 @@
 use std::{collections::HashSet, rc::Rc};
 
-use crate::api::{self, ArtistRef, CardKind, Page, QueueMode, Route, Section, Track};
-use crate::app::{App, State, library::pins::shown_cards, state::Played};
-use crate::i18n::tr;
+use slint::{Model, SharedString};
+
+use super::items::track_select_key;
+use crate::RowKind;
+use crate::api::{self, ArtistRef, Card, CardKind, Page, QueueMode, Route, Section, Track};
+use crate::app::{
+    App, State,
+    library::pins::{find_card, shown_cards},
+    playback::DeferredRadio,
+    state::Played,
+};
+use crate::i18n::{tr, trn};
 use crate::settings::Settings;
 
 pub(in crate::app) fn card_kind(kind: &str) -> Option<CardKind> {
@@ -37,6 +46,28 @@ fn row_track(state: &State, section: usize, index: usize) -> Option<&Track> {
     }
 }
 
+fn block_song_label(state: &State, track: &Track) -> SharedString {
+    if track.is_episode() {
+        return SharedString::new();
+    }
+    if state.settings.blocked_songs.has(track) {
+        tr!("Unblock song").into()
+    } else {
+        tr!("Block song").into()
+    }
+}
+
+fn listened_label(state: &State, track: &Track) -> SharedString {
+    if !track.is_episode() {
+        return SharedString::new();
+    }
+    if state.episodes.is_listened(&track.id) {
+        tr!("Mark as unplayed").into()
+    } else {
+        tr!("Mark as listened").into()
+    }
+}
+
 impl App {
     pub(in crate::app) fn section_track(&self, section: usize, index: usize) -> Option<Track> {
         row_track(&self.state.borrow(), section, index).cloned()
@@ -48,6 +79,285 @@ impl App {
             .artists
             .first()
             .cloned()
+    }
+
+    /// Menu label for blocking or unblocking an individual song (empty for episodes).
+    pub(in crate::app) fn track_song_block_label(
+        &self,
+        section: usize,
+        index: usize,
+    ) -> SharedString {
+        let state = self.state.borrow();
+        row_track(&state, section, index)
+            .map_or_else(SharedString::new, |t| block_song_label(&state, t))
+    }
+
+    /// Menu label for marking a podcast episode listened or unplayed (empty for songs).
+    pub(in crate::app) fn track_listened_label(
+        &self,
+        section: usize,
+        index: usize,
+    ) -> SharedString {
+        let state = self.state.borrow();
+        row_track(&state, section, index)
+            .map_or_else(SharedString::new, |t| listened_label(&state, t))
+    }
+
+    /// Menu label for blocking or unblocking a song by ID (empty if missing or an episode).
+    pub(in crate::app) fn song_block_label(&self, id: &str) -> SharedString {
+        if id.is_empty() {
+            return SharedString::new();
+        }
+        let state = self.state.borrow();
+        find_song(&state, id).map_or_else(SharedString::new, |t| block_song_label(&state, t))
+    }
+
+    /// Menu label for marking an episode listened or unplayed by ID (empty for songs).
+    pub(in crate::app) fn song_listened_label(&self, id: &str) -> SharedString {
+        if id.is_empty() {
+            return SharedString::new();
+        }
+        let state = self.state.borrow();
+        find_song(&state, id).map_or_else(SharedString::new, |t| listened_label(&state, t))
+    }
+
+    /// Menu label for filing a YouTube playlist into a folder (empty when not applicable).
+    pub(in crate::app) fn folder_label(&self, kind: &str, id: &str) -> SharedString {
+        let state = self.state.borrow();
+        if !state.signed_in {
+            return SharedString::new();
+        }
+        let eligible = match kind {
+            "playlist" => {
+                !id.is_empty() && id != "LM" && state.local_library.playlist(id).is_none()
+            }
+            "header" => matches!(&state.route, Route::Playlist(pid) if pid != "LM"),
+            _ => false,
+        };
+        if eligible {
+            tr!("Move to folder").into()
+        } else {
+            SharedString::new()
+        }
+    }
+
+    /// Visual indices of track rows between `a` and `b` in `section`, respecting filters and order.
+    fn visual_track_range(&self, section: usize, a: usize, b: usize) -> Option<Vec<usize>> {
+        let rows = self.rows();
+        let sec = section as i32;
+        let (mut pos_a, mut pos_b) = (None, None);
+        for r in 0..rows.row_count() {
+            let Some(row) = rows.row_data(r) else {
+                continue;
+            };
+            if row.kind == RowKind::Track && row.section == sec {
+                if row.index == a as i32 {
+                    pos_a = Some(r);
+                }
+                if row.index == b as i32 {
+                    pos_b = Some(r);
+                }
+            }
+        }
+        let (ra, rb) = (pos_a?, pos_b?);
+        let (lo, hi) = (ra.min(rb), ra.max(rb));
+        let mut indices = Vec::with_capacity(hi - lo + 1);
+        for r in lo..=hi {
+            if let Some(row) = rows.row_data(r)
+                && row.kind == RowKind::Track
+                && row.section == sec
+                && let Ok(i) = usize::try_from(row.index)
+            {
+                indices.push(i);
+            }
+        }
+        Some(indices)
+    }
+
+    /// Toggles or range-selects page tracks for the floating multi-select action bar.
+    pub(in crate::app) fn track_select(
+        self: &Rc<Self>,
+        section: usize,
+        index: usize,
+        _control: bool,
+        shift: bool,
+    ) {
+        let anchor = self.state.borrow().page_select_anchor;
+        if shift
+            && let Some((anchor_sec, anchor_idx)) = anchor
+            && anchor_sec == section
+        {
+            let range = self.visual_track_range(section, anchor_idx, index);
+            let mut state = self.state.borrow_mut();
+            if let Some(Section::Tracks { tracks, .. }) = state.page.sections.get(section) {
+                let keys: Vec<String> = match range {
+                    Some(indices) => indices
+                        .into_iter()
+                        .filter_map(|i| tracks.get(i))
+                        .map(|t| track_select_key(t).to_owned())
+                        .collect(),
+                    None => {
+                        let (lo, hi) = (anchor_idx.min(index), anchor_idx.max(index));
+                        tracks
+                            .get(lo..=hi)
+                            .into_iter()
+                            .flatten()
+                            .map(|t| track_select_key(t).to_owned())
+                            .collect()
+                    }
+                };
+                state.page_selected.extend(keys);
+                state.page_select_anchor = Some((section, index));
+            }
+        } else {
+            let mut state = self.state.borrow_mut();
+            let Some(key) =
+                row_track(&state, section, index).map(|t| track_select_key(t).to_owned())
+            else {
+                return;
+            };
+            if !state.page_selected.remove(&key) {
+                state.page_selected.insert(key);
+            }
+            state.page_select_anchor = if state.page_selected.is_empty() {
+                None
+            } else {
+                Some((section, index))
+            };
+        }
+        self.refresh_page_selection_ui();
+    }
+
+    /// Selected page tracks in page order, each selected key collected once.
+    fn selected_page_tracks(&self) -> Vec<Track> {
+        let state = self.state.borrow();
+        if state.page_selected.is_empty() {
+            return Vec::new();
+        }
+        let mut tracks = Vec::with_capacity(state.page_selected.len());
+        let mut seen: HashSet<&str> = HashSet::with_capacity(state.page_selected.len());
+        for section in &state.page.sections {
+            if let Section::Tracks { tracks: list, .. } = section {
+                for track in list {
+                    let key = track_select_key(track);
+                    if state.page_selected.contains(key) && seen.insert(key) {
+                        tracks.push(track.clone());
+                    }
+                }
+            }
+        }
+        tracks
+    }
+
+    fn enqueue_selected(self: &Rc<Self>, next: bool) {
+        let tracks = self.selected_page_tracks();
+        self.clear_page_selection();
+        let count = tracks.len();
+        if count == 0 {
+            return;
+        }
+        let first_title = tracks[0].title.clone();
+        let first_id = tracks[0].id.clone();
+        let empty = {
+            let mut state = self.state.borrow_mut();
+            let empty = state.queue.is_empty();
+            state.queue.enqueue(tracks, next);
+            if empty {
+                state.playback.chosen(&first_id);
+            }
+            empty
+        };
+        if empty {
+            self.start_current();
+        } else {
+            self.refresh_queue();
+            self.drop_stale_next();
+            self.persist_soon();
+            self.prefetch_next();
+            self.toast(match (next, count) {
+                (true, 1) => tr!("\u{201c}{}\u{201d} plays next", first_title),
+                (false, 1) => tr!("Added \u{201c}{}\u{201d} to the queue", first_title),
+                (true, n) => trn!("{n} song plays next", "{n} songs play next", n as u64),
+                (false, n) => trn!(
+                    "Added {n} song to the queue",
+                    "Added {n} songs to the queue",
+                    n as u64
+                ),
+            });
+        }
+    }
+
+    pub(in crate::app) fn page_select_play_next(self: &Rc<Self>) {
+        self.enqueue_selected(true);
+    }
+
+    pub(in crate::app) fn page_select_queue(self: &Rc<Self>) {
+        self.enqueue_selected(false);
+    }
+
+    pub(in crate::app) fn page_select_download(self: &Rc<Self>) {
+        let tracks: Vec<Track> = self
+            .selected_page_tracks()
+            .into_iter()
+            .filter(|t| api::is_video_id(&t.id))
+            .collect();
+        self.clear_page_selection();
+        if tracks.is_empty() {
+            return;
+        }
+        let all_downloaded = {
+            let state = self.state.borrow();
+            tracks.iter().all(|t| state.downloads.contains(&t.id))
+        };
+        if all_downloaded {
+            let ids: Vec<String> = tracks.into_iter().map(|t| t.id).collect();
+            self.remove_downloads_batch(&ids);
+        } else {
+            self.download_tracks_batch(tracks);
+        }
+    }
+
+    pub(in crate::app) fn page_select_save(self: &Rc<Self>) {
+        let signed_in = self.state.borrow().signed_in;
+        let tracks: Vec<Track> = self
+            .selected_page_tracks()
+            .into_iter()
+            .filter(|t| {
+                if signed_in {
+                    api::is_video_id(&t.id)
+                } else {
+                    !t.id.is_empty() && !t.is_episode()
+                }
+            })
+            .collect();
+        self.clear_page_selection();
+        if !tracks.is_empty() {
+            self.open_multi_playlist_picker(tracks);
+        }
+    }
+
+    pub(in crate::app) fn page_select_remove(self: &Rc<Self>) {
+        let tracks = self.selected_page_tracks();
+        self.clear_page_selection();
+        if tracks.is_empty() {
+            return;
+        }
+        let route = self.state.borrow().route.clone();
+        match route {
+            Route::LocalPlaylist(id) => {
+                let ids: Vec<String> = tracks.into_iter().map(|t| t.id).collect();
+                let count = ids.len() as u64;
+                if self.remove_from_local_playlist(id, ids) {
+                    self.toast(trn!(
+                        "Removed {n} song from playlist",
+                        "Removed {n} songs from playlist",
+                        count
+                    ));
+                }
+            }
+            Route::Playlist(_) => self.remove_tracks_from_own_playlist(tracks),
+            _ => {}
+        }
     }
 
     pub(in crate::app) fn play_from_section(self: &Rc<Self>, section: usize, index: usize) {
@@ -89,7 +399,23 @@ impl App {
             state.playback.radio_generation += 1;
             (state.queue_generation, state.playback.radio_generation)
         };
-        self.start_current();
+        self.start_current_with_radio(Some(DeferredRadio {
+            seed,
+            queue_generation,
+            radio_generation,
+        }));
+    }
+
+    /// Runs a deferred `track_radio` once audio starts, the fallback fires, or the user skips.
+    pub(in crate::app) fn fetch_deferred_radio(self: &Rc<Self>, radio: DeferredRadio) {
+        let DeferredRadio {
+            seed,
+            queue_generation,
+            radio_generation,
+        } = radio;
+        if self.state.borrow().playback.radio_generation != radio_generation {
+            return;
+        }
         let api = self.api.clone();
         self.spawn(
             async move { api.track_radio(&seed).await },
@@ -151,10 +477,10 @@ impl App {
     }
 
     /// A radio's songs as the settings ask, less those queued if `unqueued`.
-    /// Blocked artists go first so no fallback brings them back.
+    /// Blocked artists, blocked songs and explicit skips go first so no fallback brings them back.
     fn radio_picks(&self, mut tracks: Vec<Track>, unqueued: bool) -> Vec<Track> {
         let state = self.state.borrow();
-        state.settings.blocked_artists.leave_out(&mut tracks, None);
+        state.filter_queue_tracks(&mut tracks, None);
         if unqueued {
             let queued: HashSet<&str> = state.queue.items().map(|t| t.id.as_str()).collect();
             tracks.retain(|t| !queued.contains(t.id.as_str()));
@@ -162,9 +488,9 @@ impl App {
         radio_tracks(tracks, &state.played, &state.settings)
     }
 
-    /// Leaves out blocked artists' songs, as none of these was chosen.
+    /// Leaves out blocked artists, blocked songs and explicit skips, as none of these was chosen.
     fn append(self: &Rc<Self>, mut tracks: Vec<Track>) {
-        (self.state.borrow().settings.blocked_artists).leave_out(&mut tracks, None);
+        self.state.borrow().filter_queue_tracks(&mut tracks, None);
         self.append_filtered(tracks);
     }
 
@@ -193,13 +519,21 @@ impl App {
         self.play_queue(tracks, None);
     }
 
-    /// A `start` of `None` starts from a random track if shuffling, else the
-    /// first. The song at `start` was chosen, so it plays though its artist is
-    /// blocked; the rest leave blocked artists out.
+    /// `None` starts randomly if shuffling, else at the first; `start` plays
+    /// even if blocked or explicit, while the rest drop blocked and skipped tracks.
     fn play_queue(self: &Rc<Self>, mut tracks: Vec<Track>, start: Option<usize>) {
-        let start = (self.state.borrow().settings.blocked_artists).leave_out(&mut tracks, start);
+        let all_artist = {
+            let state = self.state.borrow();
+            tracks.iter().all(|t| state.settings.blocked_artists.has(t))
+        };
+        let start = self.state.borrow().filter_queue_tracks(&mut tracks, start);
         if tracks.is_empty() {
-            self.toast(tr!("Every song here is by a blocked artist"));
+            let message = if all_artist {
+                tr!("Every song here is by a blocked artist")
+            } else {
+                tr!("Every song here is blocked or filtered out")
+            };
+            self.toast(message);
             return;
         }
         {
@@ -256,6 +590,68 @@ impl App {
         if action == "clear-replay" {
             return self.ui().set_clear_replay_open(true);
         }
+        if action == "dedup" {
+            let playlist_id = match &self.state.borrow().route {
+                Route::Playlist(id) => id.clone(),
+                _ => return,
+            };
+            let count = self.find_playlist_duplicates(&playlist_id).len();
+            if count == 0 {
+                self.toast(tr!("No duplicates found"));
+            } else {
+                self.open_dedup_confirm(playlist_id, count);
+            }
+            return;
+        }
+        if action == "upload" {
+            return self.pick_and_upload_songs();
+        }
+        if action == "new-playlist" {
+            return self.open_new_playlist_dialog();
+        }
+        if action == "new-folder" {
+            return self.open_new_folder_dialog();
+        }
+        if action == "save-to-youtube" {
+            let id = match &self.state.borrow().route {
+                Route::LocalPlaylist(id) => id.clone(),
+                _ => return,
+            };
+            return self.save_local_playlist_by_id(&id);
+        }
+        if action == "add-to-folder" {
+            let card = {
+                let state = self.state.borrow();
+                match (&state.route, state.page.header.as_ref()) {
+                    (Route::Playlist(id), Some(header)) if id != "LM" => {
+                        Card::pinning(&state.route, header)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(card) = card {
+                self.open_folder_picker(card);
+            }
+            return;
+        }
+        if let "folder-fill" | "folder-rename" | "folder-delete" = action {
+            let id = match &self.state.borrow().route {
+                Route::Folder(id) => id.clone(),
+                _ => return,
+            };
+            return match action {
+                "folder-fill" => self.open_folder_fill(id),
+                "folder-rename" => self.open_rename_folder_dialog(id),
+                "folder-delete" => self.delete_folder(&id),
+                _ => {}
+            };
+        }
+        if action == "podcast-order" {
+            return self.toggle_podcast_order();
+        }
+        if action == "podcast-hide-listened" {
+            return self.toggle_hide_listened();
+        }
         let (tracks, shuffle_playlist, unloaded, radio_id, led_by) = {
             let state = self.state.borrow();
             let Some(header) = &state.page.header else {
@@ -301,9 +697,8 @@ impl App {
             "shuffle" => self.with_all_tracks(tracks, shuffle_playlist, |app, tracks| {
                 app.play_tracks(tracks, true);
             }),
-            "download" => {
-                self.with_all_tracks(tracks, unloaded, |app, tracks| app.download(tracks))
-            }
+            "download" if unloaded.is_some() => self.download_open_playlist(),
+            "download" => self.download(tracks),
             "radio" => {
                 if let Some(radio) = radio_id {
                     self.play_radio(radio);
@@ -313,14 +708,83 @@ impl App {
         }
     }
 
-    /// A menu action on a song, album, playlist or artist, by its kind and ID.
+    /// A menu action on a song, album, playlist, folder or artist, by its kind and ID.
     pub(in crate::app) fn card_action(self: &Rc<Self>, action: &str, kind: &str, id: &str) {
         match action {
             "copy-link" => self.copy_link(api::link(kind, id)),
             "pin" => self.toggle_pin(kind, id),
             "block" => self.toggle_block(self.artist_of(kind, id)),
+            "folder" => {
+                let card = if kind == "header" {
+                    let state = self.state.borrow();
+                    match (&state.route, state.page.header.as_ref()) {
+                        (Route::Playlist(pid), Some(header)) if pid != "LM" => {
+                            Card::pinning(&state.route, header)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    card_kind(kind).and_then(|k| {
+                        let state = self.state.borrow();
+                        find_card(&state, k, id).cloned().or_else(|| {
+                            state
+                                .settings
+                                .folders
+                                .iter()
+                                .flat_map(|f| &f.playlists)
+                                .find(|c| c.kind == k && c.id == id)
+                                .cloned()
+                        })
+                    })
+                };
+                if let Some(card) = card {
+                    self.open_folder_picker(card);
+                }
+            }
+            "folder-fill" => self.open_folder_fill(id.to_owned()),
+            "rename-folder" | "folder-rename" => self.open_rename_folder_dialog(id.to_owned()),
+            "delete-folder" | "folder-delete" => self.delete_folder(id),
+            "save-to-youtube" => self.save_local_playlist_by_id(id),
+            "rename-local-playlist" | "delete-local-playlist" => {
+                self.ask_edit_local_playlist(id, action == "rename-local-playlist");
+            }
+            "rename" if kind == "folder" => self.open_rename_folder_dialog(id.to_owned()),
+            "delete" if kind == "folder" => self.delete_folder(id),
+            "rename" if kind == "local-playlist" => self.ask_edit_local_playlist(id, true),
+            "delete" if kind == "local-playlist" => self.ask_edit_local_playlist(id, false),
+            "credits" | "versions" | "block-song" | "listened" => self.song_action(action, id),
             _ => {}
         }
+    }
+
+    fn ask_edit_local_playlist(&self, id: &str, rename: bool) {
+        let title = self
+            .state
+            .borrow()
+            .local_library
+            .playlist(id)
+            .map(|p| p.title.clone());
+        if let Some(title) = title {
+            self.open_playlist_edit_dialog(id, &title, rename);
+        }
+    }
+
+    fn delete_folder(self: &Rc<Self>, id: &str) {
+        let name = self
+            .state
+            .borrow()
+            .settings
+            .folders
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.name.clone());
+        let Some(name) = name else { return };
+        self.update_settings(|s| {
+            s.delete_folder(id);
+        });
+        self.toast(tr!("Deleted \u{201c}{}\u{201d}", name));
+        self.leave_deleted(Route::Folder(id.to_owned()));
+        self.refresh_library_view();
     }
 
     fn copy_link(self: &Rc<Self>, link: Option<String>) {
@@ -329,6 +793,77 @@ impl App {
             Ok(()) => self.toast(tr!("Link copied")),
             Err(e) => self.toast(tr!("Couldn't copy the link: {}", e)),
         }
+    }
+
+    /// Warms a clicked card's cover at `images::CARD` while its destination page loads.
+    pub(super) fn prefetch_card_header(&self, route: &Route) {
+        if self.skips_prefetch() || self.art_hidden.get() {
+            return;
+        }
+        let (kind, id) = match route {
+            Route::Album(id) => (CardKind::Album, id.as_str()),
+            Route::Playlist(id) => (CardKind::Playlist, id.as_str()),
+            Route::Podcast(id) => (CardKind::Podcast, id.as_str()),
+            Route::Artist(id) => (CardKind::Artist, id.as_str()),
+            _ => return,
+        };
+        let thumb = {
+            let state = self.state.borrow();
+            find_card(&state, kind, id).and_then(|c| c.thumb.clone())
+        };
+        if let Some(thumb) = thumb {
+            crate::images::prefetch(&self.rt, &thumb, crate::images::CARD);
+        }
+    }
+
+    /// Continues a scroll-paged open playlist from `page.more` instead of re-fetching batch 1.
+    fn download_open_playlist(self: &Rc<Self>) {
+        let (route, page, account, edits) = {
+            let state = self.state.borrow();
+            let route = state.route.clone();
+            let page = state
+                .page_cache
+                .get(&route)
+                .map(|(p, _)| p.clone())
+                .unwrap_or_else(|| state.page.clone());
+            let edits = state.page_edits.get(&route).copied();
+            (route, page, state.account, edits)
+        };
+        let api = self.api.clone();
+        self.spawn(
+            async move {
+                let mut page = page;
+                let mut all = true;
+                while page.more.is_some() {
+                    let whole;
+                    (page, whole) = api.complete(page).await;
+                    if !whole {
+                        all = false;
+                        break;
+                    }
+                }
+                (page, all)
+            },
+            move |app, (mut page, whole)| {
+                let keep = whole && {
+                    let state = app.state.borrow();
+                    state.account == account && state.page_edits.get(&route).copied() == edits
+                };
+                if keep {
+                    let mut guard = app.state.borrow_mut();
+                    let state = &mut *guard;
+                    if let Some((cached, stamp)) = state.page_cache.get_mut(&route) {
+                        super::page::keep_library_state(&mut page, Some(cached));
+                        *cached = page.clone();
+                        state.page_stamp_seq += 1;
+                        stamp.version = state.page_stamp_seq;
+                    }
+                    drop(guard);
+                    app.keep_on_disk(&route);
+                }
+                app.download(page.into_header_tracks());
+            },
+        );
     }
 
     /// Runs `then` with the page's tracks, or the whole playlist when the
@@ -357,6 +892,34 @@ impl App {
         find_song(&self.state.borrow(), id).cloned()
     }
 
+    /// Runs a song menu action (`credits`, `versions`, `block-song`, `listened`) by track ID.
+    pub(in crate::app) fn song_action(self: &Rc<Self>, action: &str, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        if let Some(track) = self.song_card(id) {
+            self.apply_song_action(action, track);
+        }
+    }
+
+    fn apply_song_action(self: &Rc<Self>, action: &str, track: Track) {
+        match action {
+            "credits" if !track.is_local() && !track.is_episode() && !track.upload => {
+                self.open_credits(track);
+            }
+            "versions" if !track.is_local() && !track.is_episode() && !track.upload => {
+                self.open_versions(track);
+            }
+            "block-song" if !track.is_episode() => self.toggle_block_song(&track),
+            "listened" if track.is_episode() => {
+                let was = self.state.borrow().episodes.is_listened(&track.id);
+                self.set_episode_listened(&track.id, !was);
+                self.reshow_page();
+            }
+            _ => {}
+        }
+    }
+
     pub(in crate::app) fn play_song_card(self: &Rc<Self>, id: &str) {
         if let Some(track) = self.song_card(id) {
             self.play_with_radio(track);
@@ -366,6 +929,17 @@ impl App {
     pub(in crate::app) fn play_card(self: &Rc<Self>, kind: &str, id: String, radio: bool) {
         if kind == "song" {
             self.play_song_card(&id);
+            return;
+        }
+        if kind == "local-playlist" {
+            let tracks = self
+                .state
+                .borrow()
+                .local_library
+                .playlist(&id)
+                .map(|p| p.tracks.clone())
+                .unwrap_or_default();
+            self.play_card_tracks(tracks, radio);
             return;
         }
         let Some(kind) = card_kind(kind) else {
@@ -419,13 +993,17 @@ impl App {
         );
     }
 
-    /// Plays `tracks`, or with `radio` the first one's radio.
+    /// Plays `tracks`, or with `radio` the first playable one's radio.
     fn play_card_tracks(self: &Rc<Self>, tracks: Vec<Track>, radio: bool) {
         if !radio {
             self.play_tracks(tracks, false);
             return;
         }
-        match tracks.into_iter().next() {
+        let first = {
+            let state = self.state.borrow();
+            tracks.into_iter().find(|t| !state.leaves_out(t))
+        };
+        match first {
             Some(first) => self.play_with_radio(first),
             None => self.toast(tr!("Nothing to play here")),
         }
@@ -442,10 +1020,10 @@ impl App {
             Some(Section::Cards { .. }) | None => Vec::new(),
         };
         let shown = tracks.len();
-        // A first page by blocked artists alone starts once the rest is in.
+        // A first page with every track filtered out starts once the rest is in.
         let waits = more && shown > 0 && {
             let state = self.state.borrow();
-            tracks.iter().all(|t| state.settings.blocked_artists.has(t))
+            tracks.iter().all(|t| state.leaves_out(t))
         };
         if !waits {
             self.play_card_tracks(tracks, radio);
@@ -468,12 +1046,16 @@ impl App {
                     let state = app.state.borrow();
                     state.account == account && state.page_edits.get(&route).copied() == edits
                 };
-                if keep && let Some((cached, _)) = app.state.borrow_mut().page_cache.get_mut(&route)
-                {
-                    super::page::keep_library_state(&mut page, Some(cached));
-                    *cached = page.clone();
-                }
                 if keep {
+                    let mut guard = app.state.borrow_mut();
+                    let state = &mut *guard;
+                    if let Some((cached, stamp)) = state.page_cache.get_mut(&route) {
+                        super::page::keep_library_state(&mut page, Some(cached));
+                        *cached = page.clone();
+                        state.page_stamp_seq += 1;
+                        stamp.version = state.page_stamp_seq;
+                    }
+                    drop(guard);
                     app.keep_on_disk(&route);
                 }
                 if app.state.borrow().queue_generation != queue_generation {
@@ -483,10 +1065,10 @@ impl App {
                     return;
                 };
                 if waits {
-                    // Every song blocked, it says so only once the whole list is in.
+                    // Every song filtered, it says so only once the whole list is in.
                     let gave_up = !whole && {
                         let state = app.state.borrow();
-                        tracks.iter().all(|t| state.settings.blocked_artists.has(t))
+                        tracks.iter().all(|t| state.leaves_out(t))
                     };
                     if gave_up {
                         app.toast(tr!("Couldn't load the rest of this playlist"));
@@ -557,8 +1139,9 @@ impl App {
                         state.queue.play_next(track.clone());
                         state.queue.current_index().map_or(0, |c| c + 1)
                     } else {
+                        let at = state.queue.queued_end();
                         state.queue.push(track.clone());
-                        state.queue.len() - 1
+                        at
                     }
                 };
                 if empty {
@@ -588,10 +1171,25 @@ impl App {
                 }
             }
             "copy-link" if !track.is_local() => self.copy_link(api::link("song", &track.id)),
-            "remove-from-playlist" => self.remove_from_playlist(section, track),
+            "remove-from-playlist" => {
+                let local_id = match &self.state.borrow().route {
+                    Route::LocalPlaylist(id) if section == 0 => Some(id.clone()),
+                    _ => None,
+                };
+                if let Some(id) = local_id {
+                    self.remove_from_local_playlist(id, vec![track.id]);
+                } else {
+                    self.remove_from_playlist(section, track);
+                }
+            }
             "remove-from-history" if section == 0 => self.remove_from_history(index, track),
             "delete-upload" if section == 0 => self.ask_delete_upload(Some(track)),
             "block" => self.toggle_block(track.artists.into_iter().next()),
+            "select" => self.track_select(section, index, true, false),
+            "block-song" | "credits" | "versions" | "listened" => {
+                self.apply_song_action(action, track);
+            }
+            "match-local" => self.open_local_match(track),
             _ => {}
         }
     }
