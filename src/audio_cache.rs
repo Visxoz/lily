@@ -3,9 +3,10 @@
 //! network; those played longest ago go first past the size Settings sets.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -72,11 +73,80 @@ fn failed() -> MutexGuard<'static, Failed> {
     FAILED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+enum CacheIndex {
+    /// Buffers `keep()`/`remove()` updates until startup `sweep()` finishes scanning disk.
+    Pending {
+        added: HashSet<String>,
+        removed: HashSet<String>,
+    },
+    Ready(HashSet<String>),
+}
+
+impl CacheIndex {
+    fn pending() -> Self {
+        Self::Pending {
+            added: HashSet::new(),
+            removed: HashSet::new(),
+        }
+    }
+
+    fn may_hold(&self, id: &str) -> bool {
+        match self {
+            Self::Pending { removed, .. } => !removed.contains(id),
+            Self::Ready(ids) => ids.contains(id),
+        }
+    }
+
+    fn insert(&mut self, id: String) {
+        match self {
+            Self::Pending { added, removed } => {
+                removed.remove(&id);
+                added.insert(id);
+            }
+            Self::Ready(ids) => {
+                ids.insert(id);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        match self {
+            Self::Pending { added, removed } => {
+                added.remove(id);
+                removed.insert(id.to_owned());
+            }
+            Self::Ready(ids) => {
+                ids.remove(id);
+            }
+        }
+    }
+
+    fn finish_sweep(&mut self, mut present: HashSet<String>) {
+        match self {
+            Self::Pending { added, removed } => {
+                present.retain(|id| !removed.contains(id));
+                present.extend(added.drain());
+                *self = Self::Ready(present);
+            }
+            Self::Ready(ids) => ids.extend(present),
+        }
+    }
+}
+
+type IndexSlot = Arc<Mutex<CacheIndex>>;
+
+/// Cached video IDs present in the default audio cache folder, populated by `sweep()`.
+fn default_index() -> IndexSlot {
+    static INDEX: OnceLock<IndexSlot> = OnceLock::new();
+    Arc::clone(INDEX.get_or_init(|| Arc::new(Mutex::new(CacheIndex::pending()))))
+}
+
 #[derive(Clone)]
 pub struct AudioCache {
     dir: PathBuf,
     /// Whether a song is downloaded to keep, which is then never kept here.
     downloaded: fn(&str) -> bool,
+    index: Option<IndexSlot>,
 }
 
 /// In the data folder, kept through signing in or out.
@@ -85,7 +155,17 @@ impl Default for AudioCache {
         Self {
             dir: settings::data_dir().join("audio"),
             downloaded: crate::downloads::holds,
+            index: Some(default_index()),
         }
+    }
+}
+
+/// Free accounts get the same Opus stream for High and Normal, so collapse them into one tier.
+fn effective_quality(quality: Quality, premium_path: bool) -> Quality {
+    if !premium_path && quality == Quality::High {
+        Quality::Normal
+    } else {
+        quality
     }
 }
 
@@ -121,11 +201,72 @@ impl AudioCache {
         }
     }
 
+    /// Fast non-blocking check so uncached taps skip `spawn_blocking` and disk I/O.
+    /// Returns `true` until startup `sweep()` finishes populating the index.
+    pub fn may_hold(&self, id: &str) -> bool {
+        let Some((audio, _)) = self.paths(id) else {
+            return false;
+        };
+        if failed().copies.iter().any(|(p, _)| *p == audio) {
+            return false;
+        }
+        let Some(index) = &self.index else {
+            return true;
+        };
+        let guard = index.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.may_hold(id)
+    }
+
+    /// Fast non-blocking list of complete cached video IDs once startup `sweep()` finishes.
+    pub fn ready_complete_ids(&self) -> Option<HashSet<String>> {
+        let index = self.index.as_ref()?;
+        let mut ids = {
+            let guard = index.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*guard {
+                CacheIndex::Ready(ids) => ids.clone(),
+                CacheIndex::Pending { .. } => return None,
+            }
+        };
+        let failed = failed();
+        if !failed.copies.is_empty() {
+            ids.retain(|id| {
+                let audio = self.dir.join(format!("{id}.audio"));
+                !failed.copies.iter().any(|(p, _)| *p == audio)
+            });
+        }
+        Some(ids)
+    }
+
+    /// Disk scan of complete, non-failed cached video IDs with valid sidecars. Blocking.
+    fn scan_complete_ids(&self) -> HashSet<String> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return HashSet::new();
+        };
+        entries
+            .filter_map(|e| {
+                let path = e.ok()?.path();
+                if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                    return None;
+                }
+                let id = path.file_stem()?.to_str()?;
+                self.whole(id).map(|_| id.to_owned())
+            })
+            .collect()
+    }
+
+    /// Complete, non-failed cached video IDs for Downloads; reuses the in-memory index when ready.
+    pub fn complete_ids(&self) -> HashSet<String> {
+        self.ready_complete_ids()
+            .unwrap_or_else(|| self.scan_complete_ids())
+    }
+
     /// `id`'s kept stream, should it be whole and kept at `quality` or better,
     /// through the Premium path should that be wanted. Blocking.
     pub fn find(&self, id: &str, quality: Quality, premium_path: bool) -> Option<ResolvedStream> {
+        let wanted = effective_quality(quality, premium_path);
         self.find_if(id, |entry| {
-            entry.quality >= quality && (!premium_path || entry.premium_path)
+            effective_quality(entry.quality, entry.premium_path) >= wanted
+                && (!premium_path || entry.premium_path)
         })
     }
 
@@ -140,9 +281,15 @@ impl AudioCache {
             return None;
         }
         settings::touch(&audio);
+        let mut stream = entry.stream;
+        // Legacy web/Premium sidecars kept `-7 LKFS` loudness even on free itags.
+        if entry.premium_path && stream.levelled.is_none() {
+            stream.loudness_db = stream.loudness_db.map(|db| db + 7.0);
+            stream.levelled = Some(true);
+        }
         Some(ResolvedStream {
             file: Some(audio),
-            ..entry.stream
+            ..stream
         })
     }
 
@@ -171,16 +318,18 @@ impl AudioCache {
     /// Where `id`'s stream is kept once played, unless of no known length,
     /// past the budget or not resolved to play. Touches no disk (UI thread).
     pub fn keep(&self, id: &str, stream: &ResolvedStream) -> Option<Keep> {
-        let (quality, premium_path) = stream.asked?;
+        let (raw_quality, premium_path) = stream.asked?;
+        let quality = effective_quality(raw_quality, premium_path);
         let (path, sidecar) = self.paths(id)?;
         if stream.size == 0 || stream.size > budget() {
             return None;
         }
         let entry = Entry {
             id: id.to_owned(),
-            // Without its first bytes, which the closure would hold all song.
+            // Without its first bytes or SABR config, which the closure need not hold.
             stream: ResolvedStream {
                 head: Default::default(),
+                sabr: None,
                 ..stream.clone()
             },
             quality,
@@ -190,7 +339,10 @@ impl AudioCache {
         let kept = move |write: audio::WriteOut| {
             // A better copy kept stays, and a song downloaded needs none.
             let better = (cache.whole(&entry.id)).is_some_and(|(held, _)| {
-                (held.quality, held.premium_path) > (quality, premium_path)
+                (
+                    effective_quality(held.quality, held.premium_path),
+                    held.premium_path,
+                ) > (quality, premium_path)
             });
             if better || (cache.downloaded)(&entry.id) {
                 return Ok(());
@@ -205,6 +357,12 @@ impl AudioCache {
                 cache.remove(&entry.id);
             } else {
                 (failed().copies).retain(|(p, failure)| *p != audio || *failure >= since);
+                if let Some(index) = &cache.index {
+                    index
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(entry.id.clone());
+                }
             }
             cache.prune();
             Ok(())
@@ -239,14 +397,26 @@ impl AudioCache {
     }
 
     /// Run at startup: deletes what a crash left, temporary files and songs or
-    /// sidecars without the other, unless their song is in use. Blocking.
+    /// sidecars without the other, unless their song is in use, and seeds the index.
     pub fn sweep(&self) {
         let _tidying = tidying();
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(index) = &self.index {
+                    index
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .finish_sweep(HashSet::new());
+                }
+                return;
+            }
+            Err(_) => return,
         };
+        let mut present = HashSet::new();
         for path in entries.filter_map(|e| Some(e.ok()?.path())) {
-            let left = match path.extension().and_then(|x| x.to_str()) {
+            let ext = path.extension().and_then(|x| x.to_str());
+            let left = match ext {
                 Some("json") => !path.with_extension("audio").exists(),
                 Some("tmp") => true,
                 Some("audio") => !path.with_extension("json").exists(),
@@ -259,7 +429,19 @@ impl AudioCache {
                 .map(|id| self.dir.join(id).with_extension("audio"));
             if left && !song.is_some_and(|song| audio::in_use(&song)) {
                 let _ = std::fs::remove_file(&path);
+            } else if !left
+                && ext == Some("json")
+                && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+                && self.whole(id).is_some()
+            {
+                present.insert(id.to_owned());
             }
+        }
+        if let Some(index) = &self.index {
+            index
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .finish_sweep(present);
         }
     }
 
@@ -289,6 +471,12 @@ impl AudioCache {
         let Some((audio, sidecar)) = self.paths(id) else {
             return false;
         };
+        if let Some(index) = &self.index {
+            index
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+        }
         let _ = std::fs::remove_file(sidecar);
         std::fs::remove_file(audio).is_ok()
     }
@@ -306,6 +494,14 @@ mod tests {
         AudioCache {
             dir,
             downloaded: |_| false,
+            index: None,
+        }
+    }
+
+    fn indexed_cache(name: &str) -> AudioCache {
+        AudioCache {
+            index: Some(Arc::new(Mutex::new(CacheIndex::pending()))),
+            ..cache(name)
         }
     }
 
@@ -377,9 +573,13 @@ mod tests {
     #[test]
     fn a_worse_copy_neither_plays_for_nor_replaces_a_better() {
         let cache = cache("better");
+        const LOW: (Quality, bool) = (Quality::Low, false);
         const NORMAL: (Quality, bool) = (Quality::Normal, false);
+        kept(&cache, &[1; 4], LOW);
+        assert!(!has(&cache, ID, FREE), "low is worse than free high");
         kept(&cache, &[1; 5], NORMAL);
-        assert!(!has(&cache, ID, FREE), "worse than asked");
+        assert!(has(&cache, ID, FREE), "free high shares the normal tier");
+        assert!(!has(&cache, ID, PREMIUM), "normal is worse than premium");
         kept(&cache, &[1; 10], PREMIUM);
         kept(&cache, &[1; 6], NORMAL);
         kept(&cache, &[1; 7], FREE);
@@ -524,6 +724,164 @@ mod tests {
         assert!(!has(&cache, ID, FREE));
         let still = ["eeeeeeeeeee.5.tmp", "notes.txt"];
         assert_eq!(files(&cache), still, "one still being written stays");
+        let _ = std::fs::remove_dir_all(&cache.dir);
+    }
+
+    #[test]
+    fn tracks_cached_ids_in_index_and_lists_complete_ids() {
+        let cache = indexed_cache("index");
+        assert!(cache.may_hold(ID), "before sweep falls back to disk");
+        assert!(cache.ready_complete_ids().is_none(), "index still pending");
+        assert!(!cache.may_hold("../bad"), "invalid video ID rejected");
+
+        // Fresh empty dir still seeds an empty index on sweep.
+        cache.sweep();
+        assert!(!cache.may_hold(ID));
+        assert!(cache.complete_ids().is_empty());
+
+        kept(&cache, &[1; 10], FREE);
+        kept_as(&cache, "aaaaaaaaaaa", &[2; 12], PREMIUM);
+        assert!(cache.may_hold(ID));
+        assert!(cache.may_hold("aaaaaaaaaaa"));
+        assert!(!cache.may_hold("bbbbbbbbbbb"));
+
+        // Orphan sidecar and failed copy are excluded from complete_ids.
+        std::fs::write(cache.dir.join("ccccccccccc.json"), "{}").unwrap();
+        cache.failed_to_play("aaaaaaaaaaa");
+        assert!(!cache.may_hold("aaaaaaaaaaa"));
+
+        assert_eq!(cache.complete_ids(), HashSet::from([ID.to_owned()]));
+
+        assert!(cache.remove(ID));
+        assert!(!cache.may_hold(ID));
+        assert!(cache.complete_ids().is_empty());
+        let _ = std::fs::remove_dir_all(&cache.dir);
+    }
+
+    #[test]
+    fn complete_ids_validates_sidecars_and_lengths_on_disk_and_reuses_ready_index() {
+        let unindexed = cache("complete-disk");
+        kept(&unindexed, &[1; 10], FREE);
+        kept_as(&unindexed, "eeeeeeeeeee", &[2; 10], PREMIUM);
+        // Corrupt sidecar, truncated audio, mismatched sidecar ID and stray files must all drop.
+        std::fs::write(unindexed.dir.join("ccccccccccc.json"), "{}").unwrap();
+        std::fs::write(unindexed.dir.join("ccccccccccc.audio"), [1; 4]).unwrap();
+        kept_as(&unindexed, "ddddddddddd", &[3; 10], FREE);
+        std::fs::write(unindexed.dir.join("ddddddddddd.audio"), [3; 5]).unwrap();
+        std::fs::write(unindexed.dir.join("not-an-id.json"), "{}").unwrap();
+        unindexed.failed_to_play("eeeeeeeeeee");
+
+        assert!(unindexed.ready_complete_ids().is_none());
+        assert_eq!(unindexed.complete_ids(), HashSet::from([ID.to_owned()]));
+
+        // Sweeping an indexed cache over the same folder skips corrupt/truncated files too.
+        let indexed = AudioCache {
+            dir: unindexed.dir.clone(),
+            downloaded: |_| false,
+            index: Some(Arc::new(Mutex::new(CacheIndex::pending()))),
+        };
+        kept_as(&indexed, "fffffffffff", &[4; 8], FREE);
+        std::fs::write(indexed.dir.join("ggggggggggg.json"), "{}").unwrap();
+        std::fs::write(indexed.dir.join("ggggggggggg.audio"), [5; 8]).unwrap();
+        indexed.sweep();
+        let expected = HashSet::from([ID.to_owned(), "fffffffffff".to_owned()]);
+        assert_eq!(indexed.ready_complete_ids(), Some(expected.clone()));
+        assert_eq!(indexed.complete_ids(), expected);
+
+        indexed.clear();
+        assert!(indexed.complete_ids().is_empty());
+        let _ = std::fs::remove_dir_all(&indexed.dir);
+    }
+
+    #[test]
+    fn pending_index_keeps_concurrent_adds_and_removals_across_sweep() {
+        let mut idx = CacheIndex::pending();
+        idx.insert("added111111".into());
+        idx.remove("deleted1111");
+        assert!(idx.may_hold("added111111"));
+        assert!(!idx.may_hold("deleted1111"));
+        assert!(idx.may_hold("unknown1111"), "still pending");
+
+        // Sweep saw deleted1111 and kept1111111 on disk, missed added111111.
+        let present = HashSet::from(["deleted1111".into(), "kept1111111".into()]);
+        idx.finish_sweep(present);
+        assert!(idx.may_hold("added111111"));
+        assert!(idx.may_hold("kept1111111"));
+        assert!(!idx.may_hold("deleted1111"));
+        assert!(!idx.may_hold("unknown1111"));
+
+        // Re-adding after remove before sweep also wins over stale removal.
+        let mut idx2 = CacheIndex::pending();
+        idx2.remove("readded1111");
+        idx2.insert("readded1111".into());
+        idx2.finish_sweep(HashSet::new());
+        assert!(idx2.may_hold("readded1111"));
+    }
+
+    #[test]
+    fn shifts_legacy_premium_path_free_itag_loudness_once() {
+        let cache = cache("legacy-loudness");
+        let legacy_web_free = ResolvedStream {
+            loudness_db: Some(-3.0),
+            levelled: None,
+            ..stream(10, PREMIUM)
+        };
+        hand(cache.keep(ID, &legacy_web_free).unwrap(), &[1; 10]);
+        let found = cache.find(ID, Quality::High, true).unwrap();
+        assert_eq!(found.loudness_db, Some(4.0));
+        assert_eq!(found.levelled, Some(true));
+        assert_eq!(found.levelled_loudness_db(), Some(4.0), "no double shift");
+
+        // Already-levelled premium_path entry stays untouched.
+        let levelled_web = ResolvedStream {
+            loudness_db: Some(4.0),
+            levelled: Some(true),
+            ..stream(10, PREMIUM)
+        };
+        hand(cache.keep("aaaaaaaaaaa", &levelled_web).unwrap(), &[1; 10]);
+        let found = cache.find("aaaaaaaaaaa", Quality::High, true).unwrap();
+        assert_eq!(found.loudness_db, Some(4.0));
+
+        // Legacy free-path entry (not from web client) is not shifted.
+        let legacy_free = ResolvedStream {
+            loudness_db: Some(-3.0),
+            levelled: None,
+            ..stream(10, FREE)
+        };
+        hand(cache.keep("bbbbbbbbbbb", &legacy_free).unwrap(), &[1; 10]);
+        let found = cache.find("bbbbbbbbbbb", Quality::High, false).unwrap();
+        assert_eq!(found.loudness_db, Some(-3.0));
+        let _ = std::fs::remove_dir_all(&cache.dir);
+    }
+
+    #[test]
+    fn non_premium_high_and_normal_share_cache_tier() {
+        let cache = cache("tier-collapse");
+        let normal = stream(10, (Quality::Normal, false));
+        hand(cache.keep(ID, &normal).unwrap(), &[1; 10]);
+        assert!(
+            cache.find(ID, Quality::High, false).is_some(),
+            "free High hits Normal copy"
+        );
+        assert!(
+            cache.find(ID, Quality::High, true).is_none(),
+            "Premium High still requires a Premium copy"
+        );
+
+        // Legacy `(Quality::High, false)` sidecar must not block a `(Quality::Normal, true)` copy.
+        let legacy_id = "legacy11111";
+        let (audio, sidecar) = cache.paths(legacy_id).unwrap();
+        std::fs::write(&audio, [1; 10]).unwrap();
+        let legacy = Entry {
+            id: legacy_id.into(),
+            stream: stream(10, (Quality::High, false)),
+            quality: Quality::High,
+            premium_path: false,
+        };
+        assert!(settings::save_json(&sidecar, &legacy, "legacy test"));
+        kept_as(&cache, legacy_id, &[2; 12], (Quality::Normal, true));
+        let found = cache.find(legacy_id, Quality::Normal, true).unwrap();
+        assert_eq!(found.size, 12, "Premium Normal replaced legacy free High");
         let _ = std::fs::remove_dir_all(&cache.dir);
     }
 }
