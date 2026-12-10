@@ -19,6 +19,8 @@ use crate::scrobbling::{self, Error, Pending, Play, Service, Session};
 const POLL_EVERY: Duration = Duration::from_secs(3);
 const POLL_FOR: Duration = Duration::from_secs(20 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// Debounce before sending `nowPlaying` so quick skips never hit scrobble services.
+const NOW_PLAYING_DELAY: Duration = Duration::from_secs(4);
 
 /// One service's account and the plays it has yet to take.
 #[derive(Default)]
@@ -52,6 +54,8 @@ pub(in crate::app) struct Scrobbler {
     links: [Link; 2],
     /// The song playing, until enough of it has been heard to count.
     playing: Option<Play>,
+    /// Unsent `nowPlaying` update waiting on the 4 s settle timer (generation + play).
+    now_playing_pending: Option<(u64, Play)>,
 }
 
 impl Scrobbler {
@@ -59,7 +63,26 @@ impl Scrobbler {
         Self {
             links: Service::ALL.map(Link::load),
             playing: None,
+            now_playing_pending: None,
         }
+    }
+
+    fn has_connected_service(&self) -> bool {
+        self.links.iter().any(|link| link.session.is_some())
+    }
+
+    /// Takes the pending `nowPlaying` update when unpaused and still on the same play generation.
+    fn take_due_now_playing(&mut self, generation: u64, paused: bool) -> Option<Play> {
+        if paused {
+            return None;
+        }
+        self.now_playing_pending
+            .take_if(|(pending_gen, _)| *pending_gen == generation)
+            .map(|(_, play)| play)
+    }
+
+    fn cancel_now_playing(&mut self) {
+        self.now_playing_pending = None;
     }
 
     pub(in crate::app) fn save(&mut self) {
@@ -110,21 +133,17 @@ impl App {
         }
     }
 
-    /// Starts logging the song just started, and sends it as playing now.
+    /// Starts logging the song just started, and debounces `nowPlaying` by 4 s.
     pub(in crate::app) fn scrobble_started(self: &Rc<Self>) {
-        let (play, sends) = {
+        self.scrobble_now_playing_timer.stop();
+        {
             let mut state = self.state.borrow_mut();
             let state = &mut *state;
+            let generation = state.playback.generation;
             let scrobbler = &mut state.scrobbler;
             scrobbler.playing = None;
-            let sends: Vec<_> = Service::ALL
-                .into_iter()
-                .zip(&scrobbler.links)
-                .filter_map(|(service, link)| {
-                    Some((service, link.session.clone()?, link.generation))
-                })
-                .collect();
-            if sends.is_empty() {
+            scrobbler.cancel_now_playing();
+            if !scrobbler.has_connected_service() {
                 return;
             }
             // An episode is no music to log.
@@ -150,6 +169,57 @@ impl App {
                 return;
             }
             scrobbler.playing = Some(play.clone());
+            scrobbler.now_playing_pending = Some((generation, play));
+        }
+        // Always register the callback so `scrobble_paused(false)` can restart it via `&self`.
+        let weak = Rc::downgrade(self);
+        self.scrobble_now_playing_timer.start(
+            TimerMode::SingleShot,
+            NOW_PLAYING_DELAY,
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.send_pending_now_playing();
+                }
+            },
+        );
+        if self.player.is_paused() {
+            self.scrobble_now_playing_timer.stop();
+        }
+    }
+
+    /// Pauses or re-arms the 4 s `nowPlaying` timer across pause and resume.
+    pub(in crate::app) fn scrobble_paused(&self, paused: bool) {
+        if paused {
+            self.scrobble_now_playing_timer.stop();
+        } else if self.state.borrow().scrobbler.now_playing_pending.is_some()
+            && !self.scrobble_now_playing_timer.running()
+        {
+            self.scrobble_now_playing_timer.restart();
+        }
+    }
+
+    /// Cancels any unsent `nowPlaying` update on skip, stop or disconnect.
+    pub(in crate::app) fn cancel_now_playing_scrobble(&self) {
+        self.scrobble_now_playing_timer.stop();
+        self.state.borrow_mut().scrobbler.cancel_now_playing();
+    }
+
+    fn send_pending_now_playing(self: &Rc<Self>) {
+        let paused = self.player.is_paused();
+        let (play, sends) = {
+            let mut state = self.state.borrow_mut();
+            let generation = state.playback.generation;
+            let scrobbler = &mut state.scrobbler;
+            let Some(play) = scrobbler.take_due_now_playing(generation, paused) else {
+                return;
+            };
+            let sends: Vec<_> = Service::ALL
+                .into_iter()
+                .zip(&scrobbler.links)
+                .filter_map(|(service, link)| {
+                    Some((service, link.session.clone()?, link.generation))
+                })
+                .collect();
             (play, sends)
         };
         for (service, session, generation) in sends {
@@ -395,8 +465,59 @@ impl App {
             link.session = None;
             link.singles = 0;
         }
+        if !self.state.borrow().scrobbler.has_connected_service() {
+            self.cancel_now_playing_scrobble();
+        }
         service.remove_session();
         self.show_scrobbling_connecting(service, false);
         self.show_scrobbling_account(service);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_play(track: &str) -> Play {
+        Play {
+            artist: "Artist".into(),
+            track: track.into(),
+            album: Some("Album".into()),
+            duration: Some(180),
+            timestamp: 1_750_000_000,
+            local: false,
+        }
+    }
+
+    fn empty_scrobbler() -> Scrobbler {
+        Scrobbler {
+            links: [Link::default(), Link::default()],
+            playing: None,
+            now_playing_pending: None,
+        }
+    }
+
+    #[test]
+    fn debounced_now_playing_survives_pause_fires_once_and_drops_on_skip_or_cancel() {
+        let mut scrobbler = empty_scrobbler();
+        let play = sample_play("Song A");
+        scrobbler.now_playing_pending = Some((7, play.clone()));
+
+        // Pausing holds the pending update without firing or discarding it.
+        assert_eq!(scrobbler.take_due_now_playing(7, true), None);
+        assert!(scrobbler.now_playing_pending.is_some());
+
+        // Advancing to another generation (skip within 4 s) refuses to fire the old play.
+        assert_eq!(scrobbler.take_due_now_playing(8, false), None);
+        assert!(scrobbler.now_playing_pending.is_some());
+
+        // Matching generation when unpaused fires once and clears pending.
+        assert_eq!(scrobbler.take_due_now_playing(7, false), Some(play));
+        assert_eq!(scrobbler.take_due_now_playing(7, false), None);
+
+        // Explicit cancellation (skip, stop or disconnect) drops pending immediately.
+        scrobbler.now_playing_pending = Some((9, sample_play("Song B")));
+        scrobbler.cancel_now_playing();
+        assert_eq!(scrobbler.take_due_now_playing(9, false), None);
     }
 }
