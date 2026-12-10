@@ -3,9 +3,13 @@
 
 use std::{
     fmt::{Display, Write},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
+use windows::Globalization::{GeographicRegion, Language};
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 
 #[cfg(test)]
@@ -29,6 +33,113 @@ pub const NAMES: [&str; CODES.len()] = [
     "Türkçe",
     "简体中文",
 ];
+
+/// YouTube Music's 12 supported content languages.
+pub const CONTENT_LANGUAGES: [&str; 12] = [
+    "en", "de", "es-419", "fr", "it", "ja", "ko", "pt", "ru", "tr", "zh-Hans", "zh-Hant",
+];
+
+/// YouTube Music's 68 supported content regions (ISO 3166-1 alpha-2).
+pub const CONTENT_REGIONS: [&str; 68] = [
+    "AE", "AR", "AT", "AU", "BE", "BO", "BR", "CA", "CH", "CL", "CO", "CR", "CZ", "DE", "DK", "DO",
+    "EC", "EE", "EG", "ES", "FI", "FR", "GB", "GT", "HK", "HN", "HU", "ID", "IE", "IL", "IN", "IS",
+    "IT", "JP", "KE", "KR", "LU", "MX", "MY", "NG", "NI", "NL", "NO", "NZ", "PA", "PE", "PH", "PL",
+    "PT", "PY", "RO", "RS", "RU", "SA", "SE", "SG", "SV", "TH", "TR", "TW", "TZ", "UA", "UG", "US",
+    "UY", "VN", "ZA", "ZW",
+];
+
+pub fn is_valid_content_language(code: &str) -> bool {
+    CONTENT_LANGUAGES.contains(&code)
+}
+
+pub fn is_valid_content_region(code: &str) -> bool {
+    CONTENT_REGIONS.binary_search(&code).is_ok()
+}
+
+/// The active app language code, `"en"` for English.
+pub fn code() -> &'static str {
+    language().map_or("en", |i| CODES[i])
+}
+
+/// Active app language mapped to a YouTube `hl` code.
+pub fn youtube_language() -> &'static str {
+    youtube_language_for(code())
+}
+
+pub fn youtube_language_for(code: &str) -> &'static str {
+    match code {
+        "es" => return "es-419",
+        "zh-CN" | "zh-SG" => return "zh-Hans",
+        "zh-TW" | "zh-HK" | "zh-MO" => return "zh-Hant",
+        _ => {}
+    }
+    CONTENT_LANGUAGES
+        .iter()
+        .copied()
+        .find(|&valid| valid == code)
+        .unwrap_or("en")
+}
+
+/// Localised display name for a YouTube content language via Windows.
+pub fn content_language_name(code: &str) -> String {
+    static CACHE: [OnceLock<String>; CONTENT_LANGUAGES.len()] =
+        [const { OnceLock::new() }; CONTENT_LANGUAGES.len()];
+    let lookup = || {
+        let raw = Language::CreateLanguage(&windows::core::HSTRING::from(code))
+            .and_then(|lang| lang.DisplayName())
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_else(|_| code.to_owned());
+        capitalise_first(&raw, display_name_language())
+    };
+    match CONTENT_LANGUAGES.iter().position(|&c| c == code) {
+        Some(i) => CACHE[i].get_or_init(lookup).clone(),
+        None => lookup(),
+    }
+}
+
+/// Localised display name for a YouTube content region via Windows.
+pub fn content_region_name(code: &str) -> String {
+    static CACHE: [OnceLock<String>; CONTENT_REGIONS.len()] =
+        [const { OnceLock::new() }; CONTENT_REGIONS.len()];
+    let lookup = || {
+        GeographicRegion::CreateGeographicRegion(&windows::core::HSTRING::from(code))
+            .and_then(|region| region.DisplayName())
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_else(|_| code.to_owned())
+    };
+    match CONTENT_REGIONS.binary_search(&code) {
+        Ok(i) => CACHE[i].get_or_init(lookup).clone(),
+        Err(_) => lookup(),
+    }
+}
+
+fn display_name_language() -> &'static str {
+    static UI_LANG: OnceLock<String> = OnceLock::new();
+    let win = UI_LANG.get_or_init(|| {
+        windows_languages()
+            .split('\0')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    if win.is_empty() { code() } else { win }
+}
+
+fn capitalise_first(text: &str, lang: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(text.len());
+    let base = lang.split(['-', '_']).next().unwrap_or_default();
+    if first == 'i' && (base.eq_ignore_ascii_case("tr") || base.eq_ignore_ascii_case("az")) {
+        out.push('İ');
+    } else {
+        out.extend(first.to_uppercase());
+    }
+    out.push_str(chars.as_str());
+    out
+}
 
 /// 0 for English, else one more than the language's place in `CODES`.
 static LANGUAGE: AtomicUsize = AtomicUsize::new(0);
@@ -287,6 +398,20 @@ pub fn day_month(date: time::Date) -> String {
         October => tr!("{} October", day),
         November => tr!("{} November", day),
         December => tr!("{} December", day),
+    }
+}
+
+/// "4 December 2025", ordered and joined as the chosen language writes dates.
+pub fn day_month_year(day_month: &str, year: i32) -> String {
+    day_month_year_in(code(), day_month, year)
+}
+
+fn day_month_year_in(lang: &str, day_month: &str, year: i32) -> String {
+    match lang {
+        "ja" | "zh" | "zh-Hans" | "zh-Hant" => format!("{year}年{day_month}"),
+        "ko" => format!("{year}년 {day_month}"),
+        "es" | "pt" => format!("{day_month} de {year}"),
+        _ => format!("{day_month} {year}"),
     }
 }
 
@@ -619,7 +744,54 @@ mod tests {
     fn words_dates() {
         let date = time::Date::from_calendar_date(2026, time::Month::December, 1).unwrap();
         assert_eq!(day_month(date), "1 December");
+        assert_eq!(day_month_year("1 December", 2026), "1 December 2026");
+        assert_eq!(day_month_year_in("ja", "12月1日", 2026), "2026年12月1日");
+        assert_eq!(
+            day_month_year_in("zh-Hans", "12月1日", 2026),
+            "2026年12月1日"
+        );
+        assert_eq!(day_month_year_in("ko", "12월 1일", 2026), "2026년 12월 1일");
+        assert_eq!(
+            day_month_year_in("es", "1 de diciembre", 2026),
+            "1 de diciembre de 2026"
+        );
+        assert_eq!(
+            day_month_year_in("pt", "1 de dezembro", 2026),
+            "1 de dezembro de 2026"
+        );
+        assert_eq!(
+            day_month_year_in("de", "1. Dezember", 2026),
+            "1. Dezember 2026"
+        );
         assert_eq!(weekday_date(date), "Tuesday 1 December");
+    }
+
+    #[test]
+    fn content_region_binary_search_and_display_names() {
+        assert!(CONTENT_REGIONS.windows(2).all(|w| w[0] < w[1]));
+        for code in CONTENT_REGIONS {
+            assert!(is_valid_content_region(code), "{code}");
+        }
+        for invalid in ["", "AA", "XX", "ZZ", "us", "jp"] {
+            assert!(!is_valid_content_region(invalid), "{invalid}");
+        }
+        assert_eq!(content_language_name("ja"), content_language_name("ja"));
+        assert!(!content_language_name("ja").is_empty());
+        assert_eq!(content_region_name("JP"), content_region_name("JP"));
+        assert!(!content_region_name("JP").is_empty());
+    }
+
+    #[test]
+    fn capitalises_turkish_and_azerbaijani_dotted_i() {
+        assert_eq!(capitalise_first("ingilizce", "tr"), "İngilizce");
+        assert_eq!(capitalise_first("ingilizce", "tr-TR"), "İngilizce");
+        assert_eq!(capitalise_first("ingilis", "az"), "İngilis");
+        assert_eq!(capitalise_first("ingilis", "az-Latn-AZ"), "İngilis");
+        assert_eq!(capitalise_first("ıspanak", "tr"), "Ispanak");
+        assert_eq!(capitalise_first("italien", "fr"), "Italien");
+        assert_eq!(capitalise_first("italiano", "es-ES"), "Italiano");
+        assert_eq!(capitalise_first("", "tr"), "");
+        assert_eq!(capitalise_first("日本語", "ja"), "日本語");
     }
 
     #[test]
