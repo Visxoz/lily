@@ -9,6 +9,18 @@ pub struct ArtistRef {
     pub name: String,
 }
 
+impl ArtistRef {
+    /// Same artist by ID or case-insensitive name, since rows can omit IDs or use aliases.
+    pub fn matches(&self, other: &Self) -> bool {
+        (self.id.is_some() && self.id == other.id) || folded(&self.name).eq(folded(&other.name))
+    }
+}
+
+/// Lowercased on the fly, so comparing never allocates.
+pub(super) fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase)
+}
+
 /// Fields past `id` default, as pins keep tracks across versions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Track {
@@ -29,6 +41,9 @@ pub struct Track {
     /// set, so files stay as they were.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upload: bool,
+    /// Marked explicit by YouTube. Saved only when set, so old files stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit: bool,
     /// A podcast episode's own; none for a song. Saved only when set, so
     /// files stay as they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,6 +64,9 @@ pub struct Episode {
     /// Its show, by its playlist ID, where the row links it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<String>,
+    /// Start-of-day UTC unix timestamp parsed from `date`, for sorting a show's episodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<i64>,
 }
 
 impl crate::queue::Spread for Track {
@@ -86,13 +104,23 @@ impl Track {
     }
 
     /// Where Go to artist leads, by ID and whether it is a show: an
-    /// episode's show alone, else the first artist.
+    /// episode's show first, else its linked artist.
     pub fn artist_page(&self) -> Option<(&str, bool)> {
         if self.is_episode() {
-            self.show().map(|show| (show, true))
+            self.show()
+                .map(|show| (show, true))
+                .or_else(|| self.first_artist_id().map(|id| (id, false)))
         } else {
             self.first_artist_id().map(|id| (id, false))
         }
+    }
+
+    pub fn is_by_any(&self, artists: &[ArtistRef]) -> bool {
+        !artists.is_empty()
+            && self
+                .artists
+                .iter()
+                .any(|mine| artists.iter().any(|other| mine.matches(other)))
     }
 
     pub fn artist_route(&self) -> Option<Route> {
@@ -201,10 +229,18 @@ impl Card {
         }
     }
 
-    /// The year ending an album's subtitle, "Album • Artist • 2024".
+    /// The year ending an album's subtitle, "Album • Artist • 2024" or "2024年".
     pub fn year(&self) -> Option<i32> {
-        let last = self.subtitle.rsplit(super::parse::DOT).next()?;
-        super::parse::is_year(last).then(|| last.parse().ok())?
+        self.subtitle
+            .rsplit(super::parse::DOT)
+            .find_map(super::format::year)
+    }
+
+    /// A podcast show, episode card, or YouTube's built-in episode playlists.
+    pub fn is_podcast(&self) -> bool {
+        self.kind == CardKind::Podcast
+            || self.track.as_ref().is_some_and(Track::is_episode)
+            || matches!(self.id.as_str(), "SE" | "RDPN")
     }
 
     /// An album, playlist or artist page as a card to pin, once it has a
@@ -309,6 +345,9 @@ pub struct Header {
     pub title: String,
     pub subtitle: String,
     pub meta: String,
+    /// Full artist bio or playlist/show description, trimmed and empty-free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub thumb: Option<String>,
     pub round: bool,
     /// Artists show their wide header image behind the title.
@@ -403,6 +442,15 @@ pub enum Route {
     Home,
     Explore,
     Library,
+    LibraryPlaylists,
+    LibraryAlbums,
+    LibraryArtists,
+    LibrarySongs,
+    LibraryPodcasts,
+    /// A user-created playlist folder, by its local UUID.
+    Folder(String),
+    /// A playlist kept on this PC, by its local UUID.
+    LocalPlaylist(String),
     /// The songs played: the account's YouTube Music history when signed
     /// in, otherwise the one kept locally.
     History,
@@ -424,6 +472,90 @@ pub enum Route {
     Genre(String),
     /// A podcast's show, by its episodes' playlist ID.
     Podcast(String),
+}
+
+/// Each section of the account's library that can open on its own or sort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryList {
+    Playlists,
+    Albums,
+    Artists,
+    Songs,
+    Podcasts,
+}
+
+/// How a library section is ordered.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum LibrarySort {
+    #[default]
+    Added,
+    Title,
+    Artist,
+    Year,
+}
+
+impl LibraryList {
+    pub fn browse_id(self) -> &'static str {
+        match self {
+            Self::Playlists => "FEmusic_liked_playlists",
+            Self::Albums => "FEmusic_liked_albums",
+            Self::Artists => "FEmusic_library_corpus_artists",
+            Self::Songs => "FEmusic_liked_videos",
+            Self::Podcasts => "FEmusic_library_non_music_audio_list",
+        }
+    }
+
+    /// YouTube only honours server-side A-to-Z on Albums, Artists and Songs.
+    pub fn sorted_by_youtube(self, sort: LibrarySort) -> bool {
+        sort == LibrarySort::Title && !matches!(self, Self::Playlists | Self::Podcasts)
+    }
+
+    pub fn token(self, sort: LibrarySort) -> String {
+        super::parse::proto::library_token(
+            self.browse_id(),
+            self.sorted_by_youtube(sort),
+            self != Self::Podcasts,
+        )
+    }
+
+    pub fn sorts(self) -> &'static [LibrarySort] {
+        match self {
+            Self::Albums => &[
+                LibrarySort::Added,
+                LibrarySort::Title,
+                LibrarySort::Artist,
+                LibrarySort::Year,
+            ],
+            Self::Songs => &[LibrarySort::Added, LibrarySort::Title, LibrarySort::Artist],
+            Self::Playlists | Self::Artists | Self::Podcasts => {
+                &[LibrarySort::Added, LibrarySort::Title]
+            }
+        }
+    }
+
+    pub fn route(self) -> Route {
+        match self {
+            Self::Playlists => Route::LibraryPlaylists,
+            Self::Albums => Route::LibraryAlbums,
+            Self::Artists => Route::LibraryArtists,
+            Self::Songs => Route::LibrarySongs,
+            Self::Podcasts => Route::LibraryPodcasts,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Playlists => crate::i18n::tr!("Playlists"),
+            Self::Albums => crate::i18n::tr!("Albums"),
+            Self::Artists => crate::i18n::tr!("Artists"),
+            Self::Songs => crate::i18n::tr!("Songs"),
+            Self::Podcasts => crate::i18n::tr!("Podcasts"),
+        }
+    }
 }
 
 /// The account's uploads, listed by song, album or artist.
@@ -583,10 +715,15 @@ impl Route {
         }
     }
 
-    /// A kind of search's songs, hundreds long, whose next page waits for the
-    /// rows to near the end.
+    /// Long paged lists whose continuation batches wait until the user scrolls near the end.
     pub fn pages_on_scroll(&self) -> bool {
-        matches!(self, Route::Search(_, Some(kind)) if kind.songs())
+        matches!(
+            self,
+            Route::Playlist(_)
+                | Route::LibrarySongs
+                | Route::Podcast(_)
+                | Route::Search(_, Some(_))
+        )
     }
 
     pub fn nav_name(&self) -> &'static str {
@@ -656,7 +793,7 @@ mod tests {
         assert_eq!((album.kind, album.id.as_str()), (CardKind::Album, "MPREb1"));
         assert_eq!(
             album.thumb.as_deref(),
-            Some("https://lh3.googleusercontent.com/a=w240-h240-l90-rj"),
+            Some("https://lh3.googleusercontent.com/a=w240-h240-l80-rj"),
             "square, at the card's size"
         );
         let show = Card::pinning(&Route::Podcast("PLshow".into()), &header).unwrap();
@@ -732,13 +869,19 @@ mod tests {
             episode: Some(Box::new(Episode {
                 date: String::new(),
                 show: Some("PLshow".into()),
+                published: Some(1_731_801_600),
             })),
             ..Default::default()
         };
         let again: Track = serde_json::from_str(&serde_json::to_string(&episode).unwrap()).unwrap();
         assert!(again.is_episode() && again.show() == Some("PLshow"));
+        assert_eq!(
+            again.episode.as_ref().and_then(|e| e.published),
+            Some(1_731_801_600)
+        );
         let older: Track = serde_json::from_str(r#"{"id": "e", "episode": {}}"#).unwrap();
         assert!(older.is_episode() && older.show().is_none(), "no show");
+        assert_eq!(older.episode.as_ref().and_then(|e| e.published), None);
         assert!(!episode.seeds_radio());
         let song = Track {
             id: "s".into(),
@@ -766,12 +909,63 @@ mod tests {
     }
 
     #[test]
-    fn only_a_search_of_songs_or_videos_pages_on_scroll() {
+    fn scroll_paged_routes_cover_playlists_library_songs_podcasts_and_filtered_search() {
         let search = |kind| Route::Search("x".into(), kind);
         assert!(search(Some(SearchKind::Songs)).pages_on_scroll());
         assert!(search(Some(SearchKind::Videos)).pages_on_scroll());
-        assert!(!search(Some(SearchKind::Albums)).pages_on_scroll());
+        assert!(search(Some(SearchKind::Albums)).pages_on_scroll());
+        assert!(Route::Playlist("PLx".into()).pages_on_scroll());
+        assert!(Route::LibrarySongs.pages_on_scroll());
+        assert!(Route::Podcast("MPSPx".into()).pages_on_scroll());
         assert!(!search(None).pages_on_scroll());
-        assert!(!Route::Playlist("PLx".into()).pages_on_scroll());
+        assert!(!Route::Album("MPREb_x".into()).pages_on_scroll());
+        assert!(!Route::Home.pages_on_scroll());
+        assert!(!Route::Library.pages_on_scroll());
+    }
+
+    #[test]
+    fn explicit_flag_skips_false_and_card_helpers_work() {
+        let clean = Track {
+            id: "a".into(),
+            ..Default::default()
+        };
+        assert!(!serde_json::to_string(&clean).unwrap().contains("explicit"));
+        let dirty = Track {
+            id: "b".into(),
+            explicit: true,
+            ..Default::default()
+        };
+        let round: Track = serde_json::from_str(&serde_json::to_string(&dirty).unwrap()).unwrap();
+        assert!(round.explicit);
+
+        let mut card = Card::bare(CardKind::Album, "MPRE1", "LP");
+        card.subtitle = "アルバム • Artist • 2024年".into();
+        assert_eq!(card.year(), Some(2024));
+        assert!(!card.is_podcast());
+        assert!(Card::bare(CardKind::Playlist, "RDPN", "New episodes").is_podcast());
+        assert!(Card::bare(CardKind::Playlist, "SE", "Episodes for later").is_podcast());
+        assert!(Card::bare(CardKind::Podcast, "PLshow", "Show").is_podcast());
+
+        let t = Track {
+            id: "x".into(),
+            artists: vec![ArtistRef {
+                id: Some("UC1".into()),
+                name: "Radiohead".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(t.is_by_any(&[ArtistRef {
+            id: None,
+            name: "radiohead".into()
+        }]));
+        assert!(t.is_by_any(&[ArtistRef {
+            id: Some("UC1".into()),
+            name: "Alias".into()
+        }]));
+        assert!(!t.is_by_any(&[ArtistRef {
+            id: Some("UC2".into()),
+            name: "Other".into()
+        }]));
+        assert!(!t.is_by_any(&[]));
     }
 }
