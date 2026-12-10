@@ -8,13 +8,30 @@ mod sites;
 pub mod translate;
 mod youtube;
 
-use std::{borrow::Borrow, cell::Cell, ops::Range, time::Duration};
+use std::{
+    borrow::Borrow,
+    cell::Cell,
+    collections::HashSet,
+    ops::{Range, RangeInclusive},
+    pin::Pin,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
-pub(super) use youtube::timed;
+pub(super) use youtube::{AndroidLyricsOutcome, fetch as fetch_android};
 
 use super::Track;
+
+/// Fills in a missing track duration from a known decoded length, skipping a `/next` length lookup.
+pub fn with_known_duration(mut track: Track, duration_secs: Option<f64>) -> Track {
+    if track.duration.is_none()
+        && let Some(secs) = duration_secs.filter(|s| s.is_finite() && *s >= 1.0)
+    {
+        track.duration = Some(secs.round() as u32);
+    }
+    track
+}
 
 /// Kept beside a download as JSON.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,19 +68,66 @@ pub struct Word {
     pub end: f64,
 }
 
+/// Saved in English for embedded local-file lyrics; the UI translates it.
+pub const FROM_FILE: &str = "From your file";
+pub const MAX_SHARED: usize = 5;
+/// Before the first shared line and after the last, so clips don't cut mid-word.
+pub const CLIP_LEAD: f64 = 0.5;
+pub const CLIP_TAIL: f64 = 1.5;
+/// Longer clips are cut, as stories and chats cap them.
+pub const CLIP_CAP: f64 = 30.0;
+
 /// A blank or "♪" line, a break between sung ones.
 pub fn is_break(line: &str) -> bool {
     !line.chars().any(char::is_alphanumeric)
+}
+
+/// Splits on `\r\n`, `\n` or bare `\r`, keeping blank lines between verses.
+fn split_lines(body: &str) -> Vec<String> {
+    let body = body.strip_prefix('\u{FEFF}').unwrap_or(body);
+    let body = body
+        .strip_suffix("\r\n")
+        .or_else(|| body.strip_suffix('\n'))
+        .or_else(|| body.strip_suffix('\r'))
+        .unwrap_or(body);
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut rest = body;
+    while let Some(i) = rest.find(['\r', '\n']) {
+        lines.push(rest[..i].to_owned());
+        rest = if rest[i..].starts_with("\r\n") {
+            &rest[i + 2..]
+        } else {
+            &rest[i + 1..]
+        };
+    }
+    lines.push(rest.to_owned());
+    lines
 }
 
 impl Lyrics {
     /// Keeps the blank lines between verses.
     pub fn plain(body: &str, source: String) -> Self {
         Self {
-            lines: body.lines().map(str::to_owned).collect(),
+            lines: split_lines(body),
             source,
             ..Self::default()
         }
+    }
+
+    /// A file's lyrics tags: the first timed LRC wins, else the first plain text.
+    pub fn from_embedded(texts: &[String]) -> Option<Self> {
+        if let Some(timed) = texts
+            .iter()
+            .find_map(|text| formats::lrc(text, FROM_FILE).filter(Self::within_limits))
+        {
+            return Some(timed);
+        }
+        let plain = texts.iter().find(|text| !text.trim().is_empty())?;
+        let lyrics = Self::plain(plain, FROM_FILE.to_owned());
+        lyrics.within_limits().then_some(lyrics)
     }
 
     pub fn is_synced(&self) -> bool {
@@ -90,6 +154,166 @@ impl Lyrics {
         }
     }
 
+    /// Where synced line `i` stops: its end, at most `LINE_SECS` and never past the next.
+    pub fn line_end(&self, i: usize) -> f64 {
+        let Some(&start) = self.starts.get(i) else {
+            return 0.0;
+        };
+        let next = self.starts.get(i + 1).copied().unwrap_or(f64::INFINITY);
+        // YouTube's ends often run on to the next line, across a break.
+        let end = match self.ends.get(i) {
+            Some(&end) if self.ends.len() == self.lines.len() && end > start => end,
+            _ => f64::INFINITY,
+        };
+        end.min(start + LINE_SECS).min(next).max(start)
+    }
+
+    /// The lines a share can pick, as a break can't be.
+    pub fn pickable(&self) -> Vec<usize> {
+        (0..self.lines.len())
+            .filter(|&i| !is_break(&self.lines[i]))
+            .collect()
+    }
+
+    /// Where a pick starts: `current`, the next sung line after a break, or the last.
+    pub fn pick_start(&self, current: Option<usize>) -> Option<usize> {
+        let pickable = self.pickable();
+        let from = current.unwrap_or(0);
+        pickable
+            .iter()
+            .copied()
+            .find(|&i| i >= from)
+            .or_else(|| pickable.last().copied())
+    }
+
+    /// Tapping `index` in a break-free list with `run` picked: drops an end,
+    /// extends up to `MAX_SHARED`, or starts afresh.
+    pub fn pick_run(index: usize, run: RangeInclusive<usize>) -> RangeInclusive<usize> {
+        let (low, high) = (*run.start(), *run.end());
+        if low > high {
+            return index..=index;
+        }
+        if low < high && index == low {
+            (index + 1)..=high
+        } else if low < high && index == high {
+            low..=(index - 1)
+        } else if index + 1 == low {
+            index..=high.min(index + MAX_SHARED - 1)
+        } else if index == high + 1 {
+            low.max(index.saturating_sub(MAX_SHARED - 1))..=index
+        } else {
+            index..=index
+        }
+    }
+
+    /// Tapping `index` with `run` picked: drops an end, extends up to `MAX_SHARED`,
+    /// or starts afresh; breaks are skipped and never counted.
+    pub fn picking(&self, index: usize, run: RangeInclusive<usize>) -> RangeInclusive<usize> {
+        let pickable = self.pickable();
+        let Some(tapped) = pickable.iter().position(|&i| i == index) else {
+            return run;
+        };
+        let (Some(low), Some(high)) = (
+            pickable.iter().position(|&i| i == *run.start()),
+            pickable.iter().position(|&i| i == *run.end()),
+        ) else {
+            return index..=index;
+        };
+        if low > high {
+            return index..=index;
+        }
+        let next = Self::pick_run(tapped, low..=high);
+        pickable[*next.start()]..=pickable[*next.end()]
+    }
+
+    /// Song seconds a synced run's clip spans, with lead-in and tail, capped at `CLIP_CAP`.
+    pub fn clip(&self, run: RangeInclusive<usize>) -> Option<Range<f64>> {
+        if !self.is_synced() || run.start() > run.end() {
+            return None;
+        }
+        let lo = *run.start();
+        let hi = (*run.end()).min(self.lines.len().saturating_sub(1));
+        if lo > hi {
+            return None;
+        }
+        let mut sung = (lo..=hi).filter(|&i| !is_break(&self.lines[i]));
+        let first = sung.next()?;
+        let last = sung.next_back().unwrap_or(first);
+        let start = (self.starts[first] - CLIP_LEAD).max(0.0);
+        let end = self
+            .words
+            .get(last)
+            .filter(|w| !w.is_empty())
+            .and_then(|words| words.iter().map(|w| w.end).reduce(f64::max))
+            .unwrap_or_else(|| self.line_end(last))
+            + CLIP_TAIL;
+        // Never empty, even from words timed before their line.
+        Some(start..end.max(start + CLIP_TAIL).min(start + CLIP_CAP))
+    }
+
+    /// Synced line `i`'s words, else its text spread over its time by length.
+    pub fn timed_words(&self, i: usize) -> Vec<Word> {
+        if !self.is_synced() || i >= self.lines.len() {
+            return Vec::new();
+        }
+        if let Some(words) = self.words.get(i).filter(|w| !w.is_empty()) {
+            return words.clone();
+        }
+        Self::spread(&self.lines[i], self.starts[i], self.line_end(i))
+    }
+
+    /// Words keep their trailing spaces; unspaced lines split by grapheme cluster.
+    pub fn spread(line: &str, start: f64, end: f64) -> Vec<Word> {
+        if line.is_empty() {
+            return Vec::new();
+        }
+        let spaced = line.chars().any(char::is_whitespace);
+        let mut pieces: Vec<(usize, usize, usize)> = Vec::new();
+        let mut total = 0usize;
+        let mut prev_space = false;
+        let mut after_zwj = false;
+        let mut ri_odd = false;
+        for (byte_idx, ch) in line.char_indices() {
+            let next_byte = byte_idx + ch.len_utf8();
+            let is_ri = ('\u{1F1E6}'..='\u{1F1FF}').contains(&ch);
+            let cluster_ext =
+                after_zwj || ch == '\u{200D}' || extends_cluster(ch) || (is_ri && ri_odd);
+            let join = if spaced {
+                !pieces.is_empty() && (!prev_space || ch.is_whitespace())
+            } else {
+                !pieces.is_empty() && cluster_ext
+            };
+            if join && let Some(last) = pieces.last_mut() {
+                last.1 = next_byte;
+                if spaced && !cluster_ext {
+                    last.2 += 1;
+                    total += 1;
+                }
+            } else {
+                pieces.push((byte_idx, next_byte, 1));
+                total += 1;
+            }
+            prev_space = ch.is_whitespace();
+            after_zwj = ch == '\u{200D}';
+            ri_odd = is_ri && !ri_odd;
+        }
+        let total = total as f64;
+        let span = end - start;
+        let mut done = 0usize;
+        pieces
+            .into_iter()
+            .map(|(lo, hi, count)| {
+                let from = start + span * done as f64 / total;
+                done += count;
+                Word {
+                    text: line[lo..hi].to_owned(),
+                    start: from,
+                    end: start + span * done as f64 / total,
+                }
+            })
+            .collect()
+    }
+
     /// Sung spans, sorted and merged: word timing where present, else each
     /// line to its end, at most `LINE_SECS` and never past the next; `None`
     /// if untimed.
@@ -97,7 +321,6 @@ impl Lyrics {
         if !self.is_synced() {
             return None;
         }
-        let ends = (self.ends.len() == self.lines.len()).then_some(&self.ends);
         let mut spans = Vec::new();
         for (i, (line, &start)) in self.lines.iter().zip(&self.starts).enumerate() {
             // Background vocals are sung too, so no blend cuts them.
@@ -105,17 +328,7 @@ impl Lyrics {
             match self.words.get(i).filter(|w| !w.is_empty()) {
                 Some(words) => spans.extend(words.iter().map(|w| w.start..w.end)),
                 // A blank or "♪" line is a break, which still ends the one before.
-                None if !is_break(line) => {
-                    let next = self.starts.get(i + 1).copied().unwrap_or(f64::INFINITY);
-                    // YouTube's ends often run on to the next line, across a break.
-                    let end = ends
-                        .map(|ends| ends[i])
-                        .filter(|&end| end > start)
-                        .unwrap_or(f64::INFINITY)
-                        .min(start + LINE_SECS)
-                        .min(next);
-                    spans.push(start..end);
-                }
+                None if !is_break(line) => spans.push(start..self.line_end(i)),
                 None => {}
             }
         }
@@ -133,7 +346,7 @@ impl Lyrics {
 }
 
 /// Where lyrics come from, in the order the panel offers them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     YouTube,
@@ -155,13 +368,17 @@ impl Source {
         Self::Lrclib,
     ];
 
-    /// By the label the sites' lyrics are given; YouTube's name the lyrics'
-    /// own provider, such as Musixmatch.
-    pub fn of(lyrics: &Lyrics) -> Self {
-        Self::SITES
-            .into_iter()
-            .find(|site| lyrics.source == site.label())
-            .unwrap_or(Self::YouTube)
+    /// By the label the sites' lyrics are given; `None` for a local file's own.
+    pub fn of(lyrics: &Lyrics) -> Option<Self> {
+        if lyrics.source == FROM_FILE {
+            return None;
+        }
+        Some(
+            Self::SITES
+                .into_iter()
+                .find(|site| lyrics.source == site.label())
+                .unwrap_or(Self::YouTube),
+        )
     }
 
     /// The label its lyrics are given.
@@ -182,11 +399,65 @@ impl Source {
     }
 }
 
-/// `source`'s lyrics among those `find` gave, else its own choice, the first.
-pub fn picked<L: Borrow<Lyrics>>(found: &[L], source: Option<Source>) -> Option<&L> {
+/// Combining marks, variation selectors and emoji modifiers that attach to the preceding char.
+fn extends_cluster(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x0483..=0x0489
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06ED
+            | 0x0900..=0x0903
+            | 0x093A..=0x094F
+            | 0x0951..=0x0957
+            | 0x0962..=0x0963
+            | 0x0981..=0x0983
+            | 0x09BC
+            | 0x09BE..=0x09CD
+            | 0x09D7
+            | 0x09E2..=0x09E3
+            | 0x0E31
+            | 0x0E34..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x0EB1
+            | 0x0EB4..=0x0EBC
+            | 0x0EC8..=0x0ECD
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0x3099..=0x309A
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+/// `source`'s lyrics among those `find` gave, else the first not reported `wrong`.
+pub fn picked<'a, L: Borrow<Lyrics>>(
+    found: &'a [L],
+    source: Option<Source>,
+    wrong: &HashSet<Source>,
+) -> Option<&'a L> {
     source
-        .and_then(|source| found.iter().find(|l| Source::of(L::borrow(l)) == source))
-        .or(found.first())
+        .and_then(|source| {
+            found
+                .iter()
+                .find(|l| Source::of(L::borrow(l)) == Some(source))
+        })
+        .or_else(|| {
+            found
+                .iter()
+                .find(|l| Source::of(L::borrow(l)).is_none_or(|s| !wrong.contains(&s)))
+        })
 }
 
 /// How long a line counts as sung at most, in seconds.
@@ -205,21 +476,75 @@ pub struct Found {
     pub whole: bool,
 }
 
-/// Only YouTube's failure fails, so the song is asked again rather than shown
-/// unchecked.
-pub(super) async fn find(
+#[cfg(test)]
+async fn find_excluding(
     track: &Track,
     own: impl Future<Output = super::Result<Option<Lyrics>>>,
+    excluding: &HashSet<Source>,
 ) -> super::Result<Found> {
+    find_with_existing(track, own, Vec::new(), excluding).await
+}
+
+/// Finds lyrics while skipping `excluding` and reusing any already-fetched `existing` providers.
+pub(super) async fn find_with_existing(
+    track: &Track,
+    own: impl Future<Output = super::Result<Option<Lyrics>>>,
+    existing: Vec<Lyrics>,
+    excluding: &HashSet<Source>,
+) -> super::Result<Found> {
+    let mut existing_own = None;
+    let mut existing_apple = Vec::new();
+    let mut existing_others = Vec::new();
+    let mut skip = excluding.clone();
+    for item in existing {
+        let Some(source) = Source::of(&item) else {
+            continue;
+        };
+        if excluding.contains(&source) {
+            continue;
+        }
+        skip.insert(source);
+        match source {
+            Source::YouTube => {
+                if existing_own.is_none() {
+                    existing_own = Some(item);
+                }
+            }
+            Source::BetterLyrics | Source::SpicyLyrics | Source::LrcRed => {
+                existing_apple.push(item);
+            }
+            Source::QqMusic | Source::KuGou | Source::Lrclib => {
+                existing_others.push(item);
+            }
+        }
+    }
+
     // A music video's timing is its own, which other sites' songs needn't share.
     if track.video {
-        return own.await.map(|own| Found {
+        let youtube = match existing_own {
+            Some(cached) => Some(cached),
+            None => own.await?,
+        };
+        let own = (!excluding.contains(&Source::YouTube))
+            .then_some(youtube)
+            .flatten();
+        return Ok(Found {
             lyrics: Vec::from_iter(own),
-            whole: true,
+            whole: excluding.is_empty(),
         });
     }
-    let sites = async { Ok::<_, String>(other_sites(track).await) };
-    let (own, (found, early_lrc_red)) = tokio::try_join!(own, sites)?;
+    let own_fut = async {
+        match existing_own {
+            Some(cached) => Ok(Some(cached)),
+            None => own.await,
+        }
+    };
+    let sites = async { Ok::<_, String>(other_sites(track, &skip).await) };
+    // Asked even when reported wrong so a dead network still fails, then ignored.
+    let (youtube, (found, early_lrc_red)) = tokio::try_join!(own_fut, sites)?;
+    let own = (!excluding.contains(&Source::YouTube))
+        .then_some(youtube)
+        .flatten();
     let reference = own.as_ref().map(matching::Reference::new);
     let agree = |lyrics: &Lyrics| checked(lyrics, reference.as_ref());
     // The hub stopped on the first word timing, so the sites below it stand
@@ -229,9 +554,16 @@ pub(super) async fn find(
             .find(|l| l.is_word_synced())
             .is_some_and(agree);
     let whole = found.answered && settled && early_lrc_red.is_some();
-    let apple = found.apple.into_iter().chain(early_lrc_red.flatten());
+    let apple = existing_apple
+        .into_iter()
+        .chain(found.apple)
+        .chain(early_lrc_red.flatten());
     let mut apple: Vec<_> = apple.filter(agree).collect();
-    let mut others: Vec<_> = found.others.into_iter().filter(agree).collect();
+    let mut others: Vec<_> = existing_others
+        .into_iter()
+        .chain(found.others)
+        .filter(agree)
+        .collect();
     let mut agreed = apple.iter().chain(&others);
     // KuGou is slow and often has another version, so it's asked only for word
     // timing the rest lack, where YouTube's lyrics can vouch for it.
@@ -243,11 +575,24 @@ pub(super) async fn find(
     // The hub may have stopped on disagreeing word timing before lrc.red answered.
     let wants_lrc_red = wants_words && !found.asked_lrc_red;
     let (kugou, lrclib, lrc_red) = tokio::join!(
-        within(wants_words, Duration::from_secs(4), sites::kugou(track)),
-        within(wants_lines, Duration::from_secs(7), sites::lrclib(track)),
-        within(wants_lrc_red, LRC_RED_WITHIN, sites::lrc_red(track)),
+        within(
+            wants_words && !skip.contains(&Source::KuGou),
+            Duration::from_secs(4),
+            sites::kugou(track),
+        ),
+        within(
+            wants_lines && !skip.contains(&Source::Lrclib),
+            Duration::from_secs(7),
+            sites::lrclib(track),
+        ),
+        within(
+            wants_lrc_red && !skip.contains(&Source::LrcRed),
+            LRC_RED_WITHIN,
+            sites::lrc_red(track),
+        ),
     );
-    let whole = whole && kugou.is_some() && lrclib.is_some() && lrc_red.is_some();
+    let whole =
+        whole && excluding.is_empty() && kugou.is_some() && lrclib.is_some() && lrc_red.is_some();
     let (kugou, lrclib) = (kugou.flatten(), lrclib.flatten());
     others.extend([kugou, lrclib].into_iter().flatten().filter(agree));
     apple.extend(lrc_red.flatten().filter(agree));
@@ -259,15 +604,105 @@ pub(super) async fn find(
 
 /// lrc.red can take three requests in turn.
 const LRC_RED_WITHIN: Duration = Duration::from_secs(6);
+/// Starts lrc.red alongside the hub if it takes this long to answer.
+const HEDGE_AFTER: Duration = Duration::from_millis(1500);
 
-/// The hub's lyrics, and lrc.red's where the hub lacks Apple Music word timing
-/// (as `within` gives it); both run alongside YouTube's.
-async fn other_sites(track: &Track) -> (hub::Found, Option<Option<Lyrics>>) {
-    let mut found = hub::lyrics(track).await.unwrap_or_default();
-    let asks = asks_lrc_red_now(&mut found, track);
-    found.asked_lrc_red |= asks;
-    let lrc_red = within(asks, LRC_RED_WITHIN, sites::lrc_red(track)).await;
-    (found, lrc_red)
+/// The hub's lyrics, hedging with lrc.red after `HEDGE_AFTER` when the hub is
+/// slow; both run alongside YouTube's.
+async fn other_sites(
+    track: &Track,
+    excluding: &HashSet<Source>,
+) -> (hub::Found, Option<Option<Lyrics>>) {
+    other_sites_with(
+        track,
+        excluding,
+        HEDGE_AFTER,
+        || hub::lyrics(track, excluding),
+        || within(true, LRC_RED_WITHIN, sites::lrc_red(track)),
+    )
+    .await
+}
+
+async fn other_sites_with<H, HFut, L, LFut>(
+    track: &Track,
+    excluding: &HashSet<Source>,
+    hedge_after: Duration,
+    hub: H,
+    lrc_red: L,
+) -> (hub::Found, Option<Option<Lyrics>>)
+where
+    H: FnOnce() -> HFut,
+    HFut: Future<Output = Option<hub::Found>>,
+    L: FnOnce() -> LFut,
+    LFut: Future<Output = Option<Option<Lyrics>>>,
+{
+    let mut hub_fut = std::pin::pin!(hub());
+    let mut hedge_sleep = std::pin::pin!(tokio::time::sleep(hedge_after));
+    let mut lrc_red = Some(lrc_red);
+    let mut lrc_fut: Option<Pin<Box<LFut>>> = None;
+    let mut found: Option<hub::Found> = None;
+    // Reported wrong stands as answered with none so lrc.red is never asked.
+    let mut lrc_answer: Option<Option<Option<Lyrics>>> =
+        excluding.contains(&Source::LrcRed).then_some(Some(None));
+    let mut asked_lrc = lrc_answer.is_some();
+    let mut hedge_armed = !asked_lrc;
+    loop {
+        enum Event {
+            Hub(hub::Found),
+            Slow,
+            LrcRed(Option<Option<Lyrics>>),
+        }
+        let event = tokio::select! {
+            answer = &mut hub_fut, if found.is_none() => Event::Hub(answer.unwrap_or_default()),
+            () = &mut hedge_sleep, if hedge_armed => Event::Slow,
+            answer = async {
+                match lrc_fut.as_mut() {
+                    Some(fut) => fut.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            }, if lrc_fut.is_some() => {
+                lrc_fut = None;
+                Event::LrcRed(answer)
+            }
+        };
+        match event {
+            Event::Hub(mut answer) => {
+                hedge_armed = false;
+                let asks = asks_lrc_red_now(&mut answer, track);
+                // Dropping `lrc_fut` cancels an in-flight hedge; a failed hedge never spoils a word-synced win.
+                if !asks && (matches!(lrc_answer, None | Some(None)) || answer.asked_lrc_red) {
+                    if excluding.contains(&Source::LrcRed) {
+                        answer.asked_lrc_red = true;
+                    }
+                    return (answer, Some(None));
+                }
+                found = Some(answer);
+            }
+            Event::Slow => {
+                hedge_armed = false;
+            }
+            Event::LrcRed(answer) => {
+                lrc_answer = Some(answer);
+            }
+        }
+        if !asked_lrc {
+            asked_lrc = true;
+            hedge_armed = false;
+            if let Some(start) = lrc_red.take() {
+                lrc_fut = Some(Box::pin(start()));
+            }
+        }
+        match (found, lrc_answer) {
+            (Some(mut found), Some(lrc_answer)) => {
+                found.asked_lrc_red = true;
+                return (found, lrc_answer);
+            }
+            (f, l) => {
+                found = f;
+                lrc_answer = l;
+            }
+        }
+    }
 }
 
 /// Keeps `asked_lrc_red` only where binimum, lrc.red, searched as lrc.red
@@ -599,31 +1034,395 @@ mod tests {
             lyrics(&[], false, "Source: Musixmatch"),
             lyrics(&[], false, sites::LRC_RED),
         ];
-        let source = |found: Option<&Lyrics>| found.map(Source::of);
+        let none = HashSet::new();
+        let source = |found: Option<&Lyrics>| found.and_then(Source::of);
         assert_eq!(
-            source(picked(&found, Some(Source::LrcRed))),
+            source(picked(&found, Some(Source::LrcRed), &none)),
             Some(Source::LrcRed)
         );
         assert_eq!(
-            source(picked(&found, Some(Source::YouTube))),
+            source(picked(&found, Some(Source::YouTube), &none)),
             Some(Source::YouTube)
         );
         assert_eq!(
-            source(picked(&found, Some(Source::SpicyLyrics))),
+            source(picked(&found, Some(Source::SpicyLyrics), &none)),
             Some(Source::KuGou),
             "one not found"
         );
-        assert_eq!(source(picked(&found, None)), Some(Source::KuGou));
-        assert_eq!(picked::<Lyrics>(&[], None), None);
+        assert_eq!(source(picked(&found, None, &none)), Some(Source::KuGou));
+        let wrong = HashSet::from([Source::KuGou]);
+        assert_eq!(
+            source(picked(&found, None, &wrong)),
+            Some(Source::YouTube),
+            "automatic skips sources reported wrong"
+        );
+        assert_eq!(
+            source(picked(&found, Some(Source::KuGou), &wrong)),
+            Some(Source::KuGou),
+            "manual pick still chooses its source"
+        );
+        let all_wrong = HashSet::from([Source::KuGou, Source::YouTube, Source::LrcRed]);
+        assert_eq!(picked(&found, None, &all_wrong), None);
+        assert_eq!(picked::<Lyrics>(&[], None, &none), None);
         for (label, source) in [
-            ("Source: Better Lyrics", Source::BetterLyrics),
-            ("Source: Spicy Lyrics", Source::SpicyLyrics),
-            ("Source: QQ Music", Source::QqMusic),
-            ("Source: LRCLIB", Source::Lrclib),
-            ("", Source::YouTube),
+            ("Source: Better Lyrics", Some(Source::BetterLyrics)),
+            ("Source: Spicy Lyrics", Some(Source::SpicyLyrics)),
+            ("Source: QQ Music", Some(Source::QqMusic)),
+            ("Source: LRCLIB", Some(Source::Lrclib)),
+            ("", Some(Source::YouTube)),
+            (FROM_FILE, None),
         ] {
             assert_eq!(Source::of(&lyrics(&[], false, label)), source, "{label}");
         }
+    }
+
+    #[test]
+    fn embedded_prefers_timed_lrc_else_first_plain() {
+        let timed = Lyrics::from_embedded(&["Plain".into(), "[00:01.00]Timed".into()]).unwrap();
+        assert!(timed.is_synced());
+        assert_eq!(timed.lines, ["Timed"]);
+        assert_eq!(timed.starts, [1.0]);
+        assert_eq!(timed.source, FROM_FILE);
+        assert_eq!(Source::of(&timed), None);
+
+        let plain =
+            Lyrics::from_embedded(&["\u{FEFF}One\rTwo\r\n\nThree".into(), "Other".into()]).unwrap();
+        assert!(!plain.is_synced());
+        assert_eq!(plain.lines, ["One", "Two", "", "Three"]);
+        assert_eq!(plain.source, FROM_FILE);
+
+        assert_eq!(Lyrics::from_embedded(&[]), None);
+        assert_eq!(Lyrics::from_embedded(&["   ".into()]), None);
+    }
+
+    #[test]
+    fn line_end_timed_words_picking_and_spread_handle_edge_cases_safely() {
+        // Plain/unsynced and out-of-bounds indices never panic.
+        let plain = Lyrics::plain("Hello world", String::new());
+        assert_eq!(plain.line_end(0), 0.0);
+        assert_eq!(plain.line_end(99), 0.0);
+        assert!(plain.timed_words(0).is_empty());
+        assert!(plain.timed_words(99).is_empty());
+
+        let synced = timed_lines(&["a", "b"], &[10.0, 5.0], Vec::new());
+        assert_eq!(synced.line_end(0), 10.0, "unsorted starts never invert");
+        assert_eq!(synced.line_end(99), 0.0);
+        assert!(synced.timed_words(99).is_empty());
+
+        // Inverted range in picking resets cleanly instead of returning low > high.
+        #[allow(clippy::reversed_empty_ranges)]
+        let inverted = 2..=0;
+        let shared = timed_lines(&["a", "b", "c"], &[1.0, 2.0, 3.0], Vec::new());
+        assert_eq!(shared.picking(1, inverted.clone()), 1..=1);
+        assert_eq!(Lyrics::pick_run(1, inverted), 1..=1);
+
+        // Combining marks, variation selectors and ZWJ emoji stay intact as single Words.
+        let nfd = Lyrics::spread("e\u{0301}a", 0.0, 2.0);
+        assert_eq!(
+            nfd.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            ["e\u{0301}", "a"]
+        );
+        assert_eq!((nfd[0].start, nfd[0].end), (0.0, 1.0));
+        let emoji = Lyrics::spread("❤️👨‍👩‍👧歌", 0.0, 3.0);
+        assert_eq!(
+            emoji.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            ["❤️", "👨‍👩‍👧", "歌"]
+        );
+        assert_eq!((emoji[0].end, emoji[1].end, emoji[2].end), (1.0, 2.0, 3.0));
+        let devanagari = Lyrics::spread("क\u{0947}ख", 0.0, 2.0);
+        assert_eq!(
+            devanagari
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            ["क\u{0947}", "ख"]
+        );
+    }
+
+    #[test]
+    fn picks_one_run_skipping_breaks_and_times_clip_and_spread() {
+        let shared = Lyrics {
+            ends: vec![11.0, 13.0, 15.0, 17.0, 19.0, 21.0, 23.0, 0.0],
+            ..timed_lines(
+                &["a", "b", "c", "♪", "d", "e", "f", "g"],
+                &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0],
+                Vec::new(),
+            )
+        };
+        assert_eq!(shared.pickable(), [0, 1, 2, 4, 5, 6, 7]);
+        assert_eq!(shared.pick_start(None), Some(0));
+        assert_eq!(shared.pick_start(Some(3)), Some(4));
+        assert_eq!(shared.pick_start(Some(9)), Some(7));
+        assert_eq!(Lyrics::plain("♪", String::new()).pick_start(Some(0)), None);
+
+        assert_eq!(shared.picking(3, 2..=2), 2..=2, "a break is never picked");
+        assert_eq!(shared.picking(4, 2..=2), 2..=4, "joins across the break");
+        assert_eq!(shared.picking(2, 2..=4), 4..=4, "an end drops off");
+        assert_eq!(shared.picking(4, 2..=4), 2..=2);
+        assert_eq!(shared.picking(1, 2..=4), 1..=4);
+        assert_eq!(
+            shared.picking(6, 0..=5),
+            1..=6,
+            "the break doesn't count towards five"
+        );
+        assert_eq!(shared.picking(0, 1..=7), 0..=5);
+        assert_eq!(shared.picking(7, 0..=1), 7..=7, "any other starts afresh");
+        assert_eq!(shared.picking(1, 0..=2), 1..=1, "inside the run too");
+        assert_eq!(shared.picking(0, 0..=0), 0..=0);
+
+        assert_eq!(shared.clip(0..=2), Some(9.5..16.5));
+        assert_eq!(
+            shared.clip(3..=3),
+            None,
+            "a break alone has nothing to sing"
+        );
+        assert_eq!(Lyrics::plain("a", String::new()).clip(0..=0), None);
+        let first = timed_lines(&["a"], &[0.25], Vec::new());
+        assert_eq!(first.clip(0..=0), Some(0.0..6.75));
+        let long = timed_lines(&["a", "b"], &[0.0, 100.0], Vec::new());
+        assert_eq!(long.clip(0..=1), Some(0.0..30.0));
+        let worded = Lyrics {
+            ends: vec![9.0],
+            ..timed_lines(
+                &["a b"],
+                &[5.0],
+                vec![vec![
+                    Word {
+                        text: "a ".into(),
+                        start: 5.0,
+                        end: 6.0,
+                    },
+                    Word {
+                        text: "b".into(),
+                        start: 6.0,
+                        end: 7.0,
+                    },
+                ]],
+            )
+        };
+        assert_eq!(worded.clip(0..=0), Some(4.5..8.5));
+
+        let spread = Lyrics::spread("ab cd", 10.0, 15.0);
+        assert_eq!(
+            spread,
+            [
+                Word {
+                    text: "ab ".into(),
+                    start: 10.0,
+                    end: 13.0,
+                },
+                Word {
+                    text: "cd".into(),
+                    start: 13.0,
+                    end: 15.0,
+                },
+            ]
+        );
+        let cjk = Lyrics::spread("歌う", 0.0, 2.0);
+        assert_eq!(
+            cjk,
+            [
+                Word {
+                    text: "歌".into(),
+                    start: 0.0,
+                    end: 1.0,
+                },
+                Word {
+                    text: "う".into(),
+                    start: 1.0,
+                    end: 2.0,
+                },
+            ]
+        );
+        assert_eq!(shared.timed_words(7).last().map(|w| w.end), Some(29.0));
+        assert_eq!(
+            shared.timed_words(0),
+            [Word {
+                text: "a".into(),
+                start: 10.0,
+                end: 11.0,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_hub_hedges_with_lrc_red_and_respects_excluding() {
+        let track = Track {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Alpha".into(),
+            artists: vec![crate::api::ArtistRef {
+                id: None,
+                name: "Beta".into(),
+            }],
+            duration: Some(200),
+            ..Track::default()
+        };
+        let lines = lyrics(&[1.0, 3.0], false, sites::LRC_RED);
+        let words = lyrics(&[1.0, 3.0], true, "Source: Better Lyrics");
+        let none = HashSet::new();
+
+        // Hub waits on a signal that lrc.red started, proving the hedge fired early.
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let lines_clone = lines.clone();
+        let (found, lrc) = tokio::time::timeout(
+            Duration::from_secs(5),
+            other_sites_with(
+                &track,
+                &none,
+                Duration::from_millis(10),
+                || async move {
+                    let _ = rx.await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Some(hub::Found::default())
+                },
+                || async move {
+                    let _ = tx.send(());
+                    Some(Some(lines_clone))
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(found.asked_lrc_red);
+        assert_eq!(lrc, Some(Some(lines.clone())));
+
+        // Word-synced hub finishing before slow hedge cancels lrc.red cleanly.
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let words_clone = words.clone();
+        let (found, lrc) = tokio::time::timeout(
+            Duration::from_secs(5),
+            other_sites_with(
+                &track,
+                &none,
+                Duration::from_millis(10),
+                || async move {
+                    let _ = rx.await;
+                    Some(hub::Found {
+                        apple: vec![words_clone],
+                        ..hub::Found::default()
+                    })
+                },
+                || async move {
+                    let _ = tx.send(());
+                    std::future::pending::<Option<Option<Lyrics>>>().await
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.apple, std::slice::from_ref(&words));
+        assert!(!found.asked_lrc_red);
+        assert_eq!(lrc, Some(None));
+
+        // A failed 1.5s hedge must not spoil `early_lrc_red.is_some()` when the hub wins with words.
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let words_clone = words.clone();
+        let (found, lrc) = tokio::time::timeout(
+            Duration::from_secs(5),
+            other_sites_with(
+                &track,
+                &none,
+                Duration::from_millis(10),
+                || async move {
+                    let _ = rx.await;
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    Some(hub::Found {
+                        apple: vec![words_clone],
+                        answered: true,
+                        ..hub::Found::default()
+                    })
+                },
+                || async move {
+                    let _ = tx.send(());
+                    None
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.apple, std::slice::from_ref(&words));
+        assert!(!found.asked_lrc_red);
+        assert_eq!(lrc, Some(None), "failed hedge keeps whole = true");
+
+        // Excluding any source marks `find_excluding` as not `whole`.
+        let video = Track {
+            video: true,
+            ..track.clone()
+        };
+        let excl = HashSet::from([Source::YouTube]);
+        let res = find_excluding(&video, async { Ok(Some(lines.clone())) }, &excl)
+            .await
+            .unwrap();
+        assert!(res.lyrics.is_empty());
+        assert!(!res.whole, "excluded source never overwrites whole cache");
+
+        // Hedge answering before word-synced hub keeps its answer and marks asked_lrc_red.
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let (words_clone, lines_clone) = (words.clone(), lines.clone());
+        let (found, lrc) = tokio::time::timeout(
+            Duration::from_secs(5),
+            other_sites_with(
+                &track,
+                &none,
+                Duration::from_millis(10),
+                || async move {
+                    let _ = rx.await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Some(hub::Found {
+                        apple: vec![words_clone],
+                        ..hub::Found::default()
+                    })
+                },
+                || async move {
+                    let _ = tx.send(());
+                    Some(Some(lines_clone))
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.apple, [words]);
+        assert!(found.asked_lrc_red);
+        assert_eq!(lrc, Some(Some(lines.clone())));
+
+        // Hub returning None immediately asks lrc.red without waiting out the hedge delay.
+        let lines_clone = lines.clone();
+        let (found, lrc) = tokio::time::timeout(
+            Duration::from_secs(5),
+            other_sites_with(
+                &track,
+                &none,
+                Duration::from_secs(60),
+                || async { None },
+                || async move { Some(Some(lines_clone)) },
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(found.asked_lrc_red);
+        assert_eq!(lrc, Some(Some(lines)));
+
+        // Excluded lrc.red is never asked even when the hub is slow.
+        let wrong = HashSet::from([Source::LrcRed]);
+        let (found, lrc) = tokio::time::timeout(
+            Duration::from_secs(5),
+            other_sites_with(
+                &track,
+                &wrong,
+                Duration::from_millis(10),
+                || async {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    Some(hub::Found::default())
+                },
+                || async {
+                    panic!("excluded lrc.red was asked");
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(found.asked_lrc_red);
+        assert_eq!(lrc, Some(None));
     }
 
     #[test]
@@ -680,5 +1479,45 @@ mod tests {
             ask(words, &track("Alpha", &["Beta", "Gamma"])),
             (false, false)
         );
+    }
+
+    #[tokio::test]
+    async fn with_known_duration_and_existing_youtube_reuse() {
+        let bare = Track {
+            id: "vid12345678".into(),
+            title: "Song".into(),
+            ..Track::default()
+        };
+        assert_eq!(
+            with_known_duration(bare.clone(), Some(184.6)).duration,
+            Some(185)
+        );
+        assert_eq!(with_known_duration(bare.clone(), Some(0.0)).duration, None);
+        assert_eq!(
+            with_known_duration(bare.clone(), Some(f64::NAN)).duration,
+            None
+        );
+        let kept = Track {
+            duration: Some(210),
+            ..bare.clone()
+        };
+        assert_eq!(with_known_duration(kept, Some(185.0)).duration, Some(210));
+
+        // Video with existing YouTube lyrics skips calling `own` completely.
+        let video = Track {
+            video: true,
+            ..bare
+        };
+        let cached = lyrics(&[1.0, 3.0], false, "Source: YouTube");
+        let found = find_with_existing(
+            &video,
+            async { panic!("existing YouTube lyrics should skip own fetch") },
+            vec![cached.clone()],
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.lyrics, [cached]);
+        assert!(found.whole);
     }
 }
