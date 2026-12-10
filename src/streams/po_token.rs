@@ -1,0 +1,1854 @@
+//! BotGuard PO tokens, minted in a hidden offline WebView2 so signed-out
+//! `WEB_REMIX` streams play past their first megabyte when plain clients stop.
+
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::c_void,
+    fmt,
+    io::Read,
+    num::NonZeroIsize,
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+    rc::Rc,
+    sync::{
+        Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+use raw_window_handle::{HasWindowHandle, Win32WindowHandle, WindowHandle};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tokio::sync::{oneshot, watch};
+use url::Url;
+use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, E_NOINTERFACE, E_POINTER, HANDLE, HWND, S_OK, WAIT_FAILED},
+    System::{
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        LibraryLoader::GetModuleHandleW,
+        Threading::{CreateEventW, INFINITE, SetEvent},
+    },
+    UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE,
+        MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW,
+        TranslateMessage, WM_QUIT, WNDCLASSW, WS_OVERLAPPED,
+    },
+};
+use wry::{
+    NewWindowResponse, PageLoadEvent, PermissionResponse, Rect, WebContext, WebViewBuilder,
+    WebViewBuilderExtWindows, WebViewExtWindows,
+    dpi::{LogicalPosition, LogicalSize},
+    http::{Method, Request, Response},
+};
+
+use crate::{http::FetchError, lru::LruCache, platform::wide};
+
+const CHALLENGE_URL: &str = "https://www.youtube.com/embed/jNQXAC9IVRw";
+const CONSENT_COOKIE: &str = "SOCS=CAISAiAD";
+/// Public web keys carried on every YouTube page.
+const REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
+const API_KEY: &str = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw";
+const GENERATE_URL: &str = "https://www.youtube.com/api/jnn/v1/GenerateIT";
+const INTERPRETER_LIMIT: usize = 1 << 20;
+
+const ORIGIN: &str = "https://www.youtube.com/";
+const BLANK_HTML: &[u8] = b"<!DOCTYPE html><html><head></head><body></body></html>";
+/// Allows in-memory blob/data VM primitives while keeping network requests blocked.
+const CSP: &str = "default-src 'none'; script-src 'unsafe-eval' 'unsafe-inline' blob: data:; \
+    style-src 'unsafe-inline' blob: data:; img-src data: blob:; media-src data: blob:; \
+    font-src data: blob:; worker-src blob: data:; child-src blob: data:; frame-src blob: data:; \
+    connect-src 'none'; form-action 'none'";
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+    --disable-background-timer-throttling --disable-renderer-backgrounding \
+    --disable-backgrounding-occluded-windows --no-proxy-server \
+    --host-resolver-rules=\"MAP * ~NOTFOUND\"";
+const MAX_IPC_MSG: usize = 256 * 1024;
+const PRELUDE: &str = "const within = (p, ms) => Promise.race([p, new Promise((_, fail) => \
+    setTimeout(() => fail(new Error('timed out')), ms))]);";
+
+const MARGIN: Duration = Duration::from_secs(10 * 60);
+const MIN_LIFETIME: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(5 * 60);
+const COOL_OFF: Duration = Duration::from_secs(60);
+const MAX_COOL_OFF: Duration = Duration::from_secs(15 * 60);
+const TRIAL: Duration = Duration::from_secs(10 * 60);
+const BUILD_LIMIT: Duration = Duration::from_secs(30);
+const MINT_LIMIT: Duration = Duration::from_secs(10);
+const KEPT: usize = 256;
+const MAX_CACHED_INTERPRETERS: usize = 4;
+
+/// A minted video-bound PO token together with the WebView2 UA that minted it.
+#[derive(Debug, Clone)]
+pub(crate) struct MintedToken {
+    pub value: String,
+    pub user_agent: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BotGuardError {
+    Page,
+    Vm,
+    Refused,
+    TimedOut,
+    Network { message: String, offline: bool },
+}
+
+impl fmt::Display for BotGuardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Page => f.write_str("BotGuard page could not be read"),
+            Self::Vm => f.write_str("BotGuard VM gave no token"),
+            Self::Refused => f.write_str("BotGuard attestation refused"),
+            Self::TimedOut => f.write_str("BotGuard timed out"),
+            Self::Network { message, .. } => f.write_str(message),
+        }
+    }
+}
+
+impl From<FetchError> for BotGuardError {
+    fn from(error: FetchError) -> Self {
+        Self::Network {
+            message: error.message,
+            offline: error.offline,
+        }
+    }
+}
+
+impl BotGuardError {
+    pub fn is_offline(&self) -> bool {
+        matches!(self, Self::Network { offline: true, .. })
+    }
+}
+
+/// The inline BotGuard challenge from a YouTube embed page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Challenge {
+    config: String,
+    interpreter: Url,
+    program: String,
+    global_name: String,
+}
+
+impl Challenge {
+    fn parse(html: &str) -> Option<Self> {
+        let config = object_after("ytcfg.set(", html)?;
+        let after = html.split_once("ytAtN({'R': '")?.1;
+        let raw = single_quoted_literal(after)?;
+        let json_text = unescape(raw)?;
+        let attestation: serde_json::Value = serde_json::from_str(&json_text).ok()?;
+        let challenge = &attestation["bgChallenge"];
+        let address =
+            challenge["interpreterUrl"]["privateDoNotAccessOrElseTrustedResourceUrlWrappedValue"]
+                .as_str()?;
+        let interpreter = Url::parse(&format!("https:{address}")).ok()?;
+        if !crate::http::is_botguard_script(&interpreter) {
+            return None;
+        }
+        let program = challenge["program"].as_str()?;
+        let global_name = challenge["globalName"].as_str()?;
+        if program.is_empty() || !is_identifier(global_name) {
+            return None;
+        }
+        Some(Self {
+            config: config.to_owned(),
+            interpreter,
+            program: program.to_owned(),
+            global_name: global_name.to_owned(),
+        })
+    }
+}
+
+fn object_after<'a>(marker: &str, html: &'a str) -> Option<&'a str> {
+    let rest = html.split_once(marker)?.1;
+    if !rest.starts_with('{') {
+        return None;
+    }
+    let end = rest.find("});")?;
+    Some(&rest[..=end])
+}
+
+fn is_identifier(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && (bytes[0].is_ascii_alphabetic() || matches!(bytes[0], b'_' | b'$'))
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+}
+
+fn single_quoted_literal(text: &str) -> Option<&str> {
+    let mut chars = text.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        if ch == '\\' {
+            chars.next()?;
+        } else if ch == '\'' {
+            return Some(&text[..i]);
+        }
+    }
+    None
+}
+
+/// Unescapes a JS single-quoted string while leaving `\u` for `serde_json`.
+fn unescape(literal: &str) -> Option<String> {
+    let mut out = String::with_capacity(literal.len());
+    let mut chars = literal.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'x' => {
+                let hi = chars
+                    .next()
+                    .and_then(|c| u8::try_from(c).ok())
+                    .and_then(crate::http::hex_val)?;
+                let lo = chars
+                    .next()
+                    .and_then(|c| u8::try_from(c).ok())
+                    .and_then(crate::http::hex_val)?;
+                out.push(char::from((hi << 4) | lo));
+            }
+            'u' => out.push_str("\\u"),
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
+#[derive(Clone)]
+struct Interpreter {
+    url: Url,
+    script: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterpreterSource {
+    Memory,
+    Disk,
+    Network,
+}
+
+fn interpreter_cache_dir() -> PathBuf {
+    crate::settings::data_dir().join("potokens")
+}
+
+fn interpreter_cache_path(dir: &Path, url: &Url) -> PathBuf {
+    let digest = Sha256::digest(url.as_str().as_bytes());
+    let mut name = String::with_capacity(64 + 3);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(name, "{byte:02x}");
+    }
+    name.push_str(".js");
+    dir.join(name)
+}
+
+fn read_cached_interpreter(dir: &Path, url: &Url) -> Option<String> {
+    let path = interpreter_cache_path(dir, url);
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .ok()?
+        .take(INTERPRETER_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > INTERPRETER_LIMIT {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    let Ok(script) = String::from_utf8(bytes) else {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    crate::settings::touch(&path);
+    Some(script)
+}
+
+fn write_cached_interpreter(dir: &Path, url: &Url, script: &str) {
+    if script.is_empty() || script.len() > INTERPRETER_LIMIT {
+        return;
+    }
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let path = interpreter_cache_path(dir, url);
+    if crate::settings::write_atomic(&path, script.as_bytes()).is_ok() {
+        prune_cached_interpreters(dir);
+    }
+}
+
+fn remove_cached_interpreter(dir: &Path, url: &Url) {
+    let _ = std::fs::remove_file(interpreter_cache_path(dir, url));
+}
+
+fn prune_cached_interpreters(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("js") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= MAX_CACHED_INTERPRETERS {
+        return;
+    }
+    files.sort_unstable_by_key(|(modified, _)| *modified);
+    let excess = files.len() - MAX_CACHED_INTERPRETERS;
+    for (_, path) in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Cached Chromium UA reported by the hidden WebView2.
+static WEBVIEW_UA: OnceLock<String> = OnceLock::new();
+
+struct HostWindow(NonZeroIsize);
+
+impl HasWindowHandle for HostWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, raw_window_handle::HandleError> {
+        let handle = Win32WindowHandle::new(self.0);
+        // SAFETY: `HostWindow` lives through `build_as_child` on this STA thread.
+        Ok(unsafe { WindowHandle::borrow_raw(handle.into()) })
+    }
+}
+
+enum Cmd {
+    Eval {
+        id: u64,
+        script: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Close,
+}
+
+#[derive(Deserialize)]
+struct IpcMessage {
+    id: u64,
+    ok: Option<String>,
+    err: Option<String>,
+}
+
+/// Auto-reset Win32 Event waking the STA loop without touching an HWND.
+struct WakeEvent(HANDLE);
+
+// SAFETY: Win32 Event handles are thread-safe to signal and wait on across threads.
+unsafe impl Send for WakeEvent {}
+// SAFETY: Win32 Event handles are thread-safe to signal concurrently via `SetEvent`.
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> Option<Self> {
+        // SAFETY: creates an unnamed auto-reset event initially unsignalled.
+        let handle = unsafe { CreateEventW(null(), 0, 0, null()) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    fn signal(&self) {
+        // SAFETY: `self.0` stays open until the last `Arc<WakeEvent>` drops.
+        unsafe { SetEvent(self.0) };
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        // SAFETY: closes the event handle once every thread has dropped its `Arc`.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Serialises WebView2 teardown/start so `webview-botguard` is never opened twice.
+static RUNTIME_START: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static LAST_EXIT: Mutex<Option<oneshot::Receiver<()>>> = Mutex::new(None);
+const TEARDOWN_WAIT: Duration = Duration::from_secs(5);
+
+/// Hidden offscreen WebView2 running on a dedicated STA thread.
+struct BotGuardRuntime {
+    cmd_tx: mpsc::Sender<Cmd>,
+    wake: Arc<WakeEvent>,
+    next_id: AtomicU64,
+    terminated: Arc<AtomicBool>,
+    user_agent: String,
+}
+
+impl Drop for BotGuardRuntime {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(Cmd::Close);
+        self.wake.signal();
+    }
+}
+
+impl BotGuardRuntime {
+    async fn start() -> Result<Self, BotGuardError> {
+        let _serial = RUNTIME_START
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        let previous = LAST_EXIT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(previous) = previous {
+            let _ = tokio::time::timeout(TEARDOWN_WAIT, previous).await;
+        }
+
+        let wake = Arc::new(WakeEvent::new().ok_or(BotGuardError::Vm)?);
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<String, String>>();
+        let (exit_tx, exit_rx) = oneshot::channel::<()>();
+        let terminated = Arc::new(AtomicBool::new(false));
+        let wake_bg = Arc::clone(&wake);
+        let term_bg = Arc::clone(&terminated);
+
+        std::thread::Builder::new()
+            .name("botguard-webview".into())
+            .spawn(move || {
+                run_webview_thread(cmd_rx, ready_tx, wake_bg, term_bg, exit_tx);
+            })
+            .map_err(|_| BotGuardError::Vm)?;
+        *LAST_EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some(exit_rx);
+
+        let guard = RuntimeGuard {
+            cmd_tx: cmd_tx.clone(),
+            wake: Arc::clone(&wake),
+            armed: true,
+        };
+        let user_agent = ready_rx
+            .await
+            .map_err(|_| BotGuardError::Vm)?
+            .map_err(|e| {
+                log::debug!("BotGuard WebView2 failed to start: {e}");
+                BotGuardError::Vm
+            })?;
+        let _ = WEBVIEW_UA.set(user_agent.clone());
+        let mut guard = guard;
+        guard.armed = false;
+        Ok(Self {
+            cmd_tx,
+            wake,
+            next_id: AtomicU64::new(1),
+            terminated,
+            user_agent,
+        })
+    }
+
+    fn has_terminated(&self) -> bool {
+        self.terminated.load(Ordering::Acquire)
+    }
+
+    async fn eval(&self, body: &str) -> Result<String, BotGuardError> {
+        if self.has_terminated() {
+            return Err(BotGuardError::Vm);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let script = format!(
+            "(async () => {{ try {{ {PRELUDE} const __v = await (async () => {{ {body} }})(); \
+             if (typeof __v !== 'string') throw new Error('expected string result'); \
+             window.ipc.postMessage(JSON.stringify({{ id: {id}, ok: __v }})); }} \
+             catch (e) {{ window.ipc.postMessage(JSON.stringify({{ id: {id}, \
+             err: String(e && e.message ? e.message : e) }})); }} }})();"
+        );
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Cmd::Eval {
+                id,
+                script,
+                reply: reply_tx,
+            })
+            .map_err(|_| BotGuardError::Vm)?;
+        self.wake.signal();
+        match reply_rx.await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(e)) => {
+                log::debug!("BotGuard JS step failed: {e}");
+                Err(BotGuardError::Vm)
+            }
+            Err(_) => Err(BotGuardError::Vm),
+        }
+    }
+
+    async fn snapshot(
+        &self,
+        challenge: &Challenge,
+        interpreter: &str,
+    ) -> Result<String, BotGuardError> {
+        let config = serde_json::to_string(&challenge.config).map_err(|_| BotGuardError::Page)?;
+        let script = serde_json::to_string(interpreter).map_err(|_| BotGuardError::Page)?;
+        let program = serde_json::to_string(&challenge.program).map_err(|_| BotGuardError::Page)?;
+        let global =
+            serde_json::to_string(&challenge.global_name).map_err(|_| BotGuardError::Page)?;
+        let body = format!(
+            "const config = {config}; const interpreter = {script}; \
+             const program = {program}; const globalName = {global}; \
+             window.yt = {{ config_: JSON.parse(config) }}; \
+             new Function(interpreter)(); \
+             const vm = window[globalName]; \
+             if (typeof vm?.a !== 'function') throw new Error('no VM'); \
+             const snapshot = await within(new Promise(started => vm.a(program, started, true, \
+             undefined, () => {{}}, [[], []], undefined, false, \
+             [() => {{}}, () => {{}}, () => {{}}, () => {{}}, () => {{}}])), 10000); \
+             const signals = []; \
+             const response = await within(new Promise(done => \
+             snapshot(done, [undefined, undefined, signals, undefined])), 10000); \
+             if (typeof response !== 'string' || !response) throw new Error('no response'); \
+             window.lilyBotGuard = {{ signals }}; \
+             return response;"
+        );
+        let response = self.eval(&body).await?;
+        (!response.is_empty())
+            .then_some(response)
+            .ok_or(BotGuardError::Vm)
+    }
+
+    async fn start_minter(&self, integrity_token: &str) -> Result<(), BotGuardError> {
+        let token = serde_json::to_string(integrity_token).map_err(|_| BotGuardError::Vm)?;
+        let body = format!(
+            "const token = {token}; \
+             const raw = atob(token); \
+             const bytes = new Uint8Array(raw.length); \
+             for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i); \
+             const factory = window.lilyBotGuard?.signals[0]; \
+             if (typeof factory !== 'function') throw new Error('no minter'); \
+             const mint = await within(factory(bytes), 10000); \
+             if (typeof mint !== 'function') throw new Error('no minter'); \
+             window.lilyBotGuard.mint = mint; \
+             return 'ok';"
+        );
+        let _ = self.eval(&body).await?;
+        Ok(())
+    }
+
+    async fn mint(&self, identifier: &str) -> Result<String, BotGuardError> {
+        let id = serde_json::to_string(identifier).map_err(|_| BotGuardError::Vm)?;
+        let body = format!(
+            "const identifier = {id}; \
+             const mint = window.lilyBotGuard?.mint; \
+             if (typeof mint !== 'function') throw new Error('no minter'); \
+             const bytes = await within(mint(new TextEncoder().encode(identifier)), 5000); \
+             if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error('no token'); \
+             let bin = ''; \
+             for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]); \
+             return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_');"
+        );
+        let token = self.eval(&body).await?;
+        (!token.is_empty())
+            .then_some(token)
+            .ok_or(BotGuardError::Vm)
+    }
+}
+
+/// Tears down the WebView2 thread if `start()` is dropped or times out.
+struct RuntimeGuard {
+    cmd_tx: mpsc::Sender<Cmd>,
+    wake: Arc<WakeEvent>,
+    armed: bool,
+}
+
+impl Drop for RuntimeGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.cmd_tx.send(Cmd::Close);
+            self.wake.signal();
+        }
+    }
+}
+
+/// Minimal COM callback vtable shared by WebView2's single-method event handlers.
+#[repr(C)]
+struct EventHandlerVtbl {
+    base: IUnknown_Vtbl,
+    invoke: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> HRESULT,
+}
+
+#[repr(C)]
+struct ComEventHandler<F: Fn(*mut c_void)> {
+    vtbl: &'static EventHandlerVtbl,
+    refs: AtomicU32,
+    iid: GUID,
+    callback: F,
+}
+
+impl<F: Fn(*mut c_void)> ComEventHandler<F> {
+    const VTBL: EventHandlerVtbl = EventHandlerVtbl {
+        base: IUnknown_Vtbl {
+            QueryInterface: Self::query_interface,
+            AddRef: Self::add_ref,
+            Release: Self::release,
+        },
+        invoke: Self::invoke,
+    };
+
+    fn into_raw(iid: GUID, callback: F) -> *mut c_void {
+        Box::into_raw(Box::new(Self {
+            vtbl: &Self::VTBL,
+            refs: AtomicU32::new(1),
+            iid,
+            callback,
+        })) as *mut c_void
+    }
+
+    unsafe extern "system" fn query_interface(
+        this: *mut c_void,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> HRESULT {
+        if ppv.is_null() {
+            return HRESULT(E_POINTER);
+        }
+        // SAFETY: `ppv` is non-null per COM contract.
+        unsafe { *ppv = null_mut() };
+        if riid.is_null() {
+            return HRESULT(E_NOINTERFACE);
+        }
+        // SAFETY: `this` is a live `ComEventHandler<F>` and `riid` is a valid GUID pointer.
+        let (wanted, ours) = unsafe { (*riid, (*(this as *const Self)).iid) };
+        if wanted == IUnknown::IID || wanted == ours {
+            // SAFETY: adds one reference before returning the interface pointer.
+            unsafe {
+                Self::add_ref(this);
+                *ppv = this;
+            }
+            return HRESULT(S_OK);
+        }
+        HRESULT(E_NOINTERFACE)
+    }
+
+    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+        // SAFETY: `this` is a live `ComEventHandler<F>` owned by COM reference count.
+        unsafe {
+            (*(this as *const Self))
+                .refs
+                .fetch_add(1, Ordering::Relaxed)
+                + 1
+        }
+    }
+
+    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+        // SAFETY: `this` is live; frees the box once the last reference drops.
+        unsafe {
+            let prev = (*(this as *const Self))
+                .refs
+                .fetch_sub(1, Ordering::Release);
+            if prev == 1 {
+                std::sync::atomic::fence(Ordering::Acquire);
+                drop(Box::from_raw(this as *mut Self));
+            }
+            prev - 1
+        }
+    }
+
+    unsafe extern "system" fn invoke(
+        this: *mut c_void,
+        _sender: *mut c_void,
+        args: *mut c_void,
+    ) -> HRESULT {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `this` is a live `ComEventHandler<F>` during COM callback dispatch.
+            unsafe { ((*(this as *const Self)).callback)(args) };
+        }));
+        HRESULT(S_OK)
+    }
+}
+
+/// Releases a raw COM pointer on drop.
+struct RawCom(*mut c_void);
+
+impl Drop for RawCom {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: every COM interface starts with a pointer to `IUnknown_Vtbl`.
+            unsafe {
+                let vtbl = *(self.0 as *const *const IUnknown_Vtbl);
+                ((*vtbl).Release)(self.0);
+            }
+        }
+    }
+}
+
+/// Frees a COM task-allocated UTF-16 string on drop.
+struct CoMemStr(PWSTR);
+
+impl Drop for CoMemStr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: frees the string returned by WebView2's `get_Uri`.
+            unsafe { CoTaskMemFree(self.0.0 as *const c_void) };
+        }
+    }
+}
+
+#[repr(C)]
+struct ProcessFailedArgsVtbl {
+    base: IUnknown_Vtbl,
+    process_failed_kind: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+}
+
+#[repr(C)]
+struct WebResourceRequestedArgsVtbl {
+    base: IUnknown_Vtbl,
+    request: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    response: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    set_response: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
+}
+
+#[repr(C)]
+struct WebResourceRequestVtbl {
+    base: IUnknown_Vtbl,
+    uri: unsafe extern "system" fn(*mut c_void, *mut PWSTR) -> HRESULT,
+}
+
+const IID_PROCESS_FAILED_HANDLER: GUID = GUID::from_u128(0x79e0aea4_990b_42d9_aa1d_0fcc2e5bc7f1);
+const IID_WEB_RESOURCE_REQUESTED_HANDLER: GUID =
+    GUID::from_u128(0xab00b74c_15f1_4646_80e8_e76341d25d71);
+
+fn is_local_uri(uri: &str) -> bool {
+    uri.get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
+        || uri
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        || uri
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("about:"))
+}
+
+fn hook_process_failed(webview: &wry::WebView, terminated: Arc<AtomicBool>, wake: Arc<WakeEvent>) {
+    let wv = webview.webview();
+    let handler = ComEventHandler::into_raw(IID_PROCESS_FAILED_HANDLER, move |args| {
+        // 0 = browser exited, 1 = render exited, 2 = render unresponsive; ignore GPU resets.
+        let fatal = if args.is_null() {
+            true
+        } else {
+            let mut kind = -1i32;
+            // SAFETY: `args` is a live `ICoreWebView2ProcessFailedEventArgs` from WebView2.
+            let hr = unsafe {
+                let vtbl = *(args as *const *const ProcessFailedArgsVtbl);
+                ((*vtbl).process_failed_kind)(args, &mut kind)
+            };
+            hr.is_err() || matches!(kind, 0..=2)
+        };
+        if fatal {
+            terminated.store(true, Ordering::Release);
+            wake.signal();
+        }
+    });
+    let mut token = 0i64;
+    // SAFETY: registers our COM handler on `ICoreWebView2` and releases our local ref.
+    unsafe {
+        let _ =
+            (Interface::vtable(&wv).add_ProcessFailed)(Interface::as_raw(&wv), handler, &mut token);
+        let _drop = RawCom(handler);
+    }
+}
+
+fn hook_block_external(webview: &wry::WebView) {
+    let wv = webview.webview();
+    let env = webview.environment();
+    let star = wide("*");
+    let forbidden = wide("Forbidden");
+    let empty = wide("");
+
+    // SAFETY: `COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL` is 0; intercepts all subresources.
+    unsafe {
+        let _ = (Interface::vtable(&wv).AddWebResourceRequestedFilter)(
+            Interface::as_raw(&wv),
+            PCWSTR(star.as_ptr()),
+            std::mem::zeroed(),
+        );
+    }
+
+    let handler = ComEventHandler::into_raw(IID_WEB_RESOURCE_REQUESTED_HANDLER, move |args| {
+        if args.is_null() {
+            return;
+        }
+        // SAFETY: `args` is a live `ICoreWebView2WebResourceRequestedEventArgs` from WebView2.
+        unsafe {
+            let vtbl = *(args as *const *const WebResourceRequestedArgsVtbl);
+            let mut existing = null_mut();
+            if ((*vtbl).response)(args, &mut existing).is_ok() && !existing.is_null() {
+                let _release = RawCom(existing);
+                return;
+            }
+            let mut req_ptr = null_mut();
+            if ((*vtbl).request)(args, &mut req_ptr).is_err() || req_ptr.is_null() {
+                return;
+            }
+            let _req = RawCom(req_ptr);
+            let req_vtbl = *(req_ptr as *const *const WebResourceRequestVtbl);
+            let mut uri_ptr = PWSTR::null();
+            if ((*req_vtbl).uri)(req_ptr, &mut uri_ptr).is_ok() && !uri_ptr.is_null() {
+                let _uri_mem = CoMemStr(uri_ptr);
+                if uri_ptr.to_string().is_ok_and(|u| is_local_uri(&u)) {
+                    return;
+                }
+            }
+            let mut resp_ptr = null_mut();
+            if (Interface::vtable(&env).CreateWebResourceResponse)(
+                Interface::as_raw(&env),
+                null_mut(),
+                403,
+                PCWSTR(forbidden.as_ptr()),
+                PCWSTR(empty.as_ptr()),
+                &mut resp_ptr,
+            )
+            .is_ok()
+                && !resp_ptr.is_null()
+            {
+                let _resp = RawCom(resp_ptr);
+                let _ = ((*vtbl).set_response)(args, resp_ptr);
+            }
+        }
+    });
+    let mut token = 0i64;
+    // SAFETY: registers the external-network blocker and releases our local ref.
+    unsafe {
+        let _ = (Interface::vtable(&wv).add_WebResourceRequested)(
+            Interface::as_raw(&wv),
+            handler,
+            &mut token,
+        );
+        let _drop = RawCom(handler);
+    }
+}
+
+type PendingReplies = Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, String>>>>>;
+
+fn drain_cmds(
+    cmd_rx: &mpsc::Receiver<Cmd>,
+    webview: &wry::WebView,
+    pending: &PendingReplies,
+) -> bool {
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        match cmd {
+            Cmd::Eval { id, script, reply } => {
+                pending.borrow_mut().insert(id, reply);
+                if let Err(e) = webview.evaluate_script(&script)
+                    && let Some(tx) = pending.borrow_mut().remove(&id)
+                {
+                    let _ = tx.send(Err(e.to_string()));
+                }
+            }
+            Cmd::Close => return true,
+        }
+    }
+    false
+}
+
+fn run_webview_thread(
+    cmd_rx: mpsc::Receiver<Cmd>,
+    ready_tx: oneshot::Sender<Result<String, String>>,
+    wake: Arc<WakeEvent>,
+    terminated: Arc<AtomicBool>,
+    exit_tx: oneshot::Sender<()>,
+) {
+    struct ExitGuard(Option<oneshot::Sender<()>>);
+    impl Drop for ExitGuard {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+    // Dropped last so the next start waits until `webview`, `hwnd`, and COM finish closing.
+    let _exit = ExitGuard(Some(exit_tx));
+
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            // SAFETY: matches `CoInitializeEx` on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+    // SAFETY: initialises COM STA for WebView2 on this dedicated thread.
+    let hr = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) };
+    let _com = (hr >= 0).then_some(ComGuard);
+
+    let result = run_webview_inner(cmd_rx, ready_tx, &wake, &terminated);
+    if let Err(e) = result {
+        log::debug!("BotGuard WebView2 thread ended: {e}");
+    }
+    terminated.store(true, Ordering::Release);
+}
+
+fn run_webview_inner(
+    cmd_rx: mpsc::Receiver<Cmd>,
+    ready_tx: oneshot::Sender<Result<String, String>>,
+    wake: &Arc<WakeEvent>,
+    terminated: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let class = wide("LilyBotGuardHost");
+    // SAFETY: registers a plain hidden host class once for this process.
+    let instance = unsafe { GetModuleHandleW(null()) };
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        };
+        // SAFETY: `wc` and `class` stay valid through registration.
+        unsafe { RegisterClassW(&wc) };
+    });
+    // SAFETY: creates a hidden 1x1 window on this thread, destroyed before exit.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            instance,
+            null_mut(),
+        )
+    };
+    let Some(nonzero) = NonZeroIsize::new(hwnd as isize) else {
+        let _ = ready_tx.send(Err("could not create hidden host window".into()));
+        return Err("CreateWindowExW failed".into());
+    };
+    struct WindowGuard(HWND);
+    impl Drop for WindowGuard {
+        fn drop(&mut self) {
+            // SAFETY: destroys the host window created on this thread after WebView drops.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+    let _window = WindowGuard(hwnd);
+
+    let served = Arc::new(AtomicBool::new(false));
+    let nav_done = Arc::new(AtomicBool::new(false));
+    let nav_done_check = Arc::clone(&nav_done);
+    let nav_done_load = Arc::clone(&nav_done);
+    let page_ready = Rc::new(Cell::new(false));
+    let page_ready_load = Rc::clone(&page_ready);
+    let page_failed = Rc::new(Cell::new(false));
+    let page_failed_load = Rc::clone(&page_failed);
+    let wake_load = Arc::clone(wake);
+
+    let pending: PendingReplies = Rc::new(RefCell::new(HashMap::new()));
+    let pending_ipc = Rc::clone(&pending);
+    let ready_tx = Rc::new(RefCell::new(Some(ready_tx)));
+    let ready_ipc = Rc::clone(&ready_tx);
+
+    let mut context = WebContext::new(Some(crate::settings::data_dir().join("webview-botguard")));
+    let host = HostWindow(nonzero);
+    // Uses wry's https://www.* protocol workaround to serve one blank root document on ORIGIN.
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_incognito(true)
+        .with_visible(false)
+        .with_focused(false)
+        .with_bounds(Rect {
+            position: LogicalPosition::new(0, 0).into(),
+            size: LogicalSize::new(1, 1).into(),
+        })
+        .with_additional_browser_args(BROWSER_ARGS)
+        .with_https_scheme(true)
+        .with_custom_protocol("www".into(), move |_id, request| {
+            let uri = request.uri();
+            let blank_root = request.method() == Method::GET
+                && uri.scheme_str() == Some("www")
+                && uri.host() == Some("youtube.com")
+                && uri.path() == "/"
+                && uri.query().is_none()
+                && !served.swap(true, Ordering::Relaxed);
+            if blank_root {
+                Response::builder()
+                    .status(200)
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Content-Security-Policy", CSP)
+                    .body(Cow::Borrowed(BLANK_HTML))
+                    .unwrap_or_else(|_| Response::new(Cow::Borrowed(BLANK_HTML)))
+            } else {
+                Response::builder()
+                    .status(403)
+                    .body(Cow::Borrowed(&[][..]))
+                    .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[][..])))
+            }
+        })
+        .with_navigation_handler(move |url| {
+            !nav_done_check.load(Ordering::Relaxed) && url == ORIGIN
+        })
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .with_on_page_load_handler(move |event, url| {
+            if matches!(event, PageLoadEvent::Finished) {
+                if url == ORIGIN {
+                    nav_done_load.store(true, Ordering::Relaxed);
+                    page_ready_load.set(true);
+                } else {
+                    page_failed_load.set(true);
+                }
+                wake_load.signal();
+            }
+        })
+        .with_ipc_handler(move |request: Request<String>| {
+            let uri = request.uri();
+            if uri.scheme_str() != Some("https")
+                || uri.host() != Some("www.youtube.com")
+                || request.body().len() > MAX_IPC_MSG
+            {
+                return;
+            }
+            let Ok(msg) = serde_json::from_str::<IpcMessage>(request.body()) else {
+                return;
+            };
+            if msg.id == 0 {
+                if let Some(tx) = ready_ipc.borrow_mut().take() {
+                    let result = match (msg.ok, msg.err) {
+                        (Some(ua), _) if !ua.is_empty() => Ok(ua),
+                        (_, Some(e)) => Err(e),
+                        _ => Err("empty user agent".into()),
+                    };
+                    let _ = tx.send(result);
+                }
+                return;
+            }
+            if let Some(tx) = pending_ipc.borrow_mut().remove(&msg.id) {
+                let result = match (msg.ok, msg.err) {
+                    (Some(ok), _) => Ok(ok),
+                    (_, Some(err)) => Err(err),
+                    (None, None) => Err("empty IPC reply".into()),
+                };
+                let _ = tx.send(result);
+            }
+        })
+        .build_as_child(&host);
+
+    let webview = match webview {
+        Ok(webview) => webview,
+        Err(e) => {
+            if let Some(tx) = ready_tx.borrow_mut().take() {
+                let _ = tx.send(Err(e.to_string()));
+            }
+            return Err(e.to_string());
+        }
+    };
+
+    // Drain immediately so a Close sent before or during build_as_child never hangs.
+    if drain_cmds(&cmd_rx, &webview, &pending) {
+        pending.borrow_mut().clear();
+        drop(webview);
+        return Ok(());
+    }
+
+    hook_process_failed(&webview, Arc::clone(terminated), Arc::clone(wake));
+    hook_block_external(&webview);
+    if let Err(e) = webview.load_url(ORIGIN) {
+        if let Some(tx) = ready_tx.borrow_mut().take() {
+            let _ = tx.send(Err(e.to_string()));
+        }
+        drop(webview);
+        return Err(e.to_string());
+    }
+
+    let mut asked_ua = false;
+    let ask_ua = |wv: &wry::WebView, asked: &mut bool| {
+        if *asked {
+            return;
+        }
+        if page_failed.get() {
+            *asked = true;
+            if let Some(tx) = ready_tx.borrow_mut().take() {
+                let _ = tx.send(Err("BotGuard host page failed to load".into()));
+            }
+            return;
+        }
+        if !page_ready.get() {
+            return;
+        }
+        *asked = true;
+        if wv.url().ok().as_deref() != Some(ORIGIN) {
+            if let Some(tx) = ready_tx.borrow_mut().take() {
+                let _ = tx.send(Err("BotGuard host page landed on an unexpected URL".into()));
+            }
+            return;
+        }
+        let script = "window.ipc.postMessage(JSON.stringify(\
+            location.href === 'https://www.youtube.com/' \
+            ? { id: 0, ok: navigator.userAgent } \
+            : { id: 0, err: 'unexpected origin' }));";
+        if let Err(e) = wv.evaluate_script(script)
+            && let Some(tx) = ready_tx.borrow_mut().take()
+        {
+            let _ = tx.send(Err(e.to_string()));
+        }
+    };
+
+    let wake_handle = wake.raw();
+    let mut msg = MSG::default();
+    'pump: loop {
+        // SAFETY: pumps all queued Win32 messages for WebView2 without blocking.
+        while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == WM_QUIT {
+                break 'pump;
+            }
+            // SAFETY: standard dispatch for `msg` filled by `PeekMessageW`.
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if terminated.load(Ordering::Acquire) {
+            break 'pump;
+        }
+        ask_ua(&webview, &mut asked_ua);
+        if drain_cmds(&cmd_rx, &webview, &pending) {
+            break 'pump;
+        }
+        // SAFETY: blocks on either Win32 messages or `wake_handle` until signalled.
+        let waited = unsafe {
+            MsgWaitForMultipleObjectsEx(1, &wake_handle, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+        if waited == WAIT_FAILED {
+            break 'pump;
+        }
+    }
+    if let Some(tx) = ready_tx.borrow_mut().take() {
+        let _ = tx.send(Err("BotGuard WebView2 stopped".into()));
+    }
+    pending.borrow_mut().clear();
+    drop(webview);
+    Ok(())
+}
+
+struct Minter {
+    runtime: BotGuardRuntime,
+    built: Instant,
+    expires: Instant,
+}
+
+type BuildResult = Result<Arc<Minter>, BotGuardError>;
+
+struct State {
+    tokens: LruCache<String, (MintedToken, Instant)>,
+    minter: Option<Arc<Minter>>,
+    interpreter: Option<Interpreter>,
+    building: Option<watch::Receiver<Option<BuildResult>>>,
+    failed: Option<(Instant, BotGuardError)>,
+    failures: u32,
+    closing: Option<tokio::task::JoinHandle<()>>,
+    /// Bumped on every idle reschedule or close so stale timers do nothing.
+    idle_seq: u64,
+    /// Bumped by `discard`, so an in-flight mint keeps nothing.
+    generation: u64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            tokens: LruCache::new(KEPT),
+            minter: None,
+            interpreter: None,
+            building: None,
+            failed: None,
+            failures: 0,
+            closing: None,
+            idle_seq: 0,
+            generation: 0,
+        }
+    }
+}
+
+impl State {
+    fn cool_off(&self) -> Duration {
+        cool_off_for(self.failures)
+    }
+
+    fn fail(&mut self, error: BotGuardError, now: Instant) {
+        self.failures = self.failures.saturating_add(1);
+        self.failed = Some((now, error));
+    }
+
+    fn close(&mut self) {
+        self.idle_seq = self.idle_seq.wrapping_add(1);
+        if let Some(handle) = self.closing.take() {
+            handle.abort();
+        }
+        self.minter = None;
+    }
+
+    fn close_if_idle(&mut self, seq: u64) -> bool {
+        if self.idle_seq == seq {
+            self.close();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn available(&self, video_id: Option<&str>, now: Instant) -> Result<(), BotGuardError> {
+        if let Some(id) = video_id
+            && self.tokens.peek(id).is_some_and(|(_, exp)| *exp > now)
+        {
+            return Ok(());
+        }
+        if let Some((at, err)) = &self.failed
+            && now.saturating_duration_since(*at) < self.cool_off()
+        {
+            return Err(err.clone());
+        }
+        Ok(())
+    }
+
+    fn discard(&mut self, now: Instant) {
+        self.generation += 1;
+        self.tokens.clear();
+        if let Some(minter) = &self.minter
+            && now.saturating_duration_since(minter.built) < TRIAL
+        {
+            self.fail(BotGuardError::Refused, now);
+        }
+        self.close();
+    }
+
+    fn cache_token(&mut self, video_id: &str, token: MintedToken, expires: Instant, now: Instant) {
+        if self.tokens.len() >= KEPT {
+            self.tokens.retain(|_, (_, exp)| *exp > now);
+        }
+        self.tokens.set(video_id.to_owned(), (token, expires));
+    }
+}
+
+fn cool_off_for(failures: u32) -> Duration {
+    let shift = 2 * failures.saturating_sub(1).min(4);
+    (COOL_OFF * (1u32 << shift)).min(MAX_COOL_OFF)
+}
+
+fn parse_integrity(body: &str) -> Result<(String, Duration), BotGuardError> {
+    let answer: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| BotGuardError::Refused)?;
+    let token = answer[0]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(BotGuardError::Refused)?;
+    let seconds = answer[1]
+        .as_u64()
+        .filter(|&s| s > 0)
+        .ok_or(BotGuardError::Refused)?;
+    let standard = token.replace('-', "+").replace('_', "/").replace('.', "=");
+    Ok((standard, Duration::from_secs(seconds)))
+}
+
+async fn fetch_challenge(
+    user_agent: &str,
+    cached: Option<&Interpreter>,
+) -> Result<(Challenge, Interpreter, InterpreterSource), BotGuardError> {
+    let req = crate::http::client()
+        .get(CHALLENGE_URL)
+        .header(reqwest::header::USER_AGENT, user_agent)
+        .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.7")
+        .header(reqwest::header::COOKIE, CONSENT_COOKIE);
+    let html = crate::http::text(req, "BotGuard challenge failed").await?;
+    let challenge = Challenge::parse(&html).ok_or(BotGuardError::Page)?;
+    if let Some(cached) = cached
+        && cached.url == challenge.interpreter
+    {
+        return Ok((challenge, cached.clone(), InterpreterSource::Memory));
+    }
+    let dir = interpreter_cache_dir();
+    let url = challenge.interpreter.clone();
+    let disk = tokio::task::spawn_blocking(move || read_cached_interpreter(&dir, &url))
+        .await
+        .ok()
+        .flatten();
+    if let Some(script) = disk {
+        let interpreter = Interpreter {
+            url: challenge.interpreter.clone(),
+            script,
+        };
+        return Ok((challenge, interpreter, InterpreterSource::Disk));
+    }
+    let script =
+        crate::http::botguard_script(&challenge.interpreter, user_agent, INTERPRETER_LIMIT).await?;
+    let interpreter = Interpreter {
+        url: challenge.interpreter.clone(),
+        script,
+    };
+    Ok((challenge, interpreter, InterpreterSource::Network))
+}
+
+/// Validates an interpreter via `run_snapshot` before persisting to disk, evicting broken disk copies.
+async fn validated_snapshot<Fut>(
+    dir: PathBuf,
+    interpreter: &Interpreter,
+    source: InterpreterSource,
+    run_snapshot: Fut,
+) -> Result<String, BotGuardError>
+where
+    Fut: std::future::Future<Output = Result<String, BotGuardError>>,
+{
+    match run_snapshot.await {
+        Ok(attestation) => {
+            if source == InterpreterSource::Network {
+                let url = interpreter.url.clone();
+                let script = interpreter.script.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    write_cached_interpreter(&dir, &url, &script);
+                })
+                .await;
+            }
+            Ok(attestation)
+        }
+        Err(err) => {
+            if source == InterpreterSource::Disk {
+                let url = interpreter.url.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    remove_cached_interpreter(&dir, &url);
+                })
+                .await;
+            }
+            Err(err)
+        }
+    }
+}
+
+async fn fetch_integrity_token(
+    attestation: &str,
+    user_agent: &str,
+) -> Result<(String, Duration), BotGuardError> {
+    let body = serde_json::json!([REQUEST_KEY, attestation]).to_string();
+    let req = crate::http::client()
+        .post(GENERATE_URL)
+        .header(reqwest::header::CONTENT_TYPE, "application/json+protobuf")
+        .header("X-Goog-Api-Key", API_KEY)
+        .header("X-User-Agent", "grpc-web-javascript/0.1")
+        .header(reqwest::header::USER_AGENT, user_agent)
+        .body(body);
+    let text = crate::http::text(req, "GenerateIT failed").await?;
+    parse_integrity(&text)
+}
+
+async fn build_minter(cached: Option<Interpreter>) -> Result<(Minter, Interpreter), BotGuardError> {
+    let started = Instant::now();
+    let (runtime, fetched) = if let Some(known_ua) = WEBVIEW_UA.get() {
+        let (rt, page) = tokio::join!(
+            BotGuardRuntime::start(),
+            fetch_challenge(known_ua, cached.as_ref())
+        );
+        let runtime = rt?;
+        let fetched = if runtime.user_agent == *known_ua {
+            page?
+        } else {
+            fetch_challenge(&runtime.user_agent, cached.as_ref()).await?
+        };
+        (runtime, fetched)
+    } else {
+        let runtime = BotGuardRuntime::start().await?;
+        let fetched = fetch_challenge(&runtime.user_agent, cached.as_ref()).await?;
+        (runtime, fetched)
+    };
+    let (challenge, mut interpreter, source) = fetched;
+    let dir = interpreter_cache_dir();
+    let attestation = match validated_snapshot(
+        dir.clone(),
+        &interpreter,
+        source,
+        runtime.snapshot(&challenge, &interpreter.script),
+    )
+    .await
+    {
+        Ok(attestation) => attestation,
+        Err(_) if source == InterpreterSource::Disk && !runtime.has_terminated() => {
+            // Evicted a broken disk copy; retry once with a fresh download.
+            let script = crate::http::botguard_script(
+                &challenge.interpreter,
+                &runtime.user_agent,
+                INTERPRETER_LIMIT,
+            )
+            .await?;
+            interpreter = Interpreter {
+                url: challenge.interpreter.clone(),
+                script,
+            };
+            validated_snapshot(
+                dir,
+                &interpreter,
+                InterpreterSource::Network,
+                runtime.snapshot(&challenge, &interpreter.script),
+            )
+            .await?
+        }
+        Err(err) => return Err(err),
+    };
+    let (integrity, lifetime) = fetch_integrity_token(&attestation, &runtime.user_agent).await?;
+    runtime.start_minter(&integrity).await?;
+    let usable = lifetime.saturating_sub(MARGIN).max(MIN_LIFETIME);
+    log::info!(
+        "BotGuard ready in {} ms, minting for {} s",
+        started.elapsed().as_millis(),
+        lifetime.as_secs()
+    );
+    Ok((
+        Minter {
+            runtime,
+            built: started,
+            expires: started + usable,
+        },
+        interpreter,
+    ))
+}
+
+struct PoTokens {
+    state: Mutex<State>,
+}
+
+impl PoTokens {
+    fn shared() -> &'static Self {
+        static SHARED: OnceLock<PoTokens> = OnceLock::new();
+        SHARED.get_or_init(|| Self {
+            state: Mutex::new(State::default()),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn schedule_idle(&'static self, state: &mut State) {
+        if let Some(handle) = state.closing.take() {
+            handle.abort();
+        }
+        state.idle_seq = state.idle_seq.wrapping_add(1);
+        let seq = state.idle_seq;
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        state.closing = Some(rt.spawn(async move {
+            tokio::time::sleep(IDLE).await;
+            self.lock().close_if_idle(seq);
+        }));
+    }
+
+    async fn live_minter(&'static self) -> Result<Arc<Minter>, BotGuardError> {
+        let mut rx = {
+            let mut state = self.lock();
+            let now = Instant::now();
+            if let Some(minter) = &state.minter
+                && minter.expires > now
+                && !minter.runtime.has_terminated()
+            {
+                return Ok(Arc::clone(minter));
+            }
+            state.close();
+            state.available(None, now)?;
+            if let Some(rx) = &state.building {
+                rx.clone()
+            } else {
+                let cached = state.interpreter.clone();
+                let (tx, rx) = watch::channel(None);
+                state.building = Some(rx.clone());
+                tokio::spawn(async move {
+                    let built = match tokio::time::timeout(BUILD_LIMIT, build_minter(cached)).await
+                    {
+                        Ok(Ok((minter, interpreter))) => Ok((Arc::new(minter), interpreter)),
+                        Ok(Err(e)) => Err(e),
+                        Err(_) => Err(BotGuardError::TimedOut),
+                    };
+                    let outcome = {
+                        let mut state = self.lock();
+                        state.building = None;
+                        match built {
+                            Ok((minter, interpreter)) => {
+                                state.minter = Some(Arc::clone(&minter));
+                                state.interpreter = Some(interpreter);
+                                state.failed = None;
+                                self.schedule_idle(&mut state);
+                                Ok(minter)
+                            }
+                            Err(e) => {
+                                state.fail(e.clone(), Instant::now());
+                                Err(e)
+                            }
+                        }
+                    };
+                    let _ = tx.send(Some(outcome));
+                });
+                rx
+            }
+        };
+
+        let waited = tokio::time::timeout(BUILD_LIMIT, async {
+            loop {
+                if let Some(res) = rx.borrow().clone() {
+                    return res;
+                }
+                if rx.changed().await.is_err() {
+                    return Err(BotGuardError::Vm);
+                }
+            }
+        })
+        .await;
+        match waited {
+            Ok(res) => res,
+            Err(_) => Err(BotGuardError::TimedOut),
+        }
+    }
+
+    async fn mint_token(&'static self, video_id: &str) -> Result<MintedToken, BotGuardError> {
+        for retrying in [false, true] {
+            if let Some(token) = {
+                let mut state = self.lock();
+                let now = Instant::now();
+                match state.tokens.get(video_id) {
+                    Some((token, exp)) if *exp > now => Some(token.clone()),
+                    Some(_) => {
+                        state.tokens.remove(video_id);
+                        None
+                    }
+                    None => None,
+                }
+            } {
+                return Ok(token);
+            }
+            let minter = self.live_minter().await?;
+            let generation = self.lock().generation;
+            let minted = tokio::time::timeout(MINT_LIMIT, minter.runtime.mint(video_id)).await;
+            match minted {
+                Ok(Ok(value)) => {
+                    let mut state = self.lock();
+                    if state.generation != generation {
+                        return Err(BotGuardError::Refused);
+                    }
+                    let now = Instant::now();
+                    if now.saturating_duration_since(minter.built) > TRIAL {
+                        state.failures = 0;
+                    }
+                    let token = MintedToken {
+                        value,
+                        user_agent: minter.runtime.user_agent.clone(),
+                    };
+                    state.cache_token(video_id, token.clone(), minter.expires, now);
+                    self.schedule_idle(&mut state);
+                    return Ok(token);
+                }
+                Ok(Err(err)) => {
+                    let retry = {
+                        let mut state = self.lock();
+                        let current = state
+                            .minter
+                            .as_ref()
+                            .is_some_and(|m| Arc::ptr_eq(m, &minter));
+                        if current {
+                            state.close();
+                        }
+                        if !retrying && minter.runtime.has_terminated() {
+                            true
+                        } else {
+                            if current {
+                                state.fail(err.clone(), Instant::now());
+                            }
+                            false
+                        }
+                    };
+                    if !retry {
+                        return Err(err);
+                    }
+                }
+                Err(_) => {
+                    let mut state = self.lock();
+                    let current = state
+                        .minter
+                        .as_ref()
+                        .is_some_and(|m| Arc::ptr_eq(m, &minter));
+                    if current {
+                        state.close();
+                        state.fail(BotGuardError::TimedOut, Instant::now());
+                    }
+                    return Err(BotGuardError::TimedOut);
+                }
+            }
+        }
+        Err(BotGuardError::Vm)
+    }
+}
+
+pub(crate) async fn token(video_id: &str) -> Result<MintedToken, BotGuardError> {
+    PoTokens::shared().mint_token(video_id).await
+}
+
+pub(crate) fn available(video_id: Option<&str>) -> Result<(), BotGuardError> {
+    PoTokens::shared()
+        .lock()
+        .available(video_id, Instant::now())
+}
+
+pub(crate) fn discard() {
+    PoTokens::shared().lock().discard(Instant::now());
+    log::info!("PO tokens refused; minting afresh");
+}
+
+pub(crate) fn prepare() {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async {
+            let _ = PoTokens::shared().live_minter().await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_challenge_and_rejects_bad_scripts() {
+        let id = "aB3_4-5678901234567890";
+        let page = format!(
+            r#"<script>ytcfg.set({{"EVENT_ID":"abc"}});</script>
+               <script>ytAtN({{'R': '\x7b\x22bgChallenge\x22:\x7b\x22interpreterUrl\x22:\x7b\x22privateDoNotAccessOrElseTrustedResourceUrlWrappedValue\x22:\x22//www.google.com/js/th/{id}.js\x22\x7d,\x22program\x22:\x22PROG\x22,\x22globalName\x22:\x22_bg$1\x22\x7d\x7d'}});</script>"#
+        );
+        let ch = Challenge::parse(&page).unwrap();
+        assert_eq!(ch.config, r#"{"EVENT_ID":"abc"}"#);
+        assert_eq!(
+            ch.interpreter.as_str(),
+            format!("https://www.google.com/js/th/{id}.js")
+        );
+        assert_eq!(ch.program, "PROG");
+        assert_eq!(ch.global_name, "_bg$1");
+
+        // Rejects non-google hosts and invalid JS identifiers.
+        assert!(Challenge::parse(&page.replace("www.google.com", "evil.example")).is_none());
+        assert!(Challenge::parse(&page.replace("_bg$1", "1bad")).is_none());
+        assert!(Challenge::parse(&page.replace("PROG", "")).is_none());
+
+        // Escaped single quotes inside ytAtN must not truncate the JSON.
+        let with_escaped_quote = page.replace("PROG", r"PR\'OG");
+        let ch = Challenge::parse(&with_escaped_quote).unwrap();
+        assert_eq!(ch.program, "PR'OG");
+        assert_eq!(single_quoted_literal(r"a\\\'b'rest"), Some(r"a\\\'b"));
+        assert_eq!(single_quoted_literal(r"a\\'rest"), Some(r"a\\"));
+        assert_eq!(single_quoted_literal(r"unterminated\'"), None);
+    }
+
+    #[test]
+    fn allows_only_in_memory_uris_in_resource_filter() {
+        assert!(is_local_uri("blob:https://www.youtube.com/123"));
+        assert!(is_local_uri("data:text/javascript;base64,AA=="));
+        assert!(is_local_uri("about:blank"));
+        assert!(is_local_uri("BLOB:null/1"));
+        assert!(!is_local_uri("https://www.youtube.com/api/jnn"));
+        assert!(!is_local_uri("http://127.0.0.1:8080/"));
+    }
+
+    #[test]
+    fn stale_idle_timer_does_not_close_reused_state() {
+        let mut state = State::default();
+        state.idle_seq = state.idle_seq.wrapping_add(1);
+        let stale = state.idle_seq;
+        // Rescheduling bumps `idle_seq`, so the earlier timer firing late is ignored.
+        state.idle_seq = state.idle_seq.wrapping_add(1);
+        let fresh = state.idle_seq;
+        assert!(!state.close_if_idle(stale));
+        assert_eq!(state.idle_seq, fresh);
+        assert!(state.close_if_idle(fresh));
+    }
+
+    #[test]
+    fn unescapes_js_literals_keeping_unicode_escapes() {
+        assert_eq!(
+            unescape(r#"\x7b\x22a\x22:\x22\u0041\n\t\r\'\x22\x7d"#).as_deref(),
+            Some("{\"a\":\"\\u0041\n\t\r'\"}")
+        );
+        assert_eq!(unescape(r"\xZZ"), None);
+        assert_eq!(unescape(r"abc\"), None);
+    }
+
+    #[test]
+    fn parses_generate_it_integrity_answer() {
+        let (tok, life) = parse_integrity(r#"["ab-cd_ef..", 43200, "extra"]"#).unwrap();
+        assert_eq!(tok, "ab+cd/ef==");
+        assert_eq!(life, Duration::from_secs(43200));
+        assert_eq!(
+            parse_integrity(r#"["", 43200]"#),
+            Err(BotGuardError::Refused)
+        );
+        assert_eq!(
+            parse_integrity(r#"["abc", 0]"#),
+            Err(BotGuardError::Refused)
+        );
+        assert_eq!(parse_integrity("not json"), Err(BotGuardError::Refused));
+    }
+
+    #[test]
+    fn backs_off_exponentially_and_caps_cache() {
+        assert_eq!(cool_off_for(1), Duration::from_secs(60));
+        assert_eq!(cool_off_for(2), Duration::from_secs(240));
+        assert_eq!(cool_off_for(3), MAX_COOL_OFF);
+        assert_eq!(cool_off_for(10), MAX_COOL_OFF);
+
+        let t = Instant::now();
+        let mut state = State::default();
+        state.fail(BotGuardError::Vm, t);
+        assert_eq!(state.available(None, t), Err(BotGuardError::Vm));
+        assert!(state.available(None, t + COOL_OFF).is_ok());
+
+        // Cached token bypasses cool-off until it lapses.
+        let tok = MintedToken {
+            value: "tok".into(),
+            user_agent: "ua".into(),
+        };
+        state.cache_token("vid1", tok.clone(), t + Duration::from_secs(300), t);
+        assert!(state.available(Some("vid1"), t).is_ok());
+        assert_eq!(state.available(Some("vid2"), t), Err(BotGuardError::Vm));
+
+        // Cache evicts the oldest entry once full (`vid1` is entry 0).
+        for i in 1..KEPT {
+            state.cache_token(
+                &format!("v{i}"),
+                tok.clone(),
+                t + Duration::from_secs(300),
+                t,
+            );
+        }
+        assert_eq!(state.tokens.len(), KEPT);
+        state.cache_token("overflow", tok, t + Duration::from_secs(300), t);
+        assert_eq!(state.tokens.len(), KEPT);
+        assert!(state.tokens.peek("overflow").is_some());
+        assert!(state.tokens.peek("vid1").is_none(), "evicted oldest entry");
+
+        // Discard bumps generation and clears cached tokens.
+        state.discard(t);
+        assert_eq!(state.generation, 1);
+        assert!(state.tokens.is_empty());
+    }
+
+    #[test]
+    fn token_lru_prunes_expired_before_evicting_and_peek_does_not_promote() {
+        let t = Instant::now();
+        let mut state = State::default();
+        let tok = MintedToken {
+            value: "tok".into(),
+            user_agent: "ua".into(),
+        };
+        state.cache_token("v1", tok.clone(), t + Duration::from_secs(300), t);
+        state.cache_token("expired", tok.clone(), t + Duration::from_secs(10), t);
+        for i in 2..KEPT {
+            state.cache_token(
+                &format!("v{i}"),
+                tok.clone(),
+                t + Duration::from_secs(300),
+                t,
+            );
+        }
+        assert_eq!(state.tokens.len(), KEPT);
+
+        // `available` peeks without promoting `v1`, and inserting prunes `expired` first.
+        let later = t + Duration::from_secs(20);
+        assert!(state.available(Some("v1"), later).is_ok());
+        state.cache_token(
+            "fresh",
+            tok.clone(),
+            later + Duration::from_secs(300),
+            later,
+        );
+        assert_eq!(state.tokens.len(), KEPT);
+        assert!(state.tokens.peek("expired").is_none());
+        assert!(state.tokens.peek("v1").is_some());
+
+        // Next insert evicts `v1` because `available` did not promote it.
+        state.cache_token("newest", tok, later + Duration::from_secs(300), later);
+        assert_eq!(state.tokens.len(), KEPT);
+        assert!(state.tokens.peek("v1").is_none());
+        assert!(state.tokens.peek("v2").is_some());
+        assert!(state.tokens.peek("newest").is_some());
+    }
+
+    #[test]
+    fn interpreter_disk_cache_reuses_touches_and_caps_at_4_files() {
+        let dir = std::env::temp_dir().join(format!("lily-potokens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = |n: usize| Url::parse(&format!("https://www.google.com/js/th/id{n}.js")).unwrap();
+
+        let base = SystemTime::now() - Duration::from_secs(100);
+        for i in 1..=4 {
+            let u = url(i);
+            write_cached_interpreter(&dir, &u, &format!("// js {i}"));
+            let path = interpreter_cache_path(&dir, &u);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(base + Duration::from_secs(i as u64 * 10))
+                .unwrap();
+        }
+        // Reading `id1` touches its mtime so `id2` becomes the oldest file.
+        assert_eq!(
+            read_cached_interpreter(&dir, &url(1)).as_deref(),
+            Some("// js 1")
+        );
+        write_cached_interpreter(&dir, &url(5), "// js 5");
+
+        assert!(interpreter_cache_path(&dir, &url(1)).exists());
+        assert!(
+            !interpreter_cache_path(&dir, &url(2)).exists(),
+            "oldest untouched file evicted"
+        );
+        assert!(interpreter_cache_path(&dir, &url(3)).exists());
+        assert!(interpreter_cache_path(&dir, &url(4)).exists());
+        assert!(interpreter_cache_path(&dir, &url(5)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validated_snapshot_saves_only_on_success_and_evicts_poisoned_disk_copy() {
+        let dir = std::env::temp_dir().join(format!("lily-potokens-val-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let interpreter = Interpreter {
+            url: Url::parse("https://www.google.com/js/th/test_interp.js").unwrap(),
+            script: "// valid".into(),
+        };
+        let path = interpreter_cache_path(&dir, &interpreter.url);
+
+        // Network failure never writes to disk.
+        let err = rt.block_on(validated_snapshot(
+            dir.clone(),
+            &interpreter,
+            InterpreterSource::Network,
+            async { Err(BotGuardError::Vm) },
+        ));
+        assert_eq!(err, Err(BotGuardError::Vm));
+        assert!(!path.exists());
+
+        // Network success writes to disk.
+        let ok = rt.block_on(validated_snapshot(
+            dir.clone(),
+            &interpreter,
+            InterpreterSource::Network,
+            async { Ok("attestation".into()) },
+        ));
+        assert_eq!(ok.as_deref(), Ok("attestation"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "// valid");
+
+        // Disk failure evicts the broken copy.
+        let err = rt.block_on(validated_snapshot(
+            dir.clone(),
+            &interpreter,
+            InterpreterSource::Disk,
+            async { Err(BotGuardError::Vm) },
+        ));
+        assert_eq!(err, Err(BotGuardError::Vm));
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
