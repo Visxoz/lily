@@ -184,7 +184,7 @@ impl Saves {
 
     /// Saves `value` unless a later ticket's save has been written, which
     /// counts as saved. Returns whether it was saved.
-    pub(super) fn save(
+    pub(crate) fn save(
         &self,
         ticket: u64,
         path: &Path,
@@ -207,6 +207,55 @@ pub static SESSION_SAVES: Saves = Saves::new();
 pub static HISTORY_SAVES: Saves = Saves::new();
 pub static LYRICS_PICKS_SAVES: Saves = Saves::new();
 pub static EPISODES_SAVES: Saves = Saves::new();
+pub static LOCAL_MATCHES_SAVES: Saves = Saves::new();
+pub static SEGMENTS_SAVES: Saves = Saves::new();
+pub static AUTOMIX_SAVES: Saves = Saves::new();
+pub static LOCAL_LIBRARY_SAVES: Saves = Saves::new();
+pub static VERSIONS_SAVES: Saves = Saves::new();
+pub static SONG_VERSIONS_SAVES: Saves = Saves::new();
+pub static LIBRARY_ARTISTS_SAVES: Saves = Saves::new();
+
+pub const MAX_ETAG_BYTES: usize = 4096;
+
+/// Rejects control chars and oversized values so an ETag never injects HTTP headers.
+pub fn etag_is_valid(etag: &str) -> bool {
+    !etag.is_empty()
+        && etag.len() <= MAX_ETAG_BYTES
+        && !etag.bytes().any(|b| (b < 0x20 && b != 0x09) || b == 0x7F)
+}
+
+fn etag_sidecar_path(path: &Path) -> Option<PathBuf> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(".etag");
+    Some(path.with_file_name(name))
+}
+
+/// Reads the cached HTTP ETag sidecar for `path`, if present and valid.
+pub fn read_etag(path: &Path) -> Option<String> {
+    let sidecar = etag_sidecar_path(path)?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&sidecar)
+        .ok()?
+        .take(MAX_ETAG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let etag = String::from_utf8(bytes).ok()?;
+    etag_is_valid(&etag).then_some(etag)
+}
+
+/// Saves a valid HTTP ETag sidecar for `path`, or removes any stale sidecar on `None`.
+pub fn write_etag(path: &Path, etag: Option<&str>) {
+    let Some(sidecar) = etag_sidecar_path(path) else {
+        return;
+    };
+    if let Some(tag) = etag.filter(|e| etag_is_valid(e)) {
+        if let Err(e) = write_atomic(&sidecar, tag.as_bytes()) {
+            log::warn!("could not save etag for {}: {e}", path.display());
+        }
+    } else {
+        let _ = std::fs::remove_file(sidecar);
+    }
+}
 
 /// Older versions kept a second copy of the session cookie for Premium,
 /// which would go stale now that the cookie is renewed.
