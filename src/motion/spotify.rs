@@ -33,6 +33,8 @@ const CANVASES: &str = "https://spclient.wg.spotify.com/canvaz-cache/v0/canvases
 const BACKOFF: Duration = Duration::from_secs(10 * 60);
 /// The script is about 5 MB; the page (300 KB) and every answer are smaller.
 const SCRIPT_LIMIT: usize = 16 << 20;
+const PAGE_LIMIT: usize = 4 << 20;
+const SCRIPT_URL_OVERLAP: usize = 256;
 const ANSWER_LIMIT: usize = 2 << 20;
 
 /// What the web player's script holds: the newest key its token codes are
@@ -96,6 +98,9 @@ struct State {
     /// When the script was last read and whether it held a config: a key
     /// refused after a good read is final, one from before it isn't.
     read: Option<(Instant, bool)>,
+    /// Backoff for non-429 server/network scrape errors, separate from `read`
+    /// so transient failures never mark Spotify withdrawn.
+    network_failed: Option<(Instant, String)>,
     token: Option<Token>,
     /// Spotify refused what was fresh from its script, so it isn't asked
     /// again until signing in or a restart.
@@ -181,7 +186,7 @@ impl Spotify {
             return Ok(None);
         };
         let looked_up = self
-            .signed_in(client, cookie, |session| async move {
+            .signed_in(client, cookie, true, |session| async move {
                 lookup(client, &session, title, artist, album, duration).await
             })
             .await;
@@ -200,7 +205,7 @@ impl Spotify {
         client: &reqwest::Client,
         cookie: &str,
     ) -> Result<Vec<SpotifyPlaylist>, CanvasError> {
-        let listed = self.signed_in(client, cookie, |session| async move {
+        let listed = self.signed_in(client, cookie, false, |session| async move {
             let hash = session.config.library.as_deref();
             let read = pages(MAX_PLAYLISTS, UNREAD_LIBRARY, |offset| {
                 // Liked Songs and playlists in folders listed with the rest.
@@ -228,7 +233,7 @@ impl Spotify {
         cookie: &str,
         uri: &str,
     ) -> Result<(Vec<ImportRow>, bool), CanvasError> {
-        let read = self.signed_in(client, cookie, |session| async move {
+        let read = self.signed_in(client, cookie, false, |session| async move {
             let query = TrackQuery::new(uri, &session.config);
             pages(MAX_ROWS, UNREAD_PLAYLIST, |offset| {
                 let (session, query) = (&session, &query);
@@ -253,12 +258,15 @@ impl Spotify {
         &self,
         client: &reqwest::Client,
         cookie: &str,
+        allow_backoff: bool,
         work: impl Fn(Session) -> F,
     ) -> Result<T, Fail> {
         let mut stale = None;
         let mut retried = false;
         loop {
-            let session = self.session(client, cookie, stale.as_ref()).await?;
+            let session = self
+                .session(client, cookie, stale.as_ref(), allow_backoff)
+                .await?;
             let (config, bearer) = (session.config.clone(), session.token.bearer.clone());
             match work(session).await {
                 Err(Fail::Moved) if !retried => stale = Some(config),
@@ -276,8 +284,10 @@ impl Spotify {
     /// signed in; for the sign-in window.
     pub async fn check(&self, client: &reqwest::Client, cookie: &str) -> Result<(), CanvasError> {
         let _minting = self.minting.lock().await;
-        self.mint(client, cookie, None).await?;
-        self.state().withdrawn = false;
+        self.mint(client, cookie, None, false).await?;
+        let mut state = self.state();
+        state.withdrawn = false;
+        state.network_failed = None;
         Ok(())
     }
 
@@ -286,6 +296,7 @@ impl Spotify {
         let mut state = self.state();
         state.token = None;
         state.withdrawn = false;
+        state.network_failed = None;
         state.generation += 1;
     }
 
@@ -313,6 +324,7 @@ impl Spotify {
         client: &reqwest::Client,
         cookie: &str,
         stale: Option<&Config>,
+        allow_backoff: bool,
     ) -> Result<Session, Fail> {
         if let Some(session) = self.cached(cookie, stale) {
             return Ok(session);
@@ -322,7 +334,7 @@ impl Spotify {
         if let Some(session) = self.cached(cookie, stale) {
             return Ok(session);
         }
-        self.mint(client, cookie, stale).await
+        self.mint(client, cookie, stale, allow_backoff).await
     }
 
     /// Under `minting`.
@@ -331,17 +343,19 @@ impl Spotify {
         client: &reqwest::Client,
         cookie: &str,
         stale: Option<&Config>,
+        allow_backoff: bool,
     ) -> Result<Session, Fail> {
         let generation = self.state().generation;
         // Only a stale config was to be had, so the query itself moved.
-        let Some(mut config) = self.config(client, stale).await? else {
+        let Some(mut config) = self.config(client, stale, allow_backoff).await? else {
             return Err(Fail::Refused(Fail::Moved.sentence()));
         };
         let token = loop {
             match token(client, Some(cookie), &config).await {
                 // A code refused may mean a newer key.
                 Err(Fail::Status(status @ (400 | 401 | 403), _)) => {
-                    let Some(fresh) = self.config(client, Some(&config)).await? else {
+                    let Some(fresh) = self.config(client, Some(&config), allow_backoff).await?
+                    else {
                         // Refused with the script's own key: unauthorised
                         // means the cookie no longer signs in.
                         return Err(if status == 401 {
@@ -370,6 +384,7 @@ impl Spotify {
         &self,
         client: &reqwest::Client,
         stale: Option<&Config>,
+        allow_backoff: bool,
     ) -> Result<Option<Config>, Fail> {
         {
             let mut state = self.state();
@@ -389,20 +404,29 @@ impl Spotify {
                     )),
                 };
             }
+            if allow_backoff
+                && let Some((at, message)) = &state.network_failed
+                && at.elapsed() < BACKOFF
+            {
+                return Err(Fail::Network(message.clone()));
+            }
         }
         let read = self.scrape(client).await;
         let mut state = self.state();
         match read {
             Ok(fresh) => {
                 state.read = Some((Instant::now(), true));
+                state.network_failed = None;
                 state.config = Some(fresh.clone());
                 Ok(Some(fresh).filter(|fresh| Some(fresh) != stale))
             }
             Err(fail) => {
-                // Only a script without a key is waited out; a network or
-                // server that failed may be back by the next song.
+                // Back off on parse, mid-request and non-429 server errors so a
+                // flaky link won't keep pulling the 5 MB script.
                 if matches!(fail, Fail::Parse(_) | Fail::Refused(_)) {
                     state.read = Some((Instant::now(), false));
+                } else if should_back_off_network(&fail) {
+                    state.network_failed = Some((Instant::now(), fail.sentence()));
                 }
                 Err(fail)
             }
@@ -416,10 +440,10 @@ impl Spotify {
     /// The script's config, without downloading it again while the page
     /// names the one the held config came from.
     async fn scrape(&self, client: &reqwest::Client) -> Result<Config, Fail> {
-        let page = fetch(client.get(PLAYER), "Spotify's web player", ANSWER_LIMIT).await?;
-        let script = script_url(&String::from_utf8_lossy(&page))
+        let response = send(client.get(PLAYER), "Spotify's web player").await?;
+        let script = stream_script_url(response, PAGE_LIMIT)
+            .await?
             .ok_or(Fail::Parse("Spotify's player script wasn't found."))?;
-        drop(page);
         if !motion_allowed(&script) {
             return Err(Fail::Refused(
                 "Spotify's player script is on a host Lily doesn't use.".into(),
@@ -452,13 +476,28 @@ impl Spotify {
     }
 }
 
-/// Checks the status, and words a failure without the URL, which may carry a
-/// token code.
-async fn fetch(
+/// Back off on mid-request and non-429 server errors, never local offline or rate-limit holds.
+fn should_back_off_network(fail: &Fail) -> bool {
+    should_back_off_network_with(
+        fail,
+        crate::platform::network::offline(),
+        crate::http::held("open.spotify.com") || crate::http::held("open.spotifycdn.com"),
+    )
+}
+
+fn should_back_off_network_with(fail: &Fail, offline: bool, host_held: bool) -> bool {
+    match fail {
+        Fail::Status(429 | 503, _) => false,
+        Fail::Status(_, _) => true,
+        Fail::Network(_) => !offline && !host_held,
+        Fail::NotSession | Fail::Moved | Fail::Parse(_) | Fail::Refused(_) => false,
+    }
+}
+
+async fn send(
     request: reqwest::RequestBuilder,
     what: &'static str,
-    limit: usize,
-) -> Result<Vec<u8>, Fail> {
+) -> Result<reqwest::Response, Fail> {
     let unreachable = |e: String| Fail::Network(format!("{what} couldn't be reached: {e}"));
     let response = crate::http::send_unless_busy(request)
         .await
@@ -467,6 +506,18 @@ async fn fetch(
     if !status.is_success() {
         return Err(Fail::Status(status.as_u16(), what));
     }
+    Ok(response)
+}
+
+/// Checks the status, and words a failure without the URL, which may carry a
+/// token code.
+async fn fetch(
+    request: reqwest::RequestBuilder,
+    what: &'static str,
+    limit: usize,
+) -> Result<Vec<u8>, Fail> {
+    let unreachable = |e: String| Fail::Network(format!("{what} couldn't be reached: {e}"));
+    let response = send(request, what).await?;
     crate::http::body(response, limit)
         .await
         .map_err(unreachable)
@@ -535,7 +586,7 @@ async fn search(
     session: &Session,
 ) -> Result<Vec<Candidate>, Fail> {
     let variables = json!({
-        "query": query, "limit": 10, "numberOfTopResults": 10, "offset": 0,
+        "query": query, "limit": 5, "numberOfTopResults": 6, "offset": 0,
         "includeAuthors": false, "includeEpisodeContentRatingsV2": false,
     });
     let hash = Some(session.config.search.as_str());
@@ -764,22 +815,105 @@ pub fn cookie_value(text: &str) -> Option<String> {
     (!value.is_empty() && value.bytes().all(safe)).then(|| value.to_owned())
 }
 
-/// The web player's main script, as its page names it; its stylesheet of the
-/// same name comes first.
-fn script_url(html: &str) -> Option<Url> {
-    let mut rest = html;
-    while let Some(at) = rest.find(SCRIPT_PREFIX) {
-        rest = rest.get(at + SCRIPT_PREFIX.len()..)?;
-        let (name, after) = rest.split_at_checked(
-            rest.find(|c: char| !c.is_ascii_alphanumeric())
-                .unwrap_or(rest.len()),
-        )?;
-        if !name.is_empty() && after.starts_with(".js") {
-            return Url::parse(&format!("{SCRIPT_PREFIX}{name}.js")).ok();
+/// Streams Spotify's web-player page and stops as soon as the main script URL appears.
+async fn stream_script_url(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<Url>, Fail> {
+    let mut read = 0;
+    let mut scan = ScriptUrlScan::default();
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        Fail::Network(format!(
+            "Spotify's web player couldn't be reached: {}",
+            e.without_url()
+        ))
+    })? {
+        if chunk.is_empty() {
+            continue;
         }
-        rest = after;
+        let remaining = limit.saturating_sub(read);
+        if remaining == 0 {
+            return Ok(None);
+        }
+        let hit_limit = chunk.len() >= remaining;
+        let slice = &chunk[..chunk.len().min(remaining)];
+        read += slice.len();
+        if let Some(found) = scan.push(slice) {
+            return Ok(Some(found));
+        }
+        if hit_limit {
+            return Ok(None);
+        }
+    }
+    Ok(scan.finish())
+}
+
+/// Sliding overlap buffer for finding the player script URL across chunk boundaries.
+#[derive(Default)]
+struct ScriptUrlScan {
+    window: Vec<u8>,
+}
+
+impl ScriptUrlScan {
+    fn push(&mut self, chunk: &[u8]) -> Option<Url> {
+        self.window.extend_from_slice(chunk);
+        if let Some(found) = script_url_in(&self.window, false) {
+            return Some(found);
+        }
+        if self.window.len() > SCRIPT_URL_OVERLAP {
+            let drop_n = self.window.len() - SCRIPT_URL_OVERLAP;
+            self.window.drain(..drop_n);
+        }
+        None
+    }
+
+    fn finish(&self) -> Option<Url> {
+        script_url_in(&self.window, true)
+    }
+}
+
+/// Non-identifier terminators after `.js` so `.json`, `.jsx`, `.jsm` and `.js.map` are rejected.
+fn is_script_url_terminator(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'"' | b'\'' | b'?' | b'#' | b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\\'
+    )
+}
+
+fn script_url_in(html: &[u8], is_final: bool) -> Option<Url> {
+    let prefix = SCRIPT_PREFIX.as_bytes();
+    let mut rest = html;
+    while let Some(at) = find(rest, prefix) {
+        let after_prefix = rest.get(at + prefix.len()..)?;
+        let name_len = after_prefix
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count();
+        let (name, after_name) = after_prefix.split_at_checked(name_len)?;
+        if !name.is_empty()
+            && let Some(trailing) = after_name.strip_prefix(b".js")
+        {
+            let terminated = trailing
+                .first()
+                .copied()
+                .map_or(is_final, is_script_url_terminator);
+            if terminated {
+                let raw = std::str::from_utf8(name).ok()?;
+                if let Ok(url) = Url::parse(&format!("{SCRIPT_PREFIX}{raw}.js")) {
+                    return Some(url);
+                }
+            }
+        }
+        rest = after_name;
     }
     None
+}
+
+/// The web player's main script, as its page names it; its stylesheet of the
+/// same name comes first.
+#[cfg(test)]
+fn script_url(html: &str) -> Option<Url> {
+    script_url_in(html.as_bytes(), true)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1114,6 +1248,81 @@ mod tests {
     }
 
     #[test]
+    fn chunked_script_url_scan_across_boundaries_rejects_json_jsx_map() {
+        let page = concat!(
+            r#"<link href="https://open.spotifycdn.com/cdn/build/web-player/web-player.aaa1.css"/>"#,
+            r#"<link href="https://open.spotifycdn.com/cdn/build/web-player/web-player.bbb2.json"/>"#,
+            r#"<link href="https://open.spotifycdn.com/cdn/build/web-player/web-player.ccc3.jsx"/>"#,
+            r#"<link href="https://open.spotifycdn.com/cdn/build/web-player/web-player.ddd4.jsm"/>"#,
+            r#"<link href="https://open.spotifycdn.com/cdn/build/web-player/web-player.eee5.js.map"/>"#,
+            r#"<script src="https://open.spotifycdn.com/cdn/build/web-player/web-player.1a2b3c4d.js"></script>"#,
+        );
+        let want = "https://open.spotifycdn.com/cdn/build/web-player/web-player.1a2b3c4d.js";
+        for chunk_size in [1, 2, 3, 7, 19, 64, 128, page.len()] {
+            let mut scan = ScriptUrlScan::default();
+            let found = page
+                .as_bytes()
+                .chunks(chunk_size)
+                .find_map(|c| scan.push(c))
+                .or_else(|| scan.finish());
+            assert_eq!(
+                found.as_ref().map(Url::as_str),
+                Some(want),
+                "chunk size {chunk_size}"
+            );
+        }
+        let map_only = r#"<script src="https://open.spotifycdn.com/cdn/build/web-player/web-player.eee5.js.map"></script>"#;
+        let mut scan = ScriptUrlScan::default();
+        assert_eq!(
+            map_only
+                .as_bytes()
+                .chunks(3)
+                .find_map(|c| scan.push(c))
+                .or_else(|| scan.finish()),
+            None
+        );
+    }
+
+    #[test]
+    fn network_backoff_skips_429_and_tracks_server_errors() {
+        assert!(!should_back_off_network_with(
+            &Fail::Status(429, "s"),
+            false,
+            false
+        ));
+        assert!(!should_back_off_network_with(
+            &Fail::Status(503, "s"),
+            false,
+            false
+        ));
+        assert!(should_back_off_network_with(
+            &Fail::Status(500, "s"),
+            false,
+            false
+        ));
+        assert!(should_back_off_network_with(
+            &Fail::Network("reset".into()),
+            false,
+            false
+        ));
+        assert!(!should_back_off_network_with(
+            &Fail::Network("offline".into()),
+            true,
+            false
+        ));
+        assert!(!should_back_off_network_with(
+            &Fail::Network("held".into()),
+            false,
+            true
+        ));
+        assert!(!should_back_off_network_with(
+            &Fail::Parse("bad"),
+            false,
+            false
+        ));
+    }
+
+    #[test]
     fn reuses_the_last_runs_config() {
         let file = std::env::temp_dir().join(format!("lily-spotify-{}.json", std::process::id()));
         let saved = Config {
@@ -1129,7 +1338,7 @@ mod tests {
             .build()
             .unwrap();
         // No proxy or timeouts, so a request would fail rather than be needed.
-        let config = runtime.block_on(spotify.config(&reqwest::Client::new(), None));
+        let config = runtime.block_on(spotify.config(&reqwest::Client::new(), None, true));
         let _ = std::fs::remove_file(&file);
         assert!(matches!(config, Ok(Some(config)) if config == saved));
     }
