@@ -1,18 +1,25 @@
 //! AutoEq's list of headphones, kept a week, and each one's correction.
 
 use std::{
-    path::PathBuf,
-    sync::Mutex,
+    collections::HashMap,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::{
+        LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
+use tokio::sync::watch;
 use url::Url;
 
 use crate::{
     audio::eq::{BANDS, Gains},
-    http::github_file,
+    http::{ConditionalReply, conditional_get, github_client, github_file},
+    lru::LruCache,
     motion::names::normalised,
-    settings::{data_dir, time_left, write_atomic},
+    settings::{data_dir, read_etag, time_left, touch, write_atomic, write_etag},
 };
 
 const HOST: &str = "raw.githubusercontent.com";
@@ -35,10 +42,48 @@ const SETTLE: Duration = Duration::from_millis(150);
 pub const MAX_NAME: usize = 200;
 /// After a failed fetch, so searches offline don't each wait on the network.
 const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Cached headphone corrections kept in memory.
+const GAINS_CACHE_CAP: usize = 64;
 /// The last failed fetch, and why.
 static FAILED: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 /// Held through a fetch, so searches waiting share it.
 static FETCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+type GainsResult = Result<Gains, String>;
+
+struct GainsState {
+    cache: LruCache<String, Gains>,
+    inflight: HashMap<String, (u64, watch::Receiver<Option<GainsResult>>)>,
+}
+
+static GAINS_STATE: LazyLock<Mutex<GainsState>> = LazyLock::new(|| {
+    Mutex::new(GainsState {
+        cache: LruCache::new(GAINS_CACHE_CAP),
+        inflight: HashMap::new(),
+    })
+});
+static NEXT_INFLIGHT_ID: AtomicU64 = AtomicU64::new(1);
+
+struct InFlightGuard<'a> {
+    state: &'a Mutex<GainsState>,
+    key: Option<String>,
+    id: u64,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state
+                .inflight
+                .get(&key)
+                .is_some_and(|(id, _)| *id == self.id)
+            {
+                state.inflight.remove(&key);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
@@ -76,43 +121,143 @@ pub async fn search(query: String) -> Result<Vec<Model>, String> {
 /// serves a while after a failure.
 async fn refresh() -> Result<Option<String>, String> {
     let _fetching = FETCHING.lock().await;
-    let failed = FAILED.lock().unwrap().clone();
+    let failed = FAILED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     // Searches queued behind a failed fetch, or soon after, share its error.
     if let Some((at, e)) = failed
         && at.elapsed() < RETRY_AFTER
     {
         return Err(e);
     }
-    let left = tokio::task::spawn_blocking(|| time_left(&path(), FRESH_FOR));
-    if !left.await.unwrap_or_default().is_zero() {
+    let (left, has_file, etag) = tokio::task::spawn_blocking(|| {
+        let path = path();
+        let has_file = std::fs::metadata(&path).is_ok_and(|m| m.len() > 0);
+        let left = time_left(&path, FRESH_FOR);
+        let etag = has_file.then(|| read_etag(&path)).flatten();
+        (left, has_file, etag)
+    })
+    .await
+    .unwrap_or((Duration::ZERO, false, None));
+    if !left.is_zero() || (has_file && crate::platform::network::metered()) {
         return Ok(None);
     }
-    let list = fetch_list().await.inspect_err(|e| {
-        *FAILED.lock().unwrap() = Some((Instant::now(), e.clone()));
-    })?;
-    let save = move || {
-        if let Err(e) = write_atomic(&path(), list.as_bytes()) {
-            log::warn!("could not save AutoEq's list: {e}");
+    let reply = fetch_list_conditional(etag.as_deref())
+        .await
+        .inspect_err(|e| {
+            *FAILED.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((Instant::now(), e.clone()));
+        })?;
+    let saved = tokio::task::spawn_blocking(move || apply_list_reply(&path(), reply))
+        .await
+        .map_err(|e| e.to_string())?;
+    saved.inspect_err(|e| {
+        *FAILED.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), e.clone()));
+    })
+}
+
+async fn fetch_list_conditional(etag: Option<&str>) -> Result<ConditionalReply, String> {
+    let target = url(&format!("{RESULTS}README.md")).ok_or("AutoEq's address was refused")?;
+    conditional_get(github_client().get(target), etag, LIST_LIMIT)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn apply_list_reply(path: &Path, reply: ConditionalReply) -> Result<Option<String>, String> {
+    match reply {
+        ConditionalReply::NotModified { etag } => {
+            if !touch(path) {
+                return Err("AutoEq returned 304 without a cached list".to_owned());
+            }
+            if let Some(tag) = etag {
+                write_etag(path, Some(&tag));
+            }
+            Ok(None)
         }
-        list
-    };
-    Ok(tokio::task::spawn_blocking(save).await.ok())
+        ConditionalReply::Modified { bytes, etag } => {
+            // Reject empty or cut-off lists before replacing the copy on disk.
+            let list = String::from_utf8(bytes)
+                .ok()
+                .filter(|list| models(list).count() >= MIN_MODELS)
+                .ok_or_else(|| "it didn't read".to_owned())?;
+            match write_atomic(path, list.as_bytes()) {
+                Ok(()) => write_etag(path, etag.as_deref()),
+                Err(e) => log::warn!("could not save AutoEq's list: {e}"),
+            }
+            Ok(Some(list))
+        }
+    }
 }
 
-async fn fetch_list() -> Result<String, String> {
-    let list = fetch(&format!("{RESULTS}README.md"), LIST_LIMIT).await?;
-    (String::from_utf8(list).ok())
-        .filter(|list| models(list).count() >= MIN_MODELS)
-        .ok_or_else(|| "it didn't read".to_owned())
-}
-
-/// The model's correction: a gain in dB for each band.
+/// The model's correction: a gain in dB for each band, cached in an LRU and
+/// coalesced across concurrent requests for the same model.
 pub async fn gains(model: &Model) -> Result<Gains, String> {
-    let text = fetch(&fixed_band_path(model), PROFILE_LIMIT).await?;
-    std::str::from_utf8(&text)
-        .ok()
-        .and_then(fixed_band)
-        .ok_or_else(|| "it didn't read".to_owned())
+    let target = url(&fixed_band_path(model)).ok_or("AutoEq's address was refused")?;
+    gains_with(&GAINS_STATE, model.path.clone(), || {
+        let target = target.clone();
+        async move {
+            let text = github_file(target, PROFILE_LIMIT).await?;
+            std::str::from_utf8(&text)
+                .ok()
+                .and_then(fixed_band)
+                .ok_or_else(|| "it didn't read".to_owned())
+        }
+    })
+    .await
+}
+
+async fn gains_with<F, Fut>(state: &Mutex<GainsState>, key: String, mut fetch: F) -> GainsResult
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = GainsResult>,
+{
+    loop {
+        let wait_or_lead = {
+            let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(&gains) = guard.cache.get(&key) {
+                return Ok(gains);
+            }
+            if let Some((_, rx)) = guard.inflight.get(&key) {
+                Err(rx.clone())
+            } else {
+                let id = NEXT_INFLIGHT_ID.fetch_add(1, Ordering::Relaxed);
+                let (tx, rx) = watch::channel(None);
+                guard.inflight.insert(key.clone(), (id, rx));
+                Ok((id, tx))
+            }
+        };
+        match wait_or_lead {
+            Err(mut rx) => {
+                // If the leader was cancelled before replying, loop and take over.
+                if let Ok(found) = rx.wait_for(|v| v.is_some()).await
+                    && let Some(result) = found.as_ref()
+                {
+                    return result.clone();
+                }
+            }
+            Ok((id, tx)) => {
+                let mut cleanup = InFlightGuard {
+                    state,
+                    key: Some(key.clone()),
+                    id,
+                };
+                let result = fetch().await;
+                {
+                    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if guard.inflight.get(&key).is_some_and(|(cur, _)| *cur == id) {
+                        guard.inflight.remove(&key);
+                    }
+                    if let Ok(gains) = result {
+                        guard.cache.set(key.clone(), gains);
+                    }
+                }
+                cleanup.key = None;
+                let _ = tx.send(Some(result.clone()));
+                return result;
+            }
+        }
+    }
 }
 
 fn fixed_band_path(model: &Model) -> String {
@@ -125,10 +270,6 @@ fn fixed_band_path(model: &Model) -> String {
 fn url(path: &str) -> Option<Url> {
     let url = Url::parse(&format!("https://{HOST}{path}")).ok()?;
     (url.host_str() == Some(HOST) && url.path() == path && url.query().is_none()).then_some(url)
-}
-
-async fn fetch(path: &str, limit: usize) -> Result<Vec<u8>, String> {
-    github_file(url(path).ok_or("AutoEq's address was refused")?, limit).await
 }
 
 fn found(list: &str, query: &str) -> Vec<Model> {
@@ -276,11 +417,205 @@ Filter 10: ON PK Fc 16000 Hz Gain -3.6 dB Q 1.41
         );
     }
 
+    #[test]
+    fn conditional_list_reply_handles_304_and_validates_200() {
+        use std::time::UNIX_EPOCH;
+
+        let dir = std::env::temp_dir().join(format!("lily-autoeq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("autoeq.md");
+
+        let valid: String = (0..MIN_MODELS)
+            .map(|i| format!("- [Model {i}](./src/rig/Model%20{i})\n"))
+            .collect();
+
+        // 200 writes the validated list and saves its ETag sidecar.
+        let saved = apply_list_reply(
+            &path,
+            ConditionalReply::Modified {
+                bytes: valid.clone().into_bytes(),
+                etag: Some("\"e1\"".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.as_deref(), Some(valid.as_str()));
+        assert_eq!(read_etag(&path).as_deref(), Some("\"e1\""));
+
+        // Empty or cut-off 200 is rejected without disturbing disk or ETag.
+        assert!(
+            apply_list_reply(
+                &path,
+                ConditionalReply::Modified {
+                    bytes: Vec::new(),
+                    etag: Some("\"bad\"".into()),
+                },
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), valid);
+        assert_eq!(read_etag(&path).as_deref(), Some("\"e1\""));
+
+        // 304 touches mtime and updates the ETag when provided.
+        let old = UNIX_EPOCH + Duration::from_secs(1_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(
+            apply_list_reply(
+                &path,
+                ConditionalReply::NotModified {
+                    etag: Some("\"e2\"".into()),
+                },
+            )
+            .unwrap(),
+            None
+        );
+        assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > old);
+        assert_eq!(read_etag(&path).as_deref(), Some("\"e2\""));
+
+        // 200 without an ETag clears any stale sidecar.
+        assert!(
+            apply_list_reply(
+                &path,
+                ConditionalReply::Modified {
+                    bytes: valid.into_bytes(),
+                    etag: None,
+                },
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(read_etag(&path), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn gains_lru_caches_up_to_64_and_coalesces() {
+        use std::sync::{Arc, atomic::AtomicUsize};
+        use tokio::sync::Notify;
+
+        let state = Arc::new(Mutex::new(GainsState {
+            cache: LruCache::new(GAINS_CACHE_CAP),
+            inflight: HashMap::new(),
+        }));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let g0: Gains = [1.0; 10];
+
+        let s1 = Arc::clone(&state);
+        let c1 = Arc::clone(&calls);
+        let st1 = Arc::clone(&started);
+        let r1 = Arc::clone(&release);
+        let t1 = tokio::spawn(async move {
+            gains_with(&s1, "m0".into(), || {
+                let c = Arc::clone(&c1);
+                let st = Arc::clone(&st1);
+                let r = Arc::clone(&r1);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    st.notify_one();
+                    r.notified().await;
+                    Ok(g0)
+                }
+            })
+            .await
+        });
+
+        started.notified().await;
+        let s2 = Arc::clone(&state);
+        let c2 = Arc::clone(&calls);
+        let t2 = tokio::spawn(async move {
+            gains_with(&s2, "m0".into(), || {
+                let c = Arc::clone(&c2);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Ok([9.0; 10])
+                }
+            })
+            .await
+        });
+        tokio::task::yield_now().await;
+        release.notify_one();
+
+        assert_eq!(t1.await.unwrap(), Ok(g0));
+        assert_eq!(t2.await.unwrap(), Ok(g0));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "concurrent fetches share one request"
+        );
+
+        // Cache hit costs zero fetches.
+        let hit = gains_with(&state, "m0".into(), || {
+            let c = Arc::clone(&calls);
+            async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok([2.0; 10])
+            }
+        })
+        .await;
+        assert_eq!(hit, Ok(g0));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Fill remaining 63 slots (m1..m63), promote m0, then insert m64 to evict m1.
+        for i in 1..GAINS_CACHE_CAP {
+            let g = [i as f32; 10];
+            assert_eq!(
+                gains_with(&state, format!("m{i}"), || async move { Ok(g) }).await,
+                Ok(g)
+            );
+        }
+        let _ = gains_with(&state, "m0".into(), || async { Err("should hit".into()) }).await;
+        assert_eq!(
+            gains_with(&state, "m64".into(), || async { Ok([64.0; 10]) }).await,
+            Ok([64.0; 10])
+        );
+        // m0 stayed hot; m1 was the oldest and got evicted.
+        assert_eq!(
+            gains_with(&state, "m0".into(), || async {
+                Err("should stay cached".into())
+            })
+            .await,
+            Ok(g0)
+        );
+        let refetched = gains_with(&state, "m1".into(), || {
+            let c = Arc::clone(&calls);
+            async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok([11.0; 10])
+            }
+        })
+        .await;
+        assert_eq!(refetched, Ok([11.0; 10]));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Errors are never cached.
+        assert!(
+            gains_with(&state, "fail".into(), || async { Err("boom".into()) })
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            gains_with(&state, "fail".into(), || async { Ok([3.0; 10]) }).await,
+            Ok([3.0; 10])
+        );
+    }
+
     /// `cargo test --locked live_autoeq_still_reads -- --ignored`
     #[tokio::test]
     #[ignore = "fetches AutoEq's list and a correction from GitHub"]
     async fn live_autoeq_still_reads() {
-        let list = fetch_list().await.unwrap();
+        let ConditionalReply::Modified { bytes, .. } = fetch_list_conditional(None).await.unwrap()
+        else {
+            panic!("unexpected 304 without an ETag");
+        };
+        let list = String::from_utf8(bytes).unwrap();
         let listed = list.lines().filter(|l| l.starts_with("- [")).count();
         let models: Vec<Model> = models(&list).collect();
         assert_eq!(models.len(), listed, "every model's path reads");
