@@ -28,6 +28,14 @@ fn clamps_text_to_discord_limits() {
 
     let exact = "x".repeat(TEXT_MAX_UNITS);
     assert_eq!(clamp_text(&exact).as_deref(), Some(exact.as_str()));
+
+    // Trailing whitespace before the cut is trimmed before appending the ellipsis.
+    let spaced = format!("{}   extra", "a".repeat(TEXT_MAX_UNITS - 2));
+    let clamped = clamp_text(&spaced).unwrap();
+    assert_eq!(
+        clamped,
+        format!("{}{ELLIPSIS}", "a".repeat(TEXT_MAX_UNITS - 2))
+    );
 }
 
 #[test]
@@ -49,8 +57,12 @@ fn clamps_astral_text_in_utf16_units() {
     );
 }
 
+fn validate_with(track: Track, options: Options) -> Result<Option<Presence>, &'static str> {
+    track.validate_with(options, NOW_MS)
+}
+
 fn validate(track: Track) -> Result<Presence, &'static str> {
-    track.validate(NOW_MS)
+    validate_with(track, Options::default()).map(|p| p.expect("visible presence"))
 }
 
 #[test]
@@ -84,21 +96,25 @@ fn paused_or_unknown_duration_has_no_span() {
 }
 
 #[test]
-fn rejects_missing_title_or_artist() {
+fn rejects_missing_title_and_allows_missing_artist() {
     assert!(
-        validate(Track {
-            title: " ".into(),
-            ..track()
-        })
+        validate_with(
+            Track {
+                title: " ".into(),
+                ..track()
+            },
+            Options::default()
+        )
         .is_err()
     );
-    assert!(
-        validate(Track {
-            artist: String::new(),
-            ..track()
-        })
-        .is_err()
-    );
+    let artistless = validate(Track {
+        artist: String::new(),
+        ..track()
+    })
+    .unwrap();
+    assert_eq!(artistless.artist, None);
+    let payload = serde_json::to_value(artistless.activity()).unwrap();
+    assert!(payload.get("state").is_none());
 }
 
 #[test]
@@ -172,10 +188,13 @@ fn keeps_artwork_only_from_youtube_image_hosts() {
     };
     assert!(artwork("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg").is_some());
     assert!(artwork("https://lh3.googleusercontent.com/abc=w544-h544").is_some());
+    assert!(artwork("https://yt3.ggpht.com/abc=s88").is_some());
     assert!(artwork("https://ytimg.com/x.jpg").is_some());
 
     assert!(artwork("http://i.ytimg.com/x.jpg").is_none());
+    assert!(artwork("http://yt3.ggpht.com/abc=s88").is_none());
     assert!(artwork("https://evilytimg.com/x.jpg").is_none());
+    assert!(artwork("https://evilggpht.com/x.jpg").is_none());
     assert!(artwork("https://i.ytimg.com.evil.com/x.jpg").is_none());
     assert!(artwork("https://googleusercontent.com.evil.com/x.jpg").is_none());
     assert!(artwork("javascript:alert(1)").is_none());
@@ -187,14 +206,213 @@ fn keeps_artwork_only_from_youtube_image_hosts() {
 #[test]
 fn dedupe_ignores_jitter_but_not_seeks_or_pauses() {
     let base = validate(track()).unwrap();
-    let jitter = track().validate(NOW_MS + 1_500).unwrap();
-    let seeked = track().validate(NOW_MS + 5_000).unwrap();
+    let jitter = track()
+        .validate_with(Options::default(), NOW_MS + 1_500)
+        .unwrap()
+        .unwrap();
+    let seeked = track()
+        .validate_with(Options::default(), NOW_MS + 5_000)
+        .unwrap()
+        .unwrap();
     let paused = validate(Track {
         paused: true,
         ..track()
     })
     .unwrap();
+    let artist_display = validate_with(
+        track(),
+        Options {
+            display: DiscordDisplay::Artist,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let no_button = validate_with(
+        track(),
+        Options {
+            show_button: false,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
     assert!(base.looks_like(&jitter));
     assert!(!base.looks_like(&seeked));
     assert!(!base.looks_like(&paused));
+    assert!(!base.looks_like(&artist_display));
+    assert!(!base.looks_like(&no_button));
+}
+
+#[test]
+fn omits_assets_when_artwork_is_missing() {
+    let no_art = validate(Track {
+        artwork_url: None,
+        ..track()
+    })
+    .unwrap();
+    let payload = serde_json::to_value(no_art.activity()).unwrap();
+    assert!(payload.get("assets").is_none());
+
+    let paused_no_art = validate(Track {
+        artwork_url: Some("https://evil.example/a.jpg".into()),
+        paused: true,
+        ..track()
+    })
+    .unwrap();
+    let payload = serde_json::to_value(paused_no_art.activity()).unwrap();
+    assert!(payload.get("assets").is_none());
+
+    let with_art = validate(track()).unwrap();
+    let payload = serde_json::to_value(with_art.activity()).unwrap();
+    assert_eq!(
+        payload["assets"]["large_image"],
+        "https://lh3.googleusercontent.com/abc=w544-h544"
+    );
+    assert_eq!(
+        payload["assets"]["large_text"],
+        "Whenever You Need Somebody"
+    );
+}
+
+#[test]
+fn buffering_omits_span_without_marking_paused() {
+    let buffering = validate_with(
+        track(),
+        Options {
+            buffering: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!buffering.paused);
+    assert_eq!(buffering.span, None);
+    let payload = serde_json::to_value(buffering.activity()).unwrap();
+    assert!(payload.get("timestamps").is_none());
+    assert_eq!(
+        payload["assets"]["large_text"],
+        "Whenever You Need Somebody"
+    );
+}
+
+#[test]
+fn applies_display_style_button_pause_episode_and_speed_options() {
+    let artist = validate_with(
+        track(),
+        Options {
+            display: DiscordDisplay::Artist,
+            show_button: false,
+            speed: 1.25,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let payload = serde_json::to_value(artist.activity()).unwrap();
+    assert_eq!(payload["status_display_type"], 1);
+    assert_eq!(payload["details"], "Never Gonna Give You Up [1.25×]");
+    assert_eq!(
+        payload["details_url"],
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+    );
+    assert!(payload.get("buttons").is_none());
+
+    // Artist display without an artist falls back to Song (Details = 2).
+    let artistless = validate_with(
+        Track {
+            artist: String::new(),
+            ..track()
+        },
+        Options {
+            display: DiscordDisplay::Artist,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(artistless.activity()).unwrap()["status_display_type"],
+        2
+    );
+
+    let app_display = validate_with(
+        track(),
+        Options {
+            display: DiscordDisplay::App,
+            speed: 2.0,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let payload = serde_json::to_value(app_display.activity()).unwrap();
+    assert_eq!(payload["status_display_type"], 0);
+    assert_eq!(payload["details"], "Never Gonna Give You Up [2×]");
+
+    // Long title reserves UTF-16 budget for the speed badge.
+    let long_speed = validate_with(
+        Track {
+            title: "a".repeat(TEXT_MAX_UNITS),
+            ..track()
+        },
+        Options {
+            speed: 1.25,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(utf16_len(&long_speed.title), TEXT_MAX_UNITS);
+    assert!(long_speed.title.ends_with("… [1.25×]"));
+
+    // Paused hidden when `show_paused` is false; episodes hidden when `hide_episodes` is true.
+    assert!(
+        validate_with(
+            Track {
+                paused: true,
+                ..track()
+            },
+            Options {
+                show_paused: false,
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        validate_with(
+            track(),
+            Options {
+                episode: true,
+                hide_episodes: true,
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn invalid_update_sends_clear_and_clears_bypass_debounce() {
+    let (tx, rx) = mpsc::channel();
+    let handle = PresenceHandle { tx };
+    handle.update_with(
+        Some(Track {
+            title: "   ".into(),
+            ..track()
+        }),
+        Options::default(),
+    );
+    assert!(matches!(rx.try_recv(), Ok(Message::Update(None))));
+
+    let (_, worker_rx) = mpsc::channel();
+    let mut worker = Worker::new(worker_rx);
+    let now = Instant::now();
+    worker.apply_update(Some(validate(track()).unwrap()), now);
+    assert_eq!(worker.send_at, Some(now + DEBOUNCE));
+    worker.apply_update(None, now);
+    assert_eq!(worker.send_at, Some(now));
 }
