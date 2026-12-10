@@ -10,7 +10,8 @@ use slint::{
 
 use super::{App, SPEEDS, opaque, s, updates::up_to_date_status};
 use crate::{
-    AppWindow, LyricsExtras, Theme,
+    Api as ApiGlobal, AppWindow, LocaleOption, LocalePicker, LyricsExtras, SettingsExtras, Theme,
+    api::{ContentLocale, Route, SearchKind},
     audio_cache::AudioCache,
     i18n::{self, tr, trn},
     images, local,
@@ -19,9 +20,10 @@ use crate::{
         network,
     },
     settings::{
-        self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, Look, PLAY_COUNT_SECS,
-        RADIO_MINUTES, Settings,
+        self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, DiscordDisplay, ExplicitFilter,
+        LibraryLayout, Look, LyricsTranslation, PLAY_COUNT_SECS, Quality, RADIO_MINUTES, Settings,
     },
+    sponsorblock::{self, SegmentCategory},
 };
 
 impl App {
@@ -35,8 +37,13 @@ impl App {
         ui.set_repeat_mode(settings.repeat);
         ui.set_normalise(settings.normalise.index());
         ui.set_discord(settings.discord);
+        ui.set_discord_display(settings.discord_display.index());
+        ui.set_discord_show_paused(settings.discord_show_paused);
+        ui.set_discord_show_button(settings.discord_show_button);
+        ui.set_discord_hide_episodes(settings.discord_hide_episodes);
         let extras = ui.global::<LyricsExtras>();
-        extras.set_translate(settings.lyrics_translations);
+        extras.set_translate(settings.lyrics_translation.is_on());
+        extras.set_translate_only(settings.lyrics_translation == LyricsTranslation::Only);
         extras.set_romanise(settings.lyrics_romanisation);
         ui.set_autoplay(settings.autoplay);
         ui.set_radio_length(
@@ -102,6 +109,42 @@ impl App {
         ui.set_accent_choice(settings.accent.index());
         ui.set_look_choice(settings.look.index());
         ui.set_language_choice(crate::i18n::choice(&settings.language) as i32);
+
+        let prefs = ui.global::<SettingsExtras>();
+        prefs.set_skip_silence(settings.skip_silence);
+        prefs.set_sponsor_music_offtopic(
+            settings
+                .sponsor_block
+                .contains(&SegmentCategory::MusicOfftopic),
+        );
+        prefs.set_sponsor_sponsor(settings.sponsor_block.contains(&SegmentCategory::Sponsor));
+        prefs.set_sponsor_selfpromo(settings.sponsor_block.contains(&SegmentCategory::Selfpromo));
+        prefs.set_sponsor_interaction(
+            settings
+                .sponsor_block
+                .contains(&SegmentCategory::Interaction),
+        );
+        prefs.set_sponsor_intro(settings.sponsor_block.contains(&SegmentCategory::Intro));
+        prefs.set_sponsor_outro(settings.sponsor_block.contains(&SegmentCategory::Outro));
+        prefs.set_content_language_label(
+            settings
+                .content_language
+                .as_deref()
+                .map(i18n::content_language_name)
+                .unwrap_or_else(|| tr!("Follow app language").to_owned())
+                .into(),
+        );
+        prefs.set_content_region_label(
+            settings
+                .content_region
+                .as_deref()
+                .map(i18n::content_region_name)
+                .unwrap_or_else(|| tr!("Follow Windows").to_owned())
+                .into(),
+        );
+        prefs.set_library_layout(settings.library_layout.index());
+        prefs.set_hides_podcasts(settings.hides_podcasts);
+        prefs.set_explicit_filter(settings.explicit_filter.index());
     }
 
     /// Lists the music folders, and lets their files be read; run as they change.
@@ -318,21 +361,60 @@ impl App {
         self.show_audio_cache(AudioCache::prune);
     }
 
+    pub(super) fn set_discord_display(&self, index: i32) {
+        let display = DiscordDisplay::from_index(index);
+        if self.state.borrow().settings.discord_display == display {
+            return;
+        }
+        self.update_settings(|s| s.discord_display = display);
+        self.update_presence();
+    }
+
+    pub(super) fn set_discord_show_paused(&self, on: bool) {
+        if self.state.borrow().settings.discord_show_paused == on {
+            return;
+        }
+        self.update_settings(|s| s.discord_show_paused = on);
+        self.update_presence();
+    }
+
+    pub(super) fn set_discord_show_button(&self, on: bool) {
+        if self.state.borrow().settings.discord_show_button == on {
+            return;
+        }
+        self.update_settings(|s| s.discord_show_button = on);
+        self.update_presence();
+    }
+
+    pub(super) fn set_discord_hide_episodes(&self, on: bool) {
+        if self.state.borrow().settings.discord_hide_episodes == on {
+            return;
+        }
+        self.update_settings(|s| s.discord_hide_episodes = on);
+        self.update_presence();
+    }
+
     pub(super) fn set_check_updates(self: &Rc<Self>, on: bool) {
         self.update_settings(|s| s.check_updates = on);
         self.ui().set_update_status(up_to_date_status(on).into());
         if on {
-            self.check_for_update();
+            self.check_for_update_now();
         }
     }
 
     /// Drops streams resolved at the old quality; the playing song carries on.
     pub(super) fn quality_changed(self: &Rc<Self>) {
-        {
-            let playback = &mut self.state.borrow_mut().playback;
+        let high = {
+            let mut state = self.state.borrow_mut();
+            let playback = &mut state.playback;
             playback.prefetched.clear();
             playback.playing = None;
             playback.forget_queued();
+            state.settings.quality_now(network::metered) == Quality::High
+        };
+        if high {
+            // Switching back to High lets a backed-off account recheck Premium at once.
+            self.premium.clear_recheck();
         }
         self.player.clear_next();
         self.warm_premium();
@@ -359,6 +441,207 @@ impl App {
                 done(&app, answer);
             }
         });
+    }
+
+    /// Runs `work` on the dialog's thread with the picked files, skipping `done` on cancel.
+    pub(super) fn pick_many<T: Send + 'static>(
+        self: &Rc<Self>,
+        kind: Pick,
+        work: impl FnOnce(Vec<PathBuf>) -> T + Send + 'static,
+        done: impl FnOnce(&Rc<Self>, T) + 'static,
+    ) {
+        let Some(owner) = crate::hwnd(&self.ui().window().window_handle()) else {
+            return;
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        file_dialog::pick_many(owner as isize, kind, move |paths| {
+            let answer = (!paths.is_empty()).then(|| work(paths));
+            let _ = tx.send(answer);
+        });
+        let app = Rc::clone(self);
+        let _ = slint::spawn_local(async move {
+            if let Ok(Some(answer)) = rx.await {
+                done(&app, answer);
+            }
+        });
+    }
+
+    pub(super) fn open_sponsorblock() {
+        if let Ok(url) = reqwest::Url::parse(sponsorblock::SITE_URL) {
+            crate::http::open_in_browser(&url);
+        }
+    }
+
+    pub(super) fn open_locale_picker(&self, region: bool) {
+        let ui = self.ui();
+        let picker = ui.global::<LocalePicker>();
+        picker.set_region(region);
+        picker.set_title(
+            if region {
+                tr!("Music region")
+            } else {
+                tr!("Music language")
+            }
+            .into(),
+        );
+        picker.set_placeholder(
+            if region {
+                tr!("Search regions")
+            } else {
+                tr!("Search languages")
+            }
+            .into(),
+        );
+        picker.set_empty_note(SharedString::new());
+        picker.set_open(true);
+        self.search_locale("");
+    }
+
+    pub(super) fn search_locale(&self, query: &str) {
+        let ui = self.ui();
+        let picker = ui.global::<LocalePicker>();
+        let region = picker.get_region();
+        let current = {
+            let settings = &self.state.borrow().settings;
+            if region {
+                settings.content_region.clone()
+            } else {
+                settings.content_language.clone()
+            }
+        };
+        let options = locale_options(region, current.as_deref(), query);
+        let trimmed = query.trim();
+        let note = if options.is_empty() && !trimmed.is_empty() {
+            if region {
+                tr!("No regions match “{}”.", trimmed)
+            } else {
+                tr!("No languages match “{}”.", trimmed)
+            }
+        } else {
+            String::new()
+        };
+        picker.set_empty_note(note.into());
+        picker.set_options(ModelRc::new(VecModel::from(options)));
+    }
+
+    pub(super) fn pick_locale(self: &Rc<Self>, code: &str) {
+        let ui = self.ui();
+        let region = ui.global::<LocalePicker>().get_region();
+        self.close_locale_picker();
+        let picked = if code.is_empty() {
+            None
+        } else if (region && i18n::is_valid_content_region(code))
+            || (!region && i18n::is_valid_content_language(code))
+        {
+            Some(code.to_owned())
+        } else {
+            return;
+        };
+        let changed = {
+            let settings = &self.state.borrow().settings;
+            if region {
+                settings.content_region != picked
+            } else {
+                settings.content_language != picked
+            }
+        };
+        if !changed {
+            return;
+        }
+        self.update_settings(|s| {
+            if region {
+                s.content_region = picked;
+            } else {
+                s.content_language = picked;
+            }
+        });
+        self.apply_content_locale();
+    }
+
+    pub(super) fn close_locale_picker(&self) {
+        let ui = self.ui();
+        let picker = ui.global::<LocalePicker>();
+        picker.set_open(false);
+        picker.set_options(ModelRc::default());
+        picker.set_empty_note(SharedString::new());
+    }
+
+    /// Pushes content language/region into `Api`, clears cached pages and refreshes the open page.
+    pub(super) fn apply_content_locale(self: &Rc<Self>) {
+        let (language, region) = {
+            let mut state = self.state.borrow_mut();
+            state.page_cache.clear();
+            state.page_generation += 1;
+            (
+                state.settings.content_language.clone(),
+                state.settings.content_region.clone(),
+            )
+        };
+        self.invalidate_explore_artists();
+        if let Some(ahead) = self.home_ahead.take() {
+            ahead.abort();
+        }
+        self.rt.spawn_blocking(settings::remove_pages);
+        self.api
+            .set_content_locale(ContentLocale::new(language, region));
+        self.reload();
+    }
+
+    pub(super) fn set_library_layout(self: &Rc<Self>, index: i32) {
+        let layout = LibraryLayout::from_index(index);
+        let changed = self.state.borrow().settings.library_layout != layout;
+        self.update_settings(|s| s.library_layout = layout);
+        if changed {
+            self.refresh_library_view();
+        }
+    }
+
+    pub(super) fn set_hides_podcasts(self: &Rc<Self>, on: bool) {
+        let changed = self.state.borrow().settings.hides_podcasts != on;
+        self.update_settings(|s| s.hides_podcasts = on);
+        if !changed {
+            return;
+        }
+        self.apply_hides_podcasts(on);
+    }
+
+    /// Applies podcast visibility without clearing unrelated cached pages.
+    fn apply_hides_podcasts(self: &Rc<Self>, on: bool) {
+        if on {
+            let route = self.state.borrow().route.clone();
+            match route {
+                Route::LibraryPodcasts => self.navigate(Route::Library, false),
+                Route::Search(query, Some(SearchKind::Podcasts | SearchKind::Episodes)) => {
+                    self.navigate(Route::Search(query, None), false);
+                }
+                Route::Search(..) => {
+                    let filters: Vec<SharedString> = SearchKind::filter_labels()
+                        .take(6)
+                        .map(Into::into)
+                        .collect();
+                    self.ui()
+                        .global::<ApiGlobal>()
+                        .set_page_filters(ModelRc::new(VecModel::from(filters)));
+                    self.reshow_page();
+                }
+                Route::Home | Route::Library => self.reshow_page(),
+                _ => {}
+            }
+            return;
+        }
+        // Library skipped its Podcasts shelf while hidden, and Search needs podcast filters back.
+        let route = {
+            let mut state = self.state.borrow_mut();
+            state
+                .page_cache
+                .retain(|route, _| !matches!(route, Route::Library | Route::Search(..)));
+            state.route.clone()
+        };
+        match route {
+            Route::Library | Route::Search(..) => self.reload(),
+            Route::Home => self.reshow_page(),
+            _ => {}
+        }
     }
 
     pub(super) fn back_up_settings(self: &Rc<Self>) {
@@ -408,6 +691,25 @@ impl App {
                 .collect();
             self.leave_out_of_queue(&added);
         }
+        if new.blocked_songs != old.blocked_songs {
+            self.show_blocked();
+            let added: settings::BlockedSongs = new
+                .blocked_songs
+                .songs()
+                .iter()
+                .filter(|song| !old.blocked_songs.contains(&song.id))
+                .cloned()
+                .collect();
+            self.leave_out_blocked_songs(&added);
+        }
+        if new.explicit_filter != old.explicit_filter {
+            if new.explicit_filter != ExplicitFilter::Off {
+                self.leave_out_explicit();
+            }
+            if new.explicit_filter.hides_explicit() != old.explicit_filter.hides_explicit() {
+                self.state.borrow_mut().page_cache.clear();
+            }
+        }
         if new.pinned != old.pinned {
             self.list_library();
             self.show_pins();
@@ -423,7 +725,47 @@ impl App {
         player.set_mono(new.mono);
         player.set_balance(new.balance);
         player.set_reverb(new.reverb);
+        player.set_skip_silence(new.skip_silence);
         player.set_pause_on_unplug(new.pause_on_unplug);
+        if new.sponsor_block != old.sponsor_block {
+            self.refresh_sponsor_bands();
+            self.load_sponsorblock();
+        }
+        let locale_changed = (&new.content_language, &new.content_region)
+            != (&old.content_language, &old.content_region);
+        if locale_changed {
+            if new.hides_podcasts {
+                let mut state = self.state.borrow_mut();
+                match &state.route {
+                    Route::LibraryPodcasts => state.route = Route::Library,
+                    Route::Search(query, Some(SearchKind::Podcasts | SearchKind::Episodes)) => {
+                        state.route = Route::Search(query.clone(), None);
+                    }
+                    _ => {}
+                }
+            }
+            self.apply_content_locale();
+        } else if new.hides_podcasts != old.hides_podcasts {
+            self.apply_hides_podcasts(new.hides_podcasts);
+        }
+        if new.library_sorts != old.library_sorts {
+            for route in [
+                Route::Library,
+                Route::LibraryPlaylists,
+                Route::LibraryAlbums,
+                Route::LibraryArtists,
+                Route::LibrarySongs,
+                Route::LibraryPodcasts,
+            ] {
+                self.forget_page(&route);
+            }
+        }
+        if new.folders != old.folders
+            || new.library_layout != old.library_layout
+            || new.library_sorts != old.library_sorts
+        {
+            self.refresh_library_view();
+        }
         if new.speed != old.speed {
             self.speed_changed();
         }
@@ -434,14 +776,19 @@ impl App {
         if new.audio_cache_mb != old.audio_cache_mb {
             self.audio_cache_changed(new.audio_cache_mb);
         }
-        if new.discord != old.discord {
+        if new.discord != old.discord
+            || new.discord_display != old.discord_display
+            || new.discord_show_paused != old.discord_show_paused
+            || new.discord_show_button != old.discord_show_button
+            || new.discord_hide_episodes != old.discord_hide_episodes
+        {
             self.update_presence();
         }
         if new.animated_art != old.animated_art {
             self.refresh_motion();
         }
-        if (new.lyrics_translations, new.lyrics_romanisation)
-            != (old.lyrics_translations, old.lyrics_romanisation)
+        if (new.lyrics_translation, new.lyrics_romanisation)
+            != (old.lyrics_translation, old.lyrics_romanisation)
         {
             self.make_lyrics_extras();
         }
@@ -506,6 +853,68 @@ impl App {
     }
 }
 
+/// Localised equaliser band label (`31 Hz`, `1 kHz`, etc.).
+pub(super) fn eq_band_label(hz: f64) -> String {
+    if hz >= 1_000.0 {
+        tr!("{} kHz", i18n::decimal((hz / 1_000.0).to_string()))
+    } else {
+        tr!("{} Hz", hz)
+    }
+}
+
+/// Filtered, alphabetically sorted options for the Music language or region picker.
+fn locale_options(region: bool, current: Option<&str>, query: &str) -> Vec<LocaleOption> {
+    let needle = query.trim().to_lowercase();
+    let default_name = if region {
+        tr!("Follow Windows")
+    } else {
+        tr!("Follow app language")
+    };
+    let codes: &[&str] = if region {
+        &i18n::CONTENT_REGIONS
+    } else {
+        &i18n::CONTENT_LANGUAGES
+    };
+    let mut entries: Vec<(&str, String)> = codes
+        .iter()
+        .map(|&code| {
+            let name = if region {
+                i18n::content_region_name(code)
+            } else {
+                i18n::content_language_name(code)
+            };
+            (code, name)
+        })
+        .collect();
+    entries.sort_unstable_by(|a, b| {
+        a.1.to_lowercase()
+            .cmp(&b.1.to_lowercase())
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    let mut out = Vec::with_capacity(entries.len() + 1);
+    if needle.is_empty() || default_name.to_lowercase().contains(&needle) {
+        out.push(LocaleOption {
+            code: SharedString::new(),
+            name: default_name.into(),
+            selected: current.is_none(),
+        });
+    }
+    for (code, name) in entries {
+        if needle.is_empty()
+            || name.to_lowercase().contains(&needle)
+            || code.to_lowercase().contains(&needle)
+        {
+            out.push(LocaleOption {
+                code: code.into(),
+                name: name.into(),
+                selected: current == Some(code),
+            });
+        }
+    }
+    out
+}
+
 /// A size in decimal units, as the audio cache's are offered.
 pub(super) fn size_text(bytes: u64) -> String {
     // From where MB would round to 1000.
@@ -542,5 +951,22 @@ mod tests {
         assert_eq!(size_text(999_500_000), "1 GB", "never 1000 MB");
         assert_eq!(size_text(1_000_000_000), "1 GB");
         assert_eq!(size_text(1_460_000_000), "1.5 GB");
+    }
+
+    #[test]
+    fn formats_eq_band_labels_and_filters_locales() {
+        assert_eq!(eq_band_label(31.0), "31 Hz");
+        assert_eq!(eq_band_label(1_000.0), "1 kHz");
+        assert_eq!(eq_band_label(16_000.0), "16 kHz");
+
+        let all_langs = locale_options(false, None, "");
+        assert_eq!(all_langs.len(), i18n::CONTENT_LANGUAGES.len() + 1);
+        assert!(all_langs[0].code.is_empty() && all_langs[0].selected);
+
+        let by_code = locale_options(true, Some("JP"), "jp");
+        assert!(by_code.iter().any(|o| o.code == "JP" && o.selected));
+
+        let missing = locale_options(true, None, "zzzz-no-such-region");
+        assert!(missing.is_empty());
     }
 }
