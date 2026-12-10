@@ -1,0 +1,398 @@
+import { Theme } from "../theme.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { SettingRow } from "../dialogs/dialog.slint";
+
+/// One cell in the monthly Replay calendar heatmap (or a leading/trailing blank).
+export struct ReplayDay {
+    label: string,
+    /// Relative share against the month's peak day (0..1).
+    share: float,
+    active: bool,
+    blank: bool,
+}
+
+/// One bar in the 24-hour listening clock or 12-month yearly chart.
+export struct ReplayBar {
+    share: float,
+    best: bool,
+    label: string,
+}
+
+/// One all-time Replay milestone tile.
+export struct MilestoneTile {
+    value: string,
+    label: string,
+}
+
+/// Calendar heatmap, yearly monthly bars, 24-hour listening clock, milestones
+/// and the listening history import action shown at the bottom of Replay.
+export global ReplayExtras {
+    /// True when Replay has no plays at all yet.
+    in property <bool> empty;
+    in property <string> empty-message;
+
+    in property <bool> has-calendar;
+    in property <string> calendar-peak;
+    in property <string> calendar-peak-minutes;
+    in property <[ReplayDay]> days;
+    in property <int> calendar-rows;
+
+    in property <bool> has-months;
+    in property <string> months-peak;
+    in property <string> months-peak-minutes;
+    in property <[ReplayBar]> months;
+
+    in property <bool> has-clock;
+    in property <string> clock-peak;
+    in property <string> clock-peak-minutes;
+    in property <[ReplayBar]> clock-hours;
+
+    in property <[MilestoneTile]> milestones;
+
+    callback open-import();
+
+    public pure function calendar-width(inner: length) -> length {
+        return max(140px, min(inner, 420px));
+    }
+
+    public pure function calendar-cell(inner: length) -> length {
+        return (self.calendar-width(inner) - 24px) / 7;
+    }
+
+    public pure function milestone-cols(inner: length) -> int {
+        return max(1, floor((inner + 10px) / 180px));
+    }
+
+    public pure function calendar-height(inner: length) -> length {
+        if !self.has-calendar || self.calendar-rows <= 0 {
+            return 0px;
+        }
+        return 60px + 36px + 22px + self.calendar-rows * (self.calendar-cell(inner) + 4px);
+    }
+
+    public pure function months-height() -> length {
+        if !self.has-months {
+            return 0px;
+        }
+        return 60px + 36px + 126px;
+    }
+
+    public pure function clock-height() -> length {
+        if !self.has-clock {
+            return 0px;
+        }
+        return 60px + 36px + 126px;
+    }
+
+    public pure function milestones-height(inner: length) -> length {
+        if self.milestones.length == 0 {
+            return 0px;
+        }
+        return 60px + ceil(self.milestones.length / self.milestone-cols(inner)) * 86px;
+    }
+
+    public pure function height(inner: length) -> length {
+        if self.empty {
+            return 160px + 112px;
+        }
+        return self.calendar-height(inner)
+            + self.months-height()
+            + self.clock-height()
+            + self.milestones-height(inner)
+            + 112px;
+    }
+}
+
+component ReplayHeading inherits Rectangle {
+    in property <string> title;
+    height: 60px;
+    Text {
+        x: 0;
+        y: 28px;
+        width: parent.width;
+        text: root.title;
+        font-size: 24px;
+        font-weight: 800;
+        font-family: Theme.display-font;
+        color: Theme.text;
+        overflow: elide;
+    }
+}
+
+component PeakLine inherits HorizontalLayout {
+    in property <string> headline;
+    in property <string> minutes;
+    height: 36px;
+    padding-bottom: 14px;
+    alignment: start;
+    spacing: 0;
+    Text {
+        text: root.headline;
+        font-size: 14px;
+        font-weight: 700;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+
+    if root.headline != "" && root.minutes != "": Text {
+        text: "  •  ";
+        font-size: 14px;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+
+    if root.minutes != "": Text {
+        text: root.minutes;
+        font-size: 14px;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+}
+
+/// Vertical bars scaled to their peak, with the busiest highlighted in the accent.
+component BarChart inherits VerticalLayout {
+    in property <[ReplayBar]> bars;
+    in property <length> bar-spacing: 3px;
+    in property <bool> show-bar-labels: true;
+    height: 126px;
+    spacing: 6px;
+    HorizontalLayout {
+        height: 100px;
+        spacing: root.bar-spacing;
+        for bar in root.bars: VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: end;
+            Rectangle {
+                height: max(4px, 100px * clamp(bar.share, 0, 1));
+                border-radius: 3px;
+                background: bar.best ? Theme.accent
+                    : bar.share > 0 ? Theme.ink.with-alpha(0.32)
+                    : Theme.ink.with-alpha(0.1);
+            }
+        }
+    }
+
+    if root.show-bar-labels: HorizontalLayout {
+        height: 20px;
+        spacing: root.bar-spacing;
+        for bar in root.bars: Text {
+            horizontal-stretch: 1;
+            text: bar.label;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.text-secondary;
+        }
+    }
+
+    if !root.show-bar-labels: HorizontalLayout {
+        height: 20px;
+        for mark in ["00:00", "06:00", "12:00", "18:00"]: Text {
+            horizontal-stretch: 1;
+            text: mark;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.text-secondary;
+        }
+    }
+}
+
+export component ReplayExtrasView inherits VerticalLayout {
+    property <length> cell: ReplayExtras.calendar-cell(root.width);
+    property <int> m-cols: ReplayExtras.milestone-cols(root.width);
+    property <int> m-rows: ReplayExtras.milestones.length > 0 ? ceil(ReplayExtras.milestones.length / self.m-cols) : 0;
+    spacing: 0px;
+    alignment: start;
+
+    if ReplayExtras.empty: VerticalLayout {
+        height: 160px;
+        alignment: center;
+        spacing: 8px;
+        Text {
+            text: ReplayExtras.empty-message;
+            horizontal-alignment: center;
+            font-size: 18px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+    }
+
+    if !ReplayExtras.empty && ReplayExtras.has-calendar && ReplayExtras.calendar-rows > 0: VerticalLayout {
+        height: ReplayExtras.calendar-height(root.width);
+        spacing: 0px;
+        alignment: start;
+        ReplayHeading {
+            title: @tr("Calendar");
+        }
+
+        PeakLine {
+            headline: ReplayExtras.calendar-peak;
+            minutes: ReplayExtras.calendar-peak-minutes;
+        }
+
+        VerticalLayout {
+            width: ReplayExtras.calendar-width(root.width);
+            spacing: 4px;
+            accessible-role: none;
+            HorizontalLayout {
+                height: 18px;
+                spacing: 4px;
+                for symbol in [
+                    @tr("Monday" => "M"),
+                    @tr("Tuesday" => "T"),
+                    @tr("Wednesday" => "W"),
+                    @tr("Thursday" => "T"),
+                    @tr("Friday" => "F"),
+                    @tr("Saturday" => "S"),
+                    @tr("Sunday" => "S"),
+                ]: Text {
+                    width: root.cell;
+                    text: symbol;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                }
+            }
+
+            for r in ReplayExtras.calendar-rows: HorizontalLayout {
+                height: root.cell;
+                spacing: 4px;
+                for c in 7: Rectangle {
+                    property <ReplayDay> day: ReplayExtras.days[r * 7 + c];
+                    width: root.cell;
+                    height: root.cell;
+                    border-radius: 4px;
+                    background: self.day.blank ? transparent
+                        : self.day.active ? Theme.accent.with-alpha(0.25 + 0.75 * clamp(self.day.share, 0, 1))
+                        : Theme.ink.with-alpha(0.08);
+                    if !self.day.blank: Text {
+                        text: parent.day.label;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: parent.day.active ? (parent.day.share > 0.65 ? Theme.on-colour : Theme.text) : Theme.text-secondary;
+                    }
+                }
+            }
+        }
+    }
+
+    if !ReplayExtras.empty && ReplayExtras.has-months: VerticalLayout {
+        height: ReplayExtras.months-height();
+        spacing: 0px;
+        alignment: start;
+        ReplayHeading {
+            title: @tr("Calendar");
+        }
+
+        PeakLine {
+            headline: ReplayExtras.months-peak;
+            minutes: ReplayExtras.months-peak-minutes;
+        }
+
+        BarChart {
+            bars: ReplayExtras.months;
+            bar-spacing: 6px;
+            show-bar-labels: true;
+            accessible-role: none;
+        }
+    }
+
+    if !ReplayExtras.empty && ReplayExtras.has-clock: VerticalLayout {
+        height: ReplayExtras.clock-height();
+        spacing: 0px;
+        alignment: start;
+        ReplayHeading {
+            title: @tr("Listening clock");
+        }
+
+        PeakLine {
+            headline: ReplayExtras.clock-peak;
+            minutes: ReplayExtras.clock-peak-minutes;
+        }
+
+        BarChart {
+            bars: ReplayExtras.clock-hours;
+            bar-spacing: 3px;
+            show-bar-labels: false;
+            accessible-role: none;
+        }
+    }
+
+    if !ReplayExtras.empty && ReplayExtras.milestones.length > 0: VerticalLayout {
+        height: ReplayExtras.milestones-height(root.width);
+        spacing: 0px;
+        alignment: start;
+        ReplayHeading {
+            title: @tr("Milestones");
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+            for r in root.m-rows: HorizontalLayout {
+                height: 76px;
+                spacing: 10px;
+                for c in root.m-cols: tile := Rectangle {
+                    property <int> idx: r * root.m-cols + c;
+                    property <bool> valid: self.idx < ReplayExtras.milestones.length;
+                    horizontal-stretch: 1;
+                    border-radius: Theme.panel-radius;
+                    background: self.valid ? Theme.elevated : transparent;
+                    if self.valid: VerticalLayout {
+                        padding: 12px;
+                        alignment: center;
+                        spacing: 2px;
+                        accessible-role: text;
+                        accessible-label: "\{ReplayExtras.milestones[tile.idx].value}, \{ReplayExtras.milestones[tile.idx].label}";
+                        Text {
+                            text: ReplayExtras.milestones[tile.idx].value;
+                            font-size: 20px;
+                            font-weight: 700;
+                            font-family: Theme.display-font;
+                            color: Theme.text;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            text: ReplayExtras.milestones[tile.idx].label;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Always offered at the foot of Replay so history can be imported even when empty.
+    VerticalLayout {
+        height: 112px;
+        padding-top: 32px;
+        padding-bottom: 24px;
+        alignment: start;
+        SettingRow {
+            label: @tr("Import listening history");
+            detail: @tr("From Spotify, Google Takeout or Last.fm.");
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Import");
+                small: true;
+                accessible-role: button;
+                accessible-label: @tr("Import listening history");
+                accessible-action-default => { ReplayExtras.open-import(); }
+                clicked => { ReplayExtras.open-import(); }
+            }
+        }
+    }
+}
