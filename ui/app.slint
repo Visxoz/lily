@@ -1,18 +1,27 @@
+import { AboutTextDialog } from "dialogs/about-text.slint";
+import { CreditsDialog } from "dialogs/credits.slint";
 import { ConfirmDialog } from "dialogs/dialog.slint";
 import { EqualiserDialog, HeadphonesDialog } from "dialogs/equaliser.slint";
+import { FolderDialog } from "dialogs/folder-dialog.slint";
+import { HistoryImport, HistoryImportDialog } from "dialogs/history-import.slint";
+import { LocalMatchDialog } from "dialogs/local-match.slint";
+import { LocaleOption, LocalePicker, LocalePickerDialog } from "dialogs/locale-picker.slint";
 import { LyricCardWindow, LyricShare, ShareLyricsDialog } from "dialogs/lyric-card.slint";
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
 import { ImportDialog, ImportItem, PlaylistImport } from "dialogs/playlist-import.slint";
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
 import { ReplayCardWindow, ReplayStory, ReplayStoryDialog, StoryRow } from "dialogs/replay-story.slint";
-import { AnimatedArtDialog, BlockAiDialog, SettingsDialog } from "dialogs/settings.slint";
+import { SelfTest, SelfTestDialog, SelfTestRow } from "dialogs/self-test.slint";
+import { AnimatedArtDialog, BlockAiDialog, BlockedSongItem, RemoveBeatModelDialog, SettingsDialog, SettingsExtras } from "dialogs/settings.slint";
 import { SignInDialog } from "dialogs/sign-in.slint";
+import { VersionsDialog } from "dialogs/versions.slint";
 import { LyricLine, LyricsClock, LyricsExtras, LyricWord } from "panel/lyrics.slint";
 import { Drag } from "panel/queue.slint";
 import { SidePanel } from "panel/side-panel.slint";
 import { FullPlayer } from "shell/full-player.slint";
 import { MiniPlayer } from "mini-player.slint";
 import { Rows } from "page/layout.slint";
+import { MilestoneTile, ReplayBar, ReplayDay, ReplayExtras } from "page/replay.slint";
 import { PageView } from "shell/page-view.slint";
 import { PlayerBar } from "shell/player-bar.slint";
 import { Sidebar } from "shell/sidebar.slint";
@@ -20,21 +29,53 @@ import { TopBar } from "shell/top-bar.slint";
 import { Toast } from "shell/toast.slint";
 import { UpdateCard } from "shell/update-card.slint";
 import { Theme } from "theme.slint";
-import { AccentChoice, Api, CardItem, PlaylistChoice, QueueItem, RowItem, RowKind, TrackItem } from "types.slint";
+import {
+    AboutTextState, AccentChoice, Api, CardItem, ChapterItem, ConfirmDedupState, CreditEntry,
+    CreditsDialogState, FolderChoice, FolderDialogState, LocalMatchChoice, LocalMatchState,
+    PageJump, PageSelection, PlaylistChoice, PlaylistPickerExtras, QueueItem, RowItem, RowKind,
+    SeekBand, TrackItem, UploadBanner, VersionChoice, VersionsDialogState,
+} from "types.slint";
 import { Palette } from "std-widgets.slint";
 
 export {
     MiniPlayer,
+    AboutTextState,
     Api,
+    BlockedSongItem,
+    ChapterItem,
+    ConfirmDedupState,
+    CreditEntry,
+    CreditsDialogState,
+    FolderChoice,
+    FolderDialogState,
+    LocalMatchChoice,
+    LocalMatchState,
+    PageJump,
+    PageSelection,
+    PlaylistPickerExtras,
+    SeekBand,
+    UploadBanner,
+    VersionChoice,
+    VersionsDialogState,
     Drag,
+    HistoryImport,
+    LocaleOption,
+    LocalePicker,
     LyricLine,
     LyricsClock,
     LyricsExtras,
     LyricWord,
     LyricCardWindow,
     LyricShare,
+    MilestoneTile,
+    ReplayBar,
     ReplayCardWindow,
+    ReplayDay,
+    ReplayExtras,
     ReplayStory,
+    SelfTest,
+    SelfTestRow,
+    SettingsExtras,
     StoryRow,
     Theme,
     TrackItem,
@@ -118,6 +159,15 @@ export component AppWindow inherits Window {
     in property <bool> np-has-album;
     /// A podcast episode plays; with `np-has-artist`, its show is known.
     in property <bool> np-podcast;
+    /// Active chapter title for the playing track, empty when none.
+    in property <string> np-chapter;
+    in property <[ChapterItem]> chapters;
+    in property <int> chapter-current: -1;
+    /// Beat model status for Settings > Playback: 0 absent, 1 downloading, 2 installed.
+    in property <int> beat-model-state;
+    in property <float> beat-model-progress;
+    in property <string> beat-model-error;
+    property <bool> remove-beat-model-open;
     /// The index in `speeds` of the one playing, or -1.
     in property <int> np-speed;
     in-out property <float> volume: 0.8;
@@ -136,7 +186,7 @@ export component AppWindow inherits Window {
         : root.queue-current + 1 < root.queue.length ? root.queue-current + 1
         : root.repeat-mode != 0 && root.queue.length > 0 ? 0 : -1;
     out property <bool> queue-shown: root.full-player ? root.queue-drawer : root.panel-open && root.panel-tab == 0;
-    out property <bool> lyrics-shown: root.full-player || (root.panel-open && root.panel-tab == 1);
+    out property <bool> lyrics-shown: !(root.np-podcast || root.chapters.length > 0) && (root.full-player || (root.panel-open && root.panel-tab == 1));
 
     in-out property <bool> sidebar-collapsed;
     in property <[CardItem]> library;
@@ -144,6 +194,7 @@ export component AppWindow inherits Window {
     in-out property <int> panel-tab;
     in property <[QueueItem]> queue;
     in property <int> queue-current;
+    in property <int> queue-queued-end;
     in property <int> queue-selected;
     in property <[LyricLine]> lyrics;
     in property <bool> lyrics-synced;
@@ -159,6 +210,11 @@ export component AppWindow inherits Window {
     in-out property <bool> sign-in-open;
     in property <int> normalise: 2;
     in property <bool> discord;
+    /// 0 Song, 1 Artist, 2 App.
+    in property <int> discord-display;
+    in property <bool> discord-show-paused: true;
+    in property <bool> discord-show-button: true;
+    in property <bool> discord-hide-episodes;
     in property <bool> autoplay;
     /// Radios' longest songs offered, and the one chosen.
     in property <[string]> radio-lengths;
@@ -290,6 +346,7 @@ export component AppWindow inherits Window {
     callback toggle-play();
     callback next();
     callback previous();
+    callback skip-by(secs: float);
     callback seek(fraction: float);
     callback set-volume(value: float);
     callback toggle-mute();
@@ -306,7 +363,9 @@ export component AppWindow inherits Window {
     callback queue-save();
     callback panel-tab-changed(tab: int);
     callback lyric-clicked(index: int);
+    callback chapter-clicked(index: int);
     callback full-player-changed();
+    callback queue-drawer-changed();
     callback toggle-mini-player();
     callback set-sleep(minutes: int);
     callback sidebar-changed(collapsed: bool);
@@ -317,6 +376,10 @@ export component AppWindow inherits Window {
     callback sign-out();
     callback set-normalise(value: int);
     callback set-discord(value: bool);
+    callback set-discord-display(index: int);
+    callback toggle-discord-show-paused(value: bool);
+    callback toggle-discord-show-button(value: bool);
+    callback toggle-discord-hide-episodes(value: bool);
     callback set-check-updates(value: bool);
     callback install-update();
     callback remove-folder(index: int);
@@ -331,7 +394,6 @@ export component AppWindow inherits Window {
     /// Through a file the user picks.
     callback back-up-settings();
     callback restore-settings();
-    callback pick-playlist(index: int);
     callback rename-playlist(id: string, name: string);
     callback delete-playlist(id: string);
     callback delete-upload(entity: string);
@@ -420,10 +482,19 @@ export component AppWindow inherits Window {
             keys.focus();
         }
     }
+    changed picker-open => {
+        if !root.picker-open {
+            keys.focus();
+        }
+    }
 
     changed full-player => {
         root.queue-drawer = false;
         root.full-player-changed();
+    }
+
+    changed queue-drawer => {
+        root.queue-drawer-changed();
     }
 
     /// The full player always shows the lyrics, so there the queue's button
@@ -445,10 +516,14 @@ export component AppWindow inherits Window {
 
     // Std widgets, such as the sign-in dialog's text box, follow the look.
     property <bool> light: Theme.light;
-    init => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
+    init => {
+        Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
+        Api.spotify-signed-in = root.spotify-signed-in;
+    }
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
+    changed spotify-signed-in => { Api.spotify-signed-in = root.spotify-signed-in; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.block-ai-open || root.animated-art-open || LyricShare.open || PlaylistImport.open || ReplayStory.open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.block-ai-open || root.animated-art-open || root.remove-beat-model-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -502,6 +577,66 @@ export component AppWindow inherits Window {
             ReplayStory.closed();
         }
     }
+    locale-picker-linger := Linger {
+        open: LocalePicker.open;
+    }
+    property <bool> locale-picker-open: LocalePicker.open;
+    changed locale-picker-open => {
+        if !root.locale-picker-open {
+            keys.focus();
+        }
+    }
+    self-test-linger := Linger {
+        open: SelfTest.open;
+    }
+    property <bool> self-test-shown: self-test-linger.shown;
+    changed self-test-shown => {
+        if !root.self-test-shown {
+            SelfTest.closed();
+        }
+    }
+    history-import-linger := Linger {
+        open: HistoryImport.open;
+    }
+    property <bool> history-import-shown: history-import-linger.shown;
+    changed history-import-shown => {
+        if !root.history-import-shown {
+            HistoryImport.closed();
+        }
+    }
+    property <bool> history-import-open: HistoryImport.open;
+    changed history-import-open => {
+        if !root.history-import-open {
+            keys.focus();
+        }
+    }
+    credits-linger := Linger {
+        open: CreditsDialogState.open;
+    }
+    versions-linger := Linger {
+        open: VersionsDialogState.open;
+    }
+    local-match-linger := Linger {
+        open: LocalMatchState.open;
+    }
+    property <bool> local-match-open: LocalMatchState.open;
+    changed local-match-open => {
+        if !root.local-match-open {
+            keys.focus();
+        }
+    }
+    folder-linger := Linger {
+        open: FolderDialogState.open;
+    }
+    property <bool> folder-open: FolderDialogState.open;
+    changed folder-open => {
+        if !root.folder-open {
+            keys.focus();
+        }
+    }
+    about-text-linger := Linger {
+        open: AboutTextState.open;
+    }
 
     public function focus-search() {
         top-bar.focus-input();
@@ -529,6 +664,14 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         key-pressed(ev) => {
             // Over Settings, which stays open beneath it.
+            if ev.text == Key.Escape && LocalePicker.open {
+                LocalePicker.close();
+                return accept;
+            }
+            if ev.text == Key.Escape && root.remove-beat-model-open {
+                remove-beat-model-dialog.cancel();
+                return accept;
+            }
             if ev.text == Key.Escape && root.block-ai-open {
                 block-ai-dialog.cancel();
                 return accept;
@@ -546,19 +689,49 @@ export component AppWindow inherits Window {
             if ev.text == Key.Escape && root.dialog-open {
                 root.settings-open = false;
                 root.sign-in-open = false;
-                root.picker-open = false;
+                if root.picker-open {
+                    PlaylistPickerExtras.close();
+                }
                 root.eq-open = false;
                 root.rename-open = false;
                 root.delete-open = false;
                 root.delete-upload-open = false;
                 root.clear-replay-open = false;
                 LyricShare.open = false;
+                if SelfTest.open {
+                    SelfTest.close();
+                }
+                if HistoryImport.open && (HistoryImport.phase == 0 || HistoryImport.phase == 2) {
+                    HistoryImport.close();
+                }
                 // As its backdrop, so a search or its matches aren't lost by a
                 // stray key.
                 if PlaylistImport.open && PlaylistImport.choosing {
                     PlaylistImport.close();
                 }
+                if CreditsDialogState.open {
+                    CreditsDialogState.close();
+                }
+                if VersionsDialogState.open {
+                    VersionsDialogState.close();
+                }
+                if LocalMatchState.open {
+                    LocalMatchState.close();
+                }
+                if FolderDialogState.open {
+                    FolderDialogState.close();
+                }
+                if AboutTextState.open {
+                    AboutTextState.close();
+                }
+                if ConfirmDedupState.open {
+                    ConfirmDedupState.close();
+                }
                 ReplayStory.open = false;
+                return accept;
+            }
+            if ev.text == Key.Escape && PageSelection.active {
+                PageSelection.cancel();
                 return accept;
             }
             if ev.text == Key.Escape && root.queue-selected > 0 && root.queue-shown {
@@ -624,6 +797,10 @@ export component AppWindow inherits Window {
             motion: root.np-motion;
             title: root.np-title;
             artists: root.np-artists;
+            chapter: root.np-chapter;
+            podcast: root.np-podcast;
+            chapters: root.chapters;
+            chapter-current: root.chapter-current;
             next: root.up-next < 0 ? "" : @tr("Next: {}  •  {}", root.queue[root.up-next].title, root.queue[root.up-next].artists);
             lyrics: root.lyrics;
             lyrics-synced: root.lyrics-synced;
@@ -631,6 +808,7 @@ export component AppWindow inherits Window {
             lyrics-source: root.lyrics-source;
             lyrics-loading: root.lyrics-loading;
             lyric-clicked(index) => { root.lyric-clicked(index); }
+            chapter-clicked(index) => { root.chapter-clicked(index); }
             drawer-width: side-panel.width;
         }
 
@@ -697,10 +875,15 @@ export component AppWindow inherits Window {
                 side-panel := SidePanel {
                     shown: root.full-player ? root.queue-drawer : root.panel-open;
                     full-player: root.full-player;
+                    np-podcast: root.np-podcast;
                     panel-tab <=> root.panel-tab;
                     np-accent: root.np-accent;
                     queue: root.queue;
+                    queue-current: root.queue-current;
+                    queue-queued-end: root.queue-queued-end;
                     queue-selected: root.queue-selected;
+                    chapters: root.chapters;
+                    chapter-current: root.chapter-current;
                     lyrics: root.lyrics;
                     lyrics-synced: root.lyrics-synced;
                     lyrics-current: root.lyrics-current;
@@ -724,6 +907,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     lyric-clicked(index) => { root.lyric-clicked(index); }
+                    chapter-clicked(index) => { root.chapter-clicked(index); }
                 }
             }
 
@@ -742,6 +926,8 @@ export component AppWindow inherits Window {
                 np-has-artist: root.np-has-artist;
                 np-has-album: root.np-has-album;
                 np-podcast: root.np-podcast;
+                np-chapter: root.np-chapter;
+                has-chapters: root.chapters.length > 0;
                 np-speed: root.np-speed;
                 speeds: root.speeds;
                 set-show-speed(i) => { root.set-show-speed(i); }
@@ -760,6 +946,7 @@ export component AppWindow inherits Window {
                 toggle-play => { root.toggle-play(); }
                 next => { root.next(); }
                 previous => { root.previous(); }
+                skip-by(secs) => { root.skip-by(secs); }
                 seek(f) => { root.seek(f); }
                 set-volume(v) => { root.set-volume(v); }
                 toggle-mute => { root.toggle-mute(); }
@@ -796,6 +983,10 @@ export component AppWindow inherits Window {
             crossfade-lengths: root.crossfade-lengths;
             crossfade-secs: root.crossfade-secs;
             automix: root.automix;
+            beat-model-state: root.beat-model-state;
+            beat-model-progress: root.beat-model-progress;
+            beat-model-error: root.beat-model-error;
+            remove-beat-model-open <=> root.remove-beat-model-open;
             fade-on-skip: root.fade-on-skip;
             pause-on-unplug: root.pause-on-unplug;
             output-devices: root.output-devices;
@@ -825,6 +1016,10 @@ export component AppWindow inherits Window {
             set-reverb(i) => { root.set-reverb(i); }
             autoplay: root.autoplay;
             discord: root.discord;
+            discord-display: root.discord-display;
+            discord-show-paused: root.discord-show-paused;
+            discord-show-button: root.discord-show-button;
+            discord-hide-episodes: root.discord-hide-episodes;
             update-status: root.update-status;
             update-version: root.update-version;
             update-busy: root.update-busy;
@@ -881,6 +1076,10 @@ export component AppWindow inherits Window {
             rating-buttons: root.rating-buttons;
             set-rating-buttons(v) => { root.set-rating-buttons(v); }
             set-discord(v) => { root.set-discord(v); }
+            set-discord-display(i) => { root.set-discord-display(i); }
+            toggle-discord-show-paused(v) => { root.toggle-discord-show-paused(v); }
+            toggle-discord-show-button(v) => { root.toggle-discord-show-button(v); }
+            toggle-discord-hide-episodes(v) => { root.toggle-discord-hide-episodes(v); }
             set-check-updates(v) => { root.set-check-updates(v); }
             install-update => { root.install-update(); }
             local-folders: root.local-folders;
@@ -914,6 +1113,17 @@ export component AppWindow inherits Window {
             confirm => { root.set-animated-art(true); }
             cancelled => { root.animated-art = false; }
         }
+
+        remove-beat-model-dialog := RemoveBeatModelDialog {
+            asking <=> root.remove-beat-model-open;
+            confirm => { SettingsExtras.remove-beat-model(); }
+        }
+
+        if locale-picker-linger.shown: LocalePickerDialog { }
+
+        if self-test-linger.shown: SelfTestDialog { }
+
+        if history-import-linger.shown: HistoryImportDialog { }
 
         EqualiserDialog {
             eq-open <=> root.eq-open;
@@ -959,7 +1169,6 @@ export component AppWindow inherits Window {
             picker-open <=> root.picker-open;
             picker-loading: root.picker-loading;
             playlist-choices: root.playlist-choices;
-            pick-playlist(index) => { root.pick-playlist(index); }
         }
 
         if rename-linger.shown: RenameDialog {
@@ -994,6 +1203,25 @@ export component AppWindow inherits Window {
         if import-linger.shown: ImportDialog { }
 
         if story-linger.shown: ReplayStoryDialog { }
+
+        if credits-linger.shown: CreditsDialog { }
+
+        if versions-linger.shown: VersionsDialog { }
+
+        if local-match-linger.shown: LocalMatchDialog { }
+
+        if folder-linger.shown: FolderDialog { }
+
+        if about-text-linger.shown: AboutTextDialog { }
+
+        ConfirmDialog {
+            asking <=> ConfirmDedupState.open;
+            title: @tr("Remove duplicates");
+            message: ConfirmDedupState.message;
+            action: @tr("Remove");
+            confirm => { ConfirmDedupState.confirm(); }
+            cancelled => { ConfirmDedupState.close(); }
+        }
 
         if sign-in-linger.shown: SignInDialog {
             signing-in: root.signing-in;
