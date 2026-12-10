@@ -1727,3 +1727,922 @@ msgstr "YouTube 没有返回艺人"
 
 msgid "the account needs a YouTube channel to share playlists"
 msgstr "账号需要 YouTube 频道才能分享播放列表"
+
+msgid "Covers and remixes"
+msgstr "翻唱与混音"
+
+msgid "Featured playlists for you"
+msgstr "为你推荐的精选播放列表"
+
+msgid "Live performances"
+msgstr "现场表演"
+
+msgid "YouTube Music takes MP3, M4A, WMA, FLAC and OGG files."
+msgstr "YouTube Music 支持 MP3、M4A、WMA、FLAC 和 OGG 文件。"
+
+msgid "YouTube Music takes files under 300 MB."
+msgstr "YouTube Music 支持小于 300 MB 的文件。"
+
+msgid "{n} day ago"
+msgid_plural "{n} days ago"
+msgstr[0] "{n}天前"
+
+msgid "{n} hr ago"
+msgid_plural "{n} hrs ago"
+msgstr[0] "{n}小时前"
+
+msgid "{n} mo ago"
+msgid_plural "{n} mos ago"
+msgstr[0] "{n}个月前"
+
+msgid "{n} wk ago"
+msgid_plural "{n} wks ago"
+msgstr[0] "{n}周前"
+
+msgid "{n} yr ago"
+msgid_plural "{n} yrs ago"
+msgstr[0] "{n}年前"
+
+msgid "{} hr"
+msgstr "{}小时"
+
+msgid "Card"
+msgstr "卡片"
+
+msgid "Couldn't save the video: {}"
+msgstr "无法保存视频：{}"
+
+msgid "Frost"
+msgstr "磨砂"
+
+msgid "Glow"
+msgstr "光晕"
+
+msgid "Image"
+msgstr "图像"
+
+msgid "MP4 video"
+msgstr "MP4 视频"
+
+msgid "Saving…"
+msgstr "正在保存…"
+
+msgid "Share"
+msgstr "分享"
+
+msgid "Show Lily name"
+msgstr "显示 Lily 名称"
+
+msgid "Solid"
+msgstr "纯色"
+
+msgid "Story"
+msgstr "快拍"
+
+msgid "The video couldn't be made."
+msgstr "无法生成视频。"
+
+msgid "Video"
+msgstr "视频"
+
+msgid "Video saved"
+msgstr "视频已保存"
+
+msgid "{} of {}"
+msgstr "{0}/{1}"
+
+msgid "Chapters"
+msgstr "章节"
+
+msgid "Every song here is blocked or filtered out"
+msgstr "这里的所有歌曲都已被屏蔽或过滤"
+
+msgid "From your file"
+msgstr "来自你的文件"
+
+msgid "Next in queue"
+msgstr "队列中的下一首"
+
+msgid "No chapters"
+msgstr "没有章节"
+
+msgid "Skipped interaction reminder"
+msgstr "已跳过互动提醒"
+
+msgid "Skipped intro"
+msgstr "已跳过片头"
+
+msgid "Skipped non-music part"
+msgstr "已跳过非音乐部分"
+
+msgid "Skipped outro"
+msgstr "已跳过片尾"
+
+msgid "Skipped self-promotion"
+msgstr "已跳过自我推广"
+
+msgid "Skipped sponsor"
+msgstr "已跳过赞助内容"
+
+msgid "Translation only"
+msgstr "仅翻译"
+
+msgid "Wrong lyrics"
+msgstr "歌词错误"
+
+msgid "+{} dB"
+msgstr "+{} dB"
+
+msgid "A playlist needs a name"
+msgstr "播放列表需要名称"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Adding…"
+msgstr "正在添加…"
+
+msgid "Albums first on artist pages"
+msgstr "艺人页面先显示专辑"
+
+msgid "App"
+msgstr "应用"
+
+msgid "Apr"
+msgstr "4月"
+
+msgid "Artist pages show albums before songs."
+msgstr "艺人页面会将专辑显示在歌曲之前。"
+
+msgid "Asks to like, subscribe or follow in episodes."
+msgstr "单集中提醒点赞、订阅或关注的片段。"
+
+msgid "Audio files"
+msgstr "音频文件"
+
+msgid "Aug"
+msgstr "8月"
+
+msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
+msgstr "在重新下载节拍检测之前，自动过渡将回退使用内置的节奏分析。"
+
+msgid "Beat detection"
+msgstr "节拍检测"
+
+msgid "Blocked songs"
+msgstr "已屏蔽的歌曲"
+
+msgid "Blocking"
+msgstr "屏蔽"
+
+msgid "Browsing"
+msgstr "浏览"
+
+msgid "Calendar"
+msgstr "日历"
+
+msgid "Can't save this on this PC"
+msgstr "无法将此内容保存在此电脑上"
+
+msgid "Charts, new releases and regional search results."
+msgstr "排行榜、新发行内容和地区搜索结果。"
+
+msgid "Choose files"
+msgstr "选择文件"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Compact"
+msgstr "紧凑"
+
+msgid "Compact and List show the first rows of each list, with More for the rest."
+msgstr "“紧凑”和“列表”会显示每个列表的前几行，其余内容位于“更多”中。"
+
+msgid "Copied"
+msgstr "已复制"
+
+msgid "Couldn't copy the report: {}"
+msgstr "无法复制报告：{}"
+
+msgid "Couldn't create the playlist: {}"
+msgstr "无法创建播放列表：{}"
+
+msgid "Couldn't read Last.fm: {}"
+msgstr "无法读取 Last.fm：{}"
+
+msgid "Couldn't remove the duplicates: {}"
+msgstr "无法移除重复歌曲：{}"
+
+msgid "Couldn't save Replay"
+msgstr "无法保存音乐回忆"
+
+msgid "Couldn't save Replay: {}"
+msgstr "无法保存音乐回忆：{}"
+
+msgid "Couldn't save to {}: {}"
+msgstr "无法保存到 {}：{}"
+
+msgid "Couldn't upload “{}”: {}"
+msgstr "无法上传“{}”：{}"
+
+msgid "Created “{}”"
+msgstr "已创建“{}”"
+
+msgid "Cuts the silence before a song starts and after it ends, never within it."
+msgstr "跳过歌曲开始前和结束后的静音部分，不会跳过曲中的静音。"
+
+msgid "Dec"
+msgstr "12月"
+
+msgid "Downloading"
+msgstr "正在下载"
+
+msgid "End cards and credits in episodes."
+msgstr "单集中的片尾卡片和片尾字幕。"
+
+msgid "Enter a Last.fm username"
+msgstr "请输入 Last.fm 用户名"
+
+msgid "Explicit songs"
+msgstr "儿童不宜歌曲"
+
+msgid "Feb"
+msgstr "2月"
+
+msgid "Fetch"
+msgstr "获取"
+
+msgid "Finds beats and bars with a neural network on this PC, for tighter blends. A one-time {} download."
+msgstr "在此电脑上用神经网络识别节拍和小节，让过渡更精准。需一次性下载 {}。"
+
+msgid "Follow Windows"
+msgstr "跟随 Windows"
+
+msgid "Follow app language"
+msgstr "跟随应用语言"
+
+msgid "Found no listening history in those files"
+msgstr "这些文件中没有找到收听历史"
+
+msgid "Friday"
+msgstr "星期五"
+
+msgid "From Spotify, Google Takeout or Last.fm."
+msgstr "来自 Spotify、Google Takeout 或 Last.fm。"
+
+msgid "Grid"
+msgstr "网格"
+
+msgid "Hide"
+msgstr "隐藏"
+
+msgid "Hide podcasts"
+msgstr "隐藏播客"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Import listening history"
+msgstr "导入收听历史"
+
+msgid "Imported {n} play into Replay"
+msgid_plural "Imported {n} plays into Replay"
+msgstr[0] "已将 {n} 条播放记录导入音乐回忆"
+
+msgid "In a row so far"
+msgstr "当前连续收听"
+
+msgid "Interaction reminders"
+msgstr "互动提醒"
+
+msgid "Intros"
+msgstr "片头"
+
+msgid "Is playback working?"
+msgstr "播放是否正常？"
+
+msgid "Its volunteers mark them, shared under CC BY-NC-SA 4.0. Only the start of a scrambled form of the video's ID is sent."
+msgstr "这些片段由其志愿者标记，并以 CC BY-NC-SA 4.0 许可共享。只会发送视频 ID 经混淆处理后的开头部分。"
+
+msgid "Jan"
+msgstr "1月"
+
+msgid "Jul"
+msgstr "7月"
+
+msgid "Jun"
+msgstr "6月"
+
+msgid "Last.fm username"
+msgstr "Last.fm 用户名"
+
+msgid "Library layout"
+msgstr "资料库布局"
+
+msgid "Lily asks YouTube and the lyrics hub as a song would. Copy the results into a bug report."
+msgstr "Lily 会像播放歌曲时那样向 YouTube 和歌词中心发出请求。可将结果复制到错误报告中。"
+
+msgid "List"
+msgstr "列表"
+
+msgid "Listened"
+msgstr "已播放"
+
+msgid "Listening clock"
+msgstr "收听时钟"
+
+msgid "Look"
+msgstr "样式"
+
+msgid "Mar"
+msgstr "3月"
+
+msgid "Milestones"
+msgstr "里程碑"
+
+msgid "Monday"
+msgstr "星期一"
+
+msgid "Most around {}"
+msgstr "收听高峰：{} 左右"
+
+msgid "Music language"
+msgstr "音乐语言"
+
+msgid "Music region"
+msgstr "音乐地区"
+
+msgid "Network"
+msgstr "网络"
+
+msgid "No YouTube songs in this playlist"
+msgstr "此播放列表中没有 YouTube 歌曲"
+
+msgid "No duplicates found"
+msgstr "未找到重复歌曲"
+
+msgid "No languages match “{}”."
+msgstr "没有与“{}”匹配的语言。"
+
+msgid "No regions match “{}”."
+msgstr "没有与“{}”匹配的地区。"
+
+msgid "Non-music parts"
+msgstr "非音乐部分"
+
+msgid "Nothing new to add"
+msgstr "没有可添加的新内容"
+
+msgid "Nothing new to add. Replay has these plays already, or they're older than it keeps."
+msgstr "没有可添加的新内容。音乐回忆中已有这些播放记录，或这些记录早于其保留期限。"
+
+msgid "Nov"
+msgstr "11月"
+
+msgid "Oct"
+msgstr "10月"
+
+msgid "Opening animations and title cards in episodes."
+msgstr "单集中的片头动画和标题卡片。"
+
+msgid "Output"
+msgstr "输出"
+
+msgid "Outros"
+msgstr "片尾"
+
+msgid "Paid promotions in podcast episodes."
+msgstr "播客单集中的付费推广。"
+
+msgid "Parts from SponsorBlock"
+msgstr "来自 SponsorBlock 的片段"
+
+msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
+msgstr "选择 Spotify 扩展播放历史记录的文件，或从以 JSON 格式保存的 Google Takeout 中选择 watch-history.json。"
+
+msgid "Playlists on this PC"
+msgstr "此电脑上的播放列表"
+
+msgid "Plugs for the host's own merchandise, channels or memberships in episodes."
+msgstr "单集中主持人对自家周边、频道或会员的推广。"
+
+msgid "Premium, {}"
+msgstr "Premium，{}"
+
+msgid "Radio and autoplay"
+msgstr "电台和自动播放"
+
+msgid "Read {} of {} pages from Last.fm"
+msgstr "已从 Last.fm 读取 {} 页，共 {} 页"
+
+msgid "Reading from Last.fm…"
+msgstr "正在从 Last.fm 读取…"
+
+msgid "Reading listening history…"
+msgstr "正在读取收听历史…"
+
+msgid "Reads recent scrobbles for a public Last.fm username, up to the oldest month Replay keeps."
+msgstr "读取公开 Last.fm 用户名的近期收听记录，最远追溯至音乐回忆保留的最早月份。"
+
+msgid "Remove beat detection?"
+msgstr "要移除节拍检测吗？"
+
+msgid "Remove {}"
+msgstr "移除“{}”"
+
+msgid "Removed from “{}”"
+msgstr "已从“{}”中移除"
+
+msgid "Removed {n} duplicate"
+msgid_plural "Removed {n} duplicates"
+msgstr[0] "已移除 {n} 首重复歌曲"
+
+msgid "Run again"
+msgstr "再次运行"
+
+msgid "Saturday"
+msgstr "星期六"
+
+msgid "Saved on this PC"
+msgstr "保存在此电脑上"
+
+msgid "Saved to {n} playlist"
+msgid_plural "Saved to {n} playlists"
+msgstr[0] "已保存到 {n} 个播放列表"
+
+msgid "Saved while playing"
+msgstr "播放时保存"
+
+msgid "Scrobbling"
+msgstr "记录音乐"
+
+msgid "Search languages"
+msgstr "搜索语言"
+
+msgid "Search regions"
+msgstr "搜索地区"
+
+msgid "Self-promotion"
+msgstr "自我推广"
+
+msgid "Sep"
+msgstr "9月"
+
+msgid "Sign in to save to YouTube"
+msgstr "登录后即可保存到 YouTube"
+
+msgid "Skip"
+msgstr "跳过"
+
+msgid "Skip leaves songs YouTube marks explicit out of what plays unless you pick one yourself. Hide takes them off pages too."
+msgstr "“跳过”：除非你亲自选择，否则不会播放 YouTube 标记为儿童不宜的歌曲。“隐藏”：还会将这些歌曲从页面中移除。"
+
+msgid "Skip silence"
+msgstr "跳过静音"
+
+msgid "Skips talking, skits and other parts of music videos that aren't the song."
+msgstr "跳过音乐视频中的对白、短剧及其他不属于歌曲的部分。"
+
+msgid "Song titles, artist names and descriptions from YouTube Music."
+msgstr "来自 YouTube Music 的歌曲标题、艺人名称和简介。"
+
+msgid "Sponsors"
+msgstr "赞助内容"
+
+msgid "Spotify or Google Takeout"
+msgstr "Spotify 或 Google Takeout"
+
+msgid "Stereo"
+msgstr "立体声"
+
+msgid "Storage"
+msgstr "储存空间"
+
+msgid "Streaming"
+msgstr "流播放"
+
+msgid "Sunday"
+msgstr "星期日"
+
+msgid "T"
+msgstr "二"
+
+msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
+msgstr "从主页、资料库和搜索中移除节目和单集。历史记录和音乐回忆会保留你播放过的内容。"
+
+msgid "Test"
+msgstr "测试"
+
+msgid "Testing…"
+msgstr "正在测试…"
+
+msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
+msgstr "在此电脑上测试 YouTube 的音频流、Premium 播放器和歌词中心，以便随错误报告一起分享。"
+
+msgid "That isn't a song file."
+msgstr "这不是歌曲文件。"
+
+msgid "The file is empty."
+msgstr "文件为空。"
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "除非你亲自选择，否则不会播放这些艺人的歌曲。在此取消屏蔽即可恢复播放。"
+
+msgid "These don't say how long you listened, so each play counts the whole song."
+msgstr "这些记录不包含收听时长，因此每次播放都按整首歌曲计算。"
+
+msgid "They are left out of what plays unless you pick one yourself. Block a song from its menu."
+msgstr "除非你亲自选择，否则不会播放这些歌曲。可在歌曲菜单中屏蔽歌曲。"
+
+msgid "They are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "除非你亲自选择，否则不会播放这些歌曲。在此取消屏蔽即可恢复播放。"
+
+msgid "This playlist isn't on this PC."
+msgstr "此播放列表不在此电脑上。"
+
+msgid "Thursday"
+msgstr "星期四"
+
+msgid "Tone"
+msgstr "音效"
+
+msgid "Top artist of {}"
+msgstr "{} 年热门艺人"
+
+msgid "Transitions"
+msgstr "歌曲过渡"
+
+msgid "Troubleshooting"
+msgstr "故障排除"
+
+msgid "Tuesday"
+msgstr "星期二"
+
+msgid "Unblock"
+msgstr "取消屏蔽"
+
+msgid "Updated {n} playlist"
+msgid_plural "Updated {n} playlists"
+msgstr[0] "已更新 {n} 个播放列表"
+
+msgid "Updates and backup"
+msgstr "更新与备份"
+
+msgid "Uploaded. Songs show up once YouTube has processed them."
+msgstr "已上传。YouTube 处理完成后歌曲就会显示。"
+
+msgid "Visit"
+msgstr "访问"
+
+msgid "W"
+msgstr "三"
+
+msgid "Wednesday"
+msgstr "星期三"
+
+msgid "Your longest run"
+msgstr "最长连续收听"
+
+msgid "{n} day"
+msgid_plural "{n} days"
+msgstr[0] "{n} 天"
+
+msgid "{n} hour"
+msgid_plural "{n} hours"
+msgstr[0] "{n} 小时"
+
+msgid "{n} play ready to add"
+msgid_plural "{n} plays ready to add"
+msgstr[0] "有 {n} 条播放记录可添加"
+
+msgid "{} Hz"
+msgstr "{} Hz"
+
+msgid "{} dB"
+msgstr "{} dB"
+
+msgid "{} kHz"
+msgstr "{} kHz"
+
+msgid "{} ms"
+msgstr "{} 毫秒"
+
+msgid "{}: Failed. {}"
+msgstr "{}：失败。{}"
+
+msgid "{}: Passed. {}"
+msgstr "{}：通过。{}"
+
+msgid "A folder needs a name"
+msgstr "文件夹需要名称"
+
+msgid "Add playlists"
+msgstr "添加播放列表"
+
+msgid "Add playlists to “{}”"
+msgstr "将播放列表添加到“{}”"
+
+msgid "Added {n} song to the queue"
+msgid_plural "Added {n} songs to the queue"
+msgstr[0] "已将 {n} 首歌曲添加到队列"
+
+msgid "All episodes listened."
+msgstr "所有单集均已播放。"
+
+msgid "Automatic match"
+msgstr "自动匹配"
+
+msgid "Block song"
+msgstr "屏蔽歌曲"
+
+msgid "Continue listening"
+msgstr "继续收听"
+
+msgid "Couldn't copy: {}"
+msgstr "无法复制：{}"
+
+msgid "Couldn't find other versions: {}"
+msgstr "无法查找其他版本：{}"
+
+msgid "Couldn't load song credits: {}"
+msgstr "无法载入歌曲制作人员：{}"
+
+msgid "Couldn't remove the songs: {}"
+msgstr "无法移除这些歌曲：{}"
+
+msgid "Created folder “{}”"
+msgstr "已创建文件夹“{}”"
+
+msgid "Created “{}” on this PC"
+msgstr "已在此电脑上创建“{}”"
+
+msgid "Creating playlist…"
+msgstr "正在创建播放列表…"
+
+msgid "Delete folder"
+msgstr "删除文件夹"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Everyone"
+msgstr "所有人"
+
+msgid "Filter playlists"
+msgstr "筛选播放列表"
+
+msgid "Folder"
+msgstr "文件夹"
+
+msgid "Folder name"
+msgstr "文件夹名称"
+
+msgid "Folders"
+msgstr "文件夹"
+
+msgid "Hide listened"
+msgstr "隐藏已播放"
+
+msgid "In “{}”"
+msgstr "位于“{}”"
+
+msgid "Loading releases from your artists…"
+msgstr "正在载入你的艺人新发行…"
+
+msgid "Mark as listened"
+msgstr "标记为已播放"
+
+msgid "Mark as unplayed"
+msgstr "标记为未播放"
+
+msgid "Marked as no YouTube match"
+msgstr "已标记为无 YouTube 匹配"
+
+msgid "Match to YouTube song"
+msgstr "匹配 YouTube 歌曲"
+
+msgid "Matched to {}"
+msgstr "已匹配：{}"
+
+msgid "Matched to {} — {}"
+msgstr "已匹配：{} — {}"
+
+msgid "Matched to “{}”"
+msgstr "已匹配到“{}”"
+
+msgid "More"
+msgstr "更多"
+
+msgid "Move to folder"
+msgstr "移到文件夹"
+
+msgid "Moved to “{}”"
+msgstr "已移到“{}”"
+
+msgid "New episodes"
+msgstr "新单集"
+
+msgid "New folder"
+msgstr "创建新文件夹"
+
+msgid "New playlist"
+msgstr "创建新播放列表"
+
+msgid "Newest first"
+msgstr "从新到旧"
+
+msgid "No YouTube match"
+msgstr "无 YouTube 匹配"
+
+msgid "No credits listed for this song."
+msgstr "这首歌曲未列出制作人员。"
+
+msgid "No folders yet."
+msgstr "还没有文件夹。"
+
+msgid "No matching playlists."
+msgstr "没有匹配的播放列表。"
+
+msgid "No matching songs found."
+msgstr "未找到匹配的歌曲。"
+
+msgid "No new releases from your artists yet."
+msgstr "你的艺人暂无新发行。"
+
+msgid "No other versions found."
+msgstr "未找到其他版本。"
+
+msgid "No playlists available."
+msgstr "没有可用的播放列表。"
+
+msgid "No playlists in this folder yet."
+msgstr "此文件夹中还没有播放列表。"
+
+msgid "Oldest first"
+msgstr "从旧到新"
+
+msgid "Playlist name"
+msgstr "播放列表名称"
+
+msgid "Queue"
+msgstr "加入队列"
+
+msgid "Recently added"
+msgstr "最近添加"
+
+msgid "Remove duplicates"
+msgstr "移除重复歌曲"
+
+msgid "Remove from “{}”"
+msgstr "从“{}”中移除"
+
+msgid "Remove {n} duplicate song from this playlist? The first copy of each song will be kept."
+msgid_plural "Remove {n} duplicate songs from this playlist? The first copy of each song will be kept."
+msgstr[0] "要从此播放列表中移除 {n} 首重复歌曲吗？每首歌曲将保留第一个副本。"
+
+msgid "Removed from folder"
+msgstr "已从文件夹中移除"
+
+msgid "Removed {n} download"
+msgid_plural "Removed {n} downloads"
+msgstr[0] "已移除 {n} 项下载"
+
+msgid "Removed {n} song from playlist"
+msgid_plural "Removed {n} songs from playlist"
+msgstr[0] "已从播放列表中移除 {n} 首歌曲"
+
+msgid "Rename folder"
+msgstr "重新命名文件夹"
+
+msgid "Renamed to “{}”"
+msgstr "已重新命名为“{}”"
+
+msgid "Save to YouTube"
+msgstr "保存到 YouTube"
+
+msgid "Saved as “{}” ({n} local file skipped)"
+msgid_plural "Saved as “{}” ({n} local files skipped)"
+msgstr[0] "已保存为“{}”（已跳过 {n} 个本地文件）"
+
+msgid "Search YouTube Music"
+msgstr "搜索 YouTube Music"
+
+msgid "Select"
+msgstr "选择"
+
+msgid "Sign in to see your library."
+msgstr "登录后即可查看你的资料库。"
+
+msgid "Song credits"
+msgstr "歌曲制作人员"
+
+msgid "This folder doesn't exist."
+msgstr "此文件夹不存在。"
+
+msgid "Unblock song"
+msgstr "取消屏蔽歌曲"
+
+msgid "Upload songs"
+msgstr "上传歌曲"
+
+msgid "Uploading {} of {}"
+msgstr "正在上传第 {} 首，共 {} 首"
+
+msgid "Uploading {} of {} — {}"
+msgstr "正在上传第 {} 首，共 {} 首 — {}"
+
+msgid "Use automatic match"
+msgstr "使用自动匹配"
+
+msgid "Use original"
+msgstr "使用原版本"
+
+msgid "Using automatic match"
+msgstr "正在使用自动匹配"
+
+msgid "Using original version"
+msgstr "正在使用原版本"
+
+msgid "Version updated"
+msgstr "版本已更新"
+
+msgid "View song credits"
+msgstr "查看歌曲制作人员"
+
+msgid "Year"
+msgstr "年份"
+
+msgid "You have no playlists on this PC yet."
+msgstr "此电脑上还没有播放列表。"
+
+msgid "Your artists"
+msgstr "你的艺人"
+
+msgid "Your shows"
+msgstr "你的节目"
+
+msgid "{n} playlist"
+msgid_plural "{n} playlists"
+msgstr[0] "{n} 个播放列表"
+
+msgid "{n} song plays next"
+msgid_plural "{n} songs play next"
+msgstr[0] "接下来播放 {n} 首歌曲"
+
+msgid "Could not load the whole playlist"
+msgstr "无法载入整个播放列表"
+
+msgid "Couldn't load chapters: {}"
+msgstr "无法载入章节：{}"
+
+msgid "Couldn't upload the songs"
+msgstr "无法上传这些歌曲"
+
+msgid "Play your own audio files"
+msgstr "播放你的音频文件"
+
+msgid "Plays matching FLAC and M4A files from your folders instead of streaming."
+msgstr "播放文件夹中匹配的 FLAC 和 M4A 文件，而不进行流播放。"
+
+msgid "Spotify isn't signed in"
+msgstr "尚未登录 Spotify"
+
+msgid "That file is too large to read as listening history."
+msgstr "该文件过大，无法作为收听历史读取。"
+
+msgid "Adds a button to open the song on YouTube Music."
+msgstr "添加一个按钮，用于在 YouTube Music 上打开歌曲。"
+
+msgid "Hide podcast episodes"
+msgstr "隐藏播客单集"
+
+msgid "Keeps podcast episodes off your Discord status."
+msgstr "不在你的 Discord 状态中显示播客单集。"
+
+msgid "Keeps the track on your Discord status while paused for up to 10 minutes."
+msgstr "暂停时在你的 Discord 状态中保留当前歌曲，最长 10 分钟。"
+
+msgid "Show YouTube Music button"
+msgstr "显示 YouTube Music 按钮"
+
+msgid "Show when paused"
+msgstr "暂停时显示"
+
+msgid "Shows what you are listening to on Discord. Local files and uploads are never shared."
+msgstr "在 Discord 上显示你正在听的内容。本地文件和上传内容绝不会共享。"
+
+msgid "Shows “Listening to” followed by Lily."
+msgstr "显示“正在收听”以及 Lily。"
+
+msgid "Shows “Listening to” followed by the artist."
+msgstr "显示“正在收听”以及艺人名称。"
+
+msgid "Shows “Listening to” followed by the song title."
+msgstr "显示“正在收听”以及歌曲标题。"
+
+msgid "Song"
+msgstr "歌曲"
+
+msgid "Status display"
+msgstr "状态显示"
