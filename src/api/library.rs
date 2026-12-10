@@ -1,12 +1,15 @@
+use std::{collections::HashSet, future::Future};
+
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
-use super::{Api, PlaylistPrivacy, Result, Track, err};
+use super::{Api, PlaylistPrivacy, Result, Track, err, innertube::masks, pages};
 use crate::i18n::tr_noop;
 
 /// Why a playlist couldn't be made public or unlisted, which its toast
 /// translates, as the user can act on it.
 const NEEDS_CHANNEL: &str = tr_noop!("the account needs a YouTube channel to share playlists");
+const PLAYLIST_UNCHANGED: &str = "YouTube didn't change the playlist";
 
 /// Songs or actions YouTube takes in one playlist call.
 const PER_REQUEST: usize = 100;
@@ -67,17 +70,109 @@ pub(super) fn checked_entity(id: &str) -> Result<&str> {
     }
 }
 
+fn unique_video_ids(ids: &[String]) -> Result<Vec<String>> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    let mut unique = Vec::with_capacity(ids.len());
+    for id in ids {
+        super::video_id(id)?;
+        if seen.insert(id.as_str()) {
+            unique.push(id.clone());
+        }
+    }
+    if unique.is_empty() {
+        return Err("no songs selected".into());
+    }
+    Ok(unique)
+}
+
+fn create_playlist_body(title: &str, first: &[String]) -> Result<Value> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("a playlist needs a name".into());
+    }
+    let mut body = json!({
+        "title": title,
+        "privacyStatus": "PRIVATE",
+    });
+    // Omit videoIds when empty so YouTube creates a blank playlist cleanly.
+    if !first.is_empty() {
+        body["videoIds"] = json!(first);
+    }
+    Ok(body)
+}
+
+fn missing_video_ids(video_ids: &[String], existing: &HashSet<String>) -> Vec<String> {
+    video_ids
+        .iter()
+        .filter(|id| !existing.contains(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+async fn add_missing_with<Add, AddFut, Read, ReadFut>(
+    ids: Vec<String>,
+    mut add: Add,
+    read: Read,
+) -> Result<()>
+where
+    Add: FnMut(Vec<String>) -> AddFut,
+    AddFut: Future<Output = Result<()>>,
+    Read: FnOnce() -> ReadFut,
+    ReadFut: Future<Output = Result<HashSet<String>>>,
+{
+    match add(ids.clone()).await {
+        Ok(()) => Ok(()),
+        Err(err) if ids.len() > 1 && err == PLAYLIST_UNCHANGED => {
+            let Ok(existing) = read().await else {
+                return Err(err);
+            };
+            let missing = missing_video_ids(&ids, &existing);
+            if missing.is_empty() {
+                Ok(())
+            } else if missing.len() == ids.len() {
+                // None were duplicates, so resending the exact same batch would fail again.
+                Err(err)
+            } else {
+                add(missing).await
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
 impl Api {
-    async fn edit(&self, endpoint: &str, body: Value) -> Result<String> {
-        let q = super::signed_in(&self.query())?;
+    async fn edit(&self, endpoint: &str, body: Value, mask: &'static str) -> Result<String> {
+        let q = super::signed_in(&self.query())?.field_mask(mask);
+        super::of_account(q.post(endpoint, body).await.map_err(err)?)
+    }
+
+    async fn edit_no_retries(
+        &self,
+        endpoint: &str,
+        body: Value,
+        mask: &'static str,
+    ) -> Result<String> {
+        let q = super::signed_in(&self.query())?
+            .no_retries()
+            .field_mask(mask);
         super::of_account(q.post(endpoint, body).await.map_err(err)?)
     }
 
     pub async fn rating(&self, video_id: &str) -> Result<Rating> {
-        let json = self
-            .edit("next", json!({ "videoId": super::video_id(video_id)? }))
-            .await?;
-        Ok(parse_rating(&json))
+        let id = super::video_id(video_id)?;
+        let q = super::signed_in(&self.query())?.field_mask(masks::RATING);
+        self.cache
+            .coalesce_rating(id, || {
+                let q = q.clone();
+                async move {
+                    let json = super::of_account(
+                        q.post("next", json!({ "videoId": id }))
+                            .await
+                            .map_err(err)?,
+                    )?;
+                    Ok((parse_rating(&json), pages::extract_lyrics_browse_id(&json)))
+                }
+            })
+            .await
     }
 
     pub async fn rate(&self, video_id: &str, rating: Rating) -> Result<()> {
@@ -87,17 +182,23 @@ impl Api {
             Rating::None => "like/removelike",
         };
         let video_id = super::video_id(video_id)?;
-        self.edit(endpoint, json!({ "target": { "videoId": video_id } }))
-            .await
-            .map(drop)
+        self.edit(
+            endpoint,
+            json!({ "target": { "videoId": video_id } }),
+            masks::SIGNED_IN_ONLY,
+        )
+        .await
+        .map(drop)
     }
 
-    /// The account's own playlists, marking those that hold `video_id`.
-    pub async fn playlists_for(&self, video_id: &str) -> Result<Vec<PlaylistOption>> {
+    /// The account's own playlists, marking those that hold all of `video_ids`.
+    pub async fn playlists_for(&self, video_ids: &[String]) -> Result<Vec<PlaylistOption>> {
+        let ids = unique_video_ids(video_ids)?;
         let json = self
             .edit(
                 "playlist/get_add_to_playlist",
-                json!({ "videoIds": [super::video_id(video_id)?] }),
+                json!({ "videoIds": ids }),
+                masks::GET_ADD_TO_PLAYLIST,
             )
             .await?;
         parse_playlists(&json).ok_or_else(|| "YouTube did not list your playlists".into())
@@ -112,6 +213,7 @@ impl Api {
                 .edit(
                     "browse/edit_playlist",
                     json!({ "playlistId": playlist_id, "actions": chunk }),
+                    masks::EDIT_PLAYLIST_RESPONSE,
                 )
                 .await?;
             // A refused edit, such as a full playlist, still answers 200.
@@ -120,7 +222,7 @@ impl Api {
                 return Err(if reply.contains("channelCreationFormEndpoint") {
                     NEEDS_CHANNEL.into()
                 } else {
-                    "YouTube didn't change the playlist".into()
+                    PLAYLIST_UNCHANGED.into()
                 });
             }
         }
@@ -137,20 +239,31 @@ impl Api {
         self.edit_playlist(playlist_id, &actions).await
     }
 
+    /// Minimal set of video IDs in a playlist, failing if any continuation failed.
+    pub async fn playlist_video_ids(&self, playlist_id: &str) -> Result<HashSet<String>> {
+        pages::playlist_video_ids(&self.query(), playlist_id).await
+    }
+
+    /// Adds `video_ids`, retrying with only missing tracks if YouTube refuses a batch
+    /// because some of the songs are already in the playlist.
+    pub async fn add_missing(&self, playlist_id: &str, video_ids: &[String]) -> Result<()> {
+        let ids = unique_video_ids(video_ids)?;
+        add_missing_with(
+            ids,
+            |batch| async move { self.add_to_playlist(playlist_id, &batch).await },
+            || async move { self.playlist_video_ids(playlist_id).await },
+        )
+        .await
+    }
+
     /// Makes a private playlist. The create call takes only so many songs, so
     /// the rest are added after, a batch at a time.
     pub async fn create_playlist(&self, title: &str, video_ids: &[String]) -> Result<Created> {
         all_video_ids(video_ids)?;
         let (first, rest) = video_ids.split_at(video_ids.len().min(PER_REQUEST));
+        let body = create_playlist_body(title, first)?;
         let created = self
-            .edit(
-                "playlist/create",
-                json!({
-                    "title": title,
-                    "privacyStatus": "PRIVATE",
-                    "videoIds": first,
-                }),
-            )
+            .edit_no_retries("playlist/create", body, masks::CREATE_PLAYLIST_RESPONSE)
             .await?;
         let id = serde_json::from_str::<Value>(&created)
             .ok()
@@ -245,7 +358,11 @@ impl Api {
 
     pub async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
         let body = json!({ "playlistId": youtube_id(playlist_id)? });
-        performed(&self.edit("playlist/delete", body).await?)
+        // `DeletePlaylistResponse` has no `actions` field, so mask to `serviceTrackingParams` alone.
+        let _ = self
+            .edit("playlist/delete", body, masks::SIGNED_IN_ONLY)
+            .await?;
+        Ok(())
     }
 
     /// Deletes an uploaded song or album by what its row or page carries;
@@ -253,7 +370,7 @@ impl Api {
     pub async fn delete_upload(&self, entity: &str) -> Result<()> {
         let body = json!({ "entityId": checked_entity(entity)? });
         let endpoint = "music/delete_privately_owned_entity";
-        performed(&self.edit(endpoint, body).await?)
+        performed(&self.edit(endpoint, body, masks::EDIT_RESPONSE).await?)
     }
 
     /// Saves an album or playlist to the library, by the playlist ID its
@@ -265,7 +382,7 @@ impl Api {
             "like/removelike"
         };
         let body = json!({ "target": { "playlistId": youtube_id(playlist_id)? } });
-        performed(&self.edit(endpoint, body).await?)
+        performed(&self.edit(endpoint, body, masks::EDIT_RESPONSE).await?)
     }
 
     /// Subscribes to an artist by the channel its header carries, or
@@ -277,7 +394,7 @@ impl Api {
             "subscription/unsubscribe"
         };
         let body = json!({ "channelIds": [youtube_id(channel_id)?] });
-        performed(&self.edit(endpoint, body).await?)
+        performed(&self.edit(endpoint, body, masks::EDIT_RESPONSE).await?)
     }
 
     pub async fn set_in_library(&self, subscribe: bool, id: &str, on: bool) -> Result<()> {
@@ -292,7 +409,11 @@ impl Api {
     /// row's token, which YouTube can't undo.
     pub async fn remove_from_history(&self, token: &str) -> Result<()> {
         let reply = self
-            .edit("feedback", json!({ "feedbackTokens": [token] }))
+            .edit(
+                "feedback",
+                json!({ "feedbackTokens": [token] }),
+                masks::FEEDBACK_RESPONSE,
+            )
             .await?;
         if history_kept(&reply) {
             Err("YouTube kept the song in your history".into())
@@ -456,6 +577,33 @@ pub(super) mod tests {
             ])
         );
         assert_eq!(parse_playlists("{}"), None);
+    }
+
+    #[test]
+    fn create_playlist_trims_title_and_omits_empty_video_ids() {
+        assert!(create_playlist_body("   ", &[]).is_err());
+        let empty = create_playlist_body("  Late Night  ", &[]).unwrap();
+        assert_eq!(empty["title"], "Late Night");
+        assert!(empty.get("videoIds").is_none());
+
+        let filled = create_playlist_body("Mix", &["dQw4w9WgXcQ".into()]).unwrap();
+        assert_eq!(filled["videoIds"], json!(["dQw4w9WgXcQ"]));
+    }
+
+    #[test]
+    fn dedupes_playlist_targets_and_computes_missing_tracks() {
+        let ids = vec![
+            "dQw4w9WgXcQ".into(),
+            "kJQP7kiw5Fk".into(),
+            "dQw4w9WgXcQ".into(),
+        ];
+        assert_eq!(
+            unique_video_ids(&ids).unwrap(),
+            ["dQw4w9WgXcQ", "kJQP7kiw5Fk"]
+        );
+        assert!(unique_video_ids(&[]).is_err());
+        let existing = HashSet::from(["dQw4w9WgXcQ".to_owned()]);
+        assert_eq!(missing_video_ids(&ids, &existing), ["kJQP7kiw5Fk"]);
     }
 
     // Public, and long-lived.
@@ -853,5 +1001,70 @@ pub(super) mod tests {
             assert_eq!(ids(&page).len(), songs.len(), "every song was added");
         }));
         delete_scratch(&rt, &api, &id, checked);
+    }
+
+    #[tokio::test]
+    async fn add_missing_bails_when_zero_tracks_are_duplicates_or_read_fails() {
+        use std::sync::{Arc, Mutex};
+
+        let ids = vec!["aaaaaaaaaaa".into(), "bbbbbbbbbbb".into()];
+
+        // None in playlist -> don't resend the exact same failing batch.
+        let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let seen = Arc::clone(&calls);
+        let res = add_missing_with(
+            ids.clone(),
+            move |batch| {
+                seen.lock().unwrap().push(batch);
+                async { Err(PLAYLIST_UNCHANGED.into()) }
+            },
+            || async { Ok(HashSet::from(["ccccccccccc".to_owned()])) },
+        )
+        .await;
+        assert_eq!(res, Err(PLAYLIST_UNCHANGED.into()));
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        // Partial/failed playlist read -> bail without retrying.
+        let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let seen = Arc::clone(&calls);
+        let res = add_missing_with(
+            ids.clone(),
+            move |batch| {
+                seen.lock().unwrap().push(batch);
+                async { Err(PLAYLIST_UNCHANGED.into()) }
+            },
+            || async { Err("incomplete".into()) },
+        )
+        .await;
+        assert_eq!(res, Err(PLAYLIST_UNCHANGED.into()));
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        // One duplicate -> retries with only the missing track.
+        let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let seen = Arc::clone(&calls);
+        let res = add_missing_with(
+            ids.clone(),
+            move |batch| {
+                let first = {
+                    let mut log = seen.lock().unwrap();
+                    log.push(batch);
+                    log.len() == 1
+                };
+                async move {
+                    if first {
+                        Err(PLAYLIST_UNCHANGED.into())
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            || async { Ok(HashSet::from(["aaaaaaaaaaa".to_owned()])) },
+        )
+        .await;
+        assert_eq!(res, Ok(()));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![ids, vec!["bbbbbbbbbbb".to_owned()]]
+        );
     }
 }
