@@ -8,6 +8,68 @@ use serde::Deserialize;
 use super::ResolvedStream;
 use crate::http::FetchError;
 
+/// Core player mask fragments shared across the five request masks.
+macro_rules! playability_mask {
+    () => {
+        "playabilityStatus(status,reason,errorScreen.playerErrorMessageRenderer.subreason(simpleText,runs.text))"
+    };
+}
+
+macro_rules! plain_format_fields {
+    () => {
+        "itag,url,bitrate,mimeType,contentLength,approxDurationMs,loudnessDb,isDrc,audioChannels,audioTrack(audioIsDefault,id)"
+    };
+}
+
+macro_rules! audio_config_fields {
+    () => {
+        "audioConfig(loudnessDb,loudnessTargetLkfs)"
+    };
+}
+
+/// Loudness alone, without streaming formats.
+pub(crate) const LOUDNESS_FIELD_MASK: &str = concat!("playerConfig.", audio_config_fields!());
+
+/// Plain client answers, omitting SABR and cipher fields.
+pub(crate) const PLAIN_FIELD_MASK: &str = concat!(
+    playability_mask!(),
+    ",streamingData.adaptiveFormats(",
+    plain_format_fields!(),
+    "),playerConfig.",
+    audio_config_fields!()
+);
+
+/// Signed-out web client answers that may serve scrambled URLs or SABR.
+pub(crate) const SABR_FIELD_MASK: &str = concat!(
+    playability_mask!(),
+    ",streamingData(serverAbrStreamingUrl,adaptiveFormats(",
+    plain_format_fields!(),
+    ",signatureCipher,lastModified,xtags)),playerConfig(",
+    audio_config_fields!(),
+    ",mediaCommonConfig.mediaUstreamerRequestConfig.videoPlaybackUstreamerConfig)"
+);
+
+/// Signed-in non-remix web answers (`WEB_CREATOR`) without SABR or play-report fields.
+pub(crate) const PREMIUM_FORMAT_MASK: &str = concat!(
+    playability_mask!(),
+    ",streamingData.adaptiveFormats(",
+    plain_format_fields!(),
+    ",signatureCipher),playerConfig.",
+    audio_config_fields!()
+);
+
+/// Signed-in `WEB_REMIX` answers with play-report tracking and session state, without SABR.
+pub(crate) const PREMIUM_FIELD_MASK: &str = concat!(
+    playability_mask!(),
+    ",streamingData.adaptiveFormats(",
+    plain_format_fields!(),
+    ",signatureCipher),playerConfig.",
+    audio_config_fields!(),
+    ",playbackTracking(videostatsPlaybackUrl.baseUrl,videostatsWatchtimeUrl.baseUrl,",
+    "videostatsScheduledFlushWalltimeSeconds,videostatsDefaultFlushIntervalSeconds),",
+    "responseContext.serviceTrackingParams"
+);
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlayerResponse {
@@ -33,18 +95,33 @@ struct PlayabilityStatus {
 struct StreamingData {
     #[serde(default)]
     adaptive_formats: Vec<Format>,
+    server_abr_streaming_url: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlayerConfig {
     audio_config: Option<AudioConfig>,
+    media_common_config: Option<MediaCommonConfig>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AudioConfig {
     loudness_db: Option<f32>,
+    loudness_target_lkfs: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaCommonConfig {
+    media_ustreamer_request_config: Option<MediaUstreamerRequestConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaUstreamerRequestConfig {
+    video_playback_ustreamer_config: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -63,6 +140,8 @@ pub(crate) struct Format {
     is_drc: bool,
     audio_track: Option<AudioTrack>,
     audio_channels: Option<u32>,
+    last_modified: Option<String>,
+    pub xtags: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -84,13 +163,25 @@ impl Format {
         self.mime_type.starts_with("audio/mp4") && self.mime_type.contains("\"mp4a.40.2\"")
     }
 
-    fn has_url(&self) -> bool {
+    pub fn has_url(&self) -> bool {
         self.url.is_some() || self.signature_cipher.is_some()
+    }
+
+    pub fn content_length(&self) -> Option<u64> {
+        self.content_length.as_deref()?.parse().ok()
+    }
+
+    pub fn duration_ms(&self) -> Option<i64> {
+        self.approx_duration_ms.as_deref()?.parse().ok()
+    }
+
+    pub fn last_modified(&self) -> Option<u64> {
+        self.last_modified.as_deref()?.parse().ok()
     }
 
     /// Not a dynamic-range compressed variant, dubbed track or surround
     /// mix, which the decoders can't play.
-    fn plain(&self) -> bool {
+    pub fn plain(&self) -> bool {
         !self.is_drc
             && self.audio_channels.is_none_or(|c| c <= 2)
             && self.audio_track.as_ref().is_none_or(|t| t.audio_is_default)
@@ -104,11 +195,40 @@ impl PlayerResponse {
             .map_or(&[], |s| s.adaptive_formats.as_slice())
     }
 
+    pub fn sabr_address(&self) -> Option<&str> {
+        self.streaming_data
+            .as_ref()?
+            .server_abr_streaming_url
+            .as_deref()
+    }
+
+    pub fn sabr_config(&self) -> Option<Vec<u8>> {
+        let encoded = self
+            .player_config
+            .as_ref()?
+            .media_common_config
+            .as_ref()?
+            .media_ustreamer_request_config
+            .as_ref()?
+            .video_playback_ustreamer_config
+            .as_deref()?;
+        crate::proto::decode_base64url(encoded)
+    }
+
     fn loudness_db(&self) -> Option<f32> {
         self.player_config
             .as_ref()
             .and_then(|c| c.audio_config.as_ref())
             .and_then(|a| a.loudness_db)
+    }
+
+    /// Moves web-client `-7 LKFS` loudness to the plain clients' `-14 LKFS`.
+    fn loudness_shift(&self) -> f32 {
+        self.player_config
+            .as_ref()
+            .and_then(|c| c.audio_config.as_ref())
+            .and_then(|a| a.loudness_target_lkfs)
+            .map_or(0.0, |target| target + 14.0)
     }
 
     pub fn stream(
@@ -123,13 +243,10 @@ impl PlayerResponse {
         } else {
             ("audio/mp4", "AAC")
         };
+        let shift = self.loudness_shift();
         ResolvedStream {
             url,
-            size: format
-                .content_length
-                .as_deref()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(0),
+            size: format.content_length().unwrap_or(0),
             mime: mime.into(),
             headers: vec![("User-Agent".into(), user_agent.into())],
             codec: codec.into(),
@@ -139,15 +256,37 @@ impl PlayerResponse {
                 .as_deref()
                 .and_then(|ms| ms.parse::<f64>().ok())
                 .map(|ms| ms / 1000.0),
-            loudness_db: format.loudness_db.or_else(|| self.loudness_db()),
+            loudness_db: format
+                .loudness_db
+                .or_else(|| self.loudness_db())
+                .map(|db| db + shift),
+            levelled: Some(true),
             premium,
             itag: format.itag,
             file: None,
             client: None,
             head: Arc::default(),
             asked: None,
+            sabr: None,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoudnessResponse {
+    player_config: Option<PlayerConfig>,
+}
+
+/// Parses a loudness-only player response, shifted to `-14 LKFS`.
+pub(crate) fn parse_loudness(json: &str) -> Option<f32> {
+    let response: LoudnessResponse = serde_json::from_str(json).ok()?;
+    let audio = response.player_config?.audio_config?;
+    let db = audio.loudness_db?;
+    let shift = audio
+        .loudness_target_lkfs
+        .map_or(0.0, |target| target + 14.0);
+    Some(db + shift)
 }
 
 /// Parses a player response, failing with YouTube's reason if unplayable.
@@ -208,20 +347,24 @@ pub(super) fn parse(
         Some(itag) => formats
             .iter()
             .find(|f| f.itag == itag && f.url.is_some() && f.plain()),
-        None => best_audio(formats, max_kbps),
+        None => best_audio(formats, max_kbps, false),
     }
     .ok_or("no playable audio stream")?;
     let url = format.url.clone().ok_or("no playable audio stream")?;
     Ok(response.stream(format, url, user_agent, false))
 }
 
-/// The highest-bitrate plain Opus stream, else the best AAC. With
-/// `max_kbps`, the best within it, or the lowest there is when none fits.
-pub(crate) fn best_audio(formats: &[Format], max_kbps: Option<u64>) -> Option<&Format> {
+/// The highest-bitrate plain Opus stream, else the best AAC. With `over_sabr`,
+/// formats without a direct URL still count.
+pub(crate) fn best_audio(
+    formats: &[Format],
+    max_kbps: Option<u64>,
+    over_sabr: bool,
+) -> Option<&Format> {
     let candidates = |codec: fn(&Format) -> bool| {
         formats
             .iter()
-            .filter(move |f| codec(f) && f.has_url() && f.plain())
+            .filter(move |f| codec(f) && (over_sabr || f.has_url()) && f.plain())
     };
     let pick = |codec: fn(&Format) -> bool| {
         candidates(codec)
@@ -336,9 +479,116 @@ mod tests {
     #[test]
     fn picks_scrambled_premium_formats() {
         let response = parse_response(&response(&[OPUS, PREMIUM].join(","))).unwrap();
-        let best = best_audio(response.audio_formats(), None).unwrap();
+        let best = best_audio(response.audio_formats(), None, false).unwrap();
         assert_eq!(best.itag, 774);
         assert!(best.signature_cipher.is_some());
+    }
+
+    #[test]
+    fn shifts_web_client_loudness_to_minus_14_lkfs() {
+        let json = format!(
+            r#"{{"playabilityStatus":{{"status":"OK"}},
+                "streamingData":{{"adaptiveFormats":[{AAC}]}},
+                "playerConfig":{{"audioConfig":{{"loudnessDb":-3.5,"loudnessTargetLkfs":-7}}}}}}"#
+        );
+        let stream = parse(&json, UA, None, None).unwrap();
+        assert_eq!(stream.loudness_db, Some(3.5));
+        assert_eq!(stream.levelled, Some(true));
+        assert_eq!(stream.levelled_loudness_db(), Some(3.5));
+
+        let plain_target = json.replace("-7", "-14");
+        let stream = parse(&plain_target, UA, None, None).unwrap();
+        assert_eq!(stream.loudness_db, Some(-3.5));
+    }
+
+    #[test]
+    fn reads_sabr_fields_and_picks_url_less_formats_over_sabr() {
+        let json = r#"{"playabilityStatus":{"status":"OK"},
+            "streamingData":{
+                "serverAbrStreamingUrl":"https://rr1.googlevideo.com/videoplayback?n=abc",
+                "adaptiveFormats":[{"itag":251,"mimeType":"audio/webm; codecs=\"opus\"",
+                    "bitrate":140000,"contentLength":"12345","approxDurationMs":"60000",
+                    "lastModified":"1700000000000000","xtags":"acont=original"}]},
+            "playerConfig":{"mediaCommonConfig":{"mediaUstreamerRequestConfig":{
+                "videoPlaybackUstreamerConfig":"AQID"}}}}"#;
+        let resp = parse_response(json).unwrap();
+        assert_eq!(
+            resp.sabr_address(),
+            Some("https://rr1.googlevideo.com/videoplayback?n=abc")
+        );
+        assert_eq!(resp.sabr_config().as_deref(), Some(&[1, 2, 3][..]));
+        assert!(best_audio(resp.audio_formats(), None, false).is_none());
+        let picked = best_audio(resp.audio_formats(), None, true).unwrap();
+        assert_eq!(picked.itag, 251);
+        assert_eq!(picked.last_modified(), Some(1_700_000_000_000_000));
+        assert_eq!(picked.xtags.as_deref(), Some("acont=original"));
+        assert!(PREMIUM_FIELD_MASK.starts_with(PREMIUM_FORMAT_MASK));
+    }
+
+    #[test]
+    fn split_player_masks_are_balanced_and_omit_unneeded_fields() {
+        for mask in [
+            LOUDNESS_FIELD_MASK,
+            PLAIN_FIELD_MASK,
+            SABR_FIELD_MASK,
+            PREMIUM_FORMAT_MASK,
+            PREMIUM_FIELD_MASK,
+        ] {
+            let mut depth = 0i32;
+            for ch in mask.chars() {
+                assert!(!ch.is_whitespace(), "unexpected whitespace in mask: {mask}");
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        assert!(depth >= 0, "unbalanced parens in mask: {mask}");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(depth, 0, "unclosed parens in mask: {mask}");
+        }
+        assert!(!LOUDNESS_FIELD_MASK.contains("adaptiveFormats"));
+        assert!(!LOUDNESS_FIELD_MASK.contains("playabilityStatus"));
+        assert!(!PLAIN_FIELD_MASK.contains("signatureCipher"));
+        assert!(!PLAIN_FIELD_MASK.contains("serverAbrStreamingUrl"));
+        assert!(!PLAIN_FIELD_MASK.contains("playbackTracking"));
+        assert!(SABR_FIELD_MASK.contains("serverAbrStreamingUrl"));
+        assert!(SABR_FIELD_MASK.contains("videoPlaybackUstreamerConfig"));
+        assert!(!SABR_FIELD_MASK.contains("playbackTracking"));
+        assert!(PREMIUM_FORMAT_MASK.contains("signatureCipher"));
+        assert!(!PREMIUM_FORMAT_MASK.contains("serverAbrStreamingUrl"));
+        assert!(!PREMIUM_FORMAT_MASK.contains("playbackTracking"));
+        assert!(PREMIUM_FIELD_MASK.starts_with(PREMIUM_FORMAT_MASK));
+        assert!(PREMIUM_FIELD_MASK.contains("playbackTracking("));
+        assert!(PREMIUM_FIELD_MASK.contains("responseContext.serviceTrackingParams"));
+    }
+
+    #[test]
+    fn skips_dubbed_track_with_omitted_audio_is_default() {
+        const DUBBED: &str = r#"{"itag":251,"url":"https://a/dub","mimeType":"audio/webm; codecs=\"opus\"",
+            "bitrate":160000,"audioTrack":{"id":"es.4"}}"#;
+        const DEFAULT: &str = r#"{"itag":251,"url":"https://a/orig","mimeType":"audio/webm; codecs=\"opus\"",
+            "bitrate":140000,"audioTrack":{"id":"en.4","audioIsDefault":true}}"#;
+        let stream = parse(&response(&[DUBBED, DEFAULT].join(",")), UA, None, None).unwrap();
+        assert_eq!(stream.url, "https://a/orig");
+        assert!(parse(&response(DUBBED), UA, None, None).is_err());
+    }
+
+    #[test]
+    fn parses_loudness_only_response_and_shifts_target() {
+        assert_eq!(
+            parse_loudness(r#"{"playerConfig":{"audioConfig":{"loudnessDb":-2.5}}}"#),
+            Some(-2.5)
+        );
+        assert_eq!(
+            parse_loudness(
+                r#"{"playerConfig":{"audioConfig":{"loudnessDb":-3.5,"loudnessTargetLkfs":-7}}}"#
+            ),
+            Some(3.5)
+        );
+        assert_eq!(parse_loudness(r#"{"playerConfig":{}}"#), None);
+        assert_eq!(parse_loudness("not json"), None);
     }
 
     #[test]
