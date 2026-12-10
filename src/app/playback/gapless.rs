@@ -1,15 +1,16 @@
-use std::{rc::Rc, time::Instant};
+use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, time::Instant};
 
+use super::take_matching_handle;
 use crate::app::{
     App, State,
-    now_playing::lyrics::{shifted, sung_as_picked},
-    playback::sleep::Sleep,
+    now_playing::lyrics::{merge_embedded_lyrics, shifted, sung_as_picked},
+    playback::{resolve::automix_key, sleep::Sleep},
 };
 use crate::{
     api::{self, Track, lyrics::Source},
     audio::{Sung, Transition},
     downloads,
-    settings::Settings,
+    settings::{self, Settings},
 };
 
 /// Time for the next stream to start downloading and its decoder to open. A
@@ -31,13 +32,36 @@ fn in_album_order(current: Option<&Track>, next: &Track) -> bool {
     })
 }
 
+/// How `next` follows `current`: album order and repeat-one under Automix loop straight on.
+fn transition_for(
+    setting: Transition,
+    current: Option<&Track>,
+    next: Option<&Track>,
+) -> Transition {
+    match next {
+        Some(next)
+            if !in_album_order(current, next)
+                && (setting != Transition::Automix || current.is_none_or(|c| c.id != next.id)) =>
+        {
+            setting
+        }
+        _ => Transition::Gapless,
+    }
+}
+
 /// How the next track comes in, read again as its stream arrives, so a
 /// toggle meanwhile counts.
 fn next_transition(state: &State) -> Transition {
-    match state.queue.peek_next() {
-        Some(next) if !in_album_order(state.queue.current(), next) => state.settings.transition(),
-        _ => Transition::Gapless,
-    }
+    transition_for(
+        state.settings.transition(),
+        state.queue.current(),
+        state.queue.peek_next(),
+    )
+}
+
+/// "End of song" never advances, so sung spans only run whilst Automix is active.
+fn is_automixing(state: &State) -> bool {
+    state.sleep != Some(Sleep::EndOfSong) && next_transition(state) == Transition::Automix
 }
 
 /// Where the current and next songs are sung, for Automix alone, by the
@@ -56,16 +80,99 @@ fn sung_for(state: &State, transition: Transition, next_id: &str) -> Sung {
     }
 }
 
+/// Checks downloads, persistent lyrics cache, and matched embedded lyrics off-thread.
+/// `Ok(Some(spans))` is conclusive (`None` inside means confirmed untimed); `Ok(None)` missed.
+async fn read_sung_from_disk(
+    id: String,
+    pick: settings::Pick,
+    downloaded: bool,
+    matched_file: Option<PathBuf>,
+) -> api::Result<Option<Option<Vec<Range<f64>>>>> {
+    let embedded = match matched_file {
+        Some(path) if crate::local::owns(&path) => {
+            tokio::task::spawn_blocking(move || crate::local::lyrics(&path))
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    };
+    if downloaded && let Some(found) = downloads::read_lyrics(id.clone()).await {
+        let merged = merge_embedded_lyrics(found, embedded);
+        return Ok(Some(sung_as_picked(&merged, pick)));
+    }
+    let cached = tokio::task::spawn_blocking(move || crate::lyrics_cache::get(&id))
+        .await
+        .ok()
+        .flatten();
+    if let Some(entry) = cached {
+        let merged = merge_embedded_lyrics(entry.lyrics, embedded);
+        if let Some(spans) = sung_as_picked(&merged, pick) {
+            return Ok(Some(Some(spans)));
+        }
+        if entry.whole {
+            return Ok(Some(None));
+        }
+        return Ok(None);
+    }
+    if let Some(file_lyrics) = embedded
+        && let Some(spans) = sung_as_picked(&[file_lyrics], pick)
+    {
+        return Ok(Some(Some(spans)));
+    }
+    Ok(None)
+}
+
 impl App {
+    /// True when an upcoming music video is still waiting on its song-version lookup or resolve.
+    fn awaits_song_version(&self, state: &State, track: &Track) -> bool {
+        if !track.video
+            || state.queue.current().is_some_and(|c| c.id == track.id)
+            || state.downloads.contains(&track.id)
+            || state.versions.is_picked(&track.id)
+            || self.has_own_flac(track)
+        {
+            return false;
+        }
+        match state.song_versions.peek(&track.id) {
+            None => true,
+            Some(Some(song)) if !state.leaves_out(song) => {
+                state.playback.prefetching.contains(&song.id)
+            }
+            _ => state.song_versions_looking.contains_key(&track.id),
+        }
+    }
+
+    /// Replans a queued Automix transition once late-arriving lyrics reveal sung spans.
+    pub(in crate::app) fn push_queued_sung(&self, id: &str) {
+        let sung = {
+            let state = self.state.borrow();
+            let Some((queued_id, ..)) = &state.playback.queued else {
+                return;
+            };
+            let current_id = state.queue.current().map(|t| t.id.as_str());
+            if (id != queued_id && Some(id) != current_id) || !is_automixing(&state) {
+                return;
+            }
+            sung_for(&state, Transition::Automix, queued_id)
+        };
+        self.player.update_next_sung(sung);
+    }
+
     /// Looks up where the current and next songs are sung while the next
-    /// would come in by Automix, which keeps their voices apart.
+    /// would come in by Automix, checking panel/disk caches before network.
     pub(in crate::app) fn prefetch_sung(self: &Rc<Self>) {
-        let ids = {
+        let (pushed, disk_checks, network_only) = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
-            let playing = [state.queue.current(), state.queue.peek_next()];
-            let wanted = |id: &String| playing.iter().flatten().any(|t| t.id == *id);
-            // An aborted lookup never answers, so its song is asked afresh.
+            let playing = [
+                state.queue.current().cloned(),
+                state.queue.peek_next().cloned(),
+            ];
+            let current_id = state.queue.current().map(|t| t.id.clone());
+            let automix = is_automixing(state);
+            let wanted = |id: &String| automix && playing.iter().flatten().any(|t| t.id == *id);
+            // Disabling Automix, setting EndOfSong, or skipping aborts stale lookups at once.
             state.sung_fetching.retain(|id, handle| {
                 let keep = wanted(id);
                 if !keep {
@@ -74,74 +181,178 @@ impl App {
                 }
                 keep
             });
-            // "End of song" never plays the next.
-            if state.sleep == Some(Sleep::EndOfSong)
-                || next_transition(state) != Transition::Automix
-            {
+            state.sung_local_checked.retain(|id| wanted(id));
+            if !state.playback.started || !automix {
                 return;
             }
             if state.sung_spans.len() >= SUNG_LIMIT {
                 state.sung_spans.retain(|id, _| wanted(id));
             }
-            let mut ids = Vec::new();
+            let network_allowed = !self.player.is_paused()
+                && !self.skips_prefetch()
+                && !crate::platform::network::offline();
+            let mut pushed = Vec::new();
+            let mut disk_checks = Vec::new();
+            let mut network_only = Vec::new();
             for track in playing.into_iter().flatten() {
-                // Not videos, episodes or local files; the panel's fetch calls back.
-                if track.video
-                    || track.is_episode()
-                    || !api::is_video_id(&track.id)
+                // Episodes never Automix voice-avoid; an active panel fetch calls back when done.
+                if track.is_episode() || state.lyrics.is_fetching(&track.id) {
+                    continue;
+                }
+                // Panel lyrics outlive their cache and upgrade any earlier empty or failed lookup.
+                if let Some(kept) = state.lyrics.sung(&track.id) {
+                    let upgrade = !state.sung_spans.contains_key(&track.id)
+                        || (kept.is_some() && state.sung_spans.get(&track.id) != Some(&kept));
+                    if upgrade {
+                        if let Some(handle) = state.sung_fetching.remove(&track.id) {
+                            handle.abort();
+                        }
+                        state.sung_local_checked.remove(&track.id);
+                        state.sung_spans.insert(track.id.clone(), kept);
+                        pushed.push(track.id.clone());
+                    }
+                    continue;
+                }
+                if !api::is_video_id(&track.id)
                     || state.sung_spans.contains_key(&track.id)
-                    || state.lyrics.is_fetching(&track.id)
+                    || state.sung_fetching.contains_key(&track.id)
                 {
                     continue;
                 }
-                // The panel's lyrics are copied, outliving its cache.
-                let kept = state.lyrics.sung(&track.id);
-                if kept.is_none() {
-                    let downloaded = state.downloads.contains(&track.id);
-                    ids.push((
-                        track.id.clone(),
-                        state.lyrics.picks.get(&track.id),
-                        downloaded,
-                    ));
-                }
-                state.sung_spans.insert(track.id.clone(), kept.flatten());
-            }
-            ids
-        };
-        for (id, pick, downloaded) in ids {
-            let api = self.api.clone();
-            let work = {
-                let id = id.clone();
-                async move {
-                    // A download's saved lyrics, as picked, before the network.
-                    if downloaded && let Some(found) = downloads::read_lyrics(id.clone()).await {
-                        return Ok(sung_as_picked(&found, pick));
+                let is_next_only = current_id.as_deref() != Some(track.id.as_str());
+                let awaits_version = is_next_only && self.awaits_song_version(state, &track);
+                let allow_network = network_allowed
+                    && (!is_next_only || (!self.prefetch_pending.get() && !awaits_version));
+                let pick = state.lyrics.picks.get(&track.id);
+                if state.sung_local_checked.contains(&track.id) {
+                    if allow_network {
+                        network_only.push((track.id.clone(), pick));
                     }
-                    // A guess with no source picked: the nudge may have been for another's.
-                    let by = pick.applied_to(Source::YouTube).seconds();
-                    (api.sung(&id).await).map(|spans| spans.map(|spans| shifted(spans, by)))
+                    continue;
                 }
+                let downloaded = state.downloads.contains(&track.id);
+                let matched = self.matched_local_file(&track);
+                disk_checks.push((track.id.clone(), pick, downloaded, matched));
+            }
+            (pushed, disk_checks, network_only)
+        };
+        for id in pushed {
+            self.push_queued_sung(&id);
+        }
+        for (id, pick, downloaded, matched) in disk_checks {
+            self.spawn_sung_disk(id, pick, downloaded, matched);
+        }
+        for (id, pick) in network_only {
+            self.spawn_sung_network(id, pick);
+        }
+    }
+
+    fn spawn_sung_disk(
+        self: &Rc<Self>,
+        id: String,
+        pick: settings::Pick,
+        downloaded: bool,
+        matched: Option<PathBuf>,
+    ) {
+        let work = read_sung_from_disk(id.clone(), pick.clone(), downloaded, matched);
+        let task_id = Rc::new(Cell::new(None));
+        let my_id = Rc::clone(&task_id);
+        let key = id.clone();
+        let handle = self.spawn(work, move |app, result| {
+            let active = {
+                let mut state = app.state.borrow_mut();
+                take_matching_handle(&mut state.sung_fetching, &id, my_id.get())
             };
-            // Keyed by song, so a late answer only changes the map. A failure
-            // stays unknown, so queue edits offline don't ask again.
-            let handle = self.spawn(work, {
-                let id = id.clone();
-                move |app, result| {
-                    let spans = result.unwrap_or_else(|e| {
-                        log::debug!("{id}: could not find where it is sung: {e}");
-                        None
-                    });
+            if !active {
+                return;
+            }
+            if let Ok(Some(spans)) = result {
+                {
                     let mut state = app.state.borrow_mut();
-                    state.sung_fetching.remove(&id);
-                    state.sung_spans.insert(id, spans);
+                    state.sung_local_checked.remove(&id);
+                    state.sung_spans.insert(id.clone(), spans);
                 }
+                app.push_queued_sung(&id);
+                return;
+            }
+            // Re-check live network eligibility on the UI thread before hitting YouTube.
+            let still_allowed = !app.player.is_paused()
+                && !app.skips_prefetch()
+                && !crate::platform::network::offline()
+                && {
+                    let state = app.state.borrow();
+                    let is_next_only = state.queue.current().is_none_or(|t| t.id != id);
+                    let in_play =
+                        !is_next_only || state.queue.peek_next().is_some_and(|t| t.id == id);
+                    let awaiting = is_next_only
+                        && (app.prefetch_pending.get()
+                            || state.song_versions_looking.contains_key(&id)
+                            || state
+                                .queue
+                                .peek_next()
+                                .filter(|t| t.id == id)
+                                .is_some_and(|t| app.awaits_song_version(&state, t)));
+                    state.playback.started
+                        && is_automixing(&state)
+                        && in_play
+                        && !state.sung_spans.contains_key(&id)
+                        && !awaiting
+                };
+            if still_allowed {
+                app.spawn_sung_network(id, pick);
+            } else {
+                // Leave `sung_spans` unpoisoned so unpausing or leaving Battery Saver can still fetch.
+                let mut state = app.state.borrow_mut();
+                if !state.sung_spans.contains_key(&id) {
+                    state.sung_local_checked.insert(id);
+                }
+            }
+        });
+        task_id.set(Some(handle.id()));
+        if let Some(old) = self.state.borrow_mut().sung_fetching.insert(key, handle) {
+            old.abort();
+        }
+    }
+
+    fn spawn_sung_network(self: &Rc<Self>, id: String, pick: settings::Pick) {
+        let api = self.api.clone();
+        let ask_id = id.clone();
+        let work = async move {
+            // A guess with no source picked: the nudge may have been for another's.
+            let by = pick.applied_to(Source::YouTube).seconds();
+            (api.sung(&ask_id).await).map(|spans| spans.map(|spans| shifted(spans, by)))
+        };
+        let task_id = Rc::new(Cell::new(None));
+        let my_id = Rc::clone(&task_id);
+        let key = id.clone();
+        let handle = self.spawn(work, move |app, result| {
+            let active = {
+                let mut state = app.state.borrow_mut();
+                take_matching_handle(&mut state.sung_fetching, &id, my_id.get())
+            };
+            if !active {
+                return;
+            }
+            let spans = result.unwrap_or_else(|e| {
+                log::debug!("{id}: could not find where it is sung: {e}");
+                None
             });
-            self.state.borrow_mut().sung_fetching.insert(id, handle);
+            {
+                let mut state = app.state.borrow_mut();
+                state.sung_local_checked.remove(&id);
+                state.sung_spans.insert(id.clone(), spans);
+            }
+            app.push_queued_sung(&id);
+        });
+        task_id.set(Some(handle.id()));
+        if let Some(old) = self.state.borrow_mut().sung_fetching.insert(key, handle) {
+            old.abort();
         }
     }
 
     pub(in crate::app) fn change_transition(self: &Rc<Self>, change: impl FnOnce(&mut Settings)) {
         self.update_settings(change);
+        self.follow_beat_model();
         // A track queued with the old setting is queued again.
         self.unqueue_next();
         self.prefetch_sung();
@@ -155,22 +366,25 @@ impl App {
 
     /// Runs every tick, so it copies nothing until a track is due.
     pub(in crate::app) fn update_gapless(self: &Rc<Self>, position: f64) {
+        let beat_model = self.beat_model_installed();
         let (stale, due, generation, episode) = {
             let state = self.state.borrow();
             let playback = &state.playback;
             let next = state.queue.peek_next();
             let transition = next_transition(&state);
+            let modelling = state.settings.automix && beat_model;
             // Opening takes clock time; what is held is in song time.
-            let lead = GAPLESS_LEAD_SECS * f64::from(state.speed()) + transition.hold_secs();
+            let lead =
+                GAPLESS_LEAD_SECS * f64::from(state.speed()) + transition.hold_secs_for(modelling);
             // Only resolved ahead, never queued, as `start_current` gives an
             // episode its place and its show's speed.
             let episode = next.is_some_and(Track::is_episode)
                 || state.queue.current().is_some_and(Track::is_episode);
-            let next = next.map(|t| t.id.as_str());
+            let next_id = next.map(|t| t.id.as_str());
             let stale = playback
                 .queued
                 .as_ref()
-                .is_some_and(|(id, ..)| next != Some(id.as_str()));
+                .is_some_and(|(id, ..)| next_id != Some(id.as_str()));
             let near_end = playback.started
                 && state.sleep != Some(Sleep::EndOfSong)
                 && playback.duration > 0.0
@@ -178,20 +392,21 @@ impl App {
                 && (playback.queued.is_none() || stale);
             // One still prefetching is taken from `prefetched` once it lands.
             let due = next
-                .filter(|id| {
+                .filter(|t| {
                     near_end
-                        && playback.queue_tried.as_deref() != Some(*id)
-                        && !playback.prefetching.contains(*id)
+                        && playback.queue_tried.as_deref() != Some(t.id.as_str())
+                        && !playback.prefetching.contains(&t.id)
                 })
-                .map(str::to_owned);
+                .cloned();
             (stale, due, playback.generation, episode)
         };
         if stale {
             self.unqueue_next();
         }
-        let Some(next_id) = due else {
+        let Some(next_track) = due else {
             return;
         };
+        let next_id = next_track.id.clone();
         // On repeat-one, the player's download plays again.
         let held = self.held_stream(&next_id);
         let prefetched = {
@@ -202,7 +417,7 @@ impl App {
         // Kept with the stream, so one put back stays only as fresh as it was.
         let resolved_at = prefetched.as_ref().map_or_else(Instant::now, |(_, at)| *at);
         let prefetched = prefetched.map(|(stream, _)| stream);
-        let resolve = self.resolve_future(next_id.clone(), prefetched, false);
+        let resolve = self.resolve_future(&next_track, prefetched, false);
         self.spawn(resolve, move |app, result| {
             let (current, still_next) = {
                 let state = app.state.borrow();
@@ -219,10 +434,11 @@ impl App {
                         let transition = next_transition(&state);
                         (transition, sung_for(&state, transition, &next_id))
                     };
-                    app.player.queue_next(
+                    app.player.queue_next_cached(
                         app.stream_spec(&next_id, stream.clone(), 0.0),
                         transition,
                         sung,
+                        automix_key(&next_id, &stream),
                     );
                     let playback = &mut app.state.borrow_mut().playback;
                     playback.queued = Some((next_id, stream, resolved_at));
@@ -266,14 +482,20 @@ impl App {
             playback.queue_tried = None;
             playback.resume = None;
             playback.reopen = None;
+            if playback.exhausted_autoplay_seed.as_deref() != Some(track.id.as_str()) {
+                playback.exhausted_autoplay_seed = None;
+            }
         }
+        self.flush_pending_radio();
+        self.clear_deferred();
         self.present(&track, 0.0);
         self.record_play();
         self.show_stream(&stream);
         (self.state.borrow_mut().playback).set_playing(id, stream, resolved_at);
         self.ui().set_np_loading(false);
         self.update_media_state();
-        self.extend_with_radio_if_ending();
+        self.maybe_schedule_automix_save();
+        self.check_sponsorblock(0.0);
         self.prefetch_next();
     }
 }
@@ -282,9 +504,10 @@ impl App {
 mod tests {
     use super::*;
 
-    fn track(album: Option<&str>, track_nr: Option<u16>) -> Track {
+    fn track(id: &str, album: Option<&str>, track_nr: Option<u16>) -> Track {
         Track {
-            album: album.map(|id| (id.into(), "Album".into())),
+            id: id.into(),
+            album: album.map(|album_id| (album_id.into(), "Album".into())),
             track_nr,
             ..Default::default()
         }
@@ -292,30 +515,64 @@ mod tests {
 
     #[test]
     fn runs_an_album_on_without_fading() {
-        let first = track(Some("a"), Some(1));
-        assert!(in_album_order(Some(&first), &track(Some("a"), Some(2))));
+        let first = track("t1", Some("a"), Some(1));
+        assert!(in_album_order(
+            Some(&first),
+            &track("t2", Some("a"), Some(2))
+        ));
         assert!(
-            in_album_order(Some(&first), &track(Some("a"), None)),
+            in_album_order(Some(&first), &track("t3", Some("a"), None)),
             "numbers unknown, assumed in order"
         );
     }
 
     #[test]
     fn fades_between_anything_else() {
-        let first = track(Some("a"), Some(1));
+        let first = track("t1", Some("a"), Some(1));
         assert!(
-            !in_album_order(Some(&first), &track(Some("a"), Some(5))),
+            !in_album_order(Some(&first), &track("t5", Some("a"), Some(5))),
             "shuffled"
         );
-        assert!(!in_album_order(Some(&first), &track(Some("b"), Some(2))));
         assert!(!in_album_order(
-            Some(&track(None, None)),
-            &track(None, None)
+            Some(&first),
+            &track("t2", Some("b"), Some(2))
+        ));
+        assert!(!in_album_order(
+            Some(&track("u1", None, None)),
+            &track("u2", None, None)
         ));
         assert!(!in_album_order(None, &first));
         assert!(!in_album_order(
-            Some(&track(Some("a"), Some(u16::MAX))),
-            &track(Some("a"), Some(0))
+            Some(&track("max", Some("a"), Some(u16::MAX))),
+            &track("zero", Some("a"), Some(0))
         ));
+    }
+
+    #[test]
+    fn loops_repeat_one_straight_on_under_automix() {
+        let song = track("same", None, None);
+        let other = track("other", None, None);
+        assert_eq!(
+            transition_for(Transition::Automix, Some(&song), Some(&song)),
+            Transition::Gapless,
+            "repeat-one loops gapless rather than Automixing into itself"
+        );
+        assert_eq!(
+            transition_for(Transition::Crossfade(4.0), Some(&song), Some(&song)),
+            Transition::Crossfade(4.0),
+            "explicit crossfade setting still applies on repeat-one"
+        );
+        assert_eq!(
+            transition_for(Transition::Automix, Some(&song), Some(&other)),
+            Transition::Automix
+        );
+        assert_eq!(
+            transition_for(Transition::Automix, None, Some(&song)),
+            Transition::Automix
+        );
+        assert_eq!(
+            transition_for(Transition::Automix, Some(&song), None),
+            Transition::Gapless
+        );
     }
 }
