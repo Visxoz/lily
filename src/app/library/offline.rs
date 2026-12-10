@@ -11,15 +11,17 @@ use std::{
 
 use slint::{ComponentHandle, Model};
 
-use crate::app::{App, browse::page::track_list_page};
+use crate::app::{App, browse::page::track_list_page, playback::premium_state::PREMIUM_NO};
 use crate::{
     Api as ApiGlobal, RowKind,
-    api::{self, Route, Track},
+    api::{self, Header, Page, QueueMode, Route, Section, Track},
     audio::Normalise,
+    audio_cache::AudioCache,
     downloads::Saved,
     i18n::{tr, trn},
-    local,
+    local::{self, cache::LocalCache},
     platform::file_dialog::Pick,
+    settings::Quality,
     streams::{self, ResolvedStream},
 };
 
@@ -39,6 +41,55 @@ fn scan_library(library: &Mutex<Option<local::Library>>) -> (Vec<Track>, u64) {
     (tracks, library.revision())
 }
 
+/// Builds the Downloads page from permanent downloads plus heard songs still in the audio cache.
+pub(super) fn downloads_page<'a>(
+    downloaded: Vec<Track>,
+    heard: impl IntoIterator<Item = &'a Track>,
+    cached_ids: &HashSet<String>,
+) -> Option<Page> {
+    let held: HashSet<&str> = downloaded.iter().map(|t| t.id.as_str()).collect();
+    let saved_while_playing: Vec<Track> = heard
+        .into_iter()
+        .filter(|t| cached_ids.contains(&t.id) && !held.contains(t.id.as_str()))
+        .cloned()
+        .collect();
+    if downloaded.is_empty() && saved_while_playing.is_empty() {
+        return None;
+    }
+    let meta = if downloaded.is_empty() {
+        String::new()
+    } else {
+        api::songs(downloaded.len() as u64)
+    };
+    let mut sections = Vec::with_capacity(2);
+    if !downloaded.is_empty() {
+        sections.push(Section::Tracks {
+            title: String::new(),
+            tracks: downloaded,
+            mode: QueueMode::Section,
+            numbered: false,
+        });
+    }
+    if !saved_while_playing.is_empty() {
+        sections.push(Section::Tracks {
+            title: tr!("Saved while playing").to_owned(),
+            tracks: saved_while_playing,
+            mode: QueueMode::Section,
+            numbered: false,
+        });
+    }
+    Some(Page {
+        header: Some(Header {
+            label: tr!("Offline").to_owned(),
+            title: tr!("Downloads").to_owned(),
+            meta,
+            ..Default::default()
+        }),
+        sections,
+        ..Default::default()
+    })
+}
+
 /// A local file plays as the decoders find it, which the badge names by
 /// its extension.
 fn local_stream(path: &Path) -> ResolvedStream {
@@ -53,6 +104,114 @@ fn local_stream(path: &Path) -> ResolvedStream {
 }
 
 impl App {
+    /// The user's own local file matched to `track`, if `own_flacs` is enabled.
+    pub(in crate::app) fn matched_local_file(&self, track: &Track) -> Option<PathBuf> {
+        let own = self.own_flacs.borrow();
+        let matches = &own.as_ref()?.1;
+        if !api::is_video_id(&track.id) || self.own_flacs_failed.borrow().contains(&track.id) {
+            return None;
+        }
+        let (path, _) = matches.find(track)?;
+        Some(PathBuf::from(path))
+    }
+
+    /// Caches embedded cover art first in `LocalCache`, falling back to YouTube only when absent.
+    pub(in crate::app) fn keep_matched_cover(self: &Rc<Self>, track: &Track) {
+        let Some(local_file) = self.matched_local_file(track) else {
+            return;
+        };
+        let id = track.id.clone();
+        let checked_key = local_file.to_string_lossy().into_owned();
+        let check_embedded = !self.embedded_cover_checked.borrow().contains(&checked_key);
+        let url = track.large_thumb().filter(|u| crate::http::allowed(u));
+        let rt = self.rt.clone();
+        self.spawn(
+            async move {
+                let cache = LocalCache::default();
+                let path = cache.cover_path(&id)?;
+                if rt
+                    .spawn_blocking(move || path.is_file())
+                    .await
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+                let mut missing_embedded = false;
+                if check_embedded {
+                    let cache_local = cache.clone();
+                    let id_local = id.clone();
+                    let file_local = local_file.clone();
+                    let kept = rt
+                        .spawn_blocking(move || {
+                            cache_local.keep_cover_or_embedded(&id_local, None, &file_local)
+                        })
+                        .await
+                        .unwrap_or(false);
+                    if kept {
+                        return None;
+                    }
+                    missing_embedded = true;
+                }
+                let bytes = match url {
+                    Some(url) => match crate::http::client()
+                        .get(&url)
+                        .timeout(Duration::from_secs(20))
+                        .send()
+                        .await
+                        .and_then(reqwest::Response::error_for_status)
+                    {
+                        Ok(response) => crate::http::body(response, 10 << 20).await.ok(),
+                        Err(_) => None,
+                    },
+                    None => None,
+                };
+                if let Some(bytes) = bytes {
+                    let _ = rt
+                        .spawn_blocking(move || {
+                            cache.keep_cover_or_embedded(&id, Some(&bytes), &local_file);
+                        })
+                        .await;
+                }
+                missing_embedded.then_some(())
+            },
+            move |app, missing_embedded| {
+                if missing_embedded.is_some() {
+                    app.embedded_cover_checked.borrow_mut().insert(checked_key);
+                }
+            },
+        );
+    }
+
+    /// Loads offline cover bytes from `LocalCache` (or the matched file's tags) and decodes to `edge`.
+    pub(in crate::app) fn load_matched_offline_cover(
+        self: &Rc<Self>,
+        video_id: String,
+        local_file: PathBuf,
+        edge: u32,
+        apply: impl FnOnce(&Rc<Self>, slint::Image, Option<slint::Color>) + 'static,
+    ) {
+        let work = self.rt.spawn_blocking(move || {
+            let bytes = LocalCache::default().read_cover(&video_id, Some(&local_file))?;
+            let img = image::load_from_memory(&bytes).ok()?;
+            let resized = if img.width().max(img.height()) > edge {
+                img.resize(edge, edge, image::imageops::FilterType::Triangle)
+            } else {
+                img
+            };
+            let rgba = resized.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let raw = rgba.into_raw();
+            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&raw, w, h);
+            let accent = crate::images::look_from_rgba(&buf).map(|(color, ..)| color);
+            Some((buf, accent))
+        });
+        self.spawn(work, move |app, decoded| {
+            if let Ok(Some((buf, accent))) = decoded {
+                apply(app, slint::Image::from_rgba8(buf), accent);
+            }
+        });
+    }
+
     /// `video_id`'s song among the user's own FLAC files, while the setting
     /// is on and its file hasn't failed this run, once its file is found there.
     pub(in crate::app) fn own_flac(
@@ -104,8 +263,8 @@ impl App {
         (self.own_flacs_loudness.borrow_mut()).insert(id.clone(), None);
         let ask = async move {
             let visitor = api.visitor_data(false).await?;
-            match streams::resolve(&video_id, &visitor, None, None).await {
-                Ok(stream) => Ok(stream.loudness_db),
+            match streams::loudness(&video_id, &visitor).await {
+                Ok(db) => Ok(db),
                 // One these clients never play, as an upload, has none to give.
                 Err(e) if e.lasting => Ok(None),
                 Err(e) => Err(e.message),
@@ -132,11 +291,17 @@ impl App {
         own
     }
 
-    /// Plays songs from the user's own FLAC files, or stops.
+    /// Plays songs from the user's own audio files, or stops and clears their offline cache.
     pub(in crate::app) fn set_own_flacs(self: &Rc<Self>, on: bool) {
         self.update_settings(|s| s.own_flacs = on);
         // The next track, queued from one or the other, is queued again.
         self.unqueue_next();
+        if !on {
+            self.embedded_cover_checked.borrow_mut().clear();
+            self.rt.spawn_blocking(|| {
+                LocalCache::default().keep_only(&HashSet::new());
+            });
+        }
         self.local_files_changed();
     }
 
@@ -188,10 +353,10 @@ impl App {
         self.download_next();
     }
 
-    /// Starts the first queued download unless one is under way. The queue's
-    /// first track is the one downloading.
+    /// Starts the first queued download unless one is under way. Adopts a complete
+    /// `AudioCache` copy before calling `/player` so played tracks download with zero wire cost.
     fn download_next(self: &Rc<Self>) {
-        let track = {
+        let (track, quality, allow_premium) = {
             let mut state = self.state.borrow_mut();
             if state.downloading {
                 return;
@@ -200,9 +365,41 @@ impl App {
                 return;
             };
             state.downloading = true;
-            track
+            let quality = state.settings.quality;
+            let allow_premium = state.signed_in
+                && !track.video
+                && quality == Quality::High
+                && self.premium.status() != PREMIUM_NO;
+            (track, quality, allow_premium)
         };
-        let resolve = self.keeping_future(track.id.clone());
+        if !track.upload && AudioCache::default().may_hold(&track.id) {
+            let probe_track = track.clone();
+            let adopt = self.rt.spawn_blocking(move || {
+                let cache = AudioCache::default();
+                let mut stream = cache.find(&probe_track.id, quality, allow_premium)?;
+                let src = stream.file.take()?;
+                match Saved::adopt(probe_track, stream, src) {
+                    Ok(saved) => {
+                        cache.remove(&saved.track.id);
+                        Some(saved)
+                    }
+                    Err(e) => {
+                        log::debug!("could not adopt cached download; resolving fresh: {e}");
+                        None
+                    }
+                }
+            });
+            self.spawn(adopt, move |app, result| match result {
+                Ok(Some(saved)) => app.download_done(Ok(saved)),
+                _ => app.resolve_download(track),
+            });
+            return;
+        }
+        self.resolve_download(track);
+    }
+
+    fn resolve_download(self: &Rc<Self>, track: Track) {
+        let resolve = self.keeping_future(&track);
         self.spawn(resolve, move |app, result| match result {
             Ok(stream) => app.save_download(track, stream),
             Err(e) => app.download_done(Err((track.title, e))),
@@ -236,7 +433,8 @@ impl App {
                 let track = saved.track.clone();
                 self.state.borrow_mut().downloads.insert(saved);
                 self.downloads_changed();
-                self.keep_download_lyrics(track);
+                self.keep_download_lyrics(track.clone());
+                self.prefetch_sponsorblock(track);
                 if finished {
                     self.toast(tr!("Downloads are ready to play offline"));
                 }
@@ -246,6 +444,13 @@ impl App {
             }
         }
         self.download_next();
+    }
+
+    /// Queues a batch of selected tracks for offline download.
+    pub(in crate::app) fn download_tracks_batch(self: &Rc<Self>, tracks: Vec<Track>) {
+        if !tracks.is_empty() {
+            self.download(tracks);
+        }
     }
 
     pub(in crate::app) fn remove_download(self: &Rc<Self>, id: &str) {
@@ -259,6 +464,32 @@ impl App {
             self.drop_download_lyrics(id);
             self.downloads_changed();
         }
+    }
+
+    /// Removes multiple downloaded tracks in one save and UI refresh.
+    pub(in crate::app) fn remove_downloads_batch(self: &Rc<Self>, ids: &[String]) {
+        let mut removed = Vec::new();
+        {
+            let mut state = self.state.borrow_mut();
+            for id in ids {
+                state.playback.prefetched.remove(id.as_str());
+                if state.downloads.remove(id) {
+                    removed.push(id.clone());
+                }
+            }
+        }
+        if removed.is_empty() {
+            return;
+        }
+        for id in &removed {
+            self.drop_download_lyrics(id);
+        }
+        self.downloads_changed();
+        self.toast(trn!(
+            "Removed {n} download",
+            "Removed {n} downloads",
+            removed.len() as u64
+        ));
     }
 
     fn downloads_changed(self: &Rc<Self>) {
@@ -314,11 +545,34 @@ impl App {
     }
 
     pub(in crate::app) fn show_downloads(self: &Rc<Self>) {
-        let tracks = self.state.borrow().downloads.tracks();
-        self.show_or_empty(
-            track_list_page(tr!("Offline"), tr!("Downloads"), tracks),
-            tr!("Songs you download will show up here."),
-        );
+        let cache = AudioCache::default();
+        if let Some(cached_ids) = cache.ready_complete_ids() {
+            self.show_downloads_with(&cached_ids);
+            return;
+        }
+        // Startup sweep hasn't finished yet, so show permanent downloads now and fill cached ones off-thread.
+        self.show_downloads_with(&HashSet::new());
+        let generation = self.state.borrow().page_generation;
+        let scan = self.rt.spawn_blocking(move || cache.complete_ids());
+        self.spawn(scan, move |app, result| {
+            let Ok(cached_ids) = result else { return };
+            let still_here = {
+                let state = app.state.borrow();
+                state.route == Route::Downloads && state.page_generation == generation
+            };
+            if still_here && !cached_ids.is_empty() {
+                app.prepare_reshow();
+                app.show_downloads_with(&cached_ids);
+            }
+        });
+    }
+
+    fn show_downloads_with(self: &Rc<Self>, cached_ids: &HashSet<String>) {
+        let page = {
+            let state = self.state.borrow();
+            downloads_page(state.downloads.tracks(), state.history.heard(), cached_ids)
+        };
+        self.show_or_empty(page, tr!("Songs you download will show up here."));
     }
 
     /// Shows the Downloads page again where it was scrolled, should it be open.
@@ -352,6 +606,64 @@ impl App {
         self.show_or_empty(page, tr!("No music was found in your folders."));
     }
 
+    fn next_own_flacs_generation(&self) -> u64 {
+        let next = self.own_flacs_generation.get().wrapping_add(1);
+        self.own_flacs_generation.set(next);
+        next
+    }
+
+    /// Installs freshly built local FLAC matches and re-queues the next track if its file changed.
+    fn apply_own_flacs(self: &Rc<Self>, flacs: Option<(u64, Arc<local::Matches>)>) {
+        if flacs.is_some() && self.state.borrow().settings.own_flacs {
+            let old = self.own_flacs.replace(flacs);
+            self.own_flacs_failed.borrow_mut().clear();
+            self.embedded_cover_checked.borrow_mut().clear();
+            let differs = (self.state.borrow().queue.peek_next()).is_some_and(|next| {
+                let new = self.own_flacs.borrow();
+                let was = old.as_ref().and_then(|(_, m)| m.find(next));
+                was != new.as_ref().and_then(|(_, m)| m.find(next))
+            });
+            if differs {
+                self.unqueue_next();
+            }
+        }
+    }
+
+    /// Rebuilds `own_flacs` from the in-memory scan with current manual match overrides.
+    pub(in crate::app) fn reload_own_flacs_with_overrides(self: &Rc<Self>) {
+        let matches_gen = self.next_own_flacs_generation();
+        let overrides = {
+            let state = self.state.borrow();
+            if !state.settings.own_flacs || state.settings.local_folders.is_empty() {
+                drop(state);
+                self.own_flacs.take();
+                return;
+            }
+            state.local_matches.clone()
+        };
+        // Mark the cached revision dirty so a concurrent folder scan still rebuilds with these overrides.
+        if let Some((revision, _)) = self.own_flacs.borrow_mut().as_mut() {
+            *revision = u64::MAX;
+        }
+        let library = Arc::clone(&self.local);
+        let rebuild = self.rt.spawn_blocking(move || {
+            let mut library = library.lock().unwrap_or_else(PoisonError::into_inner);
+            let library = library.get_or_insert_with(local::Library::load);
+            (
+                library.revision(),
+                Arc::new(local::Matches::with_overrides(library, &overrides)),
+            )
+        });
+        self.spawn(rebuild, move |app, result| {
+            if app.own_flacs_generation.get() != matches_gen {
+                return;
+            }
+            if let Ok(flacs) = result {
+                app.apply_own_flacs(Some(flacs));
+            }
+        });
+    }
+
     /// After files in the folders came, went or changed, as at the start:
     /// songs whose files have gone leave the queue, and Local files is read
     /// again should it be open, as are the FLAC files songs play from. One
@@ -362,13 +674,14 @@ impl App {
             settings.own_flacs && !settings.local_folders.is_empty()
         };
         if !matching {
+            self.next_own_flacs_generation();
             self.own_flacs.take();
         }
         if self.local_check.get().is_some() {
             self.local_check.set(Some(true));
             return;
         }
-        let (paths, scan, shown, generation) = {
+        let (paths, scan, shown, generation, overrides) = {
             let state = self.state.borrow();
             let paths: HashSet<String> = (state.queue.items())
                 .filter(|t| t.is_local())
@@ -377,40 +690,36 @@ impl App {
             let shown =
                 state.route == Route::LocalFiles && !state.settings.local_folders.is_empty();
             let scan = (matching || shown).then(|| Arc::clone(&self.local));
-            (paths, scan, shown, state.page_generation)
+            let overrides = matching.then(|| state.local_matches.clone());
+            (paths, scan, shown, state.page_generation, overrides)
         };
         if paths.is_empty() && scan.is_none() {
             return;
         }
+        let matches_gen = matching.then(|| self.next_own_flacs_generation());
         // Read again only once the library changed.
         let read = (self.own_flacs.borrow().as_ref()).map(|(revision, _)| *revision);
         self.local_check.set(Some(false));
         let check = self.rt.spawn_blocking(move || {
             let scanned = scan.as_deref().map(scan_library);
-            let flacs = scan.filter(|_| matching).and_then(|library| {
+            let flacs = scan.zip(overrides).and_then(|(library, overrides)| {
                 let library = library.lock().unwrap_or_else(PoisonError::into_inner);
                 let library = library.as_ref()?;
                 let revision = library.revision();
-                (read != Some(revision)).then(|| (revision, Arc::new(local::Matches::new(library))))
+                (read != Some(revision)).then(|| {
+                    (
+                        revision,
+                        Arc::new(local::Matches::with_overrides(library, &overrides)),
+                    )
+                })
             });
             (local::gone(paths), scanned, flacs)
         });
         self.spawn(check, move |app, result| {
             let again = app.local_check.take() == Some(true);
             if let Ok((gone, scanned, flacs)) = result {
-                // Unless turned off meanwhile. A file changed may play now,
-                // so the next track is queued again should its file differ.
-                if flacs.is_some() && app.state.borrow().settings.own_flacs {
-                    let old = app.own_flacs.replace(flacs);
-                    app.own_flacs_failed.borrow_mut().clear();
-                    let differs = (app.state.borrow().queue.peek_next()).is_some_and(|next| {
-                        let new = app.own_flacs.borrow();
-                        let was = old.as_ref().and_then(|(_, m)| m.find(next));
-                        was != new.as_ref().and_then(|(_, m)| m.find(next))
-                    });
-                    if differs {
-                        app.unqueue_next();
-                    }
+                if matches_gen == Some(app.own_flacs_generation.get()) {
+                    app.apply_own_flacs(flacs);
                 }
                 if !gone.is_empty() {
                     app.remove_gone(&gone);
@@ -498,5 +807,63 @@ impl App {
         if self.state.borrow().route == Route::LocalFiles {
             self.reload();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::History;
+
+    fn song(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: format!("Song {id}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn downloads_page_lists_saved_while_playing_newest_heard_first_excluding_downloaded() {
+        let mut history = History::default();
+        for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"] {
+            history.record(&song(id));
+            if id != "ccccccccccc" {
+                history.mark_heard(id);
+            }
+        }
+        let cached = HashSet::from([
+            "bbbbbbbbbbb".to_owned(),
+            "ccccccccccc".to_owned(),
+            "ddddddddddd".to_owned(),
+            "xxxxxxxxxxx".to_owned(),
+        ]);
+
+        // Only cached songs: page shows them under "Saved while playing" with blank download count.
+        let page = downloads_page(Vec::new(), history.heard(), &cached).unwrap();
+        assert_eq!(page.header.as_ref().unwrap().meta, "");
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(page.sections[0].title(), "Saved while playing");
+        let ids: Vec<&str> = page.header_tracks().iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["ddddddddddd", "bbbbbbbbbbb"],
+            "heard only, newest first, skipping unplayed/skipped"
+        );
+
+        // Once ddddddddddd is downloaded, it leaves "Saved while playing" and leads Downloads.
+        let both = downloads_page(vec![song("ddddddddddd")], history.heard(), &cached).unwrap();
+        assert_eq!(both.header.as_ref().unwrap().meta, "1 song");
+        assert_eq!(both.sections.len(), 2);
+        assert_eq!(both.sections[0].title(), "");
+        assert_eq!(both.sections[1].title(), "Saved while playing");
+        let Section::Tracks { tracks, .. } = &both.sections[1] else {
+            panic!("expected tracks section");
+        };
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "bbbbbbbbbbb");
+
+        // Nothing downloaded or cached returns None.
+        assert!(downloads_page(Vec::new(), history.heard(), &HashSet::new()).is_none());
     }
 }
