@@ -1,6 +1,8 @@
 //! Decodes artwork at the size it is drawn, and picks the colours drawn
 //! behind it and in it.
 
+use std::io::Cursor;
+
 use slint::{Color, Rgba8Pixel, SharedPixelBuffer};
 
 use super::{BANNER, HEADER, PLAYER};
@@ -9,15 +11,65 @@ type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 /// The artwork, and its accent and backdrop where `edge` needs them.
 pub(super) type Decoded = (Pixels, Option<Color>, Option<Pixels>);
 
-/// Decodes artwork at `pixels`, drawn at `edge` logical pixels.
-pub(super) fn decode(bytes: &[u8], pixels: u32, edge: u32) -> Option<Decoded> {
-    let image = image::load_from_memory(bytes)
+/// Past 40M pixels a crafted image would ask for hundreds of megabytes of RAM.
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+/// Rejects needle-thin aspect-ratio bombs while keeping wide banners and 20:1 art.
+const MAX_IMAGE_ASPECT: u64 = 32;
+
+fn dimensions_ok((w, h): (u32, u32)) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (w64, h64) = (u64::from(w), u64::from(h));
+    if w64.saturating_mul(h64) > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    if w64.max(h64) > w64.min(h64).saturating_mul(MAX_IMAGE_ASPECT) {
+        return None;
+    }
+    Some((w, h))
+}
+
+/// Checks image header dimensions without decoding pixels, guarding against
+/// 40M-pixel and extreme aspect-ratio bombs.
+pub(crate) fn valid_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+        .and_then(dimensions_ok)
+}
+
+/// Decodes image bytes after verifying 40M-pixel and aspect-ratio bounds.
+fn decode_image(bytes: &[u8]) -> Option<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
         .map_err(|e| log::debug!("undecodable artwork: {e}"))
         .ok()?;
-    // Scale so the shorter side is `pixels`; the UI crops to fill.
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 8 + (4 << 20));
+    reader.limits(limits);
+    let decoder = reader
+        .into_decoder()
+        .map_err(|e| log::debug!("undecodable artwork: {e}"))
+        .ok()?;
+    dimensions_ok(decoder.dimensions())?;
+    image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| log::debug!("undecodable artwork: {e}"))
+        .ok()
+}
+
+/// Scales `image` so its shorter side hits `pixels`, capping the longer at 8x
+/// for banners or 4x for square art.
+fn scale_image(image: image::DynamicImage, pixels: u32, edge: u32) -> image::DynamicImage {
     let (w, h) = (image.width(), image.height());
-    let scale = pixels as f32 / w.min(h).max(1) as f32;
-    let image = if scale < 1.0 {
+    let max_ratio = if edge == BANNER { 8 } else { 4 };
+    let short_scale = pixels as f32 / w.min(h).max(1) as f32;
+    let long_scale = pixels.saturating_mul(max_ratio).max(1) as f32 / w.max(h).max(1) as f32;
+    let scale = short_scale.min(long_scale);
+    if scale < 1.0 {
         image.resize(
             ((w as f32 * scale).round() as u32).max(1),
             ((h as f32 * scale).round() as u32).max(1),
@@ -25,19 +77,46 @@ pub(super) fn decode(bytes: &[u8], pixels: u32, edge: u32) -> Option<Decoded> {
         )
     } else {
         image
-    };
+    }
+}
+
+/// Computes any accent and backdrop `edge` asks for.
+fn look_for_image(image: &image::DynamicImage, edge: u32) -> (Option<Color>, Option<Pixels>) {
     // Only artwork with something drawn behind it needs a colour picked.
-    let small = matches!(edge, PLAYER | HEADER | BANNER).then(|| sample(&image));
+    let small = matches!(edge, PLAYER | HEADER | BANNER).then(|| sample(image));
     let accent = small.as_ref().map(accent_of);
     let backdrop = match edge {
         PLAYER => small.as_ref().map(backdrop_of),
-        HEADER => Some(blurred(&image)),
+        HEADER => Some(blurred(image)),
         _ => None,
     };
+    (accent, backdrop)
+}
+
+fn finish(image: image::DynamicImage, edge: u32) -> Decoded {
+    let (accent, backdrop) = look_for_image(&image, edge);
     // Consumes the image, so one already in RGBA is not copied first.
     let rgba = image.into_rgba8();
     let buffer = SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height());
-    Some((buffer, accent, backdrop))
+    (buffer, accent, backdrop)
+}
+
+/// Decodes artwork at `pixels`, drawn at `edge` logical pixels.
+pub(super) fn decode(bytes: &[u8], pixels: u32, edge: u32) -> Option<Decoded> {
+    let image = scale_image(decode_image(bytes)?, pixels, edge);
+    Some(finish(image, edge))
+}
+
+/// Downscales an already-decoded larger tier to `pixels` and derives colours for `edge`.
+pub(super) fn downscale(pixels: &Pixels, target: u32, edge: u32) -> Option<Decoded> {
+    let image = scale_image(rgba_image(pixels)?, target, edge);
+    Some(finish(image, edge))
+}
+
+/// Derives accent and backdrop for `edge` from an already-decoded RGBA buffer.
+pub(super) fn look_for_edge(pixels: &Pixels, edge: u32) -> Option<(Option<Color>, Option<Pixels>)> {
+    let image = rgba_image(pixels)?;
+    Some(look_for_image(&image, edge))
 }
 
 const SAMPLE: u32 = 16;
@@ -169,10 +248,71 @@ fn blurred(image: &image::DynamicImage) -> Pixels {
     Pixels::clone_from_slice(small.as_raw(), small.width(), small.height())
 }
 
+/// Square 64×64 frosted artwork and its mean WCAG luminance for adaptive scrims.
+#[cfg(test)]
+pub fn frost_of(bytes: &[u8]) -> Option<(Pixels, f32)> {
+    Some(frost(&decode_image(bytes)?))
+}
+
+/// Square 64×64 frosted artwork and its mean WCAG luminance from decoded RGBA pixels.
+pub fn frost_from_rgba(pixels: &Pixels) -> Option<(Pixels, f32)> {
+    let image = rgba_image(pixels)?;
+    Some(frost(&image))
+}
+
+/// Accent, glow backdrop, frosted cover and its luminance from decoded RGBA pixels.
+pub fn look_from_rgba(pixels: &Pixels) -> Option<(Color, Pixels, Pixels, f32)> {
+    let image = rgba_image(pixels)?;
+    let small = sample(&image);
+    let (frosted, lum) = frost(&image);
+    Some((accent_of(&small), backdrop_of(&small), frosted, lum))
+}
+
+/// Dark scrim alpha over frosted artwork so white text stays legible.
+pub fn frost_scrim(luminance: f32) -> f32 {
+    (1.0 - 0.25 / luminance.max(0.01)).clamp(0.3, 0.65)
+}
+
+fn rgba_image(pixels: &Pixels) -> Option<image::DynamicImage> {
+    let (w, h) = dimensions_ok((pixels.width(), pixels.height()))?;
+    let rgba = image::RgbaImage::from_raw(w, h, pixels.as_bytes().to_vec())?;
+    Some(image::DynamicImage::ImageRgba8(rgba))
+}
+
+fn frost(image: &image::DynamicImage) -> (Pixels, f32) {
+    let mut small = image
+        .resize_to_fill(FROST, FROST, image::imageops::FilterType::Triangle)
+        .blur(FROST_SIGMA)
+        .into_rgba8();
+    let mut sum = [0.0f32; 3];
+    // Slight saturation lift, as blurring greys neighbouring colours together.
+    for pixel in small.pixels_mut() {
+        let [r, g, b, _] = pixel.0;
+        let (h, s, l) = rgb_to_hsl(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        );
+        let (r, g, b) = hsl_to_rgb(h, (s * FROST_SATURATION).min(1.0), l);
+        sum[0] += r;
+        sum[1] += g;
+        sum[2] += b;
+        let byte = |c: f32| (c * 255.0).round() as u8;
+        pixel.0 = [byte(r), byte(g), byte(b), 255];
+    }
+    let count = (FROST * FROST) as f32;
+    let lum = luminance(sum[0] / count, sum[1] / count, sum[2] / count);
+    let pixels = Pixels::clone_from_slice(small.as_raw(), small.width(), small.height());
+    (pixels, lum)
+}
+
 /// A wide strip, about a page header's shape.
 const BLURRED: (u32, u32) = (192, 64);
 /// About 40 logical pixels across a page.
 const BLUR_SIGMA: f32 = 6.0;
+const FROST: u32 = 64;
+const FROST_SIGMA: f32 = 3.2;
+const FROST_SATURATION: f32 = 1.15;
 
 /// The least saturation `accent_of` gives, which greyish artwork gets.
 const MIN_ACCENT_SATURATION: f32 = 0.25;
@@ -453,5 +593,82 @@ mod tests {
             lum(at(0, BACKDROP - 1)) < lum(at(0, 0)),
             "darker at the bottom"
         );
+    }
+
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        bytes.extend(13u32.to_be_bytes());
+        bytes.extend(b"IHDR");
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes.extend([8, 2, 0, 0, 0]);
+        bytes.extend([0u8; 4]);
+        bytes
+    }
+
+    fn encode_png(image: &image::DynamicImage) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn bomb_guard_rejects_huge_and_extreme_images_and_bounds_tall_art() {
+        assert!(decode(&png_header(10_000, 10_000), 100, PLAYER).is_none());
+        assert!(decode(&png_header(1, 500), 100, PLAYER).is_none());
+        assert!(decode(&png_header(0, 100), 100, PLAYER).is_none());
+        assert!(frost_of(&png_header(10_000, 10_000)).is_none());
+
+        // 100×2000 (20:1) is valid artwork whose longer side caps at 4× target pixels.
+        let tall = encode_png(&image::DynamicImage::ImageRgb8(
+            image::RgbImage::from_pixel(100, 2_000, image::Rgb([20, 80, 200])),
+        ));
+        let (buf, ..) = decode(&tall, 50, PLAYER).expect("valid 20:1 art decodes");
+        assert_eq!((buf.width(), buf.height()), (10, 200));
+
+        // Wide 2560×400 artist banners keep full 360px height under the 8× banner cap.
+        let banner = encode_png(&image::DynamicImage::ImageRgb8(
+            image::RgbImage::from_pixel(2_560, 400, image::Rgb([30, 60, 120])),
+        ));
+        let (buf, ..) = decode(&banner, BANNER, BANNER).expect("wide artist banner decodes");
+        assert_eq!((buf.width(), buf.height()), (2_304, 360));
+    }
+
+    #[test]
+    fn frost_of_produces_a_blurred_square_with_luminance() {
+        let square = encode_png(&image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(
+            128,
+            128,
+            |x, _| image::Rgb(if x < 64 { [220, 40, 40] } else { [40, 40, 220] }),
+        )));
+        let (frosted, lum) = frost_of(&square).unwrap();
+        assert_eq!((frosted.width(), frosted.height()), (FROST, FROST));
+        let left = frosted.as_slice()[(FROST / 2 * FROST + 4) as usize];
+        let right = frosted.as_slice()[(FROST / 2 * FROST + FROST - 5) as usize];
+        assert!(left.r > left.b && right.b > right.r && left.a == 255);
+        assert!(lum > 0.05 && lum < 0.5, "mid-tone mean luminance: {lum}");
+
+        let white = encode_png(&image::DynamicImage::ImageRgb8(
+            image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255])),
+        ));
+        let black = encode_png(&image::DynamicImage::ImageRgb8(
+            image::RgbImage::from_pixel(64, 64, image::Rgb([0, 0, 0])),
+        ));
+        let (_, white_lum) = frost_of(&white).unwrap();
+        let (_, black_lum) = frost_of(&black).unwrap();
+        assert!(white_lum > 0.99 && black_lum < 0.01);
+
+        let mut buf = Pixels::new(16, 16);
+        buf.make_mut_slice()
+            .fill(Rgba8Pixel::new(255, 255, 255, 255));
+        let (rgba_frosted, rgba_lum) = frost_from_rgba(&buf).unwrap();
+        assert_eq!(
+            (rgba_frosted.width(), rgba_frosted.height()),
+            (FROST, FROST)
+        );
+        assert!(rgba_lum > 0.99);
+        assert!((frost_scrim(0.05) - 0.30).abs() < 1e-4);
+        assert!((frost_scrim(1.0) - 0.65).abs() < 1e-4);
+        assert!(frost_scrim(0.45) > 0.30 && frost_scrim(0.45) < 0.65);
     }
 }
