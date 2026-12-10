@@ -14,6 +14,7 @@ use crate::{
         lyrics::translate::{self, Translated},
     },
     platform::romanise,
+    settings::LyricsTranslation,
 };
 
 /// What is made for the lyrics shown.
@@ -70,14 +71,38 @@ impl Kind {
 }
 
 impl App {
+    /// Cycles Translation through Off -> Under -> Only -> Off.
+    pub(in crate::app) fn cycle_lyrics_translation(self: &Rc<Self>) {
+        let next = self.state.borrow().settings.lyrics_translation.next();
+        self.set_lyrics_translation_mode(next);
+    }
+
+    /// Applies a specific 3-state translation mode, keeping legacy `lyrics_translations` in sync.
+    pub(in crate::app) fn set_lyrics_translation_mode(self: &Rc<Self>, mode: LyricsTranslation) {
+        let was_on = self.state.borrow().settings.lyrics_translation.is_on();
+        if !was_on && mode.is_on() {
+            self.state.borrow_mut().lyrics.made.translation.made = false;
+        }
+        self.update_settings(|s| {
+            s.lyrics_translation = mode;
+            s.lyrics_translations = mode.is_on();
+        });
+        let ui = self.ui();
+        let extras = ui.global::<LyricsExtras>();
+        extras.set_translate(mode.is_on());
+        extras.set_translate_only(mode == LyricsTranslation::Only);
+        self.make_lyrics_extras();
+    }
+
     /// Turning Translation on asks again, as the last ask may have found no
     /// service answering.
     pub(in crate::app) fn set_lyrics_translations(self: &Rc<Self>, on: bool) {
-        if on {
-            self.state.borrow_mut().lyrics.made.translation.made = false;
-        }
-        self.update_settings(|s| s.lyrics_translations = on);
-        self.make_lyrics_extras();
+        let mode = if on {
+            LyricsTranslation::Under
+        } else {
+            LyricsTranslation::Off
+        };
+        self.set_lyrics_translation_mode(mode);
     }
 
     /// Makes what the toggles turned on that the lyrics shown lack.
@@ -87,19 +112,21 @@ impl App {
         let (panel, settings) = (&mut state.lyrics, &state.settings);
         let id = panel.shown_song().map(str::to_owned);
         let (made, shown) = (&mut panel.made, &panel.shown);
+        let translate_on = settings.translates_lyrics();
+        let translate_only = settings.lyrics_translation == LyricsTranslation::Only;
         // Turned off while asking, so no more lines are sent.
-        if !settings.lyrics_translations && made.translation.task.is_some() {
+        if !translate_on && made.translation.task.is_some() {
             made.translation.reset();
         }
         // The lyrics shown are the last song's until the next song's show.
         if self.ui().get_lyrics_loading() {
             return;
         }
-        let translate = settings.lyrics_translations
-            && shown.translations.is_empty()
-            && made.translation.idle();
-        let romanise =
-            settings.lyrics_romanisation && shown.romanised.is_empty() && made.romanisation.idle();
+        let translate = translate_on && shown.translations.is_empty() && made.translation.idle();
+        let romanise = settings.lyrics_romanisation
+            && !translate_only
+            && shown.romanised.is_empty()
+            && made.romanisation.idle();
         let Some(id) = id.filter(|_| translate || romanise) else {
             return;
         };

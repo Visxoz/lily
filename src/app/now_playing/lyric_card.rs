@@ -1,109 +1,302 @@
-//! A few lines of the lyrics shown as a picture over the artwork's colours,
-//! saved or copied, and the drawing and sending every share card takes.
-//! Lily sends them nowhere.
+//! Lyric cards and looping videos over the artwork's colours, plus the shared
+//! drawing and saving every card uses; Lily sends them nowhere.
 
 use std::{
+    cell::{Cell, RefCell},
     io::{self, BufWriter, Write},
+    ops::{Range, RangeInclusive},
+    path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{SyncSender, TrySendError},
+    },
+    time::{Duration, Instant},
 };
 
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use slint::{
-    ComponentHandle, Image, Model, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
-    SharedString, VecModel, platform::WindowEvent,
+    Color, ComponentHandle, Image, Model, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
+    SharedString, Timer, TimerMode, VecModel, platform::WindowEvent,
 };
 
-use super::super::App;
+use super::super::{App, window};
+use super::lyric_video::{self, VideoError};
 use crate::{
-    LyricCardWindow, LyricShare, Theme,
-    api::lyrics::is_break,
+    LyricCardWindow, LyricShare, LyricWord, Theme,
+    api::Lyrics,
     i18n::{self, tr},
     images,
     platform::file_dialog::Pick,
     settings,
 };
 
-/// Lines a card holds at most.
-const MOST_LINES: usize = 5;
-/// The picture's pixels to the card's points, so 1080 by 1350.
+/// The picture's pixels to the card's points: 1080×1350 (Card) or 1080×1920 (Story).
 const SCALE: f32 = 3.0;
-const PICTURE: PhysicalSize = PhysicalSize::new(1080, 1350);
+const CARD_SIZE: PhysicalSize = PhysicalSize::new(1080, 1350);
+const STORY_SIZE: PhysicalSize = PhysicalSize::new(1080, 1920);
+const PREVIEW_FRAME: Duration = Duration::from_millis(33);
+const EXPORT_STEP: Duration = Duration::from_millis(1);
+const FALLBACK_SURFACE: Color = Color::from_rgb_u8(0x12, 0x12, 0x12);
 
 pub(in crate::app) type Picture = SharedPixelBuffer<Rgba8Pixel>;
 
+/// Live preview timer and active video export state for the lyric share dialog.
+#[derive(Default)]
+pub(in crate::app) struct ShareState {
+    clip: RefCell<Option<Range<f64>>>,
+    preview_started: Cell<Option<Instant>>,
+    preview_timer: Timer,
+    export: RefCell<Option<VideoExport>>,
+    export_timer: Timer,
+    look_generation: Cell<u64>,
+}
+
+struct VideoExport {
+    card: LyricCardWindow,
+    clip_start: f64,
+    next_frame: u32,
+    total_frames: u32,
+    pending: Option<Picture>,
+    sender: Option<SyncSender<Picture>>,
+    cancel: Arc<AtomicBool>,
+}
+
 impl App {
-    /// Opens the card on the line being sung, with the artwork in hand.
+    /// Toggles panel line-picking mode starting on the current line.
+    pub(in crate::app) fn toggle_lyric_picking(&self) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        if share.get_open() {
+            return;
+        }
+        if share.get_picking() {
+            self.cancel_lyric_picking();
+            return;
+        }
+        let start = {
+            let state = self.state.borrow();
+            let panel = &state.lyrics;
+            let current_song = state
+                .queue
+                .current()
+                .is_some_and(|t| panel.shown_song() == Some(&t.id));
+            if !current_song {
+                return;
+            }
+            let current = usize::try_from(ui.get_lyrics_current()).ok();
+            panel.shown.pick_start(current)
+        };
+        let Some(start) = start else {
+            return;
+        };
+        share.set_pick_first(start as i32);
+        share.set_pick_last(start as i32);
+        share.set_pick_count(1);
+        share.set_picking(true);
+    }
+
+    /// Exits panel line-picking mode cleanly.
+    pub(in crate::app) fn cancel_lyric_picking(&self) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        if !share.get_picking() {
+            return;
+        }
+        share.set_picking(false);
+        share.set_pick_first(-1);
+        share.set_pick_last(-1);
+        share.set_pick_count(0);
+    }
+
+    /// Updates the picked run in original lyrics indices, skipping breaks.
+    pub(in crate::app) fn pick_lyric_line(&self, index: i32) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        if !share.get_picking() {
+            return;
+        }
+        let (Ok(index), Ok(first), Ok(last)) = (
+            usize::try_from(index),
+            usize::try_from(share.get_pick_first()),
+            usize::try_from(share.get_pick_last()),
+        ) else {
+            return;
+        };
+        let (next, count) = {
+            let state = self.state.borrow();
+            let shown = &state.lyrics.shown;
+            let next = shown.picking(index, first..=last);
+            let count = picked_count(shown, next.clone());
+            (next, count)
+        };
+        share.set_pick_first(*next.start() as i32);
+        share.set_pick_last(*next.end() as i32);
+        share.set_pick_count(count as i32);
+    }
+
+    /// Snapshots the picked lines, timing clip and artwork look, then opens the share dialog.
     pub(in crate::app) fn share_lyrics(self: &Rc<Self>) {
         let ui = self.ui();
-        let (lines, start, id, thumb) = {
+        let share = ui.global::<LyricShare>();
+        let (Ok(first), Ok(last)) = (
+            usize::try_from(share.get_pick_first()),
+            usize::try_from(share.get_pick_last()),
+        ) else {
+            self.cancel_lyric_picking();
+            return;
+        };
+        self.cancel_lyric_picking();
+
+        let snapshot = {
             let state = self.state.borrow();
             let panel = &state.lyrics;
             let Some(track) = (state.queue.current()).filter(|t| panel.shown_song() == Some(&t.id))
             else {
                 return;
             };
-            let shown = &panel.shown.lines;
-            let current =
-                usize::try_from(ui.get_lyrics_current()).map_or(0, |i| i.min(shown.len()));
-            // Breaks left out, so none is picked alone or counts towards the five.
-            let lines: Vec<SharedString> = (shown.iter())
-                .filter(|line| !is_break(line))
-                .map(Into::into)
+            let run = first..=last;
+            let synced = panel.shown.is_synced();
+            let picked_indices: Vec<usize> = panel
+                .shown
+                .pickable()
+                .into_iter()
+                .filter(|i| run.contains(i))
                 .collect();
-            // In a break, the line sung next.
-            let start = shown[..current]
+            if picked_indices.is_empty() {
+                return;
+            }
+            let lines: Vec<SharedString> = picked_indices
                 .iter()
-                .filter(|line| !is_break(line))
-                .count();
-            (lines, start, track.id.clone(), track.thumb.clone())
+                .map(|&i| panel.shown.lines[i].as_str().into())
+                .collect();
+            let words: Vec<ModelRc<LyricWord>> = picked_indices
+                .iter()
+                .map(|&i| {
+                    if !synced {
+                        return ModelRc::default();
+                    }
+                    let timed = panel.shown.timed_words(i);
+                    ModelRc::new(VecModel::from_iter(timed.into_iter().map(|w| LyricWord {
+                        text: w.text.into(),
+                        start: w.start as f32,
+                        end: w.end as f32,
+                    })))
+                })
+                .collect();
+            let clip = panel.shown.clip(run);
+            (lines, words, clip, track.id.clone(), track.thumb.clone())
         };
-        let Some(last) = lines.len().checked_sub(1) else {
-            return;
-        };
-        let start = start.min(last);
-        let share = ui.global::<LyricShare>();
+        let (lines, words, clip, id, thumb) = snapshot;
+
+        self.lyric_share_closing();
         share.set_title(ui.get_np_title());
         share.set_artists(ui.get_np_artists());
-        share.set_backdrop(ui.get_np_backdrop());
-        share.set_lines(ModelRc::new(VecModel::from(lines)));
-        share.set_start(start as i32);
-        set_run(&share, (start, start));
+        share.set_picked(ModelRc::new(VecModel::from(lines)));
+        share.set_picked_words(ModelRc::new(VecModel::from(words)));
+
+        // Prefer already-loaded cover, falling back to player art while higher-res art loads.
+        let np_cover = ui.get_np_cover();
+        let np_art = ui.get_np_art();
+        let cached_header = thumb
+            .as_deref()
+            .and_then(|url| images::cached(url, images::HEADER));
+        let has_hi_res = np_cover.size().width > 0 || cached_header.is_some();
+        let cover = if np_cover.size().width > 0 {
+            np_cover
+        } else if let Some(header) = cached_header {
+            header
+        } else {
+            np_art.clone()
+        };
+        share.set_cover(cover.clone());
+
+        // Populate Glow, Frost and Solid from cached artwork colours or decoded pixels.
+        let cached_accent = thumb
+            .as_deref()
+            .and_then(|url| images::accent(url, images::PLAYER));
+        let np_backdrop = ui.get_np_backdrop();
+        // Frost blurs to 64×64 off-thread, preferring tiny `np_art` when available.
+        let frost_source = if np_art.size().width > 0 {
+            &np_art
+        } else {
+            &cover
+        };
+        self.apply_look(id.clone(), cached_accent, &np_backdrop, frost_source);
+
+        let has_clip = clip.is_some();
+        share.set_has_clip(has_clip);
+        share.set_format(if has_clip { 0 } else { 1 });
+        share.set_style(0);
+        share.set_shape(0);
+        share.set_show_brand(true);
+        share.set_saving(false);
+        share.set_preview_time(clip.as_ref().map_or(0.0, |c| c.start as f32));
+        *self.lyric_share.clip.borrow_mut() = clip;
         share.set_open(true);
-        // The full player's, else the bar's until one the card's size loads.
-        let cover = ui.get_np_cover();
-        if cover.size().width > 0 {
-            share.set_cover(cover);
+        self.sync_lyric_preview();
+
+        if has_hi_res || thumb.is_none() {
             return;
         }
-        share.set_cover(ui.get_np_art());
+        let fallback_id = id.clone();
         let wanted =
             move |app: &Rc<Self>| app.ui().global::<LyricShare>().get_open() && app.is_current(&id);
         self.load_image_while(thumb, images::HEADER, wanted.clone(), move |app, image| {
             if wanted(app) {
-                app.ui().global::<LyricShare>().set_cover(image);
+                let ui = app.ui();
+                let share = ui.global::<LyricShare>();
+                share.set_cover(image.clone());
+                if !share.get_has_look() {
+                    app.apply_look(fallback_id, None, &Image::default(), &image);
+                }
             }
         });
     }
 
-    pub(in crate::app) fn pick_lyric_line(&self, index: i32) {
+    pub(in crate::app) fn set_lyric_share_format(self: &Rc<Self>, format: i32) {
         let ui = self.ui();
         let share = ui.global::<LyricShare>();
-        let (Ok(index), Ok(first), Ok(last)) = (
-            usize::try_from(index),
-            usize::try_from(share.get_first()),
-            usize::try_from(share.get_last()),
-        ) else {
+        if share.get_saving() {
             return;
+        }
+        let format = if share.get_has_clip() && format == 0 {
+            0
+        } else {
+            1
         };
-        set_run(&share, picking(index, (first, last)));
+        share.set_format(format);
+        self.sync_lyric_preview();
     }
 
     pub(in crate::app) fn save_lyric_card(self: &Rc<Self>) {
-        let name = file_name(&self.ui().global::<LyricShare>().get_title());
-        self.save_card(name, Self::lyric_card);
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        if share.get_saving() {
+            return;
+        }
+        let video = share.get_has_clip() && share.get_format() == 0;
+        let name = file_name(&share.get_title(), video);
+        if video {
+            self.pick(
+                Pick::Save(name),
+                |path| path,
+                move |app, path| {
+                    app.export_lyric_video(path);
+                },
+            );
+        } else {
+            self.save_card(name, Self::lyric_card);
+        }
     }
 
     pub(in crate::app) fn copy_lyric_card(self: &Rc<Self>) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        if share.get_saving() {
+            return;
+        }
         self.copy_card(self.lyric_card());
     }
 
@@ -167,17 +360,290 @@ impl App {
         });
     }
 
-    /// Lets go of the card's lines and artwork once it has gone.
+    /// Stops the preview timer and cancels any active export as soon as the dialog closes.
+    pub(in crate::app) fn lyric_share_closing(&self) {
+        self.lyric_share
+            .look_generation
+            .set(self.lyric_share.look_generation.get().wrapping_add(1));
+        self.lyric_share.preview_timer.stop();
+        self.lyric_share.preview_started.set(None);
+        self.lyric_share.export_timer.stop();
+        if let Some(export) = self.lyric_share.export.borrow_mut().take() {
+            export.cancel.store(true, Ordering::Release);
+        }
+        self.ui().global::<LyricShare>().set_saving(false);
+    }
+
+    /// Lets go of the card's lines and artwork once it has faded out.
     pub(in crate::app) fn lyric_share_closed(&self) {
         let ui = self.ui();
         let share = ui.global::<LyricShare>();
-        share.set_lines(ModelRc::default());
+        // Reopened before the previous close animation finished.
+        if share.get_open() {
+            return;
+        }
+        self.lyric_share_closing();
+        *self.lyric_share.clip.borrow_mut() = None;
         share.set_picked(ModelRc::default());
+        share.set_picked_words(ModelRc::default());
         share.set_cover(Image::default());
         share.set_backdrop(Image::default());
+        share.set_frosted(Image::default());
+        share.set_has_look(false);
+        share.set_has_clip(false);
     }
 
-    /// The card as picked.
+    /// Runs or pauses the 30 fps looping preview timer based on dialog state.
+    fn sync_lyric_preview(self: &Rc<Self>) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        let running = share.get_open()
+            && share.get_has_clip()
+            && share.get_format() == 0
+            && !share.get_saving();
+        let clip = self.lyric_share.clip.borrow().clone();
+        let Some(clip) = clip.filter(|_| running) else {
+            self.lyric_share.preview_timer.stop();
+            self.lyric_share.preview_started.set(None);
+            return;
+        };
+        self.lyric_share.preview_started.set(Some(Instant::now()));
+        share.set_preview_time(clip.start as f32);
+        let weak = Rc::downgrade(self);
+        self.lyric_share
+            .preview_timer
+            .start(TimerMode::Repeated, PREVIEW_FRAME, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.tick_lyric_preview();
+                }
+            });
+    }
+
+    fn tick_lyric_preview(&self) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        if !share.get_open() || share.get_format() != 0 || share.get_saving() {
+            self.lyric_share.preview_timer.stop();
+            return;
+        }
+        if !window::is_shown(&ui) {
+            return;
+        }
+        let Some(started) = self.lyric_share.preview_started.get() else {
+            return;
+        };
+        let clip = self.lyric_share.clip.borrow();
+        let Some(clip) = clip.as_ref() else {
+            self.lyric_share.preview_timer.stop();
+            return;
+        };
+        let span = (clip.end - clip.start).max(0.001);
+        let played = started.elapsed().as_secs_f64() % span;
+        share.set_preview_time((clip.start + played) as f32);
+    }
+
+    /// Two-layer MP4 export: snapshots `Still` once, then feeds `Lines` frames to Media Foundation.
+    fn export_lyric_video(self: &Rc<Self>, path: PathBuf) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        // Dialog closed or another export started while the save dialog was open.
+        if !share.get_open() || share.get_saving() || share.get_picked().row_count() == 0 {
+            return;
+        }
+        let Some(clip) = self.lyric_share.clip.borrow().clone() else {
+            return;
+        };
+        let size = shape_size(share.get_shape());
+        let card = match self.prepare_lyric_window(&share, size, true) {
+            Ok(card) => card,
+            Err(e) => {
+                log::warn!("couldn't prepare lyric video card: {e}");
+                self.toast(tr!("The video couldn't be made."));
+                return;
+            }
+        };
+        card.set_layer(1);
+        card.set_time(clip.start as f32);
+        let still = match card.window().take_snapshot() {
+            Ok(still) => still,
+            Err(e) => {
+                log::warn!("couldn't render lyric video still layer: {e}");
+                self.toast(tr!("The video couldn't be made."));
+                return;
+            }
+        };
+        // Switch the same offscreen window to the transparent lines-only layer.
+        card.set_layer(2);
+
+        let total_frames = lyric_video::frame_count(clip.start, clip.end);
+        let export = lyric_video::start(path, still, total_frames);
+        let cancel = Arc::clone(&export.cancel);
+        let done = export.done;
+
+        share.set_saving(true);
+        self.sync_lyric_preview();
+        *self.lyric_share.export.borrow_mut() = Some(VideoExport {
+            card,
+            clip_start: clip.start,
+            next_frame: 0,
+            total_frames,
+            pending: None,
+            sender: Some(export.frames),
+            cancel: Arc::clone(&cancel),
+        });
+        let weak = Rc::downgrade(self);
+        self.lyric_share
+            .export_timer
+            .start(TimerMode::Repeated, EXPORT_STEP, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.step_lyric_video();
+                }
+            });
+
+        let app = Rc::clone(self);
+        let _ = slint::spawn_local(async move {
+            let outcome = done.await;
+            let cancelled = cancel.load(Ordering::Acquire);
+            // Only clear if this export is still the active one.
+            let ours = app
+                .lyric_share
+                .export
+                .borrow()
+                .as_ref()
+                .is_some_and(|e| Arc::ptr_eq(&e.cancel, &cancel));
+            if ours {
+                app.lyric_share.export_timer.stop();
+                *app.lyric_share.export.borrow_mut() = None;
+                app.ui().global::<LyricShare>().set_saving(false);
+                app.sync_lyric_preview();
+            }
+            if cancelled {
+                return;
+            }
+            match outcome {
+                Ok(Ok(())) => app.toast(tr!("Video saved")),
+                Ok(Err(VideoError::Cancelled)) => {}
+                Ok(Err(VideoError::MissingMediaFoundation | VideoError::Render)) | Err(_) => {
+                    app.toast(tr!("The video couldn't be made."));
+                }
+                Ok(Err(VideoError::Encode(e))) => {
+                    log::warn!("couldn't encode lyric video: {e}");
+                    app.toast(i18n::fill(tr!("Couldn't save the video: {}"), None, &[&e]));
+                }
+            }
+        });
+    }
+
+    /// Renders up to two `Lines` frames per tick without blocking the UI thread.
+    fn step_lyric_video(&self) {
+        let mut guard = self.lyric_share.export.borrow_mut();
+        let Some(export) = guard.as_mut() else {
+            self.lyric_share.export_timer.stop();
+            return;
+        };
+        if export.cancel.load(Ordering::Acquire) {
+            self.lyric_share.export_timer.stop();
+            *guard = None;
+            return;
+        }
+        // Flush any frame held back when the encoder channel was full.
+        if let Some(frame) = export.pending.take() {
+            let Some(sender) = export.sender.as_ref() else {
+                self.lyric_share.export_timer.stop();
+                return;
+            };
+            match sender.try_send(frame) {
+                Ok(()) => {}
+                Err(TrySendError::Full(frame)) => {
+                    export.pending = Some(frame);
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    export.sender = None;
+                    self.lyric_share.export_timer.stop();
+                    return;
+                }
+            }
+        }
+        for _ in 0..2 {
+            if export.next_frame >= export.total_frames {
+                // Closing the sender tells the encoder thread to finalise and rename.
+                export.sender = None;
+                self.lyric_share.export_timer.stop();
+                return;
+            }
+            let t = export.clip_start + f64::from(export.next_frame) / f64::from(lyric_video::FPS);
+            export.card.set_time(t as f32);
+            let snapshot = match export.card.window().take_snapshot() {
+                Ok(frame) => frame,
+                Err(e) => {
+                    log::warn!(
+                        "couldn't render lyric video frame {}: {e}",
+                        export.next_frame
+                    );
+                    export.sender = None;
+                    self.lyric_share.export_timer.stop();
+                    return;
+                }
+            };
+            export.next_frame += 1;
+            let Some(sender) = export.sender.as_ref() else {
+                self.lyric_share.export_timer.stop();
+                return;
+            };
+            match sender.try_send(snapshot) {
+                Ok(()) => {}
+                Err(TrySendError::Full(frame)) => {
+                    export.pending = Some(frame);
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    export.sender = None;
+                    self.lyric_share.export_timer.stop();
+                    return;
+                }
+            }
+        }
+        if export.next_frame >= export.total_frames && export.pending.is_none() {
+            export.sender = None;
+            self.lyric_share.export_timer.stop();
+        }
+    }
+
+    /// Configures an offscreen `LyricCardWindow` with the open dialog's settings.
+    fn prepare_lyric_window(
+        &self,
+        share: &LyricShare,
+        size: PhysicalSize,
+        timed: bool,
+    ) -> Result<LyricCardWindow, String> {
+        let card = LyricCardWindow::new().map_err(|e| e.to_string())?;
+        card.global::<Theme>()
+            .set_accent(self.ui().global::<Theme>().get_accent());
+        card.set_song(share.get_title());
+        card.set_artists(share.get_artists());
+        card.set_lines(share.get_picked());
+        card.set_words(share.get_picked_words());
+        card.set_cover(share.get_cover());
+        card.set_backdrop(share.get_backdrop());
+        card.set_frosted(share.get_frosted());
+        card.set_frost_scrim(share.get_frost_scrim());
+        card.set_solid_colour(share.get_solid_colour());
+        card.set_has_look(share.get_has_look());
+        card.set_style(share.get_style());
+        card.set_shape(share.get_shape());
+        card.set_show_brand(share.get_show_brand());
+        card.set_timed(timed);
+        card.set_layer(0);
+        let window = card.window();
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: SCALE,
+        });
+        window.set_size(size);
+        Ok(card)
+    }
+
+    /// The static card as currently styled and shaped (Image mode).
     fn lyric_card(self: &Rc<Self>) -> Option<Picture> {
         let ui = self.ui();
         let share = ui.global::<LyricShare>();
@@ -185,13 +651,14 @@ impl App {
         if !share.get_open() || share.get_picked().row_count() == 0 {
             return None;
         }
-        self.draw_card(LyricCardWindow::new(), |card| {
-            card.set_song(share.get_title());
-            card.set_artists(share.get_artists());
-            card.set_lines(share.get_picked());
-            card.set_cover(share.get_cover());
-            card.set_backdrop(share.get_backdrop());
-        })
+        let size = shape_size(share.get_shape());
+        self.prepare_lyric_window(&share, size, false)
+            .and_then(|card| card.window().take_snapshot().map_err(|e| e.to_string()))
+            .inspect_err(|e| {
+                log::warn!("couldn't draw a card: {e}");
+                self.toast(tr!("Couldn't draw the picture"));
+            })
+            .ok()
     }
 
     /// A card window `fill`ed and drawn off screen at the picture's size,
@@ -209,7 +676,7 @@ impl App {
             card.global::<Theme>()
                 .set_accent(self.ui().global::<Theme>().get_accent());
             fill(&card);
-            draw(&card)
+            draw(&card, CARD_SIZE)
         });
         drawn
             .inspect_err(|e| {
@@ -218,53 +685,116 @@ impl App {
             })
             .ok()
     }
+
+    /// Populates Glow backdrop, Solid colour and off-thread Frost/look pixels on `LyricShare`.
+    fn apply_look(
+        self: &Rc<Self>,
+        track_id: String,
+        cached_accent: Option<Color>,
+        cached_backdrop: &Image,
+        artwork: &Image,
+    ) {
+        let ui = self.ui();
+        let share = ui.global::<LyricShare>();
+        let generation = self.lyric_share.look_generation.get().wrapping_add(1);
+        self.lyric_share.look_generation.set(generation);
+        let rgba = artwork.to_rgba8();
+
+        if let Some(accent) = cached_accent
+            && cached_backdrop.size().width > 0
+        {
+            share.set_backdrop(cached_backdrop.clone());
+            share.set_solid_colour(accent);
+            share.set_frosted(Image::default());
+            share.set_frost_scrim(0.4);
+            share.set_has_look(true);
+            let Some(rgba) = rgba else {
+                return;
+            };
+            let work = self
+                .rt
+                .spawn_blocking(move || images::frost_from_rgba(&rgba));
+            self.spawn(work, move |app, result| {
+                if app.lyric_share.look_generation.get() != generation
+                    || !app.ui().global::<LyricShare>().get_open()
+                    || !app.is_current(&track_id)
+                {
+                    return;
+                }
+                if let Ok(Some((frosted, lum))) = result {
+                    let ui = app.ui();
+                    let share = ui.global::<LyricShare>();
+                    share.set_frosted(Image::from_rgba8(frosted));
+                    share.set_frost_scrim(images::frost_scrim(lum));
+                }
+            });
+            return;
+        }
+
+        share.set_backdrop(Image::default());
+        share.set_frosted(Image::default());
+        share.set_frost_scrim(0.4);
+        share.set_solid_colour(FALLBACK_SURFACE);
+        share.set_has_look(false);
+
+        let Some(rgba) = rgba else {
+            return;
+        };
+        let work = self
+            .rt
+            .spawn_blocking(move || images::look_from_rgba(&rgba));
+        self.spawn(work, move |app, result| {
+            if app.lyric_share.look_generation.get() != generation
+                || !app.ui().global::<LyricShare>().get_open()
+                || !app.is_current(&track_id)
+            {
+                return;
+            }
+            if let Ok(Some((accent, backdrop, frosted, lum))) = result {
+                let ui = app.ui();
+                let share = ui.global::<LyricShare>();
+                share.set_backdrop(Image::from_rgba8(backdrop));
+                share.set_frosted(Image::from_rgba8(frosted));
+                share.set_frost_scrim(images::frost_scrim(lum));
+                share.set_solid_colour(accent);
+                share.set_has_look(true);
+            }
+        });
+    }
+}
+
+fn shape_size(shape: i32) -> PhysicalSize {
+    if shape == 1 { STORY_SIZE } else { CARD_SIZE }
+}
+
+fn picked_count(lyrics: &Lyrics, run: RangeInclusive<usize>) -> usize {
+    lyrics
+        .pickable()
+        .into_iter()
+        .filter(|i| run.contains(i))
+        .count()
 }
 
 /// Never shown, so drawn by the CPU rather than the GPU.
-fn draw(card: &impl ComponentHandle) -> Result<Picture, String> {
+fn draw(card: &impl ComponentHandle, size: PhysicalSize) -> Result<Picture, String> {
     let window = card.window();
     window.dispatch_event(WindowEvent::ScaleFactorChanged {
         scale_factor: SCALE,
     });
-    window.set_size(PICTURE);
+    window.set_size(size);
     window.take_snapshot().map_err(|e| e.to_string())
 }
 
-/// Sets the run picked, `first` to `last`, and the card's lines.
-fn set_run(share: &LyricShare, (first, last): (usize, usize)) {
-    let lines = share.get_lines();
-    let picked: Vec<SharedString> = (first..=last).filter_map(|i| lines.row_data(i)).collect();
-    share.set_first(first as i32);
-    share.set_last(last as i32);
-    share.set_picked(ModelRc::new(VecModel::from(picked)));
-}
-
-/// The run once `index` is clicked: an end of a longer run lets go, a line
-/// beside it joins, the far end letting go past five, and any other starts
-/// afresh.
-fn picking(index: usize, (first, last): (usize, usize)) -> (usize, usize) {
-    if first < last && index == first {
-        (first + 1, last)
-    } else if first < last && index == last {
-        (first, last - 1)
-    } else if index + 1 == first {
-        (index, last.min(index + MOST_LINES - 1))
-    } else if index == last + 1 {
-        (first.max((index + 1).saturating_sub(MOST_LINES)), index)
-    } else {
-        (index, index)
-    }
-}
-
 /// The song's title as a file's name, without what Windows won't take.
-fn file_name(title: &str) -> String {
+fn file_name(title: &str, video: bool) -> String {
     let name: String = (title.chars())
         .filter(|&c| !c.is_control() && !r#"\/:*?"<>|"#.contains(c))
         .collect();
     // Windows drops a name's trailing dots and spaces.
     let name = name.trim().trim_end_matches(['.', ' ']);
     let name = if name.is_empty() { "Lily" } else { name };
-    format!("{}.png", tr!("{} lyrics", name))
+    let ext = if video { "mp4" } else { "png" };
+    format!("{}.{ext}", tr!("{} lyrics", name))
 }
 
 fn png(picture: &Picture, out: impl Write) -> io::Result<()> {
@@ -323,26 +853,59 @@ mod tests {
 
     #[test]
     fn picks_lines_as_one_run_of_up_to_five() {
-        assert_eq!(picking(3, (3, 3)), (3, 3), "a lone line stays");
-        assert_eq!(picking(4, (3, 3)), (3, 4), "a neighbour joins");
-        assert_eq!(picking(2, (3, 4)), (2, 4));
-        assert_eq!(picking(2, (2, 4)), (3, 4), "an end lets go");
-        assert_eq!(picking(4, (3, 4)), (3, 3));
-        assert_eq!(picking(8, (3, 7)), (4, 8), "the far end lets go past five");
-        assert_eq!(picking(2, (3, 7)), (2, 6));
-        assert_eq!(picking(5, (2, 7)), (5, 5), "a line inside starts afresh");
-        assert_eq!(picking(9, (2, 4)), (9, 9));
-        assert_eq!(picking(0, (1, 1)), (0, 1));
+        assert_eq!(Lyrics::pick_run(3, 3..=3), 3..=3, "a lone line stays");
+        assert_eq!(Lyrics::pick_run(4, 3..=3), 3..=4, "a neighbour joins");
+        assert_eq!(Lyrics::pick_run(2, 3..=4), 2..=4);
+        assert_eq!(Lyrics::pick_run(2, 2..=4), 3..=4, "an end lets go");
+        assert_eq!(Lyrics::pick_run(4, 3..=4), 3..=3);
+        assert_eq!(
+            Lyrics::pick_run(8, 3..=7),
+            4..=8,
+            "the far end lets go past five"
+        );
+        assert_eq!(Lyrics::pick_run(2, 3..=7), 2..=6);
+        assert_eq!(
+            Lyrics::pick_run(5, 2..=7),
+            5..=5,
+            "a line inside starts afresh"
+        );
+        assert_eq!(Lyrics::pick_run(9, 2..=4), 9..=9);
+        assert_eq!(Lyrics::pick_run(0, 1..=1), 0..=1);
     }
 
     #[test]
-    fn names_the_picture_after_the_song() {
+    fn panel_picking_skips_breaks_and_caps_at_five() {
+        let lyrics = Lyrics::plain("One\n\nTwo\n♪\nThree\nFour\nFive\n\nSix", String::new());
+        // Starts past a break on the next sung line.
+        assert_eq!(lyrics.pick_start(Some(1)), Some(2));
+        // Extending across a break jumps straight to the next sung line.
+        let mut run = 0..=0;
+        run = lyrics.picking(1, run);
+        assert_eq!(run, 0..=0, "tapping a break changes nothing");
+        run = lyrics.picking(2, run);
+        assert_eq!(run, 0..=2);
+        assert_eq!(picked_count(&lyrics, run.clone()), 2, "break not counted");
+        run = lyrics.picking(4, run);
+        run = lyrics.picking(5, run);
+        run = lyrics.picking(6, run);
+        assert_eq!(run, 0..=6);
+        assert_eq!(picked_count(&lyrics, run.clone()), 5);
+        // Adding a sixth sung line drops the far end across the break.
+        run = lyrics.picking(8, run);
+        assert_eq!(run, 2..=8);
+        assert_eq!(picked_count(&lyrics, run), 5);
+    }
+
+    #[test]
+    fn names_the_picture_or_video_after_the_song() {
         assert_eq!(
-            file_name("Who? / What: \"Now\""),
+            file_name("Who? / What: \"Now\"", false),
             "Who  What Now lyrics.png"
         );
-        assert_eq!(file_name("Fin. "), "Fin lyrics.png");
-        assert_eq!(file_name("<>"), "Lily lyrics.png");
+        assert_eq!(file_name("Fin. ", false), "Fin lyrics.png");
+        assert_eq!(file_name("<>", false), "Lily lyrics.png");
+        assert_eq!(file_name("Midnight", true), "Midnight lyrics.mp4");
+        assert_eq!(file_name("<>", true), "Lily lyrics.mp4");
     }
 
     #[test]
@@ -389,7 +952,87 @@ mod tests {
         );
         card.set_backdrop(image([red, green, blue, grey]));
         card.set_cover(image([grey, red, green, blue]));
-        draw_to_temp(&card, "lily lyric card.png");
+        draw_to_temp(&card, CARD_SIZE, "lily lyric card.png");
+    }
+
+    /// `cargo test --locked draws_a_lyric_video_layers -- --ignored --test-threads=1`
+    /// checks Story layout, timed word sweep, and transparent `layer = 2` compositing.
+    #[test]
+    #[ignore = "draws through the window system"]
+    fn draws_a_lyric_video_layers() {
+        let card = LyricCardWindow::new().unwrap();
+        card.set_song("Midnight City".into());
+        card.set_artists("M83".into());
+        let lines = vec![
+            SharedString::from("Waiting in a car"),
+            SharedString::from("Waiting for a ride in the dark"),
+        ];
+        let words = vec![
+            ModelRc::new(VecModel::from(
+                Lyrics::spread("Waiting in a car", 1.0, 3.0)
+                    .into_iter()
+                    .map(|w| LyricWord {
+                        text: w.text.into(),
+                        start: w.start as f32,
+                        end: w.end as f32,
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+            ModelRc::new(VecModel::from(
+                Lyrics::spread("Waiting for a ride in the dark", 3.2, 6.0)
+                    .into_iter()
+                    .map(|w| LyricWord {
+                        text: w.text.into(),
+                        start: w.start as f32,
+                        end: w.end as f32,
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        ];
+        card.set_lines(ModelRc::new(VecModel::from(lines)));
+        card.set_words(ModelRc::new(VecModel::from(words)));
+        let mut art = Picture::new(64, 64);
+        for (i, p) in art.make_mut_slice().iter_mut().enumerate() {
+            let x = (i % 64) as u8;
+            let y = (i / 64) as u8;
+            *p = Rgba8Pixel::new(180u8.saturating_sub(x), 40 + y, 160, 255);
+        }
+        let (frosted, lum) = images::frost_from_rgba(&art).unwrap();
+        card.set_cover(Image::from_rgba8(art));
+        card.set_frosted(Image::from_rgba8(frosted));
+        card.set_frost_scrim(images::frost_scrim(lum));
+        card.set_style(1);
+        card.set_shape(1);
+        card.set_timed(true);
+        card.set_time(2.4);
+
+        card.set_layer(1);
+        let still = draw(&card, STORY_SIZE).unwrap();
+        assert_eq!((still.width(), still.height()), (1080, 1920));
+        assert_eq!(still.as_slice()[0].a, 255, "still layer is opaque");
+
+        card.set_layer(2);
+        let overlay = draw(&card, STORY_SIZE).unwrap();
+        assert_eq!((overlay.width(), overlay.height()), (1080, 1920));
+        assert_eq!(
+            overlay.as_slice()[0].a,
+            0,
+            "lines layer background is transparent"
+        );
+        assert!(
+            overlay.as_slice().iter().any(|p| p.a > 200),
+            "lines layer contains lit glyph pixels"
+        );
+        assert!(
+            overlay
+                .as_slice()
+                .iter()
+                .any(|p| (100..=150).contains(&p.a)),
+            "lines layer contains dim unsung glyph pixels"
+        );
+
+        card.set_layer(0);
+        draw_to_temp(&card, STORY_SIZE, "lily lyric story frost.png");
     }
 
     /// `cargo test --locked draws_a_replay_card -- --ignored --test-threads=1`
@@ -411,12 +1054,15 @@ mod tests {
         let grey = Rgba8Pixel::new(60, 60, 60, 255);
         cover.make_mut_slice().fill(grey);
         card.set_cover(Image::from_rgba8(cover));
-        draw_to_temp(&card, "lily replay card.png");
+        draw_to_temp(&card, CARD_SIZE, "lily replay card.png");
     }
 
-    fn draw_to_temp(card: &impl ComponentHandle, name: &str) {
-        let picture = draw(card).unwrap();
-        assert_eq!((picture.width(), picture.height()), (1080, 1350));
+    fn draw_to_temp(card: &impl ComponentHandle, size: PhysicalSize, name: &str) {
+        let picture = draw(card, size).unwrap();
+        assert_eq!(
+            (picture.width(), picture.height()),
+            (size.width, size.height)
+        );
         let path = std::env::temp_dir().join(name);
         png(&picture, std::fs::File::create(&path).unwrap()).unwrap();
         println!("{}", path.display());
