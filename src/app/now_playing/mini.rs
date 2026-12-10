@@ -73,6 +73,14 @@ impl App {
         mini.on_toggle_play(action(|app| app.toggle_play()));
         mini.on_next(action(|app| app.skip()));
         mini.on_previous(action(|app| app.previous()));
+        {
+            let weak = Rc::downgrade(self);
+            mini.on_skip_by(move |secs| {
+                if let Some(app) = weak.upgrade() {
+                    app.skip_by(f64::from(secs));
+                }
+            });
+        }
         mini.on_dismiss(action(|app| app.toggle_mini_player()));
         mini.on_expand(action(|app| {
             app.show_window();
@@ -179,6 +187,7 @@ impl App {
         mini.set_art(ui.get_np_art());
         mini.set_playing(ui.global::<ApiGlobal>().get_is_playing());
         mini.set_loading(ui.get_np_loading());
+        mini.set_podcast(ui.get_np_podcast());
         let duration = ui.get_np_duration();
         mini.set_progress(if duration > 0.0 {
             ui.get_np_position() / duration

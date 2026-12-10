@@ -22,6 +22,7 @@ impl App {
     pub(in crate::app) fn queue_clicked(self: &Rc<Self>, index: usize, control: bool, shift: bool) {
         if !(control || shift) {
             self.clear_selection();
+            self.flush_pending_radio();
             if self.state.borrow_mut().queue.jump(index).is_some() {
                 self.state.borrow_mut().current_chosen();
                 self.start_current();
@@ -101,10 +102,16 @@ impl App {
     }
 
     pub(in crate::app) fn queue_move(self: &Rc<Self>, from: usize, to: usize) {
-        if !self.state.borrow_mut().queue.move_to(from, to) {
-            return;
-        }
-        if let Some(item) = self.queue_model.row_data(from) {
+        let recommended = {
+            let mut state = self.state.borrow_mut();
+            if !state.queue.move_to(from, to) {
+                return;
+            }
+            // Landing in the queued run makes a pick the user's own.
+            state.queue.is_recommended(to)
+        };
+        if let Some(mut item) = self.queue_model.row_data(from) {
+            item.recommended = recommended;
             self.queue_model.remove(from);
             self.queue_model.insert(to, item);
         }
@@ -128,7 +135,7 @@ impl App {
     }
 
     pub(in crate::app) fn queue_play_next(self: &Rc<Self>, mut rows: Vec<usize>) {
-        let (current, moved) = {
+        let (current, recommended) = {
             let mut state = self.state.borrow_mut();
             let Some(current) = state.queue.current_index() else {
                 return;
@@ -137,21 +144,43 @@ impl App {
             rows.sort_unstable();
             rows.dedup();
             rows.retain(|&row| row != current && row < state.queue.len());
-            (current, state.queue.play_next_many(rows.iter().copied()))
+            if !state.queue.play_next_many(rows.iter().copied()) {
+                return;
+            }
+            let current = state.queue.current_index().unwrap_or(current);
+            // Queued now, so any of Smart Shuffle's picks are the user's own.
+            let recommended: Vec<bool> = (current + 1..current + 1 + rows.len())
+                .map(|row| state.queue.is_recommended(row))
+                .collect();
+            (current, recommended)
         };
-        if !moved {
-            return;
-        }
-        let items: Vec<_> = rows
+        // Already next, only their flags changed.
+        if rows
             .iter()
-            .filter_map(|&row| self.queue_model.row_data(row))
-            .collect();
-        for &row in rows.iter().rev() {
-            self.queue_model.remove(row);
-        }
-        let current = current - rows.iter().take_while(|&&row| row < current).count();
-        for (offset, item) in items.into_iter().enumerate() {
-            self.queue_model.insert(current + 1 + offset, item);
+            .copied()
+            .eq(current + 1..current + 1 + rows.len())
+        {
+            for (row, recommended) in rows.into_iter().zip(recommended) {
+                if let Some(mut item) = self.queue_model.row_data(row)
+                    && item.recommended != recommended
+                {
+                    item.recommended = recommended;
+                    self.queue_model.set_row_data(row, item);
+                }
+            }
+        } else {
+            let items: Vec<_> = rows
+                .iter()
+                .filter_map(|&row| self.queue_model.row_data(row))
+                .collect();
+            for &row in rows.iter().rev() {
+                self.queue_model.remove(row);
+            }
+            for (offset, (mut item, recommended)) in items.into_iter().zip(recommended).enumerate()
+            {
+                item.recommended = recommended;
+                self.queue_model.insert(current + 1 + offset, item);
+            }
         }
         self.queue_edited();
     }
@@ -217,6 +246,7 @@ impl App {
                 }
             }
             self.queue_shown.set(Some(state.queue.revision()));
+            ui.set_queue_queued_end(state.queue.queued_end() as i32);
         }
         self.selection.set(selection);
         ui.global::<Drag>().set_from(dragged);
@@ -225,13 +255,18 @@ impl App {
     /// After rows changed in place, so the model is at the queue's revision.
     fn queue_edited(self: &Rc<Self>) {
         self.clear_selection();
-        let (revision, current) = {
+        let (revision, current, queued_end) = {
             let state = self.state.borrow();
-            (state.queue.revision(), state.queue.current_index())
+            (
+                state.queue.revision(),
+                state.queue.current_index(),
+                state.queue.queued_end(),
+            )
         };
         self.queue_shown.set(Some(revision));
-        self.ui()
-            .set_queue_current(current.map_or(-1, |i| i as i32));
+        let ui = self.ui();
+        ui.set_queue_current(current.map_or(-1, |i| i as i32));
+        ui.set_queue_queued_end(queued_end as i32);
         self.drop_stale_next();
         self.persist_soon();
         self.prefetch_next();
