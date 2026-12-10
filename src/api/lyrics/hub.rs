@@ -4,6 +4,7 @@
 
 use std::{
     borrow::Cow,
+    collections::HashSet,
     sync::{LazyLock, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -33,7 +34,7 @@ const MAX_DOUBLINGS: u32 = 4;
 
 /// The sites' lyrics, best first in each kind.
 #[derive(Debug, Default, PartialEq)]
-pub(in crate::api) struct Found {
+pub(crate) struct Found {
     /// Apple Music's lyrics and those like them.
     pub apple: Vec<Lyrics>,
     pub others: Vec<Lyrics>,
@@ -46,11 +47,13 @@ pub(in crate::api) struct Found {
     pub answered: bool,
     /// Stopped on word timing, unchecked, before the sites below it answered.
     pub settled: bool,
+    /// Short provider keys from `PROVIDERS` that returned lyrics.
+    pub providers: Vec<&'static str>,
 }
 
 /// `None` without a pass, then checked for later songs, or when the hub fails.
 /// Read as events arrive until `Answer::settled`, so a stall keeps what came.
-pub(super) async fn lyrics(track: &Track) -> Option<Found> {
+pub(crate) async fn lyrics(track: &Track, ignoring: &HashSet<Source>) -> Option<Found> {
     let jwt = current()?;
     let artist = track.artist_names();
     let duration = track.duration.map(|d| d.to_string());
@@ -73,7 +76,7 @@ pub(super) async fn lyrics(track: &Track) -> Option<Found> {
         refused(&jwt);
         return None;
     }
-    let mut answer = Answer::default();
+    let mut answer = Answer::new(ignoring);
     let (mut buffer, mut total, mut ended) = (Vec::new(), 0, false);
     while !answer.settled() && total <= sites::MAX_BODY {
         match tokio::time::timeout_at(deadline, response.chunk()).await {
@@ -102,20 +105,36 @@ struct Event<'a> {
 }
 
 /// Providers in the order their lyrics are preferred, Apple Music's kind first.
-const PROVIDERS: [&str; 6] = ["golyrics", "spicy", "binimum", "qq", "kugou", "lrclib"];
+const PROVIDERS: [(&str, Source); 6] = [
+    ("golyrics", Source::BetterLyrics),
+    ("spicy", Source::SpicyLyrics),
+    ("binimum", Source::LrcRed),
+    ("qq", Source::QqMusic),
+    ("kugou", Source::KuGou),
+    ("lrclib", Source::Lrclib),
+];
 
 #[derive(Default)]
 struct Answer {
     slots: [Option<Lyrics>; PROVIDERS.len()],
     heard: [bool; PROVIDERS.len()],
+    /// Sites reported wrong, counted as heard with none so later ones still wait.
+    ignored: [bool; PROVIDERS.len()],
 }
 
 impl Answer {
-    /// Word timing came from a site every one ranked above answered without.
+    fn new(ignoring: &HashSet<Source>) -> Self {
+        let ignored = std::array::from_fn(|i| ignoring.contains(&PROVIDERS[i].1));
+        Self {
+            ignored,
+            ..Self::default()
+        }
+    }
+    /// Word timing came from a site every non-ignored one ranked above answered without.
     /// Unchecked yet, so timing that disagrees costs the sites after it.
     fn settled(&self) -> bool {
-        for (slot, &heard) in self.slots.iter().zip(&self.heard) {
-            if !heard {
+        for ((slot, &heard), &ignored) in self.slots.iter().zip(&self.heard).zip(&self.ignored) {
+            if !heard && !ignored {
                 return false;
             }
             if slot.as_ref().is_some_and(Lyrics::is_word_synced) {
@@ -154,13 +173,16 @@ impl Answer {
         let Ok(event) = serde_json::from_str::<Event>(&data) else {
             return;
         };
-        let Some(slot) = PROVIDERS.iter().position(|&p| p == event.provider) else {
+        let Some(slot) = PROVIDERS.iter().position(|&(p, _)| p == event.provider) else {
             return;
         };
         self.heard[slot] = true;
+        if self.ignored[slot] {
+            return;
+        }
         let results = &event.results;
         let text = |key| results.get(key).and_then(Value::as_str);
-        self.slots[slot] = match PROVIDERS[slot] {
+        self.slots[slot] = match PROVIDERS[slot].0 {
             "golyrics" => text("lyrics")
                 .and_then(|t| formats::ttml(&unwrapped(t, "ttml"), Source::BetterLyrics.label())),
             "spicy" => text("lyrics").and_then(|t| formats::ttml(t, Source::SpicyLyrics.label())),
@@ -185,6 +207,16 @@ impl Answer {
     fn found(self, ended: bool) -> Found {
         let settled = self.settled();
         let answered = settled || ended && self.heard.contains(&true);
+        let providers = PROVIDERS
+            .iter()
+            .zip(&self.slots)
+            .filter_map(|(&(key, _), slot)| slot.as_ref().map(|_| key))
+            .collect();
+        let unheard_active = self
+            .heard
+            .iter()
+            .zip(&self.ignored)
+            .any(|(&heard, &ignored)| !heard && !ignored);
         let [golyrics, spicy, binimum, qq, kugou, lrclib] = self.slots;
         let [_, _, asked_lrc_red, _, _, asked_lrclib] = self.heard;
         Found {
@@ -193,7 +225,8 @@ impl Answer {
             asked_lrc_red,
             asked_lrclib,
             answered,
-            settled: settled && !ended && self.heard.contains(&false),
+            settled: settled && !ended && unheard_active,
+            providers,
         }
     }
 }
@@ -527,6 +560,43 @@ mod tests {
         let binimum = serde_json::json!({ "lyrics": LINE_TIMED });
         answer.feed(&mut buffer, event("binimum", binimum).as_bytes());
         assert!(answer.settled(), "KuGou's and LRCLIB's rank below QQ's");
+    }
+
+    #[test]
+    fn a_site_reported_wrong_does_not_settle_the_stream() {
+        let ignoring = HashSet::from([Source::BetterLyrics]);
+        let (mut answer, mut buffer) = (Answer::new(&ignoring), Vec::new());
+        let golyrics = serde_json::json!({ "ttml": WORD_TIMED }).to_string();
+        answer.feed(
+            &mut buffer,
+            event("golyrics", serde_json::json!({ "lyrics": golyrics })).as_bytes(),
+        );
+        assert!(!answer.settled(), "ignored site drops its lyrics");
+        answer.feed(
+            &mut buffer,
+            event("spicy", serde_json::json!({ "lyrics": WORD_TIMED })).as_bytes(),
+        );
+        assert!(
+            answer.settled(),
+            "golyrics still counted as heard, so spicy settles"
+        );
+        let found = answer.found(false);
+        assert_eq!(sources(&found.apple), ["Source: Spicy Lyrics"]);
+        assert_eq!(found.providers, ["spicy"]);
+
+        // An ignored higher-ranked site that never answers must not stall `settled()`.
+        let (mut answer, mut buffer) = (Answer::new(&ignoring), Vec::new());
+        answer.feed(
+            &mut buffer,
+            event("spicy", serde_json::json!({ "lyrics": WORD_TIMED })).as_bytes(),
+        );
+        assert!(
+            answer.settled(),
+            "spicy settles immediately without waiting on ignored golyrics"
+        );
+        let found = answer.found(false);
+        assert!(found.answered);
+        assert_eq!(found.providers, ["spicy"]);
     }
 
     #[test]

@@ -354,9 +354,51 @@ fn without_topic(name: &str) -> &str {
     name.strip_suffix(" - Topic").unwrap_or(name)
 }
 
+/// Strips bracketed tags, bare featured credits, and trailing dash suffixes for version search.
+pub(crate) fn bare_title(title: &str) -> String {
+    let mut outside = String::with_capacity(title.len());
+    let mut depth = 0u32;
+    for c in title.chars() {
+        match c {
+            '(' | '[' | '（' | '【' => {
+                if depth == 0 {
+                    outside.push(' ');
+                }
+                depth += 1;
+            }
+            ')' | ']' | '）' | '】' if depth > 0 => depth -= 1,
+            _ if depth == 0 => outside.push(c),
+            _ => {}
+        }
+    }
+    let base = [" - ", " – ", " — "]
+        .into_iter()
+        .fold(outside.as_str(), |s, sep| s.split(sep).next().unwrap_or(s));
+    let mut cleaned = String::with_capacity(base.len());
+    for (i, word) in base.split_whitespace().enumerate() {
+        // Skip bare credits past the first word so titles like "Ft. Lauderdale" stay intact.
+        if i > 0 && is_bare_credit(word) {
+            break;
+        }
+        if !cleaned.is_empty() {
+            cleaned.push(' ');
+        }
+        cleaned.push_str(word);
+    }
+    let end = cleaned
+        .trim_end_matches(|c: char| c.is_whitespace() || ",-–—".contains(c))
+        .len();
+    cleaned.truncate(end);
+    if cleaned.is_empty() {
+        title.to_owned()
+    } else {
+        cleaned
+    }
+}
+
 /// Each name a credit joins, as "A feat. B & C" is A, B and C, and
 /// "BTS (防弹少年团)、Halsey" is all three.
-fn credits(credit: &str) -> Vec<String> {
+pub(crate) fn credits(credit: &str) -> Vec<String> {
     let mut credit = folded(without_topic(credit));
     for join in CREDIT_JOINS {
         if credit.contains(join) {
@@ -947,5 +989,13 @@ mod tests {
             assert!(pairs.iter().all(|&(i, j)| a[i] == b[j]));
             assert!(pairs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
         }
+    }
+
+    #[test]
+    fn bare_title_strips_brackets_and_dash_suffixes() {
+        assert_eq!(bare_title("Creep (Remastered)"), "Creep");
+        assert_eq!(bare_title("Song [Live] - Acoustic"), "Song");
+        assert_eq!(bare_title("夜に駆ける（Acoustic）"), "夜に駆ける");
+        assert_eq!(bare_title("(Only Brackets)"), "(Only Brackets)");
     }
 }
