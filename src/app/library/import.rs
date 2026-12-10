@@ -14,7 +14,7 @@ use crate::{
         import::{self, ImportRow, MAX_ROWS},
     },
     app::App,
-    i18n::{tr, trn},
+    i18n::{self, tr, trn},
     motion::SpotifyPlaylist,
     platform::file_dialog::Pick,
 };
@@ -314,7 +314,7 @@ impl App {
 
     fn import_failed(self: &Rc<Self>, e: &str) {
         self.close_import();
-        let e = e.trim_end_matches('.');
+        let e = i18n::text(e).trim_end_matches('.');
         self.toast(tr!("Couldn't import from Spotify: {}", e));
     }
 

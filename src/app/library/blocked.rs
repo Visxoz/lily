@@ -4,13 +4,16 @@
 
 use std::{rc::Rc, time::Duration};
 
-use slint::{ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
 
 use super::pins::find_card;
-use crate::api::{ArtistRef, CardKind};
-use crate::app::{App, browse::actions::find_song};
-use crate::i18n::tr;
-use crate::settings::Blocked;
+use crate::{
+    BlockedSongItem, SettingsExtras,
+    api::{ArtistRef, CardKind, Track},
+    app::{App, browse::actions::find_song},
+    i18n::tr,
+    settings::{Blocked, BlockedSongs, ExplicitFilter},
+};
 
 /// The AI music list is asked for again this long after a failure, doubling
 /// for each in a row up to a day.
@@ -91,13 +94,77 @@ impl App {
         }
     }
 
+    /// Unblocks a single song from Settings without a toast.
+    pub(in crate::app) fn unblock_song_at(&self, index: usize) {
+        let id = self
+            .state
+            .borrow()
+            .settings
+            .blocked_songs
+            .songs()
+            .get(index)
+            .map(|s| s.id.clone());
+        if let Some(id) = id {
+            self.update_settings(|s| {
+                s.blocked_songs.unblock(&id);
+            });
+            self.show_blocked();
+        }
+    }
+
     pub(in crate::app) fn show_blocked(&self) {
-        let names: Vec<SharedString> = (self.state.borrow().settings.blocked_artists.artists())
-            .iter()
-            .map(|a| a.name.as_str().into())
-            .collect();
-        self.ui()
-            .set_blocked_artists(ModelRc::new(VecModel::from(names)));
+        let (artists, songs) = {
+            let settings = &self.state.borrow().settings;
+            let artists: Vec<SharedString> = settings
+                .blocked_artists
+                .artists()
+                .iter()
+                .map(|a| a.name.as_str().into())
+                .collect();
+            let songs: Vec<BlockedSongItem> = settings
+                .blocked_songs
+                .songs()
+                .iter()
+                .map(|song| BlockedSongItem {
+                    title: song.title.as_str().into(),
+                    artists: song.artists.as_str().into(),
+                })
+                .collect();
+            (artists, songs)
+        };
+        let ui = self.ui();
+        ui.set_blocked_artists(ModelRc::new(VecModel::from(artists)));
+        ui.global::<SettingsExtras>()
+            .set_blocked_songs(ModelRc::new(VecModel::from(songs)));
+    }
+
+    /// Updates how explicit songs are handled, purging queued copies and reloading if Hide changes.
+    pub(in crate::app) fn set_explicit_filter(self: &Rc<Self>, index: i32) {
+        let filter = ExplicitFilter::from_index(index);
+        let old = self.state.borrow().settings.explicit_filter;
+        if filter == old {
+            return;
+        }
+        self.update_settings(|s| s.explicit_filter = filter);
+        if filter != ExplicitFilter::Off {
+            self.leave_out_explicit();
+        }
+        if filter.hides_explicit() != old.hides_explicit() {
+            self.state.borrow_mut().page_cache.clear();
+            self.reload();
+        }
+    }
+
+    /// Takes `songs` out of the queue, sparing the current track.
+    pub(in crate::app) fn leave_out_blocked_songs(self: &Rc<Self>, songs: &BlockedSongs) {
+        if !songs.is_empty() {
+            self.leave_out(|t| songs.has(t));
+        }
+    }
+
+    /// Takes explicit songs out of the queue, sparing the current track.
+    pub(in crate::app) fn leave_out_explicit(self: &Rc<Self>) {
+        self.leave_out(|t| t.explicit);
     }
 
     /// From Settings: on once its popup is confirmed, off at once.
@@ -181,33 +248,36 @@ impl App {
 
     /// Takes `blocked`'s songs out of the queue, never the current one.
     pub(in crate::app) fn leave_out_of_queue(self: &Rc<Self>, blocked: &Blocked) {
+        self.leave_out(|t| blocked.has(t));
+    }
+
+    /// Removes every queued track matching `pred`, never the current one.
+    fn leave_out(self: &Rc<Self>, pred: impl Fn(&Track) -> bool) {
         let rows = {
             let queue = &self.state.borrow().queue;
             let current = queue.current_index();
             (queue.items().enumerate())
-                .filter(|&(i, t)| Some(i) != current && blocked.has(t))
+                .filter(|&(i, t)| Some(i) != current && pred(t))
                 .map(|(i, _)| i)
                 .collect()
         };
         self.queue_remove(rows);
     }
 
-    /// Takes the artist just blocked out of the queue and skips their song
-    /// playing, but not one paused, which a skip would play. Only this artist.
-    fn leave_out_blocked(self: &Rc<Self>, artist: ArtistRef) {
-        let blocked: Blocked = [artist].into_iter().collect();
+    /// Removes queued tracks matching `matches` and skips the current one if playing.
+    pub(super) fn leave_out_and_skip(self: &Rc<Self>, matches: impl Fn(&Track) -> bool) {
         // First, so the skip lands on a song kept.
-        self.leave_out_of_queue(&blocked);
+        self.leave_out(&matches);
         let playing = {
             let queue = &self.state.borrow().queue;
             (queue.current())
-                .filter(|t| blocked.has(t))
+                .filter(|t| matches(t))
                 .zip(queue.current_uid())
                 .map(|(t, uid)| (t.id.clone(), uid))
         };
         let Some((id, uid)) = playing else { return };
         if self.player.is_paused() || self.stopped() {
-            // So its autoplay radio doesn't follow it; a later one leaves the artist out.
+            // So its autoplay radio doesn't follow it; a later one leaves it out.
             self.drop_autoplay_radio(&id);
             return;
         }
@@ -216,6 +286,13 @@ impl App {
         // once the skip carries on.
         let row = self.state.borrow().queue.find_uid(uid);
         self.queue_remove(row.into_iter().collect());
+    }
+
+    /// Takes the artist just blocked out of the queue and skips their song
+    /// playing, but not one paused, which a skip would play. Only this artist.
+    fn leave_out_blocked(self: &Rc<Self>, artist: ArtistRef) {
+        let blocked: Blocked = [artist].into_iter().collect();
+        self.leave_out_and_skip(|t| blocked.has(t));
     }
 }
 
