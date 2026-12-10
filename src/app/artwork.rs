@@ -3,15 +3,19 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     rc::Rc,
     time::Duration,
 };
 
 use slint::{Image, Model, Timer};
+use tokio::task::AbortHandle;
 
 use super::App;
-use crate::images;
+use crate::{
+    api::{self, Page, Section},
+    images,
+};
 
 /// A row's artwork still waiting once this many more rows have asked is for
 /// one scrolled past, as a screen shows far fewer.
@@ -20,6 +24,68 @@ const RECENT_ASKS: u64 = 64;
 /// the rows on screen are let go, as a long list scrolled through would
 /// otherwise hold every one it showed, beyond the artwork cache's budget.
 const KEEP_ROW_ART: usize = 160;
+/// First-viewport Home artwork prefetch bounds.
+const HOME_CARD_SHELVES: usize = 2;
+const HOME_CARDS_PER_SHELF: usize = 6;
+const HOME_TRACKS_LIMIT: usize = 9;
+
+thread_local! {
+    /// Active Home artwork prefetch handles aborted on navigation or hide.
+    static HOME_PREFETCH: RefCell<Vec<AbortHandle>> = RefCell::default();
+}
+
+fn should_prefetch_home(skips_prefetch: bool, art_hidden: bool) -> bool {
+    !skips_prefetch && !art_hidden
+}
+
+/// Collects bounded first-viewport artwork URLs and logical edges from Home sections.
+fn home_prefetch_urls(page: &Page) -> Vec<(&str, u32)> {
+    let mut urls = Vec::new();
+    let mut seen: HashSet<(String, u32)> = HashSet::new();
+    let mut card_shelves = 0usize;
+    let mut saw_tracks = false;
+    for section in &page.sections {
+        match section {
+            Section::Cards { cards, .. } if card_shelves < HOME_CARD_SHELVES => {
+                let mut added = 0usize;
+                for url in cards
+                    .iter()
+                    .filter_map(|c| c.thumb.as_deref())
+                    .take(HOME_CARDS_PER_SHELF)
+                {
+                    if seen.insert((api::canonical_key(url), images::CARD)) {
+                        urls.push((url, images::CARD));
+                    }
+                    added += 1;
+                }
+                if added > 0 {
+                    card_shelves += 1;
+                }
+            }
+            Section::Tracks { tracks, .. } if !saw_tracks => {
+                let mut added = 0usize;
+                for url in tracks
+                    .iter()
+                    .filter_map(|t| t.thumb.as_deref())
+                    .take(HOME_TRACKS_LIMIT)
+                {
+                    if seen.insert((api::canonical_key(url), images::ROW)) {
+                        urls.push((url, images::ROW));
+                    }
+                    added += 1;
+                }
+                if added > 0 {
+                    saw_tracks = true;
+                }
+            }
+            _ => {}
+        }
+        if card_shelves >= HOME_CARD_SHELVES && saw_tracks {
+            break;
+        }
+    }
+    urls
+}
 
 /// A list's rows asking for their artwork.
 #[derive(Default)]
@@ -93,7 +159,22 @@ impl App {
         wanted: impl FnOnce(&Rc<Self>) -> bool + 'static,
         apply: impl FnOnce(&Rc<Self>, Image) + 'static,
     ) {
-        let Some(url) = url else { return };
+        self.load_image_or(url, edge, wanted, apply, |_| {});
+    }
+
+    /// Like `load_image_while`, running `fallback` if `url` is missing or fails to load.
+    pub(super) fn load_image_or(
+        self: &Rc<Self>,
+        url: Option<String>,
+        edge: u32,
+        wanted: impl FnOnce(&Rc<Self>) -> bool + 'static,
+        apply: impl FnOnce(&Rc<Self>, Image) + 'static,
+        fallback: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        let Some(url) = url else {
+            fallback(self);
+            return;
+        };
         if let Some(image) = images::cached(&url, edge) {
             apply(self, image);
             return;
@@ -101,8 +182,9 @@ impl App {
         let app = Rc::clone(self);
         let rt = self.rt.clone();
         let _ = slint::spawn_local(async move {
-            if let Some(image) = images::load(&rt, &url, edge, || wanted(&app)).await {
-                apply(&app, image);
+            match images::load(&rt, &url, edge, || wanted(&app)).await {
+                Some(image) => apply(&app, image),
+                None => fallback(&app),
             }
         });
     }
@@ -155,6 +237,28 @@ impl App {
         );
     }
 
+    /// Cancels any queued Home artwork prefetch when leaving Home or hiding the window.
+    pub(super) fn cancel_home_art_prefetch(&self) {
+        HOME_PREFETCH.with_borrow_mut(|handles| {
+            for handle in handles.drain(..) {
+                handle.abort();
+            }
+        });
+    }
+
+    /// Prefetches bounded first-viewport Home artwork in the low-priority lane.
+    pub(super) fn prefetch_home_art(&self, page: &Page) {
+        self.cancel_home_art_prefetch();
+        if !should_prefetch_home(self.skips_prefetch(), self.art_hidden.get()) {
+            return;
+        }
+        let handles: Vec<AbortHandle> = home_prefetch_urls(page)
+            .into_iter()
+            .filter_map(|(url, edge)| images::prefetch(&self.rt, url, edge))
+            .collect();
+        HOME_PREFETCH.with_borrow_mut(|slot| *slot = handles);
+    }
+
     /// Lets go of the page's and the queue's artwork while the window is
     /// hidden, as their models would otherwise hold it past the cache's
     /// budget, and loads it again once shown. The player's stays, as the
@@ -164,6 +268,7 @@ impl App {
             return;
         }
         if hidden {
+            self.cancel_home_art_prefetch();
             self.row_art.reset();
             self.queue_art.reset();
             let rows = self.rows();
@@ -237,5 +342,103 @@ mod tests {
         // Every row near the screen: none go, and the loop ends.
         let mut all_near: VecDeque<usize> = (0..=KEEP_ROW_ART).map(|_| 5).collect();
         assert!(overflow(&mut all_near, 5).is_empty());
+    }
+
+    #[test]
+    fn home_prefetch_respects_viewport_caps_dedup_and_gating() {
+        use crate::api::{Card, CardKind, CardLayout, QueueMode, Track};
+
+        assert!(should_prefetch_home(false, false));
+        assert!(!should_prefetch_home(true, false));
+        assert!(!should_prefetch_home(false, true));
+        assert!(!should_prefetch_home(true, true));
+
+        let card = |name: &str| Card {
+            thumb: Some(format!(
+                "https://lh3.googleusercontent.com/{name}=w120-h120-l80-rj"
+            )),
+            ..Card::bare(CardKind::Album, name, name)
+        };
+        let track = |name: &str| Track {
+            id: name.into(),
+            thumb: Some(format!(
+                "https://lh3.googleusercontent.com/{name}=w60-h60-l80-rj"
+            )),
+            ..Default::default()
+        };
+
+        let page = Page {
+            sections: vec![
+                // Text-only chips shelf does not consume a card shelf slot.
+                Section::Cards {
+                    title: "Moods".into(),
+                    cards: vec![Card::bare(CardKind::Genre, "g1", "Chill")],
+                    layout: CardLayout::Chips,
+                },
+                // Card shelf 1: 8 cards -> capped at 6 (duplicate canonical URL deduped).
+                Section::Cards {
+                    title: "Shelf 1".into(),
+                    cards: (0..8)
+                        .map(|i| {
+                            if i == 1 {
+                                Card {
+                                    thumb: Some(
+                                        "https://lh3.googleusercontent.com/c0=w544-h544-l90-rj"
+                                            .into(),
+                                    ),
+                                    ..Card::bare(CardKind::Album, "dup", "dup")
+                                }
+                            } else {
+                                card(&format!("c{i}"))
+                            }
+                        })
+                        .collect(),
+                    layout: CardLayout::Carousel,
+                },
+                // Track shelf 1: 12 tracks -> capped at 9 at images::ROW.
+                Section::Tracks {
+                    title: "Quick picks".into(),
+                    tracks: (0..12).map(|i| track(&format!("t{i}"))).collect(),
+                    mode: QueueMode::Radio,
+                    numbered: false,
+                },
+                // Card shelf 2: 7 cards -> capped at 6 at images::CARD.
+                Section::Cards {
+                    title: "Shelf 2".into(),
+                    cards: (0..7).map(|i| card(&format!("s2_{i}"))).collect(),
+                    layout: CardLayout::Carousel,
+                },
+                // Card shelf 3 & track shelf 2 -> skipped beyond viewport budget.
+                Section::Cards {
+                    title: "Shelf 3".into(),
+                    cards: vec![card("skip_card")],
+                    layout: CardLayout::Carousel,
+                },
+                Section::Tracks {
+                    title: "More songs".into(),
+                    tracks: vec![track("skip_track")],
+                    mode: QueueMode::Radio,
+                    numbered: false,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let picked = home_prefetch_urls(&page);
+        let card_urls: Vec<&str> = picked
+            .iter()
+            .filter(|(_, edge)| *edge == images::CARD)
+            .map(|(u, _)| *u)
+            .collect();
+        let track_urls: Vec<&str> = picked
+            .iter()
+            .filter(|(_, edge)| *edge == images::ROW)
+            .map(|(u, _)| *u)
+            .collect();
+        // Shelf 1 took 6 thumbs (5 unique) + Shelf 2 took 6 unique = 11 unique CARD URLs.
+        assert_eq!(card_urls.len(), 11);
+        assert_eq!(track_urls.len(), HOME_TRACKS_LIMIT);
+        assert!(!card_urls.iter().any(|u| u.contains("skip_card")));
+        assert!(!track_urls.iter().any(|u| u.contains("skip_track")));
     }
 }
