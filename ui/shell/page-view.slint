@@ -1,11 +1,50 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, RowItem, RowKind } from "../types.slint";
+import { Api, PageJump, PageSelection, RowItem, RowKind, UploadBanner } from "../types.slint";
 import { PageRow } from "../page/page-row.slint";
 import { PageDrag } from "../page/track-row.slint";
-import { IconButton, PillButton, PillGroup, PlayButton } from "../widgets/buttons.slint";
+import { Icon, IconButton, PillButton, PillGroup, PlayButton } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
 import { MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
 import { PagePlaceholder } from "../widgets/skeleton.slint";
+
+/// Compact icon-and-label button inside the floating page selection bar.
+component SelectionAction inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    callback clicked();
+    width: inner.preferred-width;
+    height: 34px;
+    border-radius: 17px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    inner := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+        Icon {
+            path: root.icon;
+            size: 16px;
+            color: touch.has-hover ? Theme.text : Theme.text-secondary;
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
 
 /// A round glow of `colour`, fading out from its centre.
 component Glow inherits Rectangle {
@@ -42,6 +81,10 @@ export component PageView inherits Rectangle {
     property <bool> own-playlist: Api.own-playlist;
     // A drag cut short by leaving the page isn't to come back with it.
     changed own-playlist => { PageDrag.from = -1; }
+    property <int> jump-seq: PageJump.seq;
+    changed jump-seq => { list.scroll-to(PageJump.target-y); }
+    property <length> banner-height: UploadBanner.running ? 48px : 0px;
+    property <bool> has-nav-chips: root.rows.length > 0 && root.rows[0].kind == RowKind.nav-chips;
     property <bool> dragging: Api.own-playlist && PageDrag.from >= 0;
     // A song dragged under the sticky title, or near the bottom, scrolls the page;
     // not once off it, as a release there would miss the takeover below.
@@ -111,15 +154,15 @@ export component PageView inherits Rectangle {
 
     // Beneath the page, and kept while the page fades in over it.
     if (root.page-loading || content.opacity < 1) && root.page-error == "": PagePlaceholder {
-        y: root.filters-height;
-        height: root.height - root.filters-height;
+        y: root.banner-height + root.filters-height;
+        height: root.height - root.banner-height - root.filters-height;
         shape: root.page-shape;
         loading: root.page-loading;
     }
 
     Rectangle {
-        y: root.rows-top;
-        height: root.height - root.rows-top;
+        y: root.banner-height + root.rows-top;
+        height: root.height - root.banner-height - root.rows-top;
 
         content := Rectangle {
             property <bool> hidden: root.page-loading || root.page-error != "";
@@ -135,6 +178,8 @@ export component PageView inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 content-y <=> root.page-scroll;
+                letter-scroller: Api.letter-scroller;
+                scroll-letter(f) => { Api.scroll-letter(f) }
                 for row[i] in root.rows: PageRow {
                     data: row;
                     index: i;
@@ -155,7 +200,7 @@ export component PageView inherits Rectangle {
     // wrapping, for a narrow page.
     filters := PillGroup {
         x: Theme.page-padding;
-        y: 16px;
+        y: root.banner-height + 16px;
         width: root.width - 2 * Theme.page-padding;
         height: self.preferred-height;
         visible: Api.page-filter >= 0;
@@ -166,9 +211,9 @@ export component PageView inherits Rectangle {
     }
 
     // Library's More menu, at the top right of its rows and scrolling with them.
-    if root.nav-current == "library" && Api.signed-in && !root.page-loading && root.page-error == "": IconButton {
+    if root.rows.length > 0 && root.rows[0].kind == RowKind.nav-chips && Api.signed-in && !root.page-loading && root.page-error == "": IconButton {
         x: root.width - self.width - Theme.page-padding + 8px;
-        y: root.page-scroll + 18px;
+        y: root.banner-height + root.page-scroll + (root.has-nav-chips ? 4px : 18px);
         size: 40px;
         icon-size: 24px;
         icon: Icons.more;
@@ -176,7 +221,21 @@ export component PageView inherits Rectangle {
     }
     library-menu := PopupMenu {
         x: root.width - self.width - Theme.page-padding;
-        y: root.page-scroll + 62px;
+        y: root.banner-height + root.page-scroll + (root.has-nav-chips ? 48px : 62px);
+        MenuEntry {
+            text: @tr("New playlist");
+            icon: Icons.add;
+            activated => { Api.header-action("new-playlist"); }
+        }
+
+        MenuEntry {
+            text: @tr("New folder");
+            icon: Icons.folder;
+            activated => { Api.header-action("new-folder"); }
+        }
+
+        MenuDivider { }
+
         MenuEntry {
             text: @tr("Release Radar");
             icon: Icons.sparkle;
@@ -226,7 +285,7 @@ export component PageView inherits Rectangle {
 
     // Sticky title once the header scrolls away; not over a page's filters.
     Rectangle {
-        y: 0;
+        y: root.banner-height;
         height: 64px;
         background: Theme.tint(root.tint.darker(0.35));
         opacity: root.page-title != "" && -root.page-scroll > 280px && !root.page-loading && !filters.visible ? 1 : 0;
@@ -250,6 +309,60 @@ export component PageView inherits Rectangle {
                 font-family: Theme.display-font;
                 color: Theme.text;
                 overflow: elide;
+            }
+        }
+    }
+
+    // Live upload progress bar pinned at the top across pages while uploads run.
+    if UploadBanner.running: Rectangle {
+        y: 0;
+        width: root.width;
+        height: 48px;
+        background: Theme.elevated;
+        TouchArea { }
+
+        HorizontalLayout {
+            padding-left: Theme.page-padding;
+            padding-right: 12px;
+            spacing: 12px;
+            cross-axis-alignment: center;
+            Icon {
+                path: Icons.upload;
+                size: 18px;
+                color: Theme.accent;
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: UploadBanner.label;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            IconButton {
+                icon: Icons.close;
+                size: 32px;
+                icon-size: 18px;
+                accessible-role: button;
+                accessible-label: @tr("Cancel");
+                accessible-action-default => { UploadBanner.cancel(); }
+                clicked => { UploadBanner.cancel(); }
+            }
+        }
+
+        Rectangle {
+            y: parent.height - 3px;
+            width: parent.width;
+            height: 3px;
+            background: Theme.divider;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(UploadBanner.progress, 0, 1);
+                height: 100%;
+                background: Theme.accent;
+                animate width { duration: Theme.fast; }
             }
         }
     }
@@ -285,8 +398,8 @@ export component PageView inherits Rectangle {
     }
 
     if !root.page-loading && root.page-error != "": VerticalLayout {
-        y: root.filters-height;
-        height: root.height - root.filters-height;
+        y: root.banner-height + root.filters-height;
+        height: root.height - root.banner-height - root.filters-height;
         alignment: center;
         spacing: 20px;
         padding: 48px;
@@ -299,9 +412,11 @@ export component PageView inherits Rectangle {
             wrap: word-wrap;
         }
 
-        // An empty page has nothing to try again; Local files offers a folder.
-        if root.nav-current == "local" || !root.page-empty: HorizontalLayout {
+        // An empty page has nothing to try again; Local files offers a folder,
+        // and signed-out Library offers signing in or making a playlist on this PC.
+        if root.nav-current == "local" || (root.nav-current == "library" && !Api.signed-in) || !root.page-empty: HorizontalLayout {
             alignment: center;
+            spacing: 12px;
             PillButton {
                 text: root.nav-current == "local" ? @tr("Add folder")
                     : root.nav-current == "library" && !Api.signed-in ? @tr("Sign in") : @tr("Try again");
@@ -315,6 +430,88 @@ export component PageView inherits Rectangle {
                         root.go("reload");
                     }
                 }
+            }
+            if root.nav-current == "library" && !Api.signed-in: PillButton {
+                text: @tr("New playlist");
+                clicked => { Api.header-action("new-playlist"); }
+            }
+        }
+    }
+
+    // Floating multi-select action bar at the bottom centre of the page.
+    if PageSelection.active: Rectangle {
+        property <length> bar-w: min(root.width - 32px, sel-bar.preferred-width);
+        x: (root.width - self.bar-w) / 2;
+        y: root.height - self.height - 20px;
+        width: self.bar-w;
+        height: 52px;
+        border-radius: 26px;
+        background: Theme.menu;
+        border-width: 1px;
+        border-color: Theme.divider;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #000000a0;
+        TouchArea { }
+
+        sel-bar := HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 10px;
+            spacing: 6px;
+            cross-axis-alignment: center;
+
+            Text {
+                text: @tr("{} selected", PageSelection.count);
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: 1px;
+                height: 20px;
+                background: Theme.divider;
+            }
+
+            SelectionAction {
+                icon: Icons.play-next;
+                text: @tr("Play next");
+                clicked => { PageSelection.play-next(); }
+            }
+
+            SelectionAction {
+                icon: Icons.add-to-queue;
+                text: @tr("Queue");
+                clicked => { PageSelection.queue(); }
+            }
+
+            if PageSelection.can-download: SelectionAction {
+                icon: PageSelection.all-downloaded ? Icons.delete : Icons.download;
+                text: PageSelection.all-downloaded ? @tr("Remove download") : @tr("Download");
+                clicked => { PageSelection.download(); }
+            }
+
+            if PageSelection.can-save: SelectionAction {
+                icon: Icons.save-to-playlist;
+                text: @tr("Save");
+                clicked => { PageSelection.save(); }
+            }
+
+            if PageSelection.can-remove: SelectionAction {
+                icon: Icons.delete;
+                text: @tr("Remove");
+                clicked => { PageSelection.remove(); }
+            }
+
+            IconButton {
+                icon: Icons.close;
+                size: 32px;
+                icon-size: 18px;
+                accessible-role: button;
+                accessible-label: @tr("Cancel");
+                accessible-action-default => { PageSelection.cancel(); }
+                clicked => { PageSelection.cancel(); }
             }
         }
     }

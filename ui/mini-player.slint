@@ -20,11 +20,13 @@ export component MiniPlayer inherits Window {
     in property <image> art;
     in property <bool> playing;
     in property <bool> loading;
+    in property <bool> podcast;
     /// 0 to 1.
     in property <float> progress;
     callback toggle-play();
     callback next();
     callback previous();
+    callback skip-by(secs: float);
     /// Back to the main window.
     callback expand();
     callback dismiss();
@@ -91,10 +93,16 @@ export component MiniPlayer inherits Window {
                 spacing: 8px;
                 padding-top: 4px;
                 IconButton {
-                    icon: Icons.previous;
+                    icon: root.podcast ? Icons.replay-15 : Icons.previous;
                     icon-size: 20px;
                     enabled: root.has-track;
-                    clicked => { root.previous(); }
+                    clicked => {
+                        if root.podcast {
+                            root.skip-by(-15);
+                        } else {
+                            root.previous();
+                        }
+                    }
                 }
 
                 Rectangle {
@@ -113,10 +121,16 @@ export component MiniPlayer inherits Window {
                 }
 
                 IconButton {
-                    icon: Icons.next;
+                    icon: root.podcast ? Icons.forward-30 : Icons.next;
                     icon-size: 20px;
                     enabled: root.has-track;
-                    clicked => { root.next(); }
+                    clicked => {
+                        if root.podcast {
+                            root.skip-by(30);
+                        } else {
+                            root.next();
+                        }
+                    }
                 }
             }
         }

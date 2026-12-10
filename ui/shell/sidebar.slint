@@ -1,5 +1,6 @@
 import { Icons, Theme } from "../theme.slint";
 import { Api, CardItem } from "../types.slint";
+import { Layout } from "../page/layout.slint";
 import { Art } from "../widgets/art.slint";
 import { Icon, PillButton } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
@@ -55,30 +56,98 @@ export component LibraryRow inherits Rectangle {
     /// Where the menu was asked for, in window coordinates.
     property <Point> menu-at;
     property <string> pin-label;
+    property <string> folder-label;
+    property <bool> is-folder: root.item.kind == "folder";
+    property <bool> is-local-playlist: root.item.kind == "local-playlist";
+    property <bool> standard: !self.is-folder && !self.is-local-playlist;
+    property <bool> icon-tile: root.item.art.width == 0 && (root.item.kind == "folder" || root.item.icon != "");
 
     menu := PopupMenu {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
-        if root.pin-label != "": MenuEntry {
+        if root.is-folder: MenuEntry {
+            text: @tr("Add playlists");
+            icon: Icons.add;
+            activated => { Api.card-action("folder-fill", root.item.kind, root.item.id); }
+        }
+
+        if root.is-folder: MenuEntry {
+            text: @tr("Rename");
+            icon: Icons.edit;
+            activated => { Api.card-action("rename-folder", root.item.kind, root.item.id); }
+        }
+
+        if root.is-folder: MenuEntry {
+            text: @tr("Delete folder");
+            icon: Icons.delete;
+            activated => { Api.card-action("delete-folder", root.item.kind, root.item.id); }
+        }
+
+        if root.is-local-playlist: MenuEntry {
+            text: @tr("Play");
+            icon: Icons.play;
+            activated => { Api.play-card(root.item.kind, root.item.id); }
+        }
+
+        if root.is-local-playlist: MenuEntry {
+            text: @tr("Rename");
+            icon: Icons.edit;
+            activated => { Api.card-action("rename-local-playlist", root.item.kind, root.item.id); }
+        }
+
+        if root.is-local-playlist && Api.signed-in: MenuEntry {
+            text: @tr("Save to YouTube");
+            icon: Icons.cloud-upload;
+            activated => { Api.card-action("save-to-youtube", root.item.kind, root.item.id); }
+        }
+
+        if root.is-local-playlist: MenuEntry {
+            text: @tr("Delete playlist");
+            icon: Icons.delete;
+            activated => { Api.card-action("delete-local-playlist", root.item.kind, root.item.id); }
+        }
+
+        if root.standard && root.pin-label != "": MenuEntry {
             text: root.pin-label;
             icon: Icons.pin;
             active: root.item.pinned;
             activated => { Api.card-action("pin", root.item.kind, root.item.id); }
         }
 
-        MenuEntry {
+        if root.standard && root.folder-label != "": MenuEntry {
+            text: root.folder-label;
+            icon: Icons.folder;
+            activated => { Api.card-action("folder", root.item.kind, root.item.id); }
+        }
+
+        if root.standard: MenuEntry {
             text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.card-action("copy-link", root.item.kind, root.item.id); }
         }
     }
 
-    Art {
+    if !root.icon-tile: Art {
         x: root.wide ? 8px : (parent.width - self.width) / 2;
         width: 48px;
         height: 48px;
         source: root.item.art;
         round: root.item.round;
+    }
+
+    if root.icon-tile: Rectangle {
+        x: root.wide ? 8px : (parent.width - self.width) / 2;
+        width: 48px;
+        height: 48px;
+        border-radius: root.item.round ? 24px : 6px;
+        background: Theme.elevated;
+        border-width: 1px;
+        border-color: Theme.divider;
+        Icon {
+            path: Layout.icon-for(root.item.icon, root.item.kind);
+            size: 22px;
+            color: Theme.accent;
+        }
     }
 
     if root.wide: VerticalLayout {
@@ -117,6 +186,7 @@ export component LibraryRow inherits Rectangle {
             if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
                 root.menu-at = { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y };
                 root.pin-label = Api.pin-label(root.item.kind, root.item.id);
+                root.folder-label = Api.folder-label(root.item.kind, root.item.id);
                 menu.show();
             }
         }
@@ -196,7 +266,7 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        if Api.signed-in: library-list := ListView {
+        if Api.signed-in || root.library.length > 0: library-list := ListView {
             vertical-stretch: 1;
             for item in root.library: LibraryRow {
                 width: library-list.visible-width;
@@ -206,7 +276,7 @@ export component Sidebar inherits Rectangle {
         }
         // Out of the layout, so it never sets the sidebar's least height:
         // in a short window it hides rather than pushing the player bar off.
-        if !Api.signed-in: Rectangle {
+        if !Api.signed-in && root.library.length == 0: Rectangle {
             vertical-stretch: 1;
             min-height: 0px;
             preferred-height: 0px;

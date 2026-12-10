@@ -26,6 +26,8 @@ export component PlayerBar inherits Rectangle {
     in property <bool> np-has-artist;
     in property <bool> np-has-album;
     in property <bool> np-podcast;
+    in property <string> np-chapter;
+    in property <bool> has-chapters;
     in property <int> np-speed;
     in property <[string]> speeds;
     in property <float> volume;
@@ -44,6 +46,7 @@ export component PlayerBar inherits Rectangle {
     callback toggle-play();
     callback next();
     callback previous();
+    callback skip-by(secs: float);
     callback seek(fraction: float);
     callback set-volume(value: float);
     callback toggle-mute();
@@ -80,6 +83,8 @@ export component PlayerBar inherits Rectangle {
     property <bool> narrow: root.width < 1270px;
 
     property <string> block-label;
+    property <string> song-block-label;
+    property <string> song-listened-label;
     property <string> pin-label;
     // An open menu is about the song it opened on, so it goes as that moves on.
     property <string> playing-id: Api.playing-id;
@@ -92,6 +97,8 @@ export component PlayerBar inherits Rectangle {
         if root.has-track {
             root.menu-at = { x: x, y: y };
             root.block-label = Api.block-label("song", Api.playing-id);
+            root.song-block-label = Api.song-block-label(Api.playing-id);
+            root.song-listened-label = Api.song-listened-label(Api.playing-id);
             root.pin-label = Api.playing-local ? "" : Api.pin-label("song", Api.playing-id);
             menu.show();
         }
@@ -106,7 +113,13 @@ export component PlayerBar inherits Rectangle {
             activated => { Api.download(Api.playing-id, Api.playing-downloaded); }
         }
 
-        if Api.signed-in && !Api.playing-local: MenuEntry {
+        if root.song-listened-label != "": MenuEntry {
+            text: root.song-listened-label;
+            icon: Icons.check;
+            activated => { Api.song-action("listened", Api.playing-id); }
+        }
+
+        if !Api.playing-local && !root.np-podcast: MenuEntry {
             text: @tr("Save to playlist");
             icon: Icons.save-to-playlist;
             activated => { Api.save-to-playlist(Api.playing-id); }
@@ -138,6 +151,18 @@ export component PlayerBar inherits Rectangle {
             activated => { root.np-go-album(); }
         }
 
+        if !Api.playing-local && !root.np-podcast: MenuEntry {
+            text: @tr("View song credits");
+            icon: Icons.info;
+            activated => { Api.song-action("credits", Api.playing-id); }
+        }
+
+        if !Api.playing-local && !root.np-podcast: MenuEntry {
+            text: @tr("Other versions");
+            icon: Icons.swap;
+            activated => { Api.song-action("versions", Api.playing-id); }
+        }
+
         // Its own popup, as the speeds would make this one too long. A
         // podcast's speed is kept by its show, which only a linked one has.
         if root.np-podcast && root.np-has-artist: MenuEntry {
@@ -156,6 +181,12 @@ export component PlayerBar inherits Rectangle {
             text: root.block-label;
             icon: Icons.block;
             activated => { Api.card-action("block", "song", Api.playing-id); }
+        }
+
+        if root.song-block-label != "": MenuEntry {
+            text: root.song-block-label;
+            icon: Icons.block;
+            activated => { Api.song-action("block-song", Api.playing-id); }
         }
     }
 
@@ -301,10 +332,16 @@ export component PlayerBar inherits Rectangle {
             }
 
             IconButton {
-                icon: Icons.previous;
+                icon: root.np-podcast ? Icons.replay-15 : Icons.previous;
                 icon-size: 22px;
                 enabled: root.has-track;
-                clicked => { root.previous(); }
+                clicked => {
+                    if root.np-podcast {
+                        root.skip-by(-15);
+                    } else {
+                        root.previous();
+                    }
+                }
             }
 
             Rectangle {
@@ -323,10 +360,16 @@ export component PlayerBar inherits Rectangle {
             }
 
             IconButton {
-                icon: Icons.next;
+                icon: root.np-podcast ? Icons.forward-30 : Icons.next;
                 icon-size: 22px;
                 enabled: root.has-track;
-                clicked => { root.next(); }
+                clicked => {
+                    if root.np-podcast {
+                        root.skip-by(30);
+                    } else {
+                        root.next();
+                    }
+                }
             }
 
             IconButton {
@@ -368,6 +411,8 @@ export component PlayerBar inherits Rectangle {
                     enabled: root.has-track;
                     value: root.np-duration > 0 ? root.np-position / root.np-duration : 0;
                     buffered: root.np-buffered;
+                    skip-bands: Api.skip-bands;
+                    marks: Api.chapter-marks;
                     seek(f) => { root.seek(f); }
                 }
             }
@@ -379,6 +424,14 @@ export component PlayerBar inherits Rectangle {
                 font-size: 12px;
                 color: Theme.text-secondary;
             }
+        }
+
+        if root.np-chapter != "": Text {
+            text: root.np-chapter;
+            horizontal-alignment: center;
+            overflow: elide;
+            font-size: 11px;
+            color: Theme.text-secondary;
         }
     }
 
@@ -394,6 +447,8 @@ export component PlayerBar inherits Rectangle {
             border-width: 1px;
             border-color: root.np-premium ? Theme.accent : Theme.ink.with-alpha(0.19);
             clip: true;
+            accessible-role: text;
+            accessible-label: root.np-premium ? @tr("Premium, {}", root.np-quality) : root.np-quality;
             badge := HorizontalLayout {
                 if root.np-premium: Rectangle {
                     width: tag.preferred-width + 12px;
@@ -404,6 +459,7 @@ export component PlayerBar inherits Rectangle {
                         font-weight: 800;
                         letter-spacing: 0.5px;
                         color: Theme.on-colour;
+                        accessible-role: none;
                     }
                 }
                 Rectangle {
@@ -414,6 +470,7 @@ export component PlayerBar inherits Rectangle {
                         font-weight: 700;
                         letter-spacing: 0.5px;
                         color: root.np-premium ? Theme.text : Theme.text-secondary;
+                        accessible-role: none;
                     }
                 }
             }
@@ -452,7 +509,7 @@ export component PlayerBar inherits Rectangle {
         }
 
         IconButton {
-            icon: Icons.lyrics;
+            icon: (root.np-podcast || root.has-chapters) ? Icons.chapters : Icons.lyrics;
             icon-size: 20px;
             color: Theme.text;
             active: root.lyrics-active;
