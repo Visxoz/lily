@@ -1,28 +1,38 @@
-//! The engine thread: decodes the current track into the sample queue, and
-//! moves on to the queued one without a gap, with a crossfade or by Automix,
-//! or on a skip fades into the one loaded.
+//! The engine thread: decodes the current track into the sample queue and moves
+//! cleanly onto the queued one (gapless, crossfade, or Automix), or fades skips.
 
 mod automix;
+mod beat_mel;
 mod device;
+mod fft;
 mod gapless;
-mod varispeed;
+mod resample;
+mod stretch;
+mod tone;
 
-pub(super) use automix::TAIL_SECS as AUTOMIX_TAIL_SECS;
+pub use automix::{AutomixAnalyses, BeatTracking, Seed, seed as automix_seed};
+pub(super) use automix::{
+    BEAT_MODEL_SECS as AUTOMIX_BEAT_MODEL_SECS, TAIL_SECS as AUTOMIX_TAIL_SECS,
+};
+#[cfg(test)]
+pub use beat_mel::BeatMel;
+pub(super) use stretch::Stretch;
 
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::Ordering,
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     time::{Duration, Instant},
 };
 
-use gapless::{Fade, Next};
+use gapless::{Fade, IncomingDeck, Next, PlannedAutomix};
+use resample::PlaybackResampler;
 
 use super::{
-    Command, Opening, PlayerEvent, Shared,
+    AutomixKey, AutomixStore, Command, Opening, PlayerEvent, Shared,
     decode::{Decoded, Decoder},
     loudness_gain,
     opus::MAX_FRAME,
@@ -31,12 +41,185 @@ use super::{
 
 const BUFFER_AHEAD_SECS: f64 = 2.0;
 const IDLE_POLL: Duration = Duration::from_millis(20);
+/// Drop a prepared silent stream if nothing loads in time.
+const PREPARE_IDLE: Duration = Duration::from_secs(8);
+/// About -60 dBFS: quieter than this, a frame counts as silence.
+const SILENCE: f32 = 0.001;
+
+/// Averages interleaved `src` (`channels >= 1`) into `dst`, one sample per frame.
+fn downmix_mono(src: &[f32], channels: usize, dst: &mut [f32]) {
+    let frames = dst.len();
+    if channels == 1 {
+        dst.copy_from_slice(&src[..frames]);
+    } else if channels == 2 {
+        for (out, frame) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
+            *out = 0.5 * (frame[0] + frame[1]);
+        }
+    } else {
+        let inv = 1.0 / channels as f32;
+        for (out, frame) in dst.iter_mut().zip(src.chunks_exact(channels)) {
+            *out = frame.iter().sum::<f32>() * inv;
+        }
+    }
+}
+
+/// Periodic Hann sample `n` of `len`, scaled by `scale`.
+fn periodic_hann(n: usize, len: usize, scale: f64) -> f32 {
+    ((0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / len as f64).cos()) * scale) as f32
+}
+
+struct LeadTrim {
+    skipped: usize,
+    limit: usize,
+    saw_samples: bool,
+}
+
+impl LeadTrim {
+    fn new(speed: f64, rate: u32) -> Self {
+        Self {
+            skipped: 0,
+            limit: gapless::samples_in(crate::audio::SILENCE_TRIM_SECS / speed, rate, 1),
+            saw_samples: false,
+        }
+    }
+}
 
 struct Track {
     decoder: Decoder,
     download: Arc<Download>,
+    /// Lazy cross-rate resampler when sharing an output stream at another rate.
+    resampler: Option<PlaybackResampler>,
     finished: bool,
     started: bool,
+    /// Incremental leading-silence trim, cleared once sound starts or the cap hits.
+    lead_trim: Option<LeadTrim>,
+    /// Stretch speed the decoder is running at.
+    speed: f64,
+    /// Set when leading-silence trimming hit EOF on an all-silent track.
+    all_silent: bool,
+    /// Set once trailing silence has been trimmed at EOF.
+    trimmed: bool,
+    /// Set once any sample of this track reached `output.samples`.
+    spilled: bool,
+    /// Pre-decoded intro samples from `open_next`, drained before `decoder`.
+    lead: VecDeque<f32>,
+    /// True if `open_next` already reached EOF while decoding `lead`.
+    lead_eof: bool,
+    /// Active Automix incoming stretch deck, drained verbatim once handed back.
+    deck: Option<IncomingDeck>,
+    /// Cache key for looking up and saving Automix analyses.
+    cache_key: Option<AutomixKey>,
+    /// Frames decoded from song frame 0 (for `TailAnalysis::end`), cleared on seek.
+    decoded_frames: Option<u64>,
+}
+
+impl Track {
+    fn native_rate(&self) -> u32 {
+        self.decoder.rate
+    }
+
+    fn output_rate(&self) -> u32 {
+        self.resampler
+            .as_ref()
+            .map_or(self.decoder.rate, |r| r.target)
+    }
+
+    fn leave_deck(&mut self) {
+        if let Some(deck) = &mut self.deck {
+            deck.leave();
+        }
+    }
+
+    /// Pulls raw unstretched samples from `lead`, then `decoder`.
+    fn pull_raw(&mut self, out: &mut Vec<f32>) -> Result<Decoded, String> {
+        let channels = self.decoder.channels.max(1);
+        if !self.lead.is_empty() {
+            let chunk = (self.decoder.rate as usize / 10).clamp(512, 4_096);
+            let take = self.lead.len().min(chunk * channels);
+            out.extend(self.lead.drain(..take));
+            if self.lead.is_empty() {
+                self.lead = VecDeque::new();
+            }
+            if let Some(n) = &mut self.decoded_frames {
+                *n += (take / channels) as u64;
+            }
+            return Ok(if self.lead.is_empty() && self.lead_eof {
+                Decoded::EndOfStream
+            } else {
+                Decoded::Samples
+            });
+        }
+        if self.lead_eof {
+            return Ok(Decoded::EndOfStream);
+        }
+        let before = out.len();
+        let decoded = self.decoder.decode_next(out)?;
+        if let Some(n) = &mut self.decoded_frames {
+            *n += ((out.len() - before) / channels) as u64;
+        }
+        Ok(decoded)
+    }
+
+    /// Pulls samples at `output_rate()`, resampling lazily when cross-rate matched.
+    fn pull_resampled(
+        &mut self,
+        out: &mut Vec<f32>,
+        raw_buf: &mut Vec<f32>,
+    ) -> Result<Decoded, String> {
+        if self.resampler.is_none() {
+            return self.pull_raw(out);
+        }
+        loop {
+            raw_buf.clear();
+            let decoded = self.pull_raw(raw_buf)?;
+            let resampler = self.resampler.as_mut().unwrap();
+            if !raw_buf.is_empty() {
+                resampler.process(raw_buf, out);
+            }
+            if matches!(decoded, Decoded::EndOfStream) {
+                resampler.flush(out);
+                return Ok(Decoded::EndOfStream);
+            }
+            if !out.is_empty() {
+                return Ok(Decoded::Samples);
+            }
+        }
+    }
+
+    /// Pulls the next samples at `output_rate()`, passing through any active incoming `Stretch` deck.
+    fn next_samples(
+        &mut self,
+        out: &mut Vec<f32>,
+        max_frames: Option<usize>,
+        raw_buf: &mut Vec<f32>,
+        resample_buf: &mut Vec<f32>,
+    ) -> Result<Decoded, String> {
+        let channels = self.decoder.channels.max(1);
+        let Some(mut deck) = self.deck.take() else {
+            return self.pull_resampled(out, raw_buf);
+        };
+        deck.try_hand_back();
+        while deck.render() == 0 {
+            if deck.finished() {
+                // Drained verbatim or played out; continue seamlessly from the resampled or raw source.
+                return self.pull_resampled(out, raw_buf);
+            }
+            resample_buf.clear();
+            let decoded = self.pull_resampled(resample_buf, raw_buf)?;
+            if !resample_buf.is_empty() {
+                deck.append(resample_buf, channels);
+            }
+            if matches!(decoded, Decoded::EndOfStream) {
+                deck.end_input();
+            }
+        }
+        let avail = deck.available();
+        let take = max_frames.map_or(avail, |cap| avail.min(cap));
+        deck.take(out, take, channels);
+        deck.try_hand_back();
+        self.deck = Some(deck);
+        Ok(Decoded::Samples)
+    }
 }
 
 /// A skip's fade, as the device plays it out.
@@ -54,47 +237,35 @@ pub(super) struct Engine {
     shared: Arc<Shared>,
     on_event: Box<dyn Fn(PlayerEvent) + Send>,
     stream: Option<(cpal::Stream, u32, usize)>,
-    /// The device the open stream plays on, by its ID then, as the default's
-    /// changes under it.
     playing_on: Option<cpal::DeviceId>,
     track: Option<Track>,
     next: Option<Next>,
-    /// The track still audible after the queued one took over decoding,
-    /// kept so a seek before the switch can return to it.
     previous: Option<Track>,
-    /// The current track's samples held back from the device while the
-    /// queued one may fade in over them.
     held: VecDeque<f32>,
     fade: Option<Fade>,
-    /// Frames into the track switched to that its blend lasts, which a new
-    /// speed waits out, as its seek would cut the outgoing song.
     blend: u64,
     skip: Option<Skip>,
     scratch: Vec<f32>,
-    /// When to stop the device after a pause.
+    raw_scratch: Vec<f32>,
+    resample_scratch: Vec<f32>,
     pause_at: Option<Instant>,
-    /// When the chosen device was last looked for, while the default stands in.
+    prepare_until: Option<Instant>,
     fallback_since: Option<Instant>,
-    /// When the stream on the chosen device started, while it plays.
     chosen_since: Option<Instant>,
-    /// Times in a row the chosen device failed to start, spacing out its rechecks.
     chosen_failures: u32,
-    /// When to try again to open a device, after none would open.
     retry_at: Option<Instant>,
-    /// Whether `PlayerEvent::NoDevice` was sent for the current wait.
     no_device_reported: bool,
-    /// The pause last applied. The shared flag runs ahead of its command, so a
-    /// loss found as Play wakes the engine was heard while paused, and one
-    /// found as Pause wakes it came after the user's pause.
     paused: bool,
-    /// When the open stream, on whichever device, started.
     started_at: Option<Instant>,
-    /// Set while the reverb's lines, turned off, wait to ring out and be freed.
     retiring: bool,
-    /// The speed chosen, which loads take; the track playing keeps the one
-    /// it was decoded at (`Output::speed`) through a blend heard, or should a
-    /// seek to change it fail.
     speed: f64,
+    skip_silence: bool,
+    /// Optional neural beat tracker for seeding Automix beat grids.
+    beat_tracker: Option<Arc<dyn BeatTracking>>,
+    /// Optional persistent store for cached Automix analyses.
+    automix_store: Option<Arc<dyn AutomixStore>>,
+    /// Active Automix plan awaiting blend start (for live replanning) or in-flight beat tasks.
+    planned_automix: Option<PlannedAutomix>,
 }
 
 impl Engine {
@@ -117,7 +288,10 @@ impl Engine {
             blend: 0,
             skip: None,
             scratch: Vec::new(),
+            raw_scratch: Vec::new(),
+            resample_scratch: Vec::new(),
             pause_at: None,
+            prepare_until: None,
             fallback_since: None,
             chosen_since: None,
             chosen_failures: 0,
@@ -127,11 +301,14 @@ impl Engine {
             started_at: None,
             retiring: false,
             speed: 1.0,
+            skip_silence: false,
+            beat_tracker: None,
+            automix_store: None,
+            planned_automix: None,
         }
     }
 
     pub(super) fn run(mut self) {
-        // Whether a pass since the last command or decode found nothing to do.
         let mut settled = false;
         loop {
             let command = if self.wants_samples() {
@@ -154,12 +331,13 @@ impl Engine {
                 }
             };
             settled = false;
-            // Ahead of the command, so a resume starts the new device.
             self.reopen_lost_device();
             match command {
-                Some(Command::Load(opening, download)) => self.load(opening, download),
-                Some(Command::Queue(opening, download, transition, sung)) => {
-                    self.queue(opening, download, transition, sung)
+                Some(Command::Load(opening, download, cache_key)) => {
+                    self.load(opening, download, cache_key)
+                }
+                Some(Command::Queue(opening, download, transition, sung, cache_key)) => {
+                    self.queue(opening, download, transition, sung, cache_key)
                 }
                 Some(Command::ClearNext) => self.drop_next(),
                 Some(Command::Seek(secs)) => self.seek(secs),
@@ -167,7 +345,6 @@ impl Engine {
                 Some(Command::Skip) => self.fade_out(),
                 Some(Command::Pause) => self.apply_paused(),
                 Some(Command::Reopen) => {
-                    // Asked for, so not a failure to start however soon after one.
                     self.chosen_since = None;
                     self.chosen_failures = 0;
                     self.started_at = None;
@@ -181,11 +358,18 @@ impl Engine {
                     }
                 }
                 Some(Command::Speed(speed)) => self.set_speed(speed),
+                Some(Command::SkipSilence(on)) => self.set_skip_silence(on),
+                Some(Command::Prepare) => self.prepare(),
                 Some(Command::Retire) => self.retiring = true,
+                Some(Command::BeatTracker(tracker)) => self.set_beat_tracker(tracker),
+                Some(Command::AutomixStore(store)) => self.automix_store = store,
+                Some(Command::UpdateNextSung(sung)) => self.update_next_sung(sung),
                 None => {
+                    self.expire_prepared();
                     self.recheck_device();
                     self.pause_when_due();
                     self.poll_next();
+                    self.poll_beats();
                     self.check_advanced();
                     self.try_switch();
                     self.spill();
@@ -194,7 +378,6 @@ impl Engine {
                         let retired = output.reverb.retire();
                         self.retiring = output.reverb.retiring();
                         drop(output);
-                        // Freed here, unlocked, rather than in the device callback.
                         drop(retired);
                     }
                     if self.wants_samples() {
@@ -208,33 +391,97 @@ impl Engine {
         }
     }
 
-    /// Whether only a command can change anything, so the thread may block on
-    /// one: paused or stopped, the device stopped, no queued track opening.
-    /// Holds only while everything done in these states arrives as a command.
     fn next_opening(&self) -> bool {
         self.next.as_ref().is_some_and(|n| n.ready.is_none())
     }
 
+    fn beats_pending(&self) -> bool {
+        self.planned_automix
+            .as_ref()
+            .is_some_and(PlannedAutomix::beats_pending)
+            || self.next.as_ref().is_some_and(Next::beats_pending)
+    }
+
+    pub(super) fn sync_download_paused(&self, paused: bool) {
+        if let Some(track) = &self.track {
+            track.download.set_paused(paused);
+        }
+        if let Some(next) = &self.next {
+            next.download.set_paused(paused);
+        }
+        if let Some(prev) = &self.previous {
+            prev.download.set_paused(paused);
+        }
+    }
+
     fn idle(&self) -> bool {
         let stopped = self.track.is_none() && self.previous.is_none();
-        // Only a running device rings the reverb out for its lines to go.
         let retiring = self.retiring && self.stream.is_some();
         self.pause_at.is_none()
+            && self.prepare_until.is_none()
             && !retiring
             && !self.next_opening()
+            && !self.beats_pending()
             && (stopped || self.shared.paused.load(Ordering::Relaxed))
     }
 
-    /// Sleeps straight to the next device retry while only waiting for a device.
     fn poll_wait(&self) -> Duration {
+        let retiring = self.retiring && self.stream.is_some();
+        if self.next_opening() || self.beats_pending() || self.pause_at.is_some() || retiring {
+            return IDLE_POLL;
+        }
         if let Some(at) = self.retry_at
             && self.stream.is_none()
-            && !self.next_opening()
-            && self.pause_at.is_none()
         {
-            at.saturating_duration_since(Instant::now())
-        } else {
-            IDLE_POLL
+            return at.saturating_duration_since(Instant::now());
+        }
+        if let Some(at) = self.prepare_until
+            && self.track.is_none()
+            && self.previous.is_none()
+        {
+            return at.saturating_duration_since(Instant::now());
+        }
+        IDLE_POLL
+    }
+
+    fn set_loaded(&self, loaded: bool) {
+        let mut output = self
+            .shared
+            .output
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        output.loaded = loaded;
+        if !loaded {
+            output.underrun = false;
+        }
+    }
+
+    pub(super) fn drop_prepared(&mut self) {
+        self.prepare_until = None;
+        self.stream = None;
+        self.playing_on = None;
+        self.pause_at = None;
+        self.started_at = None;
+        self.fallback_since = None;
+        self.chosen_since = None;
+        self.shared.device_lost.store(false, Ordering::Relaxed);
+        self.shared
+            .output
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .underrun = false;
+    }
+
+    fn expire_prepared(&mut self) {
+        let Some(at) = self.prepare_until else {
+            return;
+        };
+        if self.track.is_some() {
+            self.prepare_until = None;
+            return;
+        }
+        if Instant::now() >= at {
+            self.drop_prepared();
         }
     }
 
@@ -243,18 +490,18 @@ impl Engine {
         self.shared.output.lock().unwrap().reset(0.0);
     }
 
-    /// Stops decoding anything, leaving the device's queue as it is.
     fn drop_tracks(&mut self) {
         self.track = None;
         self.next = None;
         self.previous = None;
-        // Freed rather than emptied, as a crossfade's hold is megabytes.
         self.held = VecDeque::new();
         self.fade = None;
         self.blend = 0;
         self.skip = None;
+        self.planned_automix = None;
         self.retry_at = None;
         self.no_device_reported = false;
+        self.set_loaded(false);
         if self.stream.is_none() {
             self.shared.device_lost.store(false, Ordering::Relaxed);
         }
@@ -267,19 +514,34 @@ impl Engine {
         if track.finished {
             return false;
         }
-        let output = self.shared.output.lock().unwrap();
-        let ahead =
-            output.samples.len() as f64 / (output.rate.max(1) as usize * output.channels) as f64;
+        let output = self
+            .shared
+            .output
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let rate = track.output_rate().max(1) as usize;
+        let channels = track.decoder.channels.max(1);
+        let ahead = output.samples.len() as f64 / (rate * channels) as f64;
+        // Leave incoming untouched while pre-blend outgoing audio keeps output topped up,
+        // so late beat-model answers or sung spans can still replan cleanly.
+        if self.previous.is_some()
+            && self.planned_automix.as_ref().is_some_and(|p| p.can_replan)
+            && output.switch_at.is_some_and(|at| {
+                let queued = output.frames_played + (output.samples.len() / channels) as u64;
+                queued < at
+            })
+            && ahead >= gapless::LOW_WATER_SECS
+        {
+            return false;
+        }
         ahead < BUFFER_AHEAD_SECS || self.held.len() < self.hold()
     }
 
-    fn load(&mut self, opening: Opening, download: Arc<Download>) {
-        // Opened before anything stops, so a skip's fade plays on meanwhile.
+    fn load(&mut self, opening: Opening, download: Arc<Download>, cache_key: Option<AutomixKey>) {
         let mut decoder = match Decoder::open(download.reader(), &opening.mime) {
             Ok(decoder) => decoder,
             Err(e) => {
                 self.clear();
-                // A newer load cancelled this one; stay quiet.
                 if !self.is_current(&download) {
                     return;
                 }
@@ -290,36 +552,120 @@ impl Engine {
         let (rate, channels) = (decoder.rate, decoder.channels);
         log::debug!("playing {} at {rate} Hz, {channels} ch", opening.mime);
         let mut start = 0.0;
+        let trim_lead = opening.start_at == 0.0;
         if opening.start_at > 0.0 {
             match decoder.seek(opening.start_at) {
                 Ok(reached) => start = reached,
                 Err(e) => log::warn!("could not resume at {:.0} s: {e}", opening.start_at),
             }
         }
-        self.begin(decoder, download, start, loudness_gain(opening.loudness_db));
+        self.begin(
+            decoder,
+            Arc::clone(&download),
+            start,
+            loudness_gain(opening.loudness_db),
+            trim_lead,
+            cache_key,
+        );
         self.open_stream_or_wait(rate, channels);
     }
 
-    /// Makes `decoder` the track, from `start`: under what is left of a
-    /// skip's fade, should one play at its format, otherwise afresh, at the
-    /// speed chosen.
-    fn begin(&mut self, mut decoder: Decoder, download: Arc<Download>, start: f64, loudness: f32) {
-        let under = matches!(self.skip, Some(Skip::Fading))
-            && gapless::same_format(&decoder, &self.shared.output.lock().unwrap());
-        self.drop_tracks();
+    fn prepare(&mut self) {
+        if self.track.is_some() || self.shared.paused.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.stream.is_some() {
+            if self.prepare_until.is_some() {
+                self.prepare_until = Some(Instant::now() + PREPARE_IDLE);
+            }
+            return;
+        }
+        match self.ensure_stream(48_000, 2) {
+            Ok(()) => self.prepare_until = Some(Instant::now() + PREPARE_IDLE),
+            Err(e) => log::debug!("could not prepare audio output: {e}"),
+        }
+    }
+
+    fn set_skip_silence(&mut self, on: bool) {
+        if self.skip_silence == on {
+            return;
+        }
+        self.skip_silence = on;
+        if !on {
+            if let Some(track) = &mut self.track
+                && let Some(lt) = track.lead_trim.take()
+            {
+                let skipped_secs = lt.skipped as f64 * track.speed / f64::from(track.output_rate());
+                if let Some(Skip::Into(start, _)) = &mut self.skip {
+                    *start += skipped_secs;
+                } else {
+                    self.shared
+                        .output
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .base_secs += skipped_secs;
+                }
+            }
+            self.spill();
+        }
+    }
+
+    fn begin(
+        &mut self,
+        mut decoder: Decoder,
+        download: Arc<Download>,
+        start: f64,
+        loudness: f32,
+        trim_lead: bool,
+        cache_key: Option<AutomixKey>,
+    ) {
+        self.prepare_until = None;
         decoder.set_speed(self.speed);
-        self.shared.output.lock().unwrap().speed = self.speed;
+        let lead_trim =
+            (self.skip_silence && trim_lead).then(|| LeadTrim::new(self.speed, decoder.rate));
+        let under = matches!(self.skip, Some(Skip::Fading))
+            && gapless::same_format(
+                &decoder,
+                &self
+                    .shared
+                    .output
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        self.drop_tracks();
+        {
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            output.speed = self.speed;
+            output.loaded = true;
+            if !under {
+                output.reset(start);
+            }
+        }
         if under {
             self.skip = Some(Skip::Into(start, loudness));
         } else {
-            self.shared.output.lock().unwrap().reset(start);
             self.shared.set_loudness(loudness);
         }
         self.track = Some(Track {
             decoder,
             download,
+            resampler: None,
             finished: false,
             started: false,
+            lead_trim,
+            speed: self.speed,
+            all_silent: false,
+            trimmed: false,
+            spilled: false,
+            lead: VecDeque::new(),
+            lead_eof: false,
+            deck: None,
+            cache_key,
+            decoded_frames: trim_lead.then_some(0),
         });
     }
 
@@ -333,8 +679,6 @@ impl Engine {
     }
 
     fn seek(&mut self, secs: f64) {
-        // A seek lands in the track still audible, so a queued track that
-        // already took over decoding is dropped, and the app queues it again.
         if self.undo_switch() {
             (self.on_event)(PlayerEvent::NextDropped);
         }
@@ -343,25 +687,34 @@ impl Engine {
         };
         match track.decoder.seek(secs) {
             Ok(reached) => {
+                if let Some(resampler) = &mut track.resampler {
+                    resampler.reset();
+                }
                 track.finished = false;
+                track.lead_trim = None;
+                track.all_silent = false;
+                track.trimmed = false;
+                track.spilled = false;
+                track.lead = VecDeque::new();
+                track.lead_eof = false;
+                track.deck = None;
+                track.decoded_frames = None;
                 self.held.clear();
                 self.fade = None;
                 self.blend = 0;
-                // Cuts a skip's fade still waiting for the track's first samples.
+                self.planned_automix = None;
                 if let Some(Skip::Into(_, loudness)) = self.skip.take() {
                     self.shared.set_loudness(loudness);
                 }
                 let mut output = self.shared.output.lock().unwrap();
-                // Decoded afresh, so at the speed chosen, should a failed seek
-                // have left it waiting.
                 let respeed = output.speed != self.speed;
                 if respeed {
                     output.speed = self.speed;
                     track.decoder.set_speed(self.speed);
+                    track.speed = self.speed;
                 }
                 output.reset(reached);
                 drop(output);
-                // One queued meanwhile was stretched to the old speed.
                 if respeed && self.next.take().is_some() {
                     (self.on_event)(PlayerEvent::NextDropped);
                 }
@@ -370,33 +723,40 @@ impl Engine {
         }
     }
 
-    /// Decodes afresh from where it is heard at `speed`, and drops the queued
-    /// track for the app to queue again, as both were stretched to the old one.
-    /// A failed seek plays on at the old speed until one lands or a load.
     fn set_speed(&mut self, speed: f64) {
         self.speed = speed;
         {
             let output = self.shared.output.lock().unwrap();
-            // A blend heard plays out first (`check_advanced`).
             let blending = output.switch_at.is_none() && output.frames_played < self.blend;
             if output.speed == speed || blending {
                 return;
             }
         }
-        // A switch already heard stands, so only what goes is reported.
         let undone = self.undo_switch();
         if self.next.take().is_some() || undone {
             (self.on_event)(PlayerEvent::NextDropped);
         }
-        // Read once nothing can cross, so it is the track's that stays.
         let position = self.shared.output.lock().unwrap().position();
         match (&mut self.track, &mut self.skip) {
-            // Nothing heard of it yet, so it starts where it was to, still
-            // under the skip's fade.
             (Some(track), Some(Skip::Into(start, _))) => match track.decoder.seek(*start) {
                 Ok(reached) => {
+                    if let Some(resampler) = &mut track.resampler {
+                        resampler.reset();
+                    }
                     (*start, track.finished) = (reached, false);
+                    track.lead_trim = track
+                        .lead_trim
+                        .is_some()
+                        .then(|| LeadTrim::new(speed, track.output_rate()));
+                    track.all_silent = false;
+                    track.trimmed = false;
+                    track.spilled = false;
+                    track.lead = VecDeque::new();
+                    track.lead_eof = false;
+                    track.deck = None;
+                    track.decoded_frames = None;
                     track.decoder.set_speed(speed);
+                    track.speed = speed;
                     self.shared.output.lock().unwrap().speed = speed;
                 }
                 Err(e) => log::warn!("{e}"),
@@ -411,70 +771,164 @@ impl Engine {
             return;
         };
         let mut scratch = std::mem::take(&mut self.scratch);
+        let mut raw_scratch = std::mem::take(&mut self.raw_scratch);
+        let mut resample_scratch = std::mem::take(&mut self.resample_scratch);
         scratch.clear();
         let channels = track.decoder.channels;
-        match track.decoder.decode_next(&mut scratch) {
+        // Cap deck reads to the blend end so the incoming deck hands back right on the boundary.
+        let max_frames = track
+            .deck
+            .as_ref()
+            .and_then(|_| self.fade.as_ref().map(Fade::remaining_frames))
+            .filter(|&rem| rem > 0);
+        match track.next_samples(
+            &mut scratch,
+            max_frames,
+            &mut raw_scratch,
+            &mut resample_scratch,
+        ) {
             Ok(decoded) => {
-                if let Decoded::EndOfStream = decoded {
+                let mut ended = matches!(decoded, Decoded::EndOfStream);
+                let mut rewound = false;
+                if let Some(lt) = &mut track.lead_trim {
+                    if !scratch.is_empty() {
+                        lt.saw_samples = true;
+                    }
+                    let silent = scratch
+                        .chunks_exact(channels)
+                        .take(lt.limit - lt.skipped)
+                        .take_while(|f| gapless::is_silent(f))
+                        .count();
+                    scratch.drain(..silent * channels);
+                    lt.skipped += silent;
+                    if !scratch.is_empty() {
+                        let skipped_secs =
+                            lt.skipped as f64 * track.speed / f64::from(track.output_rate());
+                        track.lead_trim = None;
+                        if let Some(Skip::Into(start, _)) = &mut self.skip {
+                            *start += skipped_secs;
+                        } else {
+                            self.shared
+                                .output
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .base_secs += skipped_secs;
+                        }
+                    } else if ended {
+                        let lt = track.lead_trim.take().unwrap();
+                        if lt.saw_samples {
+                            track.all_silent = true;
+                            if let Ok(reached) = track.decoder.seek(0.0) {
+                                if let Some(resampler) = &mut track.resampler {
+                                    resampler.reset();
+                                }
+                                ended = false;
+                                rewound = true;
+                                track.decoded_frames = Some(0);
+                                if let Some(Skip::Into(start, _)) = &mut self.skip {
+                                    *start = reached;
+                                } else {
+                                    self.shared
+                                        .output
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .base_secs = reached;
+                                }
+                            } else {
+                                let skipped_secs = lt.skipped as f64 * track.speed
+                                    / f64::from(track.output_rate());
+                                if let Some(Skip::Into(start, _)) = &mut self.skip {
+                                    *start += skipped_secs;
+                                } else {
+                                    self.shared
+                                        .output
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .base_secs += skipped_secs;
+                                }
+                                scratch.resize(channels, 0.0);
+                            }
+                        }
+                    }
+                }
+                if rewound {
+                    self.scratch = scratch;
+                    self.raw_scratch = raw_scratch;
+                    self.resample_scratch = resample_scratch;
+                    return;
+                }
+                let trim = if ended {
                     track.finished = true;
-                    // A track shorter than the fade ends inside it, and the
-                    // rest of the tail fades out over silence.
                     if let Some(remaining) = self.fade.as_ref().map(Fade::remaining) {
                         scratch.resize(scratch.len().max(remaining), 0.0);
                     }
-                }
-                // A seek's pre-roll, or what the stretch holds, decodes to
-                // nothing, which is not a sound.
+                    (self.skip_silence && !track.all_silent && self.fade.is_none()).then(|| {
+                        track.trimmed = true;
+                        gapless::samples_in(
+                            crate::audio::SILENCE_TRIM_SECS / track.speed,
+                            track.output_rate(),
+                            channels,
+                        )
+                    })
+                } else {
+                    None
+                };
                 if !scratch.is_empty() {
-                    let first = !std::mem::replace(&mut track.started, true);
-                    self.push(&mut scratch);
-                    if first {
-                        (self.on_event)(PlayerEvent::Started);
-                    }
+                    self.push_with_trim(&mut scratch, channels, trim);
+                } else if let Some(trim) = trim {
+                    self.trim_held_tail(channels, trim);
+                    self.spill();
+                } else if ended {
+                    self.spill();
                 }
-                // Back to a packet's room after a stretch's flush or a fade's end.
-                if let Decoded::EndOfStream = decoded {
+                if ended {
                     scratch.shrink_to(MAX_FRAME * channels);
                 }
             }
             Err(e) => {
                 track.finished = true;
-                // Errors from a download cancelled by a newer load are expected.
                 let download = Arc::clone(&track.download);
                 if self.is_current(&download) {
-                    // Dropped, or as a finished track it would also report
-                    // that it ended, skipping a second track.
                     self.track = None;
+                    self.set_loaded(false);
                     (self.on_event)(failed(&download, e));
                 }
             }
         }
         self.scratch = scratch;
+        self.raw_scratch = raw_scratch;
+        self.resample_scratch = resample_scratch;
     }
 
     fn check_finished(&mut self) {
         let Some(track) = &self.track else {
             return;
         };
-        // A queued track still opening takes over once it can.
         if self.next.is_some() {
             return;
         }
-        if track.finished && self.shared.output.lock().unwrap().samples.is_empty() {
-            // A stream that ends without a sound is broken, not finished: as
-            // "ended" it would skip through the queue fetching every track.
+        if track.finished
+            && self.held.is_empty()
+            && self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .samples
+                .is_empty()
+        {
             let event = if track.started {
                 PlayerEvent::Ended
             } else {
                 PlayerEvent::Error("the stream ended before playing".into())
             };
             self.track = None;
+            self.set_loaded(false);
             (self.on_event)(event);
         }
     }
 }
 
-/// A track's failure, as a dropped connection when its download says so.
 fn failed(download: &Download, error: String) -> PlayerEvent {
     if download.dropped() {
         PlayerEvent::Dropped(error)
