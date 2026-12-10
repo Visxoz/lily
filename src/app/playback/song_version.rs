@@ -1,115 +1,348 @@
 //! Music videos play as their song versions, which have Premium formats. The
 //! song is swapped in only once its own stream is ready, so nothing waits for it.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
-use crate::api::Track;
-use crate::app::App;
+use slint::TimerMode;
 
-/// Most videos remembered; past it the cache starts over.
-const SONG_VERSIONS_LIMIT: usize = 256;
+use super::{parse_prefetch_key, swap_prefetch_key, take_matching_handle};
+use crate::{api::Track, app::App, audio_cache::AudioCache, settings};
 
-pub(in crate::app) enum SongVersion {
-    Pending,
-    Known(Option<Track>),
+/// Debounce before persisting `song-versions.json` to disk.
+const SONG_VERSIONS_SAVE_AFTER: Duration = Duration::from_secs(5);
+
+/// True when Windows reports no internet access; false when online or unknown.
+fn is_offline() -> bool {
+    crate::platform::network::offline()
+}
+
+fn keep_original_offline(
+    orig_local: bool,
+    picked_local: bool,
+    offline: impl FnOnce() -> bool,
+) -> bool {
+    orig_local && !picked_local && offline()
+}
+
+/// Records a confirmed lookup in the persistent LRU; transient errors stay uncached.
+fn record_song_version_result(
+    cache: &mut settings::SongVersionsCache,
+    dirty: &mut bool,
+    video_id: String,
+    result: Result<Option<Track>, String>,
+) -> Result<Option<Track>, String> {
+    if let Ok(song) = &result {
+        cache.put(video_id, song.clone());
+        *dirty = true;
+    }
+    result
 }
 
 impl App {
-    /// Returns at once; the queue changes later.
+    /// Replaces `track` across the queue with any hand-picked version, unless
+    /// we're offline and only the original is held locally.
+    pub(in crate::app) fn with_picked_version(self: &Rc<Self>, track: Track) -> Track {
+        let Some(picked) = self.state.borrow().versions.version(&track.id).cloned() else {
+            return track;
+        };
+        let (orig_dl, picked_dl) = {
+            let state = self.state.borrow();
+            (
+                state.downloads.contains(&track.id),
+                state.downloads.contains(&picked.id),
+            )
+        };
+        let cached = AudioCache::default().ready_complete_ids();
+        let orig_local = track.is_local()
+            || orig_dl
+            || cached.as_ref().is_some_and(|ids| ids.contains(&track.id))
+            || self.has_own_flac(&track);
+        let picked_local = picked.is_local()
+            || picked_dl
+            || cached.as_ref().is_some_and(|ids| ids.contains(&picked.id))
+            || self.has_own_flac(&picked);
+        if keep_original_offline(orig_local, picked_local, is_offline) {
+            return track;
+        }
+        let rows = self
+            .state
+            .borrow_mut()
+            .queue
+            .replace(|t| t.id == track.id, &picked);
+        if !rows.is_empty() {
+            self.refresh_queue_rows(&rows);
+        }
+        picked
+    }
+
+    /// True if `song` already has a matched local file ready on disk.
+    pub(super) fn has_own_flac(&self, song: &Track) -> bool {
+        if !crate::api::is_video_id(&song.id) || self.own_flacs_failed.borrow().contains(&song.id) {
+            return false;
+        }
+        self.own_flacs
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, matches)| matches.find(song).is_some())
+    }
+
+    /// Aborts every in-flight video-to-song lookup except `keep`.
+    pub(super) fn cancel_song_version_lookups(&self, keep: Option<&str>) {
+        self.state
+            .borrow_mut()
+            .song_versions_looking
+            .retain(|id, handle| {
+                let retain = keep == Some(id.as_str());
+                if !retain {
+                    handle.abort();
+                }
+                retain
+            });
+    }
+
+    /// Returns at once; the queue changes once the song version resolves.
     pub(in crate::app) fn swap_in_song_version(self: &Rc<Self>, next: &Track) {
-        // A downloaded video plays as it was saved, online or not.
-        if !next.video || self.state.borrow().downloads.contains(&next.id) {
+        // Downloaded videos, matched local files, and hand-picked versions play as chosen.
+        if !next.video || self.has_own_flac(next) {
             return;
         }
         let known = {
             let mut state = self.state.borrow_mut();
-            let versions = &mut state.song_versions;
-            match versions.get(&next.id) {
-                Some(SongVersion::Known(Some(song))) => song.clone(),
-                Some(_) => return,
+            if state.downloads.contains(&next.id) || state.versions.is_picked(&next.id) {
+                return;
+            }
+            match state.song_versions.get(&next.id) {
+                Some(Some(song)) => song.clone(),
+                Some(None) => return,
                 None => {
-                    if versions.len() >= SONG_VERSIONS_LIMIT {
-                        versions.retain(|_, v| matches!(v, SongVersion::Pending));
+                    if state.song_versions_looking.contains_key(&next.id) {
+                        return;
                     }
-                    versions.insert(next.id.clone(), SongVersion::Pending);
                     drop(state);
                     self.look_up_song_version(next.clone());
                     return;
                 }
             }
         };
-        self.prefetch_song_version(next.id.clone(), known);
+        self.prefetch_song_version(next.clone(), known);
     }
 
     fn look_up_song_version(self: &Rc<Self>, video: Track) {
+        self.cancel_song_version_lookups(Some(&video.id));
         let api = self.api.clone();
         let id = video.id.clone();
-        self.spawn(
-            async move { api.song_version(&video).await },
+        let insert_id = video.id.clone();
+        let lookup_video = video.clone();
+        let task_id = Rc::new(Cell::new(None));
+        let my_id = Rc::clone(&task_id);
+        let handle = self.spawn(
+            async move { api.song_version(&lookup_video).await },
             move |app, result| {
-                // A failed lookup counts as none, so it is not retried per track.
-                let song = result.unwrap_or_else(|e| {
-                    log::debug!("{id}: could not look for a song version: {e}");
-                    None
-                });
-                app.state
-                    .borrow_mut()
-                    .song_versions
-                    .insert(id.clone(), SongVersion::Known(song.clone()));
-                if let Some(song) = song {
-                    app.prefetch_song_version(id, song);
+                let active = {
+                    let mut state = app.state.borrow_mut();
+                    take_matching_handle(&mut state.song_versions_looking, &id, my_id.get())
+                };
+                if !active {
+                    return;
+                }
+                let persisted = {
+                    let mut state = app.state.borrow_mut();
+                    let crate::app::State {
+                        song_versions,
+                        song_versions_dirty,
+                        ..
+                    } = &mut *state;
+                    record_song_version_result(
+                        song_versions,
+                        song_versions_dirty,
+                        id.clone(),
+                        result,
+                    )
+                };
+                match persisted {
+                    Ok(song) => {
+                        app.save_song_versions_soon();
+                        let (usable, is_next) = {
+                            let state = app.state.borrow();
+                            let is_next = state.queue.peek_next().is_some_and(|t| t.id == id);
+                            let usable = song
+                                .filter(|s| !state.versions.is_picked(&id) && !state.leaves_out(s));
+                            (usable, is_next)
+                        };
+                        if let Some(song) = usable {
+                            app.prefetch_song_version(video, song);
+                        } else if is_next {
+                            app.prefetch_resolved_next();
+                        } else {
+                            app.prefetch_sung();
+                        }
+                    }
+                    Err(e) => {
+                        log::debug!("{id}: could not look for a song version: {e}");
+                        if app
+                            .state
+                            .borrow()
+                            .queue
+                            .peek_next()
+                            .is_some_and(|t| t.id == id)
+                        {
+                            app.prefetch_resolved_next();
+                        } else {
+                            app.prefetch_sung();
+                        }
+                    }
                 }
             },
         );
+        task_id.set(Some(handle.id()));
+        self.state
+            .borrow_mut()
+            .song_versions_looking
+            .insert(insert_id, handle);
     }
 
     /// Until the song's stream resolves, the queue keeps the video and its stream.
-    fn prefetch_song_version(self: &Rc<Self>, video_id: String, song: Track) {
-        let ready = {
-            let mut state = self.state.borrow_mut();
-            let playback = &mut state.playback;
-            if playback.prefetching.contains(&song.id) {
-                return;
-            }
-            let ready = playback.has_prefetched(&song.id);
-            if !ready {
-                playback.prefetching.insert(song.id.clone());
-            }
-            ready
+    fn prefetch_song_version(self: &Rc<Self>, video: Track, song: Track) {
+        let local_ready = self.has_own_flac(&song) || self.held_stream(&song.id).is_some();
+        let (skip_swap, is_next_video, ready, already_prefetching) = {
+            let state = self.state.borrow();
+            let skip = state.versions.is_picked(&video.id) || state.leaves_out(&song);
+            let is_next = state.queue.peek_next().is_some_and(|t| t.id == video.id);
+            let ready = local_ready
+                || state.downloads.contains(&song.id)
+                || state.playback.has_prefetched(&song.id);
+            let prefetching = state.playback.prefetching.contains(&song.id);
+            (skip, is_next, ready, prefetching)
         };
-        if ready {
-            self.put_song_version(&video_id, &song);
+        if skip_swap {
+            if is_next_video {
+                self.prefetch_resolved_next();
+            }
             return;
         }
-        let resolve = self.resolve_future(song.id.clone(), None, false);
-        self.spawn(resolve, move |app, result| {
+        if ready {
+            let swapped = self.put_song_version(&video.id, &song);
+            let target = if swapped {
+                song.id.as_str()
+            } else {
+                video.id.as_str()
+            };
+            if self
+                .state
+                .borrow()
+                .queue
+                .peek_next()
+                .is_some_and(|t| t.id == target)
+            {
+                self.prefetch_resolved_next();
+            }
+            return;
+        }
+        let swap_key = swap_prefetch_key(&video.id, &song.id);
+        if self.prefetch_handles.borrow().contains_key(&swap_key) {
+            return;
+        }
+        if already_prefetching {
+            // Supersede any non-swap prefetch for `song.id` so the video swap still runs.
+            let mut aborted_handle = false;
+            self.prefetch_handles.borrow_mut().retain(|key, handle| {
+                let (_, target) = parse_prefetch_key(key);
+                if target == song.id.as_str() {
+                    handle.abort();
+                    aborted_handle = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            if aborted_handle {
+                self.state
+                    .borrow_mut()
+                    .playback
+                    .prefetching
+                    .remove(&song.id);
+            }
+            if self.state.borrow().playback.prefetching.contains(&song.id) {
+                self.forget_guess();
+            }
+        }
+        self.state
+            .borrow_mut()
+            .playback
+            .prefetching
+            .insert(song.id.clone());
+        let resolve = self.resolve_future(&song, None, false);
+        let callback_key = swap_key.clone();
+        let task_id = Rc::new(Cell::new(None));
+        let my_id = Rc::clone(&task_id);
+        let handle = self.spawn(resolve, move |app, result| {
+            let active = take_matching_handle(
+                &mut app.prefetch_handles.borrow_mut(),
+                &callback_key,
+                my_id.get(),
+            );
+            if !active {
+                return;
+            }
             app.state.borrow_mut().playback.prefetching.remove(&song.id);
             let stream = match result {
                 Ok(stream) => stream,
-                // Tried again at the next track start, not from here; until
-                // then the video resolves as it is queued or starts.
+                // Fall back to prefetching the video if the song version fails to resolve.
                 Err(e) => {
                     log::debug!("{}: the song version did not resolve: {e}", song.id);
+                    if app
+                        .state
+                        .borrow()
+                        .queue
+                        .peek_next()
+                        .is_some_and(|t| t.id == video.id)
+                    {
+                        app.prefetch_resolved_next();
+                    }
                     return;
                 }
             };
             // Kept only once the song is in the queue, which the video may
             // have left, or started playing, meanwhile.
-            if app.put_song_version(&video_id, &song) {
+            if app.put_song_version(&video.id, &song) {
                 app.warm_stream(&stream);
                 app.state
                     .borrow_mut()
                     .playback
                     .store_prefetched(song.id.clone(), stream, None);
+                if app
+                    .state
+                    .borrow()
+                    .queue
+                    .peek_next()
+                    .is_some_and(|t| t.id == song.id)
+                {
+                    app.prefetch_resolved_next();
+                }
+            } else if app
+                .state
+                .borrow()
+                .queue
+                .peek_next()
+                .is_some_and(|t| t.id == video.id)
+            {
+                app.prefetch_resolved_next();
             }
         });
+        task_id.set(Some(handle.id()));
+        if let Some(old) = self.prefetch_handles.borrow_mut().insert(swap_key, handle) {
+            old.abort();
+        }
     }
 
-    /// Never swaps a video already playing. Returns whether it swapped.
+    /// Never swaps a video already playing, manually picked, or blocked. Returns whether it swapped.
     fn put_song_version(self: &Rc<Self>, video_id: &str, song: &Track) -> bool {
         let rows = {
             let mut state = self.state.borrow_mut();
-            if state.queue.current().is_some_and(|t| t.id == video_id) {
+            if state.queue.current().is_some_and(|t| t.id == video_id)
+                || state.versions.is_picked(video_id)
+                || state.leaves_out(song)
+            {
                 return false;
             }
             let rows = state.queue.replace(|t| t.id == video_id, song);
@@ -123,10 +356,174 @@ impl App {
         }
         log::info!("{video_id}: playing its song version, {}", song.id);
         self.refresh_queue_rows(&rows);
-        // Both skipped the video; the panel's fetch goes first, so the song
-        // isn't asked for twice.
-        self.prefetch_lyrics();
-        self.prefetch_sung();
         true
+    }
+
+    fn save_song_versions_soon(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.song_versions_timer.start(
+            TimerMode::SingleShot,
+            SONG_VERSIONS_SAVE_AFTER,
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.save_song_versions_in_background();
+                }
+            },
+        );
+    }
+
+    fn save_song_versions_in_background(self: &Rc<Self>) {
+        let entries = {
+            let mut state = self.state.borrow_mut();
+            if !state.song_versions_dirty {
+                return;
+            }
+            state.song_versions_dirty = false;
+            state.song_versions.snapshot()
+        };
+        let ticket = settings::SONG_VERSIONS_SAVES.ticket();
+        let save = self
+            .rt
+            .spawn_blocking(move || settings::SongVersionsCache::save_entries(ticket, &entries));
+        self.spawn(save, |app, saved| {
+            if !matches!(saved, Ok(true)) {
+                app.state.borrow_mut().song_versions_dirty = true;
+            }
+        });
+    }
+
+    /// Flushes any unsaved video-to-song mappings synchronously on exit.
+    pub(in crate::app) fn save_song_versions_now(&self) {
+        self.song_versions_timer.stop();
+        let entries = {
+            let mut state = self.state.borrow_mut();
+            if !state.song_versions_dirty {
+                return;
+            }
+            state.song_versions_dirty = false;
+            state.song_versions.snapshot()
+        };
+        settings::SongVersionsCache::save_entries(settings::SONG_VERSIONS_SAVES.ticket(), &entries);
+    }
+
+    /// Picks `picked` to play in place of `original` from now on.
+    pub(in crate::app) fn pick_song_version(self: &Rc<Self>, original: Track, picked: Track) {
+        let (rows, playing) = {
+            let mut state = self.state.borrow_mut();
+            let (base, active) = state.versions.resolve(&original);
+            let (base, old_id) = (base.clone(), active.id.clone());
+            if picked.id == old_id {
+                return;
+            }
+            state.versions.pick(picked.clone(), base);
+            state.versions_dirty = true;
+            let playing = state.queue.current().is_some_and(|t| t.id == old_id);
+            let rows = state.queue.replace(|t| t.id == old_id, &picked);
+            if !rows.is_empty() {
+                state.playback.prefetched.remove(&old_id);
+            }
+            if playing {
+                state.playback.chosen(&picked.id);
+            }
+            (rows, playing)
+        };
+        self.persist_soon();
+        if !rows.is_empty() {
+            self.refresh_queue_rows(&rows);
+        }
+        if playing {
+            self.start_current();
+        } else if !rows.is_empty() {
+            self.unqueue_next();
+            self.prefetch_next();
+        }
+    }
+
+    /// Reverts a hand-picked song version back to its original.
+    pub(in crate::app) fn revert_song_version(self: &Rc<Self>, video_id: &str) {
+        let original = {
+            let state = self.state.borrow();
+            state
+                .versions
+                .original_of(video_id)
+                .or_else(|| {
+                    state
+                        .versions
+                        .version(video_id)
+                        .and_then(|v| state.versions.original_of(&v.id))
+                })
+                .cloned()
+        };
+        if let Some(original) = original {
+            self.pick_song_version(original.clone(), original);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_local_original_when_offline_and_picked_is_remote() {
+        assert!(keep_original_offline(true, false, || true));
+        assert!(!keep_original_offline(true, false, || false));
+        assert!(!keep_original_offline(true, true, || {
+            panic!("offline check skipped when picked is also local")
+        }));
+        assert!(!keep_original_offline(false, false, || {
+            panic!("offline check skipped when original isn't local")
+        }));
+    }
+
+    #[test]
+    fn caches_confirmed_song_versions_without_poisoning_on_transient_errors() {
+        let mut cache = settings::SongVersionsCache::default();
+        let mut dirty = false;
+
+        // Transient failure leaves the cache untouched so a later play retries.
+        assert!(
+            record_song_version_result(
+                &mut cache,
+                &mut dirty,
+                "vid1".into(),
+                Err("offline".into())
+            )
+            .is_err()
+        );
+        assert!(cache.peek("vid1").is_none());
+        assert!(!dirty);
+
+        // Confirmed absence persists as Known(None).
+        assert_eq!(
+            record_song_version_result(&mut cache, &mut dirty, "vid2".into(), Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(cache.peek("vid2"), Some(None));
+        assert!(dirty);
+
+        // Confirmed song persists and is retrievable.
+        dirty = false;
+        let song = Track {
+            id: "song1".into(),
+            title: "Song 1".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            record_song_version_result(
+                &mut cache,
+                &mut dirty,
+                "vid1".into(),
+                Ok(Some(song.clone()))
+            )
+            .unwrap()
+            .map(|t| t.id),
+            Some("song1".into())
+        );
+        assert_eq!(
+            cache.peek("vid1").flatten().map(|t| t.id.as_str()),
+            Some("song1")
+        );
+        assert!(dirty);
     }
 }
