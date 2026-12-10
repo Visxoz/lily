@@ -19,14 +19,17 @@ use std::{
     ops::Range,
     path::PathBuf,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
         mpsc::{self, Sender},
     },
     thread,
 };
 
+#[cfg(test)]
+pub use engine::BeatMel;
 use engine::Engine;
+pub use engine::{AutomixAnalyses, BeatTracking, Seed, automix_seed};
 use output::Output;
 pub use reverb::Reverb;
 use source::Download;
@@ -52,6 +55,9 @@ pub enum Transition {
 }
 
 impl Transition {
+    /// Extra song seconds queued ahead when a beat model is installed.
+    pub const AUTOMIX_BEAT_MODEL_SECS: f64 = engine::AUTOMIX_BEAT_MODEL_SECS;
+
     /// The current track's end held back from the device for the move, in
     /// song time, so the next track must be queued at least this early.
     pub fn hold_secs(self) -> f64 {
@@ -61,6 +67,29 @@ impl Transition {
             Self::Automix => engine::AUTOMIX_TAIL_SECS + SILENCE_TRIM_SECS,
         }
     }
+
+    /// `hold_secs`, adding `AUTOMIX_BEAT_MODEL_SECS` when a beat model is active.
+    pub fn hold_secs_for(self, modelling: bool) -> f64 {
+        let base = self.hold_secs();
+        if self == Self::Automix && modelling {
+            base + Self::AUTOMIX_BEAT_MODEL_SECS
+        } else {
+            base
+        }
+    }
+}
+
+/// Cache identity for an audio file, used to look up and store Automix analyses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomixKey {
+    pub key: String,
+    pub bytes: u64,
+}
+
+/// Shared lookup/save hook connecting the audio engine to `AutomixMemory`.
+pub trait AutomixStore: Send + Sync {
+    fn get(&self, key: &str, bytes: u64) -> Option<AutomixAnalyses>;
+    fn put(&self, key: &str, bytes: u64, analyses: AutomixAnalyses);
 }
 
 /// A stream to play: where its bytes come from and what the engine opens
@@ -97,7 +126,7 @@ pub struct Opening {
 
 /// Where the two songs of a blend are sung, in song seconds, from their timed
 /// lyrics; `None` where unknown. Only Automix reads it.
-#[derive(Default)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Sung {
     pub current: Option<Vec<Range<f64>>>,
     pub next: Option<Vec<Range<f64>>>,
@@ -158,8 +187,8 @@ pub enum PlayerEvent {
 }
 
 enum Command {
-    Load(Opening, Arc<Download>),
-    Queue(Opening, Arc<Download>, Transition, Sung),
+    Load(Opening, Arc<Download>, Option<AutomixKey>),
+    Queue(Opening, Arc<Download>, Transition, Sung, Option<AutomixKey>),
     ClearNext,
     Seek(f64),
     Stop,
@@ -171,8 +200,18 @@ enum Command {
     Reopen,
     /// Plays at this speed, keeping the pitch.
     Speed(f64),
+    /// Cuts silence before a song starts and after it ends.
+    SkipSilence(bool),
+    /// Opens a silent output stream early while the first song resolves.
+    Prepare,
     /// Frees the reverb's lines once rung out, as it was turned off ringing.
     Retire,
+    /// Installs or removes the neural beat tracker for Automix.
+    BeatTracker(Option<Arc<dyn BeatTracking>>),
+    /// Installs or removes the Automix analysis cache store.
+    AutomixStore(Option<Arc<dyn AutomixStore>>),
+    /// Refreshes sung spans so an unstarted Automix blend can replan.
+    UpdateNextSung(Sung),
 }
 
 /// Empties a download slot and cancels what it held, once the slot's lock
@@ -249,8 +288,6 @@ struct Shared {
     download: Mutex<Option<Arc<Download>>>,
     /// The queued track's download.
     next_download: Mutex<Option<Arc<Download>>>,
-    /// A song read ahead whole, held weakly so it is freed once kept.
-    ahead: Mutex<Weak<Download>>,
     /// The chosen output device's cpal ID, or `None` for the default.
     device: Mutex<Option<String>>,
 }
@@ -272,7 +309,6 @@ impl Default for Shared {
             loudness_gain: AtomicU32::new(1f32.to_bits()),
             download: Mutex::new(None),
             next_download: Mutex::new(None),
-            ahead: Mutex::new(Weak::new()),
             device: Mutex::new(None),
         }
     }
@@ -324,10 +360,10 @@ impl Player {
         Self { tx, shared }
     }
 
-    /// Loads a track in place of the current one. A pause is left as it is,
-    /// so one made while the stream was being found holds.
-    pub fn load(&self, spec: StreamSpec) {
-        let (download, opening) = self.start(spec);
+    /// Loads a track in place of the current one, attaching an `AutomixKey` for
+    /// cached analysis lookup and save. A pause is left as it is.
+    pub fn load_cached(&self, spec: StreamSpec, cache_key: Option<AutomixKey>) {
+        let (download, opening) = self.start(spec, false);
         // Cancelled before the engine hears, so a decoder blocked on the old
         // download wakes up, unless the old one is playing again.
         let old = self
@@ -336,69 +372,61 @@ impl Player {
             .lock()
             .unwrap()
             .replace(Arc::clone(&download));
+        download.set_paused(self.is_paused());
         self.shared.cancel_next();
         if let Some(old) = old.filter(|old| !Arc::ptr_eq(old, &download)) {
             old.cancel();
         }
-        let _ = self.tx.send(Command::Load(opening, download));
+        let _ = self.tx.send(Command::Load(opening, download, cache_key));
     }
 
-    /// Queues the track to follow the current one by `transition`, replacing
-    /// any queued before. Its download starts now.
-    pub fn queue_next(&self, spec: StreamSpec, transition: Transition, sung: Sung) {
+    /// Queues the track to follow the current one by `transition`, attaching an
+    /// `AutomixKey` for cached analysis lookup and save. Its download starts now.
+    pub fn queue_next_cached(
+        &self,
+        spec: StreamSpec,
+        transition: Transition,
+        sung: Sung,
+        cache_key: Option<AutomixKey>,
+    ) {
         self.shared.cancel_next();
-        let (download, opening) = self.start(spec);
+        let (download, opening) = self.start(spec, true);
         *self.shared.next_download.lock().unwrap() = Some(Arc::clone(&download));
-        let _ = self
-            .tx
-            .send(Command::Queue(opening, download, transition, sung));
+        let _ = self.tx.send(Command::Queue(
+            opening, download, transition, sung, cache_key,
+        ));
+    }
+
+    /// Refreshes where the current and next songs are sung so an unstarted Automix blend replans.
+    pub fn update_next_sung(&self, sung: Sung) {
+        let _ = self.tx.send(Command::UpdateNextSung(sung));
+    }
+
+    /// Sets or clears the beat tracker used to seed Automix beat grids.
+    pub fn set_beat_tracker(&self, tracker: Option<Arc<dyn BeatTracking>>) {
+        let _ = self.tx.send(Command::BeatTracker(tracker));
+    }
+
+    /// Sets or clears the persistent store for cached Automix analyses.
+    pub fn set_automix_store(&self, store: Option<Arc<dyn AutomixStore>>) {
+        let _ = self.tx.send(Command::AutomixStore(store));
     }
 
     /// Starts the spec's download, or takes the current one should it hold
-    /// all of the same stream, so a replay neither asks nor downloads again,
-    /// or the one reading it ahead.
-    fn start(&self, spec: StreamSpec) -> (Arc<Download>, Opening) {
+    /// all of the same stream, so a replay neither asks nor downloads again.
+    fn start(&self, spec: StreamSpec, upcoming: bool) -> (Arc<Download>, Opening) {
+        let paused = self.is_paused();
         let download = match spec.input {
-            Input::Stream(source, refresh, keep) => (self.held(&source.url))
-                .or_else(|| self.take_ahead(&source.url))
-                .unwrap_or_else(|| Download::start(source, refresh, keep)),
+            Input::Stream(source, refresh, keep) => self.held(&source.url).unwrap_or_else(|| {
+                if upcoming {
+                    Download::start_upcoming(source, refresh, keep, paused)
+                } else {
+                    Download::start(source, refresh, keep, paused)
+                }
+            }),
             Input::File(path) => Download::open(path),
         };
         (download, spec.opening)
-    }
-
-    /// Reads a stream whole into `keep` with nothing playing it, in place of
-    /// any read before, so a lost connection later doesn't stop the music.
-    /// Its own thread holds it, so it is freed once kept or failed.
-    pub fn read_ahead(&self, source: Source, refresh: Refresh, keep: Keep) {
-        let download = Download::start(source, refresh, Some(keep));
-        let old = std::mem::replace(
-            &mut *self.shared.ahead.lock().unwrap(),
-            Arc::downgrade(&download),
-        );
-        if let Some(old) = old.upgrade() {
-            old.cancel_unless_done();
-        }
-    }
-
-    /// Stops the read ahead, unless all of it has arrived and is being kept.
-    pub fn stop_reading_ahead(&self) {
-        let old = std::mem::take(&mut *self.shared.ahead.lock().unwrap());
-        if let Some(old) = old.upgrade() {
-            old.cancel_unless_done();
-        }
-    }
-
-    /// Whether the read ahead is still downloading or being kept.
-    pub fn reading_ahead(&self) -> bool {
-        self.shared.ahead.lock().unwrap().strong_count() > 0
-    }
-
-    fn take_ahead(&self, url: &str) -> Option<Arc<Download>> {
-        let mut ahead = self.shared.ahead.lock().unwrap();
-        let download = ahead.upgrade().filter(|d| d.serves(url))?;
-        *ahead = Weak::new();
-        Some(download)
     }
 
     fn held(&self, url: &str) -> Option<Arc<Download>> {
@@ -447,6 +475,14 @@ impl Player {
         // device, which cpal does asynchronously. The command must follow
         // every change of the flag, as the engine sleeps while paused.
         self.shared.paused.store(paused, Ordering::Relaxed);
+        let current = self.shared.download.lock().unwrap().clone();
+        let next = self.shared.next_download.lock().unwrap().clone();
+        if let Some(d) = current {
+            d.set_paused(paused);
+        }
+        if let Some(d) = next {
+            d.set_paused(paused);
+        }
         let _ = self.tx.send(Command::Pause);
     }
 
@@ -526,6 +562,16 @@ impl Player {
     pub fn set_speed(&self, speed: f32) {
         let speed = speed.clamp(MIN_SPEED, MAX_SPEED);
         let _ = self.tx.send(Command::Speed(f64::from(speed)));
+    }
+
+    /// Cuts silence before a song starts and after it ends, never inside it.
+    pub fn set_skip_silence(&self, on: bool) {
+        let _ = self.tx.send(Command::SkipSilence(on));
+    }
+
+    /// Opens a silent 48 kHz stereo stream early so cold hardware wakes behind resolve.
+    pub fn prepare(&self) {
+        let _ = self.tx.send(Command::Prepare);
     }
 
     pub fn set_normalise(&self, normalise: Normalise) {
