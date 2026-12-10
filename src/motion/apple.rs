@@ -75,6 +75,9 @@ impl Apple {
         album: &str,
         artist: &str,
     ) -> Result<Option<Url>, String> {
+        if names::album(album).is_empty() || names::normalised(artist).is_empty() {
+            return Ok(None);
+        }
         let failed = |e: String| format!("Apple Music's search failed: {e}");
         // The storefront's fallback, apart from the token's retry.
         let mut refreshed = false;
@@ -143,7 +146,7 @@ impl Apple {
         url.query_pairs_mut()
             .append_pair("term", term)
             .append_pair("types", "albums")
-            .append_pair("limit", "10")
+            .append_pair("limit", "5")
             .append_pair("extend", "editorialVideo")
             // Only what the match reads: a quarter of the answer.
             .append_pair("fields[albums]", "name,artistName,editorialVideo");
@@ -177,19 +180,42 @@ impl Apple {
             state.token = Some(token.clone());
             return Ok(token);
         }
-        // Only a script without a live token is waited out; a network that
-        // failed may be back by the next song. The token is the same in every
-        // storefront.
-        let html = fetch(client, PAGE).await?;
+        // Back off on parse, mid-request and non-429 server errors, never local
+        // offline or busy holds. The token is the same in every storefront.
+        let note_network_fail = |state: &mut State| {
+            if should_back_off(
+                crate::platform::network::offline(),
+                crate::http::held("music.apple.com"),
+            ) {
+                state.failed = Some(Instant::now());
+            }
+        };
+        let html = match fetch(client, PAGE).await {
+            Ok(html) => html,
+            Err(e) => {
+                note_network_fail(&mut state);
+                return Err(e);
+            }
+        };
         let Some(path) = script_path(&html) else {
             state.failed = Some(Instant::now());
             return Err("Apple Music's player script wasn't found.".to_owned());
         };
-        let script = get(client, &format!("https://music.apple.com{path}")).await?;
-        let Some((jwt, expires)) = script_token(script)
-            .await?
-            .filter(|&(_, expires)| expires > now)
-        else {
+        let script = match get(client, &format!("https://music.apple.com{path}")).await {
+            Ok(script) => script,
+            Err(e) => {
+                note_network_fail(&mut state);
+                return Err(e);
+            }
+        };
+        let token_pair = match script_token(script).await {
+            Ok(pair) => pair,
+            Err(e) => {
+                note_network_fail(&mut state);
+                return Err(e);
+            }
+        };
+        let Some((jwt, expires)) = token_pair.filter(|&(_, expires)| expires > now) else {
             state.failed = Some(Instant::now());
             return Err("Apple Music's player script held no token.".to_owned());
         };
@@ -202,18 +228,28 @@ impl Apple {
             expires,
             fetched: Some(Instant::now()),
         };
+        state.failed = None;
         state.token = Some(token.clone());
         Ok(token)
     }
 }
 
-/// The one MP4 file the master's chosen variant is byte ranges of.
-pub async fn clip_url(client: &reqwest::Client, master: &Url) -> Result<Url, String> {
-    let variant = hls::variant(&fetch(client, master.as_str()).await?, master)
-        .filter(motion_allowed)
-        .ok_or("The cover's playlist has no H.264 video.")?;
+fn should_back_off(offline: bool, host_held: bool) -> bool {
+    !offline && !host_held
+}
+
+/// The one MP4 file the master's chosen variant is byte ranges of, plus its
+/// exclusive end byte when every segment is ranged.
+pub async fn clip_media(client: &reqwest::Client, master: &Url) -> Result<hls::MediaFile, String> {
+    let variant = hls::variant(
+        &fetch(client, master.as_str()).await?,
+        master,
+        crate::platform::network::metered(),
+    )
+    .filter(motion_allowed)
+    .ok_or("The cover's playlist has no H.264 video.")?;
     hls::media_file(&fetch(client, variant.as_str()).await?, &variant)
-        .filter(motion_allowed)
+        .filter(|media| motion_allowed(&media.url))
         .ok_or_else(|| "The cover's video isn't one file.".to_owned())
 }
 
@@ -299,9 +335,9 @@ fn token_byte(b: &u8) -> bool {
 /// The album whose name and artist surely match, first among those with a
 /// motion cover: a wrong cover is worse than none, so nothing looser is tried.
 fn square(albums: &[Value], album: &str, artist: &str) -> Option<Url> {
-    let album = names::normalised(album);
+    let album = names::album(album);
     let artist = names::normalised(artist);
-    // A name of only symbols, as "÷", would match every other such name.
+    // An artist of only symbols would match every other such artist.
     if album.is_empty() || artist.is_empty() {
         return None;
     }
@@ -309,7 +345,7 @@ fn square(albums: &[Value], album: &str, artist: &str) -> Option<Url> {
         let attributes = item.get("attributes")?;
         let name = attributes.get("name")?.as_str()?;
         let by = attributes.get("artistName")?.as_str()?;
-        if names::normalised(name) != album || !names::credits(by).contains(&artist) {
+        if names::album(name) != album || !names::credits(by).contains(&artist) {
             return None;
         }
         let video = attributes
@@ -454,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_nothing_on_names_of_only_symbols() {
+    fn matches_a_name_of_only_symbols_only_to_itself() {
         assert_eq!(
             found(
                 &albums(&[album("÷", "Ed Sheeran", Some("divide"))]),
@@ -462,6 +498,36 @@ mod tests {
                 "Ed Sheeran"
             ),
             None
+        );
+        assert!(
+            found(
+                &albums(&[album("÷", "Ed Sheeran", Some("divide"))]),
+                "÷",
+                "Ed Sheeran"
+            )
+            .is_some()
+        );
+        assert!(
+            found(
+                &albums(&[album("÷ - Single", "Ed Sheeran", Some("divide"))]),
+                "÷",
+                "Ed Sheeran"
+            )
+            .is_some(),
+            "a single by its own name"
+        );
+        assert!(
+            found(
+                &albums(&[album("★", "David Bowie", Some("blackstar"))]),
+                "★",
+                "David Bowie"
+            )
+            .is_some()
+        );
+        assert_eq!(
+            found(&albums(&[album("÷", "+", Some("divide"))]), "÷", "+"),
+            None,
+            "an artist of only symbols"
         );
     }
 
@@ -485,9 +551,12 @@ mod tests {
         let url = apple.search_url("Ed Sheeran +").unwrap();
         assert_eq!(
             url.as_str(),
-            "https://amp-api.music.apple.com/v1/catalog/gb/search?term=Ed+Sheeran+%2B&types=albums&limit=10\
+            "https://amp-api.music.apple.com/v1/catalog/gb/search?term=Ed+Sheeran+%2B&types=albums&limit=5\
              &extend=editorialVideo&fields%5Balbums%5D=name%2CartistName%2CeditorialVideo"
         );
+        assert!(should_back_off(false, false));
+        assert!(!should_back_off(true, false));
+        assert!(!should_back_off(false, true));
     }
 
     fn token(kid: &str, issuer: &str, expires: u64) -> String {
@@ -555,6 +624,14 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn square_cover_short_circuits_empty_or_symbol_only_inputs() {
+        let client = reqwest::Client::new();
+        let apple = Apple::new("us".to_owned(), PathBuf::from("unused"));
+        assert_eq!(apple.square_cover(&client, "   ", "Artist").await, Ok(None));
+        assert_eq!(apple.square_cover(&client, "Album", "!!!").await, Ok(None));
+    }
+
     fn live() -> (&'static reqwest::Client, Apple) {
         let file = std::env::temp_dir().join("lily-motion-apple-token");
         (
@@ -574,7 +651,7 @@ mod tests {
             .await
             .unwrap()
             .expect("SOS has a motion cover");
-        let clip = clip_url(client, &master).await.unwrap();
+        let clip = clip_media(client, &master).await.unwrap().url;
         let head = client
             .get(clip)
             .header(reqwest::header::RANGE, "bytes=0-63")
