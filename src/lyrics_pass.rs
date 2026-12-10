@@ -27,12 +27,20 @@ const LISTENER: &str = "addEventListener('message', e => {
     window.ipc.postMessage(JSON.stringify(e.data));
 });";
 
-/// Dropping it ends the check.
+/// Dropping it ends the check and sweeps Turnstile cookies/storage while keeping HTTP cache.
 pub struct Check {
-    _webview: WebView,
+    webview: Option<WebView>,
     _limit: Timer,
     /// The only strong reference, so an answer still queued is dropped with it.
     _done: Rc<dyn Fn(Option<String>)>,
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        // Release the WebView2 handle first, then sweep site data off the UI thread.
+        drop(self.webview.take());
+        google_sign_in::clear_lyrics_pass_site_data_async();
+    }
 }
 
 #[derive(Deserialize)]
@@ -57,31 +65,33 @@ impl Check {
         };
         let timed_out = answer.clone();
         // wry reads the context only while building on Windows, so it isn't kept.
-        let webview =
-            google_sign_in::web_view(&mut google_sign_in::web_context(), hub::CHALLENGE_URL)
-                .with_transparent(true)
-                .with_focused(false)
-                .with_bounds(Rect {
-                    position: LogicalPosition::new(0, 0).into(),
-                    size: LogicalSize::new(1, 1).into(),
-                })
-                .with_initialization_script(LISTENER)
-                .with_ipc_handler(move |request: Request<String>| {
-                    if let Some(token) = answer_in(&request) {
-                        answer(token);
-                    }
-                })
-                .with_navigation_handler(|url| {
-                    Url::parse(&url).is_ok_and(|url| is_hub(Some(url.scheme()), url.host_str()))
-                })
-                .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-                .with_permission_handler(|_| PermissionResponse::Deny)
-                .build_as_child(&ui.window().window_handle())
-                .map_err(|e| e.to_string())?;
+        let webview = google_sign_in::lyrics_pass_view(
+            &mut google_sign_in::lyrics_pass_context(),
+            hub::CHALLENGE_URL,
+        )
+        .with_transparent(true)
+        .with_focused(false)
+        .with_bounds(Rect {
+            position: LogicalPosition::new(0, 0).into(),
+            size: LogicalSize::new(1, 1).into(),
+        })
+        .with_initialization_script(LISTENER)
+        .with_ipc_handler(move |request: Request<String>| {
+            if let Some(token) = answer_in(&request) {
+                answer(token);
+            }
+        })
+        .with_navigation_handler(|url| {
+            Url::parse(&url).is_ok_and(|url| is_hub(Some(url.scheme()), url.host_str()))
+        })
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .build_as_child(&ui.window().window_handle())
+        .map_err(|e| e.to_string())?;
         let limit = Timer::default();
         limit.start(TimerMode::SingleShot, LIMIT, move || timed_out(None));
         Ok(Self {
-            _webview: webview,
+            webview: Some(webview),
             _limit: limit,
             _done: done,
         })
