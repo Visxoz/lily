@@ -1,6 +1,8 @@
 //! Edits from the queue panel and the player: songs put in, taken out and
 //! moved, the current index following the song playing.
 
+use std::collections::HashSet;
+
 use super::{Queue, Spread};
 
 impl<T: Clone + Spread> Queue<T> {
@@ -34,6 +36,17 @@ impl<T: Clone + Spread> Queue<T> {
         for index in indices {
             if let Some(entry) = self.entries.get_mut(index) {
                 entry.recommended = true;
+            }
+        }
+    }
+
+    /// Never the current, which a hand-edited session could name.
+    pub fn mark_queued(&mut self, indices: impl IntoIterator<Item = usize>) {
+        for index in indices {
+            if Some(index) != self.current
+                && let Some(entry) = self.entries.get_mut(index)
+            {
+                entry.queued = true;
             }
         }
     }
@@ -73,21 +86,37 @@ impl<T: Clone + Spread> Queue<T> {
         true
     }
 
-    pub fn play_next(&mut self, item: T) {
-        let entry = self.entry(item);
-        let at = self.current.map_or(self.entries.len(), |c| c + 1);
-        self.entries.insert(at, entry);
-        if self.current.is_none() {
+    /// User-queued songs go right after the current one, ahead of earlier
+    /// queued songs when `next` and behind them otherwise.
+    pub fn enqueue(&mut self, items: impl IntoIterator<Item = T>, next: bool) {
+        let mut items = items.into_iter().peekable();
+        if items.peek().is_none() {
+            return;
+        }
+        let at = if next {
+            self.current.map_or(self.entries.len(), |c| c + 1)
+        } else {
+            self.queued_end()
+        };
+        let had_current = self.current.is_some();
+        let mut added = Vec::new();
+        for item in items {
+            let mut entry = self.entry(item);
+            entry.queued = had_current || !added.is_empty();
+            added.push(entry);
+        }
+        self.entries.splice(at..at, added);
+        if !had_current {
             self.current = Some(at);
         }
     }
 
+    pub fn play_next(&mut self, item: T) {
+        self.enqueue([item], true);
+    }
+
     pub fn push(&mut self, item: T) {
-        let entry = self.entry(item);
-        self.entries.push(entry);
-        if self.current.is_none() {
-            self.current = Some(self.entries.len() - 1);
-        }
+        self.enqueue([item], false);
     }
 
     /// Never removes the current entry. Returns the indices removed, in order.
@@ -139,10 +168,11 @@ impl<T: Clone + Spread> Queue<T> {
                 current
             });
         }
+        self.settle(to..to + 1);
         true
     }
 
-    /// Keeps the entries' queue order. Returns whether anything moved.
+    /// Keeps the entries' queue order. Returns whether anything moved or changed.
     pub fn play_next_many(&mut self, indices: impl IntoIterator<Item = usize>) -> bool {
         let Some(current) = self.current else {
             return false;
@@ -154,10 +184,17 @@ impl<T: Clone + Spread> Queue<T> {
             }
         }
         let picked = pick.iter().filter(|&&p| p).count();
+        if picked == 0 {
+            return false;
+        }
         let already_next = pick[..current].iter().all(|&p| !p)
             && pick[current + 1..].iter().take(picked).all(|&p| p);
-        if picked == 0 || already_next {
-            return false;
+        if already_next {
+            let settled = self.settle(current + 1..current + 1 + picked);
+            if settled {
+                self.revision += 1;
+            }
+            return settled;
         }
         self.revision += 1;
         let mut kept = Vec::with_capacity(self.entries.len());
@@ -172,11 +209,53 @@ impl<T: Clone + Spread> Queue<T> {
                 after.push(entry);
             }
         }
-        self.current = Some(kept.len() - 1);
+        let new_current = kept.len() - 1;
+        self.current = Some(new_current);
         kept.append(&mut moved);
         kept.append(&mut after);
         self.entries = kept;
+        self.settle(new_current + 1..new_current + 1 + picked);
         true
+    }
+
+    /// Entries landing in the queued run right after the current join it,
+    /// others leave it; returns whether any flag changed.
+    fn settle(&mut self, landed: std::ops::Range<usize>) -> bool {
+        let Some(current) = self.current else {
+            return false;
+        };
+        let shuffled = self.unshuffled.is_some();
+        let mut one = None;
+        let mut many = (shuffled && landed.len() > 1).then(|| HashSet::with_capacity(landed.len()));
+        let mut changed = false;
+        for index in landed {
+            if index == current || index >= self.entries.len() {
+                continue;
+            }
+            let queued =
+                index > current && (index == current + 1 || self.entries[index - 1].queued);
+            let entry = &mut self.entries[index];
+            changed |= entry.queued != queued || (queued && entry.recommended);
+            entry.queued = queued;
+            if queued {
+                entry.recommended = false;
+                if let Some(uids) = &mut many {
+                    uids.insert(entry.uid);
+                } else if shuffled {
+                    one = Some(entry.uid);
+                }
+            }
+        }
+        // Unranked so turning shuffle off keeps them behind the current, in
+        // one pass however many landed.
+        if let Some(order) = &mut self.unshuffled {
+            if let Some(uids) = many {
+                order.retain(|u| !uids.contains(u));
+            } else if let Some(uid) = one {
+                order.retain(|&u| u != uid);
+            }
+        }
+        changed
     }
 
     /// Puts `item` in place of every entry `matches` picks, keeping their

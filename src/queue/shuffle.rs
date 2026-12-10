@@ -24,16 +24,20 @@ impl<T: Clone + Spread> Queue<T> {
     }
 
     pub(super) fn shuffle_after_current(&mut self) {
-        let start = self.current.map_or(0, |c| c + 1);
-        let rest = self.entries.split_off(start);
+        let start = self.queued_end();
+        let mut rest = self.entries.split_off(start);
+        // Queued ones cut off from the run, as by going back, shuffle with the list.
+        for entry in &mut rest {
+            entry.queued = false;
+        }
         let items: Vec<&T> = rest.iter().map(|e| &e.item).collect();
         let order = self.spread(&items, &[T::artist, T::album]);
         let mut rest: Vec<_> = rest.into_iter().map(Some).collect();
         self.entries
             .extend(order.into_iter().filter_map(|i| rest[i].take()));
-        // The spread doesn't see the current entry, so its artist may follow it.
-        if let Some(current) = self.current {
-            let artist = self.entries[current].item.artist();
+        // The spread doesn't see the entry before `start`, so its artist may follow it.
+        if start > 0 {
+            let artist = self.entries[start - 1].item.artist();
             if let Some(other) = self.entries[start..]
                 .iter()
                 .position(|e| e.item.artist() != artist)
@@ -123,13 +127,13 @@ impl<T: Clone + Spread> Queue<T> {
     pub fn extend(&mut self, items: impl IntoIterator<Item = T>) {
         // Behind the entries played next or recommended right after the
         // current, which the order doesn't know, so they still play next.
-        let start = self.unshuffled.as_ref().map(|order| {
+        let mut start = self.unshuffled.as_ref().map(|order| {
             let known: HashSet<u64> = order.iter().copied().collect();
             let after = self.current.map_or(0, |c| c + 1);
             after
                 + self.entries[after..]
                     .iter()
-                    .take_while(|e| !known.contains(&e.uid))
+                    .take_while(|e| !known.contains(&e.uid) || e.queued)
                     .count()
         });
         for item in items {
@@ -151,7 +155,11 @@ impl<T: Clone + Spread> Queue<T> {
                 _ => self.entries.len(),
             };
             self.entries.insert(at, entry);
-            self.current.get_or_insert(at);
+            if self.current.is_none() {
+                self.current = Some(at);
+                // The rest go after it, or one landing in front would take its place.
+                start = start.map(|_| at + 1);
+            }
         }
     }
 

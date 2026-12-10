@@ -48,6 +48,8 @@ struct Entry<T> {
     item: T,
     /// Mixed in by Smart Shuffle rather than chosen by the user.
     recommended: bool,
+    /// Put in with Play next or Add to queue, so it outlives a new list.
+    queued: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -100,10 +102,20 @@ impl<T: Clone + Spread> Queue<T> {
             uid: self.next_uid,
             item,
             recommended: false,
+            queued: false,
         }
     }
 
+    /// Unplayed queued entries stay next, right behind the new start.
     pub fn set(&mut self, items: Vec<T>, start: usize, shuffle: bool) {
+        let queued: Vec<Entry<T>> = match self.current {
+            Some(c) => std::mem::take(&mut self.entries)
+                .into_iter()
+                .skip(c + 1)
+                .filter(|e| e.queued)
+                .collect(),
+            None => Vec::new(),
+        };
         self.revision += 1;
         self.entries = items.into_iter().map(|item| self.entry(item)).collect();
         self.current = (!self.entries.is_empty()).then(|| start.min(self.entries.len() - 1));
@@ -115,6 +127,12 @@ impl<T: Clone + Spread> Queue<T> {
                 self.current = Some(0);
             }
             self.shuffle_after_current();
+        }
+        // Left out of `unshuffled`, so turning shuffle off keeps them behind the start.
+        if let Some(current) = self.current
+            && !queued.is_empty()
+        {
+            self.entries.splice(current + 1..current + 1, queued);
         }
     }
 
@@ -158,6 +176,31 @@ impl<T: Clone + Spread> Queue<T> {
             .filter_map(|(i, e)| e.recommended.then_some(i))
     }
 
+    /// Just past the current entry and the run of queued songs behind it.
+    pub fn queued_end(&self) -> usize {
+        let Some(current) = self.current else {
+            return self.entries.len();
+        };
+        current
+            + 1
+            + self.entries[current + 1..]
+                .iter()
+                .take_while(|e| e.queued)
+                .count()
+    }
+
+    #[cfg(test)]
+    pub fn is_queued(&self, index: usize) -> bool {
+        self.entries.get(index).is_some_and(|e| e.queued)
+    }
+
+    pub fn queued(&self) -> impl Iterator<Item = usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.queued.then_some(i))
+    }
+
     pub fn peek_next(&self) -> Option<&T> {
         self.next_index(false).map(|i| &self.entries[i].item)
     }
@@ -181,11 +224,17 @@ impl<T: Clone + Spread> Queue<T> {
         }
     }
 
+    /// Heard now, so no longer queued or carried into a new list.
+    fn play(&mut self, index: usize) -> Option<&T> {
+        self.current = Some(index);
+        self.entries[index].queued = false;
+        self.current()
+    }
+
     /// `user` skips ignore repeat-one. Returns `None` at the end of the queue.
     pub fn advance(&mut self, user: bool) -> Option<&T> {
         let next = self.next_index(user)?;
-        self.current = Some(next);
-        self.current()
+        self.play(next)
     }
 
     pub fn back(&mut self) -> Option<&T> {
@@ -197,16 +246,14 @@ impl<T: Clone + Spread> Queue<T> {
         } else {
             0
         };
-        self.current = Some(prev);
-        self.current()
+        self.play(prev)
     }
 
     pub fn jump(&mut self, index: usize) -> Option<&T> {
         if index >= self.entries.len() {
             return None;
         }
-        self.current = Some(index);
-        self.current()
+        self.play(index)
     }
 }
 

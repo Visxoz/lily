@@ -114,6 +114,20 @@ fn a_playlist_arriving_in_pages_is_spread_too() {
 }
 
 #[test]
+fn extending_an_empty_shuffled_queue_starts_on_the_first() {
+    for seed in 0..20 {
+        let mut q = Queue::with_seed(seed);
+        q.set(Vec::new(), 0, true);
+        q.extend(0..10u32);
+        assert_eq!(q.current_index(), Some(0), "seed {seed}");
+        assert_eq!(q.current(), Some(&0), "seed {seed}");
+        let mut sorted = items(&q);
+        sorted.sort();
+        assert_eq!(sorted, (0..10).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn shuffle_is_the_same_for_the_same_seed() {
     let shuffled = || {
         let mut q = Queue::with_seed(7);
@@ -248,16 +262,8 @@ fn unshuffle_keeps_tracks_added_while_shuffled_behind_their_neighbour() {
     let mut q = queue(5);
     q.set_shuffle(true);
     q.push(99);
-    let after = items(&q)[4];
     q.set_shuffle(false);
-    let order = items(&q);
-    assert_eq!(order.len(), 6);
-    let at = order.iter().position(|&i| i == 99).unwrap();
-    assert_eq!(
-        order[at - 1],
-        after,
-        "still follows the track it was added after"
-    );
+    assert_eq!(items(&q), [0, 99, 1, 2, 3, 4], "stays behind the current");
 
     let mut q = queue(5);
     q.jump(2);
@@ -364,7 +370,7 @@ fn moving_while_shuffled_restores_the_original_order() {
     let mut q = queue(8);
     q.jump(1);
     q.set_shuffle(true);
-    q.move_to(7, 2);
+    q.move_to(7, 3);
     q.move_to(3, 6);
     q.advance(false);
     let playing = *q.current().unwrap();
@@ -412,14 +418,40 @@ fn plays_a_selection_next_through_shuffle() {
     assert!(q.play_next_many([8, 9]));
     assert_eq!(q.peek_next(), Some(&shuffled[8]));
     q.set_shuffle(false);
-    assert_eq!(items(&q), (0..10).collect::<Vec<_>>());
+    let picked = [shuffled[8], shuffled[9]];
+    let mut expected = vec![0, 1, 2, 3, 4];
+    expected.extend(picked);
+    expected.extend((5..10).filter(|i| !picked.contains(i)));
+    assert_eq!(items(&q), expected, "picked, they stay next");
     assert_eq!(q.current(), Some(&4));
 }
 
 #[test]
-fn marks_restored_recommendations() {
+fn a_shuffled_selection_played_next_keeps_its_order_and_loses_its_picks() {
+    let mut q = queue(12);
+    q.jump(2);
+    q.set_shuffle(true);
+    q.insert_recommended(4, 50);
+    let shuffled = items(&q);
+    let rows = [11, 4, 7, 9];
+    let picked: Vec<u32> = [4, 7, 9, 11].iter().map(|&i| shuffled[i]).collect();
+    assert!(q.play_next_many(rows));
+    assert_eq!(&items(&q)[3..7], picked, "in queue order, right after");
+    assert_eq!(q.queued().collect::<Vec<_>>(), [3, 4, 5, 6]);
+    assert!(q.recommended().next().is_none(), "chosen now, not a pick");
+    q.set_shuffle(false);
+    let mut expected = vec![0, 1, 2];
+    expected.extend(&picked);
+    expected.extend((3..12).filter(|i| !picked.contains(i)));
+    assert_eq!(items(&q), expected, "they stay next unshuffled");
+}
+
+#[test]
+fn marks_restored_recommendations_and_queued() {
     let mut q = queue(4);
     q.mark_recommended([1, 3, 9]);
+    q.mark_queued([0, 2, 9]);
+    assert_eq!(q.queued().collect::<Vec<_>>(), [2], "never the current");
     assert_eq!(q.recommended().collect::<Vec<_>>(), [1, 3]);
     assert_eq!(
         q.entries()
@@ -485,11 +517,90 @@ fn peeks_the_skip_and_finds_entries_by_uid() {
     let radio = first..lone.uid_mark();
     lone.push(20);
     lone.insert_recommended(2, 30);
-    assert_eq!(items(&lone), [0, 10, 30, 11, 20]);
-    assert_eq!(lone.added(&radio), [1, 2, 3]);
+    assert_eq!(items(&lone), [0, 20, 30, 10, 11]);
+    assert_eq!(lone.added(&radio), [2, 3, 4]);
     let playing = lone.current_uid().unwrap();
     lone.move_to(0, 4);
     assert_eq!(lone.find_uid(playing), Some(4), "followed as it moves");
+}
+
+#[test]
+fn queued_songs_stay_next_and_outlive_a_new_list() {
+    let mut q = queue(5);
+    q.jump(1);
+    q.push(10);
+    q.push(11);
+    q.play_next(12);
+    assert_eq!(items(&q), [0, 1, 12, 10, 11, 2, 3, 4]);
+    assert_eq!(q.queued_end(), 5);
+    q.set_shuffle(true);
+    assert_eq!(&items(&q)[2..5], [12, 10, 11], "shuffling leaves them be");
+    q.extend(20..40);
+    assert_eq!(&items(&q)[2..5], [12, 10, 11], "so does a batch");
+    q.advance(false);
+    assert!(!q.is_queued(q.current_index().unwrap()));
+    q.set((50..53).collect(), 1, true);
+    assert_eq!(q.current(), Some(&51));
+    assert_eq!(&items(&q)[1..3], [10, 11], "the one heard is let go");
+    q.set_shuffle(false);
+    assert_eq!(items(&q), [50, 51, 10, 11, 52]);
+}
+
+#[test]
+fn playing_next_ones_already_next_queues_them() {
+    let mut q = queue(5);
+    assert!(q.play_next_many([1]), "nothing moves but the pick counts");
+    assert_eq!(q.queued().collect::<Vec<_>>(), [1]);
+    q.set(vec![7], 0, false);
+    assert_eq!(items(&q), [7, 1]);
+}
+
+#[test]
+fn dragging_into_or_out_of_the_queued_run_queues_or_frees() {
+    let mut q = queue(6);
+    q.push(10);
+    assert!(q.move_to(4, 2), "a list song behind the queued one");
+    assert_eq!(items(&q), [0, 10, 3, 1, 2, 4, 5]);
+    assert_eq!(q.queued().collect::<Vec<_>>(), [1, 2]);
+    assert!(q.move_to(1, 6), "the queued one down into the list");
+    assert_eq!(q.queued().collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn shuffling_frees_queued_ones_cut_off_by_going_back() {
+    let mut q = queue(5);
+    q.enqueue([10, 11], false);
+    q.advance(false);
+    q.back();
+    assert_eq!(
+        q.queued().collect::<Vec<_>>(),
+        [2],
+        "the one heard left the run"
+    );
+    q.set_shuffle(true);
+    assert!(q.queued().next().is_none());
+    q.set(vec![7], 0, false);
+    assert_eq!(items(&q), [7]);
+}
+
+#[test]
+fn a_queued_song_heard_is_not_carried_again() {
+    let mut q = queue(3);
+    q.play_next(9);
+    q.advance(false);
+    q.back();
+    q.set(vec![7], 0, false);
+    assert_eq!(items(&q), [7]);
+}
+
+#[test]
+fn enqueuing_into_an_empty_queue_starts_the_first_unqueued() {
+    let mut q: Queue<u32> = Queue::with_seed(1);
+    q.enqueue([10, 11, 12], false);
+    assert_eq!(q.current(), Some(&10));
+    assert_eq!(q.queued().collect::<Vec<_>>(), [1, 2]);
+    q.set(vec![99], 0, false);
+    assert_eq!(items(&q), [99, 11, 12]);
 }
 
 #[test]
