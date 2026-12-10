@@ -1,51 +1,9 @@
-//! Just enough protobuf to read YouTube's base64 tokens.
-
-use std::ops::Range;
+//! Just enough protobuf to read and build YouTube's base64 tokens.
 
 use base64::{Engine as _, engine::general_purpose as gp};
 
-fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
-    let mut value = 0;
-    for shift in (0..64).step_by(7) {
-        let byte = *bytes.get(*at)?;
-        *at += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte < 0x80 {
-            return Some(value);
-        }
-    }
-    None
-}
-
-/// Where field `number`'s value lies.
-pub fn field(bytes: &[u8], number: u64) -> Option<Range<usize>> {
-    let mut at = 0;
-    while at < bytes.len() {
-        let key = varint(bytes, &mut at)?;
-        let start = at;
-        let range = match key & 7 {
-            0 => {
-                varint(bytes, &mut at)?;
-                start..at
-            }
-            1 => start..start.checked_add(8)?,
-            2 => {
-                let len = usize::try_from(varint(bytes, &mut at)?).ok()?;
-                at..at.checked_add(len)?
-            }
-            5 => start..start.checked_add(4)?,
-            _ => return None,
-        };
-        if range.end > bytes.len() {
-            return None;
-        }
-        at = range.end;
-        if key >> 3 == number {
-            return Some(range);
-        }
-    }
-    None
-}
+pub use crate::proto::field_range as field;
+use crate::proto::{decode_base64url, push_bytes_field, push_varint_field};
 
 /// `text` decoded, with the engine that encodes it back exactly.
 pub fn unbase64(text: &[u8]) -> Option<(Vec<u8>, &'static gp::GeneralPurpose)> {
@@ -62,9 +20,31 @@ pub fn unbase64(text: &[u8]) -> Option<(Vec<u8>, &'static gp::GeneralPurpose)> {
     })
 }
 
+/// Builds a Library continuation token for `browse_id`, sorted recently added or A to Z.
+pub fn library_token(browse_id: &str, alphabetical: bool, with_extra: bool) -> String {
+    let alpha = u64::from(alphabetical);
+    let mut order = Vec::with_capacity(4);
+    push_varint_field(&mut order, 1, alpha);
+    push_varint_field(&mut order, 2, 1 - alpha);
+    let mut nested = Vec::with_capacity(order.len() + 2);
+    push_bytes_field(&mut nested, 5, &order);
+    let mut params = Vec::with_capacity(nested.len() + 6);
+    push_bytes_field(&mut params, 48, &nested);
+    if with_extra {
+        push_varint_field(&mut params, 100, 1);
+    }
+    let params_b64 = gp::STANDARD.encode(&params);
+    let mut browse = Vec::with_capacity(browse_id.len() + params_b64.len() + 8);
+    push_bytes_field(&mut browse, 2, browse_id.as_bytes());
+    push_bytes_field(&mut browse, 3, params_b64.as_bytes());
+    let mut outer = Vec::with_capacity(browse.len() + 10);
+    push_bytes_field(&mut outer, 80_226_972, &browse);
+    gp::STANDARD.encode(&outer).replace('=', "%3D")
+}
+
 /// Field `number` of a URL's base64 protobuf, as text.
 pub fn text_field(encoded: &str, number: u64) -> Option<String> {
-    let (bytes, _) = unbase64(encoded.replace("%3D", "=").as_bytes())?;
+    let bytes = decode_base64url(encoded.trim_end_matches("%3D"))?;
     String::from_utf8(bytes.get(field(&bytes, number)?)?.to_vec()).ok()
 }
 
@@ -88,5 +68,35 @@ mod tests {
         assert_eq!(field(&[0x0d, 1, 2], 1), None, "a fixed32 cut short");
         assert_eq!(field(&[0x0b], 1), None, "a group, never sent");
         assert_eq!(field(&[0x08, 0x96, 0x01, 0x12, 1, b'x'], 2), Some(5..6));
+    }
+
+    #[test]
+    fn builds_library_sort_tokens() {
+        assert_eq!(
+            library_token("FEmusic_liked_albums", false, true),
+            "4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D"
+        );
+        assert_eq!(
+            library_token("FEmusic_library_corpus_artists", false, true),
+            "4qmFsgIyEh5GRW11c2ljX2xpYnJhcnlfY29ycHVzX2FydGlzdHMaEGdnTUdLZ1FJQUJBQm9BWUI%3D"
+        );
+        assert_eq!(
+            library_token("FEmusic_liked_playlists", false, true),
+            "4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D"
+        );
+        assert_eq!(
+            library_token("FEmusic_library_non_music_audio_list", false, false),
+            "4qmFsgI0EiRGRW11c2ljX2xpYnJhcnlfbm9uX211c2ljX2F1ZGlvX2xpc3QaDGdnTUdLZ1FJQUJBQg%3D%3D"
+        );
+
+        // Verify A-to-Z params match `"ggMGKgQIARAAoAYB"`.
+        let az = library_token("FEmusic_liked_albums", true, true);
+        let (outer, _) = unbase64(az.replace("%3D", "=").as_bytes()).unwrap();
+        let browse = field(&outer, 80_226_972).unwrap();
+        let params = field(&outer[browse.clone()], 3).unwrap();
+        assert_eq!(
+            &outer[browse.start + params.start..browse.start + params.end],
+            b"ggMGKgQIARAAoAYB"
+        );
     }
 }

@@ -1,15 +1,17 @@
 //! YouTube Music's renderers, naming only the fields used. Every struct
 //! defaults, as YouTube leaves out what a renderer lacks.
 
+pub mod locale;
 pub mod proto;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use time::OffsetDateTime;
 
 use super::{
     ArtistRef, Card, CardKind, Episode, Track, UPLOADED_ALBUM, UPLOADED_ARTIST,
     convert::{CARD_THUMB, ROW_THUMB, fit_thumb},
-    format::songs,
+    format::{self, songs},
 };
 use crate::i18n::{self, tr, tr_noop};
 
@@ -46,55 +48,42 @@ fn lone(part: &[Run]) -> Option<&str> {
 }
 
 pub fn is_year(text: &str) -> bool {
-    text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit())
+    format::year(text).is_some()
 }
 
-/// A count as YouTube words it: "1,234 songs", "59.3M subscribers", "2024".
+/// A count as YouTube words it: "1,234 songs", "59.3M subscribers", "750万".
+#[cfg(test)]
 pub fn count(text: &str) -> Option<u64> {
-    let word = text.split_whitespace().next()?;
-    let (number, scale) = [("K", 1e3), ("M", 1e6), ("B", 1e9)]
-        .into_iter()
-        .find_map(|(suffix, scale)| Some((word.strip_suffix(suffix)?, scale)))
-        .unwrap_or((word, 1.0));
-    let number: String = number.chars().filter(|&c| c != ',').collect();
-    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return None;
-    }
-    Some((number.parse::<f64>().ok()? * scale).round() as u64)
+    count_in(text, "en")
 }
 
-/// A list's length, "12 songs" or "492 tracks"; none for other counts, as views.
+pub fn count_in(text: &str, language: &str) -> Option<u64> {
+    format::count(text, language)
+}
+
+/// A list's length, "12 songs", "492 tracks", "12곡"; none for views.
 pub fn song_count(part: &str) -> Option<u64> {
-    let words = [" song", " songs", " track", " tracks"];
-    let counted = words.iter().any(|w| part.ends_with(w));
-    counted.then(|| count(part))?
+    locale::is_song_count(part).then(|| format::number(part))?
 }
 
-/// The release kind a label or shelf title names, as the app words it, in
-/// English, to match on; subtitles and an album's header show it through
-/// `i18n::text`.
+/// The release kind a label or shelf title names, as an English catalogue key.
+#[cfg(test)]
 pub fn release_type(label: &str) -> Option<&'static str> {
-    const TYPES: [(&str, &str); 8] = [
-        ("album", tr_noop!("Album")),
-        ("albums", "Album"),
-        ("ep", tr_noop!("EP")),
-        ("single", tr_noop!("Single")),
-        ("singles", "Single"),
-        ("singles & eps", "Single"),
-        ("audiobook", tr_noop!("Audiobook")),
-        ("show", tr_noop!("Podcast")),
-    ];
-    let label = label.trim();
-    (TYPES.iter())
-        .find(|(name, _)| name.eq_ignore_ascii_case(label))
-        .map(|&(_, kind)| kind)
+    release_type_in(label, "en")
+}
+
+pub fn release_type_in(label: &str, language: &str) -> Option<&'static str> {
+    if let Some(kind) = locale::album_type(label, language) {
+        return Some(kind.key());
+    }
+    locale::is_singles_shelf(label).then(|| locale::AlbumType::Single.key())
 }
 
 /// The runs naming artists, linked or not (collaborators can go unlinked),
-/// past the joiners and "Various Artists".
+/// past the joiners and localised "Various Artists".
 fn named_runs(part: &[Run]) -> impl Iterator<Item = &Run> {
     (part.iter().enumerate())
-        .filter(|(i, r)| r.is_artist() || (i % 2 == 0 && r.text != "Various Artists"))
+        .filter(|(i, r)| r.is_artist() || (i % 2 == 0 && !locale::is_various_artists(&r.text)))
         .map(|(_, r)| r)
 }
 
@@ -110,51 +99,91 @@ pub fn named(part: &[Run]) -> Vec<ArtistRef> {
         .collect()
 }
 
-/// An episode's show and date from the columns after its title. The show
-/// links its page, else comes last, and is no artist page; the date is what
-/// no link leads from, less the type label, a length or views.
-pub fn episode<'a>(columns: impl IntoIterator<Item = &'a Runs>) -> (Vec<ArtistRef>, Box<Episode>) {
-    // Neither show nor date: the type, the length or views.
+/// An episode's show (else linked author, else trailing name) and date from its
+/// detail columns, skipping type labels, durations and view counts.
+pub fn episode_in<'a>(
+    columns: impl IntoIterator<Item = &'a Runs>,
+    language: &str,
+) -> (Vec<ArtistRef>, Box<Episode>) {
     let told = |p: &&[Run]| {
         let t = text(p);
-        !matches!(t.as_str(), "Episode" | "Podcast")
-            && seconds(&t).is_none()
-            && !t.ends_with(" views")
+        !locale::is_type_label(&t, language) && seconds(&t).is_none() && !locale::is_view_count(&t)
     };
     let columns = columns.into_iter().flat_map(|c| parts(&c.runs));
     let parts: Vec<&[Run]> = columns.filter(told).collect();
-    let mut runs = parts.iter().copied().flatten();
-    let linked = runs.find_map(|r| Some((r, r.show()?)));
-    let (artists, show, rest) = match (linked, parts.split_last()) {
-        (Some((run, id)), _) => {
-            let show = ArtistRef {
-                id: None,
-                name: run.text.clone(),
-            };
-            (vec![show], Some(id.to_owned()), &parts[..])
+    let linked_show = parts
+        .iter()
+        .copied()
+        .flatten()
+        .find_map(|r| Some((r, r.show()?)));
+    let (artists, show, rest) = if let Some((run, id)) = linked_show {
+        let show = ArtistRef {
+            id: None,
+            name: run.text.clone(),
+        };
+        (vec![show], Some(id.to_owned()), &parts[..])
+    } else {
+        let linked_artists: Vec<ArtistRef> = parts
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|r| r.is_artist())
+            .map(|r| ArtistRef {
+                id: r
+                    .browse_id()
+                    .filter(|id| id.starts_with("UC"))
+                    .map(str::to_owned),
+                name: r.text.clone(),
+            })
+            .collect();
+        if !linked_artists.is_empty() {
+            (linked_artists, None, &parts[..])
+        } else if let Some((last, rest)) = parts.split_last() {
+            (named(last), None, rest)
+        } else {
+            (Vec::new(), None, &parts[..])
         }
-        (None, Some((last, rest))) => (named(last), None, rest),
-        (None, None) => (Vec::new(), None, &parts[..]),
     };
     let linked = |r: &Run| r.navigation_endpoint.browse_endpoint.is_some();
     let dated = |p: &&&[Run]| !p.iter().any(linked);
-    let date: Vec<String> = rest.iter().filter(dated).map(|p| text(p)).collect();
+    let raw_dates: Vec<String> = rest.iter().filter(dated).map(|p| text(p)).collect();
+    let now = OffsetDateTime::now_utc();
+    let published = raw_dates
+        .iter()
+        .find_map(|d| format::episode_day(d, language, now));
+    let date: Vec<String> = raw_dates
+        .iter()
+        .map(|d| format::episode_text(d, language))
+        .collect();
     let date = date.join(DOT);
-    (artists, Box::new(Episode { date, show }))
+    (
+        artists,
+        Box::new(Episode {
+            date,
+            show,
+            published,
+        }),
+    )
 }
 
 /// The artists leading a song's subtitle, past any type label; none for a
 /// video's lone views.
-pub fn artists(runs: &[Run]) -> Vec<ArtistRef> {
-    let label = |p: &&[Run]| matches!(lone(p), Some("Song" | "Video" | "Episode"));
-    let views = |p: &[Run]| lone(p).is_some_and(|t| t.ends_with(" views") || seconds(t).is_some());
+pub fn artists_in(runs: &[Run], language: &str) -> Vec<ArtistRef> {
+    let label = |p: &&[Run]| lone(p).is_some_and(|t| locale::is_type_label(t, language));
+    let views =
+        |p: &[Run]| lone(p).is_some_and(|t| locale::is_view_count(t) || seconds(t).is_some());
     let part = parts(runs).find(|p| !label(p));
     part.filter(|p| !views(p)).map(named).unwrap_or_default()
 }
 
 /// A card's subtitle as the app words it: "Album • Artist • 2024", an
 /// artist's audience, "Playlist • Channel • 12 songs".
+#[cfg(test)]
 pub fn describe(kind: CardKind, runs: &[Run]) -> String {
+    describe_in(kind, runs, "en")
+}
+
+pub fn describe_in(kind: CardKind, runs: &[Run], language: &str) -> String {
     let add = |words: &mut String, word: &str| {
         words.push_str(DOT);
         words.push_str(word);
@@ -162,12 +191,21 @@ pub fn describe(kind: CardKind, runs: &[Run]) -> String {
     match kind {
         CardKind::Album => {
             let mut parts = parts(runs);
-            let label = parts.next().and_then(lone).and_then(release_type);
+            let first = parts.next();
+            let label = first
+                .and_then(lone)
+                .and_then(|t| release_type_in(t, language));
             let mut words = i18n::text(label.unwrap_or("Album")).to_owned();
             // A year comes last; failing one, the artists may.
             let last = parts.next_back();
-            let year = last.and_then(lone).filter(|t| is_year(t));
-            let by = parts.next().or(last.filter(|_| year.is_none()));
+            let year = last
+                .and_then(lone)
+                .and_then(|t| format::year(t).map(|y| y.to_string()));
+            let unlabelled_first =
+                first.filter(|p| label.is_none() && lone(p).and_then(format::year).is_none());
+            let by = unlabelled_first
+                .or_else(|| parts.next())
+                .or_else(|| last.filter(|_| year.is_none()));
             let names: Vec<&str> = (by.into_iter().flat_map(named_runs))
                 .map(|r| r.text.as_str())
                 .collect();
@@ -176,17 +214,20 @@ pub fn describe(kind: CardKind, runs: &[Run]) -> String {
                 add(&mut words, &names);
             }
             if let Some(year) = year {
-                add(&mut words, year);
+                add(&mut words, &year);
             }
             words
         }
-        // Subscribers or a monthly audience, YouTube's count in the app's words.
+        // Subscribers, a monthly audience, or an uploaded artist's song count.
         CardKind::Artist => {
-            let counted = parts(runs).find(|p| p[0].text.starts_with(|c: char| c.is_ascii_digit()));
+            let counted =
+                parts(runs).find(|p| p.iter().any(|r| r.text.bytes().any(|b| b.is_ascii_digit())));
             counted.map(text).map_or_else(
                 || tr!("Artist").to_owned(),
                 |words| {
-                    if let Some(n) = words.strip_suffix(" monthly audience") {
+                    if let Some(n) = song_count(&words) {
+                        songs(n)
+                    } else if let Some(n) = words.strip_suffix(" monthly audience") {
                         tr!("{} monthly audience", i18n::decimal(n.to_owned()))
                     } else if let Some(n) = words.strip_suffix(" subscribers") {
                         tr!("{} subscribers", i18n::decimal(n.to_owned()))
@@ -210,7 +251,9 @@ pub fn describe(kind: CardKind, runs: &[Run]) -> String {
         // The type first, whatever order YouTube gives, then who makes it.
         CardKind::Podcast => {
             let mut words = tr!("Podcast").to_owned();
-            let author = parts(runs).map(text).find(|t| t != "Podcast");
+            let author = parts(runs)
+                .map(text)
+                .find(|t| !locale::is_type_label(t, language));
             if let Some(author) = author {
                 add(&mut words, &author);
             }
@@ -454,41 +497,73 @@ pub struct Thumb {
     pub width: u32,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Badge {
+    pub music_inline_badge_renderer: InlineBadge,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct InlineBadge {
+    pub icon: BadgeIcon,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BadgeIcon {
+    pub icon_type: String,
+}
+
+/// Rows and queue items carry it in `badges`, song tiles in `subtitleBadges`.
+pub fn is_explicit(badges: &[Badge]) -> bool {
+    badges
+        .iter()
+        .any(|b| b.music_inline_badge_renderer.icon.icon_type == "MUSIC_EXPLICIT_BADGE")
+}
+
 /// A card in a carousel or grid.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TwoRow {
     pub title: Runs,
     pub subtitle: Runs,
+    pub subtitle_badges: Vec<Badge>,
     pub thumbnail_renderer: ThumbnailRenderer,
     pub navigation_endpoint: Navigation,
 }
 
 impl TwoRow {
     /// The song the tile plays, if any.
+    #[cfg(test)]
     pub fn track(&self) -> Option<Track> {
+        self.track_in("en")
+    }
+
+    pub fn track_in(&self, language: &str) -> Option<Track> {
         let watch = (self.navigation_endpoint.watch_endpoint.as_ref())
             .filter(|w| !w.video_id.is_empty())?;
         let mut track = Track {
             id: watch.video_id.clone(),
             title: self.title.text(),
-            artists: artists(&self.subtitle.runs),
+            artists: artists_in(&self.subtitle.runs, language),
             thumb: self.thumbnail_renderer.pick(ROW_THUMB),
             video: watch.is_video(),
             upload: watch.is_upload(),
+            explicit: is_explicit(&self.subtitle_badges),
             ..Default::default()
         };
         if watch.is_episode() {
-            let (shows, episode) = episode([&self.subtitle]);
+            let (shows, episode) = episode_in([&self.subtitle], language);
             (track.artists, track.episode) = (shows, Some(episode));
         }
         Some(track)
     }
 
-    pub fn card(self) -> Option<Card> {
+    pub fn card_in(self, language: &str) -> Option<Card> {
         let subtitle = self.subtitle.text();
         let thumb = self.thumbnail_renderer.pick(CARD_THUMB);
-        if let Some(track) = self.track() {
+        if let Some(track) = self.track_in(language) {
             return Some(Card {
                 kind: CardKind::Song,
                 id: track.id.clone(),
@@ -516,6 +591,7 @@ impl TwoRow {
 pub struct ListItem {
     pub playlist_item_data: PlaylistItemData,
     pub overlay: Overlay,
+    pub badges: Vec<Badge>,
     pub flex_columns: Vec<FlexColumn>,
     pub fixed_columns: Vec<FixedColumn>,
     pub thumbnail: ThumbnailRenderer,
@@ -543,7 +619,12 @@ impl ListItem {
     }
 
     /// The song, if the row is one; a greyed-out unplayable row has no ID, so none.
+    #[cfg(test)]
     pub fn track(&self) -> Option<Track> {
+        self.track_in("en")
+    }
+
+    pub fn track_in(&self, language: &str) -> Option<Track> {
         let watch = self.watch();
         let id = match &self.playlist_item_data.video_id {
             id if id.is_empty() => &watch?.video_id,
@@ -559,11 +640,18 @@ impl ListItem {
             .map(|c| &c.music_responsive_list_item_fixed_column_renderer.text);
         let (artists, episode) = if watch.is_some_and(Watch::is_episode) {
             let columns = self.flex_columns.iter().skip(1);
-            let (shows, episode) =
-                episode(columns.map(|c| &c.music_responsive_list_item_flex_column_renderer.text));
+            let (shows, episode) = episode_in(
+                columns.map(|c| &c.music_responsive_list_item_flex_column_renderer.text),
+                language,
+            );
             (shows, Some(episode))
         } else {
-            (subtitle.map(|s| artists(&s.runs)).unwrap_or_default(), None)
+            (
+                subtitle
+                    .map(|s| artists_in(&s.runs, language))
+                    .unwrap_or_default(),
+                None,
+            )
         };
         Some(Track {
             id: id.clone(),
@@ -582,34 +670,133 @@ impl ListItem {
             track_nr: self.index.text().trim().parse().ok(),
             video: watch.is_some_and(Watch::is_video),
             upload: watch.is_some_and(Watch::is_upload),
+            explicit: is_explicit(&self.badges),
             set_video_id: Some(self.playlist_item_data.playlist_set_video_id.clone())
                 .filter(|id| !id.is_empty()),
         })
     }
 
     /// An artist, album or playlist the row opens.
+    #[cfg(test)]
     pub fn card(&self) -> Option<Card> {
+        self.card_in("en")
+    }
+
+    pub fn card_in(&self, language: &str) -> Option<Card> {
         let open = &self.navigation_endpoint;
-        browse_card(open, self.column(0), self.column(1), &self.thumbnail)
+        browse_card_in(
+            open,
+            self.column(0),
+            self.column(1),
+            &self.thumbnail,
+            language,
+        )
     }
 }
 
 /// The artist, album or playlist `open` leads to, if it leads to one.
-pub fn browse_card(
+pub fn browse_card_in(
     open: &Navigation,
     title: Option<&Runs>,
     subtitle: Option<&Runs>,
     thumb: &ThumbnailRenderer,
+    language: &str,
 ) -> Option<Card> {
     let (kind, id) = open.browse_endpoint.as_ref()?.card()?;
     Some(Card {
         kind,
         id,
         title: title.map(Runs::text).unwrap_or_default(),
-        subtitle: describe(kind, subtitle.map_or(&[], |s| &s.runs)),
+        subtitle: describe_in(kind, subtitle.map_or(&[], |s| &s.runs), language),
         thumb: thumb.pick(CARD_THUMB),
         track: None,
     })
+}
+
+/// A multi-row podcast episode card used on Explore and show shelves.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MultiRow {
+    pub title: Runs,
+    pub subtitle: Runs,
+    pub second_title: Runs,
+    pub thumbnail: ThumbnailRenderer,
+    pub on_tap: Navigation,
+    pub playback_progress: PlaybackProgress,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlaybackProgress {
+    pub music_playback_progress_renderer: ProgressRenderer,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProgressRenderer {
+    pub duration_text: Runs,
+}
+
+impl MultiRow {
+    pub fn track_in(&self, language: &str) -> Option<Track> {
+        let watch = self.on_tap.watch_endpoint.as_ref()?;
+        if watch.video_id.is_empty() {
+            return None;
+        }
+        let title = self.title.text();
+        if title.is_empty() {
+            return None;
+        }
+        let raw_date = parts(&self.subtitle.runs)
+            .map(text)
+            .find(|t| !locale::is_view_count(t));
+        let length = self
+            .playback_progress
+            .music_playback_progress_renderer
+            .duration_text
+            .runs
+            .last()
+            .map(|r| r.text.as_str())
+            .filter(|t| !t.is_empty());
+        let now = OffsetDateTime::now_utc();
+        let published = raw_date
+            .as_deref()
+            .and_then(|d| format::episode_day(d, language, now));
+        let date = [raw_date.as_deref(), length]
+            .into_iter()
+            .flatten()
+            .map(|s| format::episode_text(s, language))
+            .collect::<Vec<_>>()
+            .join(DOT);
+        let linked_show = self
+            .second_title
+            .runs
+            .iter()
+            .find_map(|r| Some((r, r.show()?)));
+        let (artists, show) = match linked_show {
+            Some((r, id)) => (
+                vec![ArtistRef {
+                    id: None,
+                    name: r.text.clone(),
+                }],
+                Some(id.to_owned()),
+            ),
+            None => (Vec::new(), None),
+        };
+        Some(Track {
+            id: watch.video_id.clone(),
+            title,
+            artists,
+            duration: length.and_then(seconds),
+            thumb: self.thumbnail.pick(ROW_THUMB),
+            episode: Some(Box::new(Episode {
+                date,
+                show,
+                published,
+            })),
+            ..Default::default()
+        })
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -668,23 +855,37 @@ pub struct ColumnText {
 pub struct Item {
     pub music_two_row_item_renderer: Option<TwoRow>,
     pub music_responsive_list_item_renderer: Option<ListItem>,
+    pub music_multi_row_list_item_renderer: Option<MultiRow>,
 }
 
 impl Item {
     /// An album, artist or playlist.
+    #[cfg(test)]
     pub fn card(self) -> Option<Card> {
+        self.card_in("en")
+    }
+
+    pub fn card_in(self, language: &str) -> Option<Card> {
         if let Some(tile) = self.music_two_row_item_renderer {
             let (title, subtitle) = (Some(&tile.title), Some(&tile.subtitle));
             let open = &tile.navigation_endpoint;
-            return browse_card(open, title, subtitle, &tile.thumbnail_renderer);
+            return browse_card_in(open, title, subtitle, &tile.thumbnail_renderer, language);
         }
-        self.music_responsive_list_item_renderer?.card()
+        self.music_responsive_list_item_renderer?.card_in(language)
     }
 
+    #[cfg(test)]
     pub fn track(self) -> Option<Track> {
-        match self.music_responsive_list_item_renderer {
-            Some(row) => row.track(),
-            None => self.music_two_row_item_renderer?.track(),
+        self.track_in("en")
+    }
+
+    pub fn track_in(self, language: &str) -> Option<Track> {
+        if let Some(row) = self.music_responsive_list_item_renderer {
+            row.track_in(language)
+        } else if let Some(tile) = self.music_two_row_item_renderer {
+            tile.track_in(language)
+        } else {
+            self.music_multi_row_list_item_renderer?.track_in(language)
         }
     }
 }
@@ -783,6 +984,7 @@ pub struct Shelf {
     pub music_playlist_shelf_renderer: Option<List>,
     pub music_shelf_renderer: Option<List>,
     pub music_carousel_shelf_renderer: Option<List>,
+    pub music_immersive_carousel_shelf_renderer: Option<List>,
     pub grid_renderer: Option<List>,
     pub item_section_renderer: Option<Sections>,
 }
@@ -792,6 +994,7 @@ impl Shelf {
         (self.music_playlist_shelf_renderer)
             .or(self.music_shelf_renderer)
             .or(self.music_carousel_shelf_renderer)
+            .or(self.music_immersive_carousel_shelf_renderer)
             .or(self.grid_renderer)
             .or_else(|| self.item_section_renderer?.lists().next())
     }
@@ -835,11 +1038,19 @@ impl List {
         })
     }
 
-    /// The page its header's "More" opens.
+    /// The page its header's "More" opens, else its linked title or "Show all".
     pub fn more(&self) -> Option<&Browse> {
         let header = &self.header.music_carousel_shelf_basic_header_renderer;
         let button = &header.more_content_button.button_renderer;
-        button.navigation_endpoint.browse_endpoint.as_ref()
+        let title = header.title.runs.first().map(|r| &r.navigation_endpoint);
+        [
+            Some(&button.navigation_endpoint),
+            title,
+            Some(&self.bottom_endpoint),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|open| open.browse_endpoint.as_ref())
     }
 }
 
@@ -855,6 +1066,7 @@ pub struct ListHeader {
 pub struct ShelfHeader {
     pub title: Runs,
     pub more_content_button: MoreButton,
+    pub thumbnail: ThumbnailRenderer,
 }
 
 #[derive(Deserialize, Default)]
@@ -1262,5 +1474,130 @@ mod tests {
             (CardKind::Podcast, "PLquiet")
         );
         assert_eq!(card.subtitle, "Podcast • Harbour Radio");
+    }
+
+    #[test]
+    fn episode_without_show_takes_linked_author_and_parses_published_day() {
+        let author = json!({"text": "Harbour Radio", "navigationEndpoint": {"browseEndpoint": {
+            "browseId": "UCharbour",
+            "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}
+        }}});
+        let listed = [json!([author]), json!([{"text": "Jun 13, 2024"}])];
+        let ep = episode_row(&listed, json!([])).track().unwrap();
+        assert_eq!(
+            ep.artists,
+            [ArtistRef {
+                id: Some("UCharbour".into()),
+                name: "Harbour Radio".into(),
+            }]
+        );
+        assert_eq!(ep.show(), None);
+        assert_eq!(ep.artist_page(), Some(("UCharbour", false)));
+        let details = ep.episode.as_ref().unwrap();
+        assert_eq!(details.date, "Jun 13, 2024");
+        assert!(details.published.is_some());
+    }
+
+    #[test]
+    fn explicit_badges_parse_on_list_rows_and_song_tiles() {
+        let row: ListItem = serde_json::from_value(json!({
+            "playlistItemData": {"videoId": "v1"},
+            "badges": [{"musicInlineBadgeRenderer": {"icon": {"iconType": "MUSIC_EXPLICIT_BADGE"}}}],
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Loud"}]}}}
+            ]
+        }))
+        .unwrap();
+        assert!(row.track().unwrap().explicit);
+
+        let tile: TwoRow = serde_json::from_value(json!({
+            "title": {"runs": [{"text": "Loud"}]},
+            "subtitle": {"runs": [{"text": "Song"}, {"text": DOT}, {"text": "Artist"}]},
+            "subtitleBadges": [{"musicInlineBadgeRenderer": {"icon": {"iconType": "MUSIC_EXPLICIT_BADGE"}}}],
+            "navigationEndpoint": {"watchEndpoint": {"videoId": "v2"}}
+        }))
+        .unwrap();
+        assert!(tile.track().unwrap().explicit);
+    }
+
+    #[test]
+    fn multi_row_episode_parses_show_date_and_duration() {
+        let item: Item = serde_json::from_value(json!({
+            "musicMultiRowListItemRenderer": {
+                "title": {"runs": [{"text": "Morning Brief"}]},
+                "subtitle": {"runs": [{"text": "Nov 26, 2025"}, {"text": DOT}, {"text": "1.2K views"}]},
+                "secondTitle": {"runs": [{"text": "Daily News", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPSPPLnews"}}}]},
+                "onTap": {"watchEndpoint": {"videoId": "ep99"}},
+                "playbackProgress": {"musicPlaybackProgressRenderer": {"durationText": {"runs": [{"text": "24 min"}]}}}
+            }
+        }))
+        .unwrap();
+        let ep = item.track_in("en").unwrap();
+        assert_eq!(ep.id, "ep99");
+        assert_eq!(ep.show(), Some("PLnews"));
+        assert_eq!(ep.artist_names(), "Daily News");
+        let details = ep.episode.as_ref().unwrap();
+        assert_eq!(details.date, "Nov 26, 2025 • 24 min");
+        assert!(details.published.is_some());
+    }
+
+    #[test]
+    fn describes_localised_japanese_cards() {
+        let d = (DOT, None);
+        let ja_album = runs(&[
+            ("アルバム", None),
+            d,
+            ("米津玄師", Some("UCy")),
+            d,
+            ("2024年", None),
+        ]);
+        assert_eq!(
+            describe_in(CardKind::Album, &ja_album, "ja"),
+            "Album • 米津玄師 • 2024"
+        );
+        let ja_podcast = runs(&[("ポッドキャスト", None), d, ("番組名", None)]);
+        assert_eq!(
+            describe_in(CardKind::Podcast, &ja_podcast, "ja"),
+            "Podcast • 番組名"
+        );
+        let ja_playlist = runs(&[
+            ("プレイリスト", None),
+            d,
+            ("作成者", Some("UCm")),
+            d,
+            ("12曲", None),
+        ]);
+        assert_eq!(
+            describe_in(CardKind::Playlist, &ja_playlist, "ja"),
+            "Playlist • 作成者 • 12 songs"
+        );
+        let ja_uploaded_artist = runs(&[("12曲", None)]);
+        assert_eq!(
+            describe_in(CardKind::Artist, &ja_uploaded_artist, "ja"),
+            "12 songs"
+        );
+    }
+
+    #[test]
+    fn list_more_falls_back_to_title_link_and_bottom_endpoint() {
+        let title_link: List = serde_json::from_value(json!({
+            "header": {"musicCarouselShelfBasicHeaderRenderer": {
+                "title": {"runs": [{"text": "Trending", "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPLtitle"}}}]}
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            title_link.more().map(|b| b.browse_id.as_str()),
+            Some("VLPLtitle")
+        );
+
+        let bottom: List = serde_json::from_value(json!({
+            "bottomEndpoint": {"browseEndpoint": {"browseId": "FEmusic_new_releases"}}
+        }))
+        .unwrap();
+        assert_eq!(
+            bottom.more().map(|b| b.browse_id.as_str()),
+            Some("FEmusic_new_releases")
+        );
     }
 }
