@@ -10,6 +10,7 @@ use std::{
         LazyLock, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -29,17 +30,86 @@ const MOST_SONGS: usize = 1000;
 struct Kept {
     header: Option<Header>,
     sections: Vec<Section>,
+    /// Unix seconds when fetched; absent in legacy files (treated as stale).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fetched_at: Option<u64>,
+    /// True when filtered (e.g. podcasts hidden), so it never overwrites a full copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stripped: bool,
+    /// Content language override active when fetched (`None` = app default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    /// Content region override active when fetched (`None` = system default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    region: Option<String>,
 }
 
-impl From<Page> for Kept {
-    fn from(page: Page) -> Self {
+struct SaveOpts<'a> {
+    fetched_at: Option<u64>,
+    no_overwrite_full: bool,
+    language: Option<&'a str>,
+    region: Option<&'a str>,
+}
+
+impl Kept {
+    fn from_page(page: Page, opts: &SaveOpts<'_>) -> Self {
         let mut header = page.header;
         unkept(&mut header);
         Self {
             header,
             sections: page.sections,
+            fetched_at: opts.fetched_at,
+            stripped: opts.no_overwrite_full,
+            language: opts.language.map(str::to_owned),
+            region: opts.region.map(str::to_owned),
         }
     }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// How long a cached copy of `route` stays fresh before background revalidation.
+pub fn page_ttl(route: &Route) -> Duration {
+    if route.is_upload() {
+        return Duration::from_secs(30 * 60);
+    }
+    match route {
+        Route::Album(_) => Duration::from_secs(7 * 24 * 60 * 60),
+        Route::Artist(_) | Route::Genre(_) => Duration::from_secs(12 * 60 * 60),
+        Route::Explore => Duration::from_secs(2 * 60 * 60),
+        Route::Home
+        | Route::Library
+        | Route::LibraryPlaylists
+        | Route::LibraryAlbums
+        | Route::LibraryArtists
+        | Route::LibrarySongs
+        | Route::LibraryPodcasts
+        | Route::Playlist(_)
+        | Route::Podcast(_)
+        | Route::Uploads(_) => Duration::from_secs(30 * 60),
+        Route::Search(..) => Duration::from_secs(15 * 60),
+        Route::History
+        | Route::Downloads
+        | Route::LocalFiles
+        | Route::ReleaseRadar
+        | Route::Replay(_)
+        | Route::Folder(_)
+        | Route::LocalPlaylist(_) => Duration::ZERO,
+    }
+}
+
+/// Whether a copy fetched at `fetched_at` is still fresh for `route` at `now` (Unix secs).
+/// Missing or future timestamps count as stale.
+pub fn page_is_fresh(route: &Route, fetched_at: Option<u64>, now: u64) -> bool {
+    let ttl = page_ttl(route);
+    let Some(at) = fetched_at else {
+        return false;
+    };
+    !ttl.is_zero() && at > 0 && now >= at && now - at < ttl.as_secs()
 }
 
 /// Not editable, as its entry IDs aren't saved, nor offered to the library,
@@ -116,6 +186,13 @@ fn key(route: &Route) -> Option<(&str, &str)> {
         Route::Playlist(id) => Some(("playlist", id)),
         Route::Artist(id) => Some(("artist", id)),
         Route::Podcast(id) => Some(("podcast", id)),
+        Route::Explore => Some(("explore", "")),
+        Route::Genre(id) => Some(("genre", id)),
+        Route::LibraryPlaylists => Some(("library_playlists", "")),
+        Route::LibraryAlbums => Some(("library_albums", "")),
+        Route::LibraryArtists => Some(("library_artists", "")),
+        Route::LibrarySongs => Some(("library_songs", "")),
+        Route::LibraryPodcasts => Some(("library_podcasts", "")),
         _ => None,
     }
 }
@@ -132,7 +209,15 @@ pub fn keeps_page(route: &Route) -> bool {
 
 /// Whether `page` would be saved, asked before copying it.
 pub fn worth_saving(page: &Page) -> bool {
-    page.more.is_none() && page.header_tracks().len() <= MOST_SONGS
+    let tracks: usize = page
+        .sections
+        .iter()
+        .map(|s| match s {
+            Section::Tracks { tracks, .. } => tracks.len(),
+            Section::Cards { .. } => 0,
+        })
+        .sum();
+    page.more.is_none() && tracks <= MOST_SONGS
 }
 
 /// Numbers a save of `route`'s page, in the order asked.
@@ -144,19 +229,42 @@ pub fn page_ticket(route: &Route) -> u64 {
     ticket
 }
 
-/// Marks it as opened, for the order pages go in.
-pub fn load_page(route: &Route) -> Option<Page> {
-    load_in(&pages_dir(), route)
+/// Loads a kept page together with its fetch timestamp (`None` for legacy,
+/// stripped, or different-locale copies, which callers should revalidate).
+pub fn load_page_with_age(
+    route: &Route,
+    language: Option<&str>,
+    region: Option<&str>,
+) -> Option<(Page, Option<u64>)> {
+    load_in(&pages_dir(), route, language, region)
 }
 
-/// Saves `page`, which `worth_saving` passed, or without one removes the
-/// saved copy.
-pub fn save_page(route: &Route, page: Option<Page>, ticket: u64) {
-    save_in(&pages_dir(), route, page, ticket);
+/// Saves `page` with its fetch timestamp and locale; when `no_overwrite_full`
+/// is true (e.g. a filtered copy), an existing full copy is left untouched.
+pub fn save_page_with_flags(
+    route: &Route,
+    page: Option<Page>,
+    ticket: u64,
+    no_overwrite_full: bool,
+    language: Option<&str>,
+    region: Option<&str>,
+) {
+    save_in(
+        &pages_dir(),
+        route,
+        page,
+        ticket,
+        SaveOpts {
+            fetched_at: Some(unix_now()),
+            no_overwrite_full,
+            language,
+            region,
+        },
+    );
 }
 
-/// Every page saved so far, which is the last account's.
-pub(super) fn remove_pages() {
+/// Drops every page saved so far (e.g. on account or content-locale change).
+pub fn remove_pages() {
     remove_in(&pages_dir());
 }
 
@@ -165,7 +273,12 @@ pub fn sweep_pages() {
     sweep_in(&pages_dir());
 }
 
-fn load_in(dir: &Path, route: &Route) -> Option<Page> {
+fn load_in(
+    dir: &Path,
+    route: &Route,
+    language: Option<&str>,
+    region: Option<&str>,
+) -> Option<(Page, Option<u64>)> {
     let name = file_name(route)?;
     if stale_mark(dir).exists() {
         return None;
@@ -178,20 +291,30 @@ fn load_in(dir: &Path, route: &Route) -> Option<Page> {
     }
     let path = dir.join(name);
     let kept: Kept = read_json(&path)?;
+    // mtime tracks LRU eviction only; freshness uses the stored `fetched_at`.
     touch(&path);
-    Some(Page {
-        header: kept.header,
-        sections: kept.sections,
-        ..Default::default()
-    })
+    let same_locale = kept.language.as_deref() == language && kept.region.as_deref() == region;
+    let fetched_at = if kept.stripped || !same_locale {
+        None
+    } else {
+        kept.fetched_at
+    };
+    Some((
+        Page {
+            header: kept.header,
+            sections: kept.sections,
+            ..Default::default()
+        },
+        fetched_at,
+    ))
 }
 
-fn save_in(dir: &Path, route: &Route, page: Option<Page>, ticket: u64) {
+fn save_in(dir: &Path, route: &Route, page: Option<Page>, ticket: u64, opts: SaveOpts<'_>) {
     let Some(name) = file_name(route) else {
         return;
     };
     let json = page
-        .and_then(|page| serde_json::to_vec(&Kept::from(page)).ok())
+        .and_then(|page| serde_json::to_vec(&Kept::from_page(page, &opts)).ok())
         .filter(|json| json.len() <= LARGEST);
     let mut order = lock(&ORDER);
     // A newer one is on its way.
@@ -205,8 +328,19 @@ fn save_in(dir: &Path, route: &Route, page: Option<Page>, ticket: u64) {
         let _ = fs::remove_file(&path);
         return;
     };
-    // Unchanged, as a refresh mostly finds it, the copy stands.
     let added = match fs::read(&path) {
+        // Never let a filtered copy replace an existing full disk cache for the same locale.
+        Ok(saved)
+            if opts.no_overwrite_full
+                && serde_json::from_slice::<Kept>(&saved).is_ok_and(|k| {
+                    !k.stripped
+                        && k.language.as_deref() == opts.language
+                        && k.region.as_deref() == opts.region
+                }) =>
+        {
+            return;
+        }
+        // Unchanged refreshes carry a newer `fetched_at`, so they rewrite the envelope.
         Ok(saved) if saved == json => return,
         Ok(_) => false,
         Err(_) => true,
@@ -282,8 +416,6 @@ fn sweep_in(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, SystemTime};
-
     use super::*;
     use crate::api::{QueueMode, Track};
 
@@ -310,17 +442,27 @@ mod tests {
         }
     }
 
+    fn opts(fetched_at: u64, no_overwrite_full: bool) -> SaveOpts<'static> {
+        SaveOpts {
+            fetched_at: Some(fetched_at),
+            no_overwrite_full,
+            language: None,
+            region: None,
+        }
+    }
+
     fn save(dir: &Path, route: &Route, page: Page) {
         save_in(
             dir,
             route,
             Some(page).filter(worth_saving),
             page_ticket(route),
+            opts(1_000, false),
         );
     }
 
     fn title(dir: &Path, route: &Route) -> Option<String> {
-        Some(load_in(dir, route)?.header?.title)
+        Some(load_in(dir, route, None, None)?.0.header?.title)
     }
 
     #[test]
@@ -328,7 +470,8 @@ mod tests {
         let alike =
             |a: &Page, b: &Page| kept_alike((&a.header, &a.sections), (&b.header, &b.sections));
         let fresh = page("Mine", 2);
-        let json = serde_json::to_string(&Kept::from(fresh.clone())).unwrap();
+        let json =
+            serde_json::to_string(&Kept::from_page(fresh.clone(), &opts(1_000, false))).unwrap();
         let kept: Kept = serde_json::from_str(&json).unwrap();
         let read = Page {
             header: kept.header,
@@ -356,7 +499,8 @@ mod tests {
         let (mine, theirs) = (Route::Playlist("PLa".into()), Route::Playlist("PLA".into()));
 
         save(&dir, &mine, page("Mine", 1));
-        let saved = load_in(&dir, &mine).unwrap();
+        let (saved, fetched_at) = load_in(&dir, &mine, None, None).unwrap();
+        assert_eq!(fetched_at, Some(1_000));
         let header = saved.header.as_ref().unwrap();
         assert_eq!(header.title, "Mine");
         assert!(!header.editable, "its entry IDs aren't saved");
@@ -370,8 +514,20 @@ mod tests {
 
         let (older, newer) = (page_ticket(&mine), page_ticket(&mine));
         assert_eq!(title(&dir, &mine), None, "a save on its way");
-        save_in(&dir, &mine, Some(page("Newer", 1)), newer);
-        save_in(&dir, &mine, Some(page("Older", 1)), older);
+        save_in(
+            &dir,
+            &mine,
+            Some(page("Newer", 1)),
+            newer,
+            opts(2_000, false),
+        );
+        save_in(
+            &dir,
+            &mine,
+            Some(page("Older", 1)),
+            older,
+            opts(1_500, false),
+        );
         assert_eq!(title(&dir, &mine).as_deref(), Some("Newer"));
         let mut partial = page("Partial", 1);
         partial.more = Some(crate::api::More::Search(String::new()));
@@ -384,7 +540,13 @@ mod tests {
         fs::write(stale_mark(&dir), []).unwrap();
         remove_in(&dir);
         assert!(!stale_mark(&dir).exists(), "gone with the pages it marked");
-        save_in(&dir, &mine, Some(page("Late", 1)), ticket);
+        save_in(
+            &dir,
+            &mine,
+            Some(page("Late", 1)),
+            ticket,
+            opts(3_000, false),
+        );
         assert!(!dir.exists(), "asked before the pages were dropped");
         save(&dir, &mine, page("Next", 1));
         assert!(title(&dir, &mine).is_some());
@@ -405,10 +567,222 @@ mod tests {
         assert_eq!(title(&dir, &mine), None, "opened longest ago");
         assert!(title(&dir, &theirs).is_some());
 
+        // Legacy file without `fetched_at` loads as stale, and unchanged refresh updates timestamp.
+        let legacy_route = Route::Album("MPREb_legacy".into());
+        let legacy_path = dir.join(file_name(&legacy_route).unwrap());
+        let legacy_json = serde_json::json!({
+            "header": page("Legacy", 1).header,
+            "sections": page("Legacy", 1).sections,
+        });
+        fs::write(&legacy_path, serde_json::to_vec(&legacy_json).unwrap()).unwrap();
+        let (loaded, age) = load_in(&dir, &legacy_route, None, None).unwrap();
+        assert_eq!(loaded.header.unwrap().title, "Legacy");
+        assert_eq!(age, None, "legacy files load with no timestamp");
+
+        let t1 = page_ticket(&legacy_route);
+        save_in(
+            &dir,
+            &legacy_route,
+            Some(page("Legacy", 1)),
+            t1,
+            opts(10_000, false),
+        );
+        assert_eq!(
+            load_in(&dir, &legacy_route, None, None).unwrap().1,
+            Some(10_000)
+        );
+        let t2 = page_ticket(&legacy_route);
+        save_in(
+            &dir,
+            &legacy_route,
+            Some(page("Legacy", 1)),
+            t2,
+            opts(20_000, false),
+        );
+        assert_eq!(
+            load_in(&dir, &legacy_route, None, None).unwrap().1,
+            Some(20_000),
+            "unchanged refresh still advances fetched_at on disk"
+        );
+
+        // Stripped copies never overwrite a full disk cache, and load as stale on their own.
+        let explore = Route::Explore;
+        let tf = page_ticket(&explore);
+        save_in(
+            &dir,
+            &explore,
+            Some(page("Full", 1)),
+            tf,
+            opts(30_000, false),
+        );
+        let ts = page_ticket(&explore);
+        save_in(
+            &dir,
+            &explore,
+            Some(page("Filtered", 1)),
+            ts,
+            opts(40_000, true),
+        );
+        let (kept_explore, kept_at) = load_in(&dir, &explore, None, None).unwrap();
+        assert_eq!(kept_explore.header.unwrap().title, "Full");
+        assert_eq!(kept_at, Some(30_000));
+
+        let genre = Route::Genre("ggM".into());
+        let tg = page_ticket(&genre);
+        save_in(
+            &dir,
+            &genre,
+            Some(page("FilteredOnly", 1)),
+            tg,
+            opts(50_000, true),
+        );
+        let (kept_genre, genre_at) = load_in(&dir, &genre, None, None).unwrap();
+        assert_eq!(kept_genre.header.unwrap().title, "FilteredOnly");
+        assert_eq!(
+            genre_at, None,
+            "stripped copies stay stale until a full fetch"
+        );
+
+        // Locale mismatch forces revalidation (`fetched_at = None`), while matching locale stays fresh.
+        let jp_artist = Route::Artist("UC_jp".into());
+        let tjp = page_ticket(&jp_artist);
+        save_in(
+            &dir,
+            &jp_artist,
+            Some(page("JP", 1)),
+            tjp,
+            SaveOpts {
+                fetched_at: Some(60_000),
+                no_overwrite_full: false,
+                language: Some("ja"),
+                region: Some("JP"),
+            },
+        );
+        assert_eq!(
+            load_in(&dir, &jp_artist, Some("ja"), Some("JP")).unwrap().1,
+            Some(60_000)
+        );
+        assert_eq!(
+            load_in(&dir, &jp_artist, Some("en"), Some("JP")).unwrap().1,
+            None,
+            "language mismatch forces revalidation"
+        );
+        assert_eq!(
+            load_in(&dir, &jp_artist, Some("ja"), Some("GB")).unwrap().1,
+            None,
+            "region mismatch forces revalidation"
+        );
+        assert_eq!(
+            load_in(&dir, &jp_artist, None, None).unwrap().1,
+            None,
+            "default locale does not reuse overridden-locale cache"
+        );
+
+        // Pre-Wave-7 own-playlist file (`stripped: false`) updates cleanly when `no_overwrite_full` is false.
+        let own = Route::Playlist("PLown_legacy".into());
+        let own_path = dir.join(file_name(&own).unwrap());
+        let pre_w7 = serde_json::json!({
+            "header": Kept::from_page(page("Old own", 1), &opts(1_000, false)).header,
+            "sections": page("Old own", 1).sections,
+            "fetched_at": 1_000,
+        });
+        fs::write(&own_path, serde_json::to_vec(&pre_w7).unwrap()).unwrap();
+        let town = page_ticket(&own);
+        save_in(
+            &dir,
+            &own,
+            Some(page("Renamed own", 2)),
+            town,
+            opts(70_000, false),
+        );
+        let (updated_own, own_at) = load_in(&dir, &own, None, None).unwrap();
+        assert_eq!(updated_own.header.as_ref().unwrap().title, "Renamed own");
+        assert!(!updated_own.header.as_ref().unwrap().editable);
+        assert_eq!(own_at, Some(70_000));
+
         fs::write(stale_mark(&dir), []).unwrap();
         assert_eq!(title(&dir, &theirs), None, "the last account's");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_file(stale_mark(&dir));
+    }
+
+    #[test]
+    fn per_route_ttls_and_extra_kept_routes() {
+        use crate::api::{SearchKind, UPLOADED_ALBUM, UPLOADED_ARTIST, UploadList};
+
+        assert_eq!(
+            page_ttl(&Route::Album("MPREb_1".into())),
+            Duration::from_secs(7 * 24 * 60 * 60)
+        );
+        assert_eq!(
+            page_ttl(&Route::Artist("UC1".into())),
+            Duration::from_secs(12 * 60 * 60)
+        );
+        assert_eq!(
+            page_ttl(&Route::Genre("g1".into())),
+            Duration::from_secs(12 * 60 * 60)
+        );
+        assert_eq!(page_ttl(&Route::Explore), Duration::from_secs(2 * 60 * 60));
+        assert_eq!(page_ttl(&Route::Home), Duration::from_secs(30 * 60));
+        assert_eq!(
+            page_ttl(&Route::Playlist("PL1".into())),
+            Duration::from_secs(30 * 60)
+        );
+        assert_eq!(
+            page_ttl(&Route::Podcast("PLshow".into())),
+            Duration::from_secs(30 * 60)
+        );
+        assert_eq!(
+            page_ttl(&Route::LibraryAlbums),
+            Duration::from_secs(30 * 60)
+        );
+        assert_eq!(
+            page_ttl(&Route::Search("q".into(), Some(SearchKind::Songs))),
+            Duration::from_secs(15 * 60)
+        );
+        assert_eq!(page_ttl(&Route::History), Duration::ZERO);
+        assert_eq!(
+            page_ttl(&Route::Album(format!("{UPLOADED_ALBUM}x"))),
+            Duration::from_secs(30 * 60)
+        );
+
+        let album = Route::Album("MPREb_1".into());
+        assert!(page_is_fresh(&album, Some(1_000), 1_000 + 60));
+        assert!(!page_is_fresh(
+            &album,
+            Some(1_000),
+            1_000 + 7 * 24 * 60 * 60
+        ));
+        assert!(!page_is_fresh(&album, None, 2_000));
+        assert!(!page_is_fresh(&album, Some(2_000), 1_999), "clock put back");
+        assert!(!page_is_fresh(&Route::History, Some(1_000), 1_000));
+
+        for kept in [
+            Route::Explore,
+            Route::Genre("g1".into()),
+            Route::Album("MPREb_1".into()),
+            Route::Artist("UC1".into()),
+            Route::Playlist("PL1".into()),
+            Route::Podcast("PLshow".into()),
+            Route::LibraryPlaylists,
+            Route::LibraryAlbums,
+            Route::LibraryArtists,
+            Route::LibrarySongs,
+            Route::LibraryPodcasts,
+        ] {
+            assert!(keeps_page(&kept), "{kept:?} should be kept on disk");
+        }
+        for skipped in [
+            Route::Home,
+            Route::Library,
+            Route::History,
+            Route::Downloads,
+            Route::Uploads(UploadList::Songs),
+            Route::Album(format!("{UPLOADED_ALBUM}x")),
+            Route::Artist(format!("{UPLOADED_ARTIST}x")),
+        ] {
+            assert!(!keeps_page(&skipped), "{skipped:?} should not be kept here");
+        }
     }
 
     #[test]
