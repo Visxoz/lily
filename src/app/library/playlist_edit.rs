@@ -2,17 +2,27 @@
 //! ones saved. Songs removed or moved show so at once, and go back should
 //! YouTube refuse.
 
-use std::{collections::HashSet, ops::RangeInclusive, rc::Rc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::RangeInclusive,
+    rc::Rc,
+};
 
 use slint::{ComponentHandle, Model};
 
 use crate::app::{App, HistoryEntry, browse::items::track_row, s};
 use crate::{
     Api as ApiGlobal, RowItem, RowKind,
-    api::{self, Card, CardKind, Page, PlaylistPrivacy, Route, Section, Track},
+    api::{
+        self, Card, CardKind, CardLayout, Page, PlaylistPrivacy, Route, Section, Track,
+        lyrics::matching,
+    },
     i18n::{self, tr, trn},
     settings,
 };
+
+/// Matches `api::library::PER_REQUEST`, above which a failed delete may have partially applied.
+const REMOVE_BATCH_LIMIT: usize = 100;
 
 /// The playlist an edit is made to.
 struct Target {
@@ -73,6 +83,137 @@ fn put(page: &mut Page, track: Track, before: Option<&str>, at: usize) -> Option
     tracks.insert(at, track);
     recount(page, 1);
     Some(at)
+}
+
+/// Takes every matching entry out in one go, returning each original index and track in order.
+fn take_entries(page: &mut Page, entries: &HashSet<String>) -> Option<Vec<(usize, Track)>> {
+    let tracks = songs(page)?;
+    let taken: Vec<(usize, Track)> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            t.set_video_id
+                .as_deref()
+                .is_some_and(|e| entries.contains(e))
+        })
+        .map(|(i, t)| (i, t.clone()))
+        .collect();
+    if taken.is_empty() {
+        return None;
+    }
+    tracks.retain(|t| {
+        !t.set_video_id
+            .as_deref()
+            .is_some_and(|e| entries.contains(e))
+    });
+    recount(page, -(taken.len() as i64));
+    Some(taken)
+}
+
+/// Puts batch-removed entries back at their original indices, skipping any already present.
+fn put_entries(page: &mut Page, taken: &[(usize, Track)]) -> Vec<(usize, Track)> {
+    let Some(tracks) = songs(page) else {
+        return Vec::new();
+    };
+    let mut restored = Vec::with_capacity(taken.len());
+    for (at, track) in taken {
+        if tracks.iter().any(|t| t.set_video_id == track.set_video_id) {
+            continue;
+        }
+        let pos = (*at).min(tracks.len());
+        tracks.insert(pos, track.clone());
+        restored.push((pos, track.clone()));
+    }
+    if !restored.is_empty() {
+        recount(page, restored.len() as i64);
+    }
+    restored
+}
+
+/// Finds duplicate playlist entries by `video_id` or folded title + artist + duration within 2 s,
+/// always keeping the first occurrence and returning later duplicates that carry a `set_video_id`.
+pub(in crate::app) fn duplicate_tracks(tracks: &[Track]) -> Vec<(usize, Track)> {
+    let mut seen_ids: HashSet<&str> = HashSet::with_capacity(tracks.len());
+    let mut by_title: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
+    let mut duplicates = Vec::new();
+
+    for (index, track) in tracks.iter().enumerate() {
+        let (base_title, versions) = matching::parts(&track.title);
+        let duplicate_id = !seen_ids.insert(track.id.as_str());
+        let duplicate_song = !duplicate_id
+            && by_title.get(&base_title).is_some_and(|candidates| {
+                let artists = track.artist_names();
+                candidates.iter().any(|&(kept_idx, kept_versions)| {
+                    let kept = &tracks[kept_idx];
+                    versions == kept_versions
+                        && matches!(
+                            (kept.duration, track.duration),
+                            (Some(a), Some(b)) if a.abs_diff(b) <= 2
+                        )
+                        && matching::same_song(
+                            kept,
+                            &track.title,
+                            &artists,
+                            track.duration.map(f64::from),
+                        )
+                })
+            });
+        if duplicate_id || duplicate_song {
+            if track.set_video_id.is_some() {
+                duplicates.push((index, track.clone()));
+            }
+        } else {
+            by_title
+                .entry(base_title)
+                .or_default()
+                .push((index, versions));
+        }
+    }
+    duplicates
+}
+
+/// Inserts a newly created playlist card after Liked music in a Library or Playlists page.
+fn insert_playlist_card_in_page(route: &Route, page: &mut Page, card: &Card) -> bool {
+    let playlists_title = tr!("Playlists");
+    for section in &mut page.sections {
+        let Section::Cards { title, cards, .. } = section else {
+            continue;
+        };
+        let is_playlist_section = *route == Route::LibraryPlaylists
+            || title == playlists_title
+            || cards.iter().any(|c| c.kind == CardKind::Playlist);
+        if !is_playlist_section {
+            continue;
+        }
+        if cards.iter().any(|c| c.id == card.id) {
+            return false;
+        }
+        let at = cards.iter().position(|c| c.id.starts_with("PL"));
+        cards.insert(at.unwrap_or(cards.len()), card.clone());
+        return true;
+    }
+    match route {
+        Route::Library => {
+            page.sections.insert(
+                0,
+                Section::Cards {
+                    title: tr!("Playlists").to_owned(),
+                    cards: vec![card.clone()],
+                    layout: CardLayout::Grid,
+                },
+            );
+            true
+        }
+        Route::LibraryPlaylists => {
+            page.sections.push(Section::Cards {
+                title: String::new(),
+                cards: vec![card.clone()],
+                layout: CardLayout::Grid,
+            });
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Moves the entry `entry` before `before`, as `put` places it: from where to
@@ -170,7 +311,8 @@ impl App {
     /// screen, to that, answering what it gave there.
     fn edit_page<R>(&self, target: &Target, edit: impl Fn(&mut Page) -> R) -> Option<R> {
         let shown = self.own_playlist().is_some_and(|t| t.id == target.id);
-        let mut state = self.state.borrow_mut();
+        let mut guard = self.state.borrow_mut();
+        let state = &mut *guard;
         // Signed in or out meanwhile, the playlist is the last account's.
         if state.account != target.account {
             return None;
@@ -180,10 +322,12 @@ impl App {
         if let Some((page, at)) = state.page_cache.get_mut(&route) {
             edit(page);
             // As fresh as YouTube's, which may not show the edit yet.
-            *at = Instant::now();
+            at.mark_fresh();
+            state.page_stamp_seq += 1;
+            at.version = state.page_stamp_seq;
         }
         let given = shown.then(|| edit(&mut state.page));
-        drop(state);
+        drop(guard);
         self.keep_on_disk(&route);
         given
     }
@@ -220,6 +364,9 @@ impl App {
         {
             self.rows().remove(first + at);
             self.renumber(first, at..=usize::MAX);
+            if !self.state.borrow().page_selected.is_empty() {
+                self.refresh_page_selection_ui();
+            }
         }
     }
 
@@ -228,7 +375,281 @@ impl App {
             self.rows()
                 .insert((first + at).min(self.rows().row_count()), row);
             self.renumber(first, at..=usize::MAX);
+            if !self.state.borrow().page_selected.is_empty() {
+                self.refresh_page_selection_ui();
+            }
         }
+    }
+
+    /// Removes ascending track indices in reverse order and renumbers once from the earliest gap.
+    fn take_rows(&self, indices: &[usize]) {
+        let Some(first) = self.first_song_row() else {
+            return;
+        };
+        let Some(&earliest) = indices.first() else {
+            return;
+        };
+        for &at in indices.iter().rev() {
+            if first + at < self.rows().row_count() {
+                self.rows().remove(first + at);
+            }
+        }
+        self.renumber(first, earliest..=usize::MAX);
+        if !self.state.borrow().page_selected.is_empty() {
+            self.refresh_page_selection_ui();
+        }
+    }
+
+    /// Re-inserts rolled-back track rows in ascending order and renumbers once.
+    fn put_rows(&self, restored: &[(usize, Track)]) {
+        let Some(first) = self.first_song_row() else {
+            return;
+        };
+        let Some(&(earliest, _)) = restored.first() else {
+            return;
+        };
+        let downloaded_ids: HashSet<String> = {
+            let state = self.state.borrow();
+            restored
+                .iter()
+                .filter(|(_, t)| state.downloads.contains(&t.id))
+                .map(|(_, t)| t.id.clone())
+                .collect()
+        };
+        for (at, track) in restored {
+            let row = track_row(track, *at, false, 0, downloaded_ids.contains(&track.id));
+            self.rows()
+                .insert((first + *at).min(self.rows().row_count()), row);
+        }
+        self.renumber(first, earliest..=usize::MAX);
+        if !self.state.borrow().page_selected.is_empty() {
+            self.refresh_page_selection_ui();
+        }
+    }
+
+    /// Inserts a newly created playlist card into cached Library pages, any open Library view, and sidebar.
+    pub(super) fn add_created_playlist_card(self: &Rc<Self>, card: Card) {
+        let mut reshow = None;
+        for route in [Route::Library, Route::LibraryPlaylists] {
+            let changed_cache = {
+                let mut guard = self.state.borrow_mut();
+                let state = &mut *guard;
+                *state.page_edits.entry(route.clone()).or_default() += 1;
+                let in_cache = state.page_cache.get_mut(&route).is_some_and(|(page, at)| {
+                    let changed = insert_playlist_card_in_page(&route, page, &card);
+                    if changed {
+                        at.mark_fresh();
+                        state.page_stamp_seq += 1;
+                        at.version = state.page_stamp_seq;
+                    }
+                    changed
+                });
+                if state.route == route {
+                    let in_page = insert_playlist_card_in_page(&route, &mut state.page, &card);
+                    if in_cache || in_page {
+                        reshow = Some(
+                            state
+                                .page_cache
+                                .get(&route)
+                                .map(|(page, _)| page.clone())
+                                .unwrap_or_else(|| state.page.clone()),
+                        );
+                    }
+                }
+                in_cache
+            };
+            if changed_cache {
+                self.keep_on_disk(&route);
+            } else {
+                self.forget_page(&route);
+            }
+        }
+        if let Some(page) = reshow {
+            self.prepare_reshow();
+            self.show_page(page);
+        }
+        self.edit_library(move |cards| {
+            if !cards.iter().any(|c| c.id == card.id) {
+                // First among the account's own, after Liked music.
+                let at = cards.iter().position(|c| c.id.starts_with("PL"));
+                cards.insert(at.unwrap_or(cards.len()), card);
+            }
+        });
+    }
+
+    /// Creates an empty private playlist and inserts it into Library and the sidebar at once.
+    pub(in crate::app) fn create_empty_playlist(self: &Rc<Self>, title: String) {
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        let account = {
+            let state = self.state.borrow();
+            if !state.signed_in {
+                return;
+            }
+            state.account
+        };
+        let api = self.api.clone();
+        let name = title.clone();
+        self.spawn(
+            async move { api.create_playlist(&name, &[]).await },
+            move |app, result| {
+                let created = match result {
+                    Ok(created) => created,
+                    Err(e) => {
+                        app.toast(tr!("Couldn't create the playlist: {}", e));
+                        return;
+                    }
+                };
+                app.toast(tr!("Created \u{201c}{}\u{201d}", title));
+                if app.state.borrow().account != account {
+                    return;
+                }
+                let card = Card {
+                    kind: CardKind::Playlist,
+                    id: created.id,
+                    title,
+                    subtitle: tr!("Playlist \u{2022} {}", api::songs(0)),
+                    thumb: None,
+                    track: None,
+                };
+                app.add_created_playlist_card(card);
+            },
+        );
+    }
+
+    /// Returns duplicate entries in `playlist_id` when its whole editable page is loaded.
+    pub(in crate::app) fn find_playlist_duplicates(
+        &self,
+        playlist_id: &str,
+    ) -> Vec<(usize, Track)> {
+        let state = self.state.borrow();
+        let route = Route::Playlist(playlist_id.to_owned());
+        let page = if state.route == route {
+            Some(&state.page)
+        } else {
+            state.page_cache.get(&route).map(|(p, _)| p)
+        };
+        match page {
+            Some(page)
+                if page.more.is_none() && page.header.as_ref().is_some_and(|h| h.editable) =>
+            {
+                duplicate_tracks(page.header_tracks())
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Optimistically removes duplicate tracks from an open editable playlist, rolling back on failure.
+    pub(in crate::app) fn remove_playlist_duplicates(self: &Rc<Self>, playlist_id: String) {
+        let Some(target) = self.own_playlist().filter(|t| t.id == playlist_id) else {
+            return;
+        };
+        let dupes = self.find_playlist_duplicates(&target.id);
+        if dupes.is_empty() {
+            self.toast(tr!("No duplicates found"));
+            return;
+        }
+        let entries: HashSet<String> = dupes
+            .iter()
+            .filter_map(|(_, t)| t.set_video_id.clone())
+            .collect();
+        self.remove_entries_batch(target, entries, true);
+    }
+
+    /// Removes selected entries from the open editable YouTube playlist, rolling back on failure.
+    pub(in crate::app) fn remove_tracks_from_own_playlist(self: &Rc<Self>, tracks: Vec<Track>) {
+        let Some(target) = self.own_playlist() else {
+            return;
+        };
+        let entries: HashSet<String> = tracks.into_iter().filter_map(|t| t.set_video_id).collect();
+        if entries.is_empty() {
+            self.toast(tr!("Can't remove the song"));
+            return;
+        }
+        self.remove_entries_batch(target, entries, false);
+    }
+
+    fn remove_entries_batch(
+        self: &Rc<Self>,
+        target: Target,
+        entries: HashSet<String>,
+        dedup: bool,
+    ) {
+        let edit_key = format!("batch:{}", target.id);
+        if !self
+            .state
+            .borrow_mut()
+            .library_edits
+            .insert(edit_key.clone())
+        {
+            return;
+        }
+        let Some(taken) = self
+            .edit_page(&target, |page| take_entries(page, &entries))
+            .flatten()
+        else {
+            self.state.borrow_mut().library_edits.remove(&edit_key);
+            if dedup {
+                self.toast(tr!("No duplicates found"));
+            }
+            return;
+        };
+        let indices: Vec<usize> = taken.iter().map(|(i, _)| *i).collect();
+        let removed: Vec<Track> = taken.iter().map(|(_, t)| t.clone()).collect();
+        let count = removed.len();
+        self.take_rows(&indices);
+        self.header_changed();
+
+        let api = self.api.clone();
+        let id = target.id.clone();
+        self.spawn(
+            async move { api.remove_from_playlist(&id, &removed).await },
+            move |app, result| {
+                app.state.borrow_mut().library_edits.remove(&edit_key);
+                match result {
+                    Ok(()) => {
+                        app.forget_page(&Route::LibraryPlaylists);
+                        app.toast(if dedup {
+                            trn!(
+                                "Removed {n} duplicate",
+                                "Removed {n} duplicates",
+                                count as u64
+                            )
+                        } else {
+                            trn!(
+                                "Removed {n} song from playlist",
+                                "Removed {n} songs from playlist",
+                                count as u64
+                            )
+                        });
+                    }
+                    Err(e) => {
+                        let back = app.edit_page(&target, |page| put_entries(page, &taken));
+                        if let Some(restored) = back
+                            && !restored.is_empty()
+                        {
+                            app.put_rows(&restored);
+                            app.header_changed();
+                        }
+                        if count > REMOVE_BATCH_LIMIT {
+                            // Earlier batches may have gone through, so reload YouTube's copy.
+                            let route = Route::Playlist(target.id.clone());
+                            app.forget_page(&route);
+                            if app.state.borrow().route == route {
+                                app.reload();
+                            }
+                        }
+                        app.toast(if dedup {
+                            tr!("Couldn't remove the duplicates: {}", e)
+                        } else {
+                            tr!("Couldn't remove the songs: {}", e)
+                        });
+                    }
+                }
+            },
+        );
     }
 
     fn move_row(&self, from: usize, to: usize) {
@@ -244,9 +665,8 @@ impl App {
         self.renumber(first, from.min(to)..=from.max(to));
     }
 
-    /// Shows a playlist made, renamed or deleted in the sidebar at once, as
-    /// YouTube's list can take a moment to.
-    pub(in crate::app) fn edit_library(self: &Rc<Self>, edit: impl FnOnce(&mut Vec<Card>)) {
+    /// Updates and persists the sidebar's playlists without redrawing it yet.
+    fn save_library_edit(self: &Rc<Self>, edit: impl FnOnce(&mut Vec<Card>)) {
         let cards = {
             let mut state = self.state.borrow_mut();
             // A load already asked for may predate the edit.
@@ -254,8 +674,14 @@ impl App {
             edit(&mut state.library);
             state.library.clone()
         };
-        self.list_library();
         self.spawn(async move { settings::save_library(&cards) }, |_, ()| {});
+    }
+
+    /// Shows a playlist made, renamed or deleted in the sidebar at once, as
+    /// YouTube's list can take a moment to.
+    pub(in crate::app) fn edit_library(self: &Rc<Self>, edit: impl FnOnce(&mut Vec<Card>)) {
+        self.save_library_edit(edit);
+        self.list_library();
     }
 
     /// Saves `ids` as a private playlist called `title`, toasting how it went,
@@ -304,8 +730,7 @@ impl App {
                     return;
                 }
                 // YouTube's list of playlists takes a while to hold one just
-                // made, so it joins the sidebar here rather than by a reload.
-                app.state.borrow_mut().page_cache.remove(&Route::Library);
+                // made, so it joins Library and the sidebar here rather than by a reload.
                 let card = Card {
                     kind: CardKind::Playlist,
                     id: created.id,
@@ -314,19 +739,41 @@ impl App {
                     thumb,
                     track: None,
                 };
-                app.edit_library(move |cards| {
-                    if !cards.iter().any(|c| c.id == card.id) {
-                        // First among the account's own, after Liked music.
-                        let at = cards.iter().position(|c| c.id.starts_with("PL"));
-                        cards.insert(at.unwrap_or(cards.len()), card);
-                    }
-                });
+                app.add_created_playlist_card(card);
             },
         );
     }
 
+    /// Opens the shared rename or delete confirmation dialog for a playlist.
+    pub(in crate::app) fn open_playlist_edit_dialog(&self, id: &str, title: &str, rename: bool) {
+        let ui = self.ui();
+        ui.set_edit_playlist(s(id));
+        ui.set_edit_title(s(title));
+        if rename {
+            ui.set_rename_open(true);
+        } else {
+            ui.set_delete_open(true);
+        }
+    }
+
     /// The header's rename, privacy and delete; the first and last ask first.
     pub(in crate::app) fn edit_playlist(self: &Rc<Self>, action: &str) {
+        if matches!(action, "rename" | "delete") {
+            let local = {
+                let state = self.state.borrow();
+                match &state.route {
+                    Route::LocalPlaylist(id) => state
+                        .local_library
+                        .playlist(id)
+                        .map(|p| (p.id.clone(), p.title.clone())),
+                    _ => None,
+                }
+            };
+            if let Some((id, title)) = local {
+                self.open_playlist_edit_dialog(&id, &title, action == "rename");
+                return;
+            }
+        }
         let Some(target) = self.own_playlist() else {
             return;
         };
@@ -335,21 +782,15 @@ impl App {
             "unlisted" => PlaylistPrivacy::Unlisted,
             "private" => PlaylistPrivacy::Private,
             "rename" | "delete" => {
-                let ui = self.ui();
                 let title = self
                     .state
                     .borrow()
                     .page
                     .header
                     .as_ref()
-                    .map(|h| s(&h.title));
-                ui.set_edit_playlist(s(&target.id));
-                ui.set_edit_title(title.unwrap_or_default());
-                if action == "rename" {
-                    ui.set_rename_open(true);
-                } else {
-                    ui.set_delete_open(true);
-                }
+                    .map(|h| h.title.clone())
+                    .unwrap_or_default();
+                self.open_playlist_edit_dialog(&target.id, &title, action == "rename");
                 return;
             }
             _ => return,
@@ -399,6 +840,10 @@ impl App {
         if name.is_empty() || name == self.ui().get_edit_title().as_str() {
             return;
         }
+        if self.state.borrow().local_library.playlist(&id).is_some() {
+            self.rename_local_playlist(id, name);
+            return;
+        }
         let target = Target {
             id,
             account: self.state.borrow().account,
@@ -420,29 +865,53 @@ impl App {
                     if app.state.borrow().account != target.account {
                         return;
                     }
+                    // Keep any folder holding this playlist showing its new title.
+                    if app
+                        .state
+                        .borrow()
+                        .settings
+                        .folder_of(CardKind::Playlist, &target.id)
+                        .is_some()
+                    {
+                        app.update_settings(|s| s.retitle_in_folders(&target.id, &name));
+                    }
                     // The Library page and the sidebar show its name.
-                    app.state.borrow_mut().page_cache.remove(&Route::Library);
-                    app.edit_library(|cards| {
+                    app.forget_page(&Route::Library);
+                    app.forget_page(&Route::LibraryPlaylists);
+                    app.save_library_edit(|cards| {
                         if let Some(card) = cards.iter_mut().find(|c| c.id == target.id) {
                             card.title.clone_from(&name);
                         }
                     });
+                    app.refresh_library_view();
                 }
                 Err(e) => app.toast(tr!("Couldn't rename the playlist: {}", e)),
             },
         );
     }
 
-    /// Deletes the playlist and, should it be on screen, leaves it for the
+    /// Deletes the playlist once and, should it be on screen, leaves it for the
     /// page before, or the library.
     pub(in crate::app) fn delete_playlist(self: &Rc<Self>, id: String) {
+        if self.state.borrow().local_library.playlist(&id).is_some() {
+            self.delete_local_playlist(id);
+            return;
+        }
         let title = self.ui().get_edit_title().to_string();
-        let account = self.state.borrow().account;
+        let account = {
+            let mut state = self.state.borrow_mut();
+            // A second delete would be refused as gone.
+            if !state.library_edits.insert(id.clone()) {
+                return;
+            }
+            state.account
+        };
         let api = self.api.clone();
         let asked = id.clone();
         self.spawn(
             async move { api.delete_playlist(&asked).await },
             move |app, result| {
+                app.state.borrow_mut().library_edits.remove(&id);
                 if let Err(e) = result {
                     app.toast(tr!("Couldn't delete \u{201c}{}\u{201d}: {}", title, e));
                     return;
@@ -451,9 +920,22 @@ impl App {
                 if app.state.borrow().account != account {
                     return;
                 }
-                app.state.borrow_mut().page_cache.remove(&Route::Library);
-                app.edit_library(|cards| cards.retain(|c| c.id != id));
+                if app
+                    .state
+                    .borrow()
+                    .settings
+                    .folder_of(CardKind::Playlist, &id)
+                    .is_some()
+                {
+                    app.update_settings(|s| {
+                        s.remove_from_folder(CardKind::Playlist, &id);
+                    });
+                }
+                app.forget_page(&Route::Library);
+                app.forget_page(&Route::LibraryPlaylists);
+                app.save_library_edit(|cards| cards.retain(|c| c.id != id));
                 app.leave_deleted(Route::Playlist(id));
+                app.refresh_library_view();
             },
         );
     }
@@ -480,7 +962,7 @@ impl App {
         };
         match &route {
             Route::Album(id) => self.unpin(CardKind::Album, id),
-            Route::Playlist(id) => self.unpin(CardKind::Playlist, id),
+            Route::Playlist(id) | Route::LocalPlaylist(id) => self.unpin(CardKind::Playlist, id),
             _ => {}
         }
         if !shown {
@@ -515,9 +997,9 @@ impl App {
         self.spawn(
             async move { api.remove_from_playlist(&id, &removed).await },
             move |app, result| match result {
-                // The Library page shows each playlist's song count.
+                // Keep Library intact on track edits; only the Playlists subpage refreshes.
                 Ok(()) => {
-                    app.state.borrow_mut().page_cache.remove(&Route::Library);
+                    app.forget_page(&Route::LibraryPlaylists);
                 }
                 Err(e) => {
                     let back = app.edit_page(&target, |page| {
@@ -703,5 +1185,208 @@ mod tests {
         // A fresh copy that still holds it isn't given it twice.
         assert_eq!(put(&mut q, track, None, 0), None);
         assert_eq!(order(&q), ["a", "b"]);
+    }
+
+    #[test]
+    fn finds_duplicates_by_video_id_and_folded_song_within_two_seconds() {
+        let entry = |set_id: Option<&str>, id: &str, title: &str, artist: &str, duration| Track {
+            id: id.into(),
+            title: title.into(),
+            artists: vec![api::ArtistRef {
+                id: None,
+                name: artist.into(),
+            }],
+            duration,
+            set_video_id: set_id.map(str::to_owned),
+            ..Default::default()
+        };
+        let tracks = vec![
+            entry(
+                Some("a"),
+                "song0000001",
+                "Let It Happen",
+                "Tame Impala",
+                Some(467),
+            ),
+            entry(
+                Some("b"),
+                "song0000001",
+                "Let It Happen",
+                "Tame Impala",
+                Some(467),
+            ),
+            entry(
+                Some("c"),
+                "video000001",
+                "let it happen",
+                "Tame Impala - Topic",
+                Some(469),
+            ),
+            entry(
+                Some("d"),
+                "video000002",
+                "Let It Happen",
+                "Tame Impala",
+                Some(470),
+            ),
+            entry(
+                Some("e"),
+                "song0000002",
+                "Let It Happen (Live)",
+                "Tame Impala",
+                Some(467),
+            ),
+            entry(
+                Some("f"),
+                "song0000003",
+                "Let It Happen",
+                "Tame Impala",
+                None,
+            ),
+            entry(
+                Some("g"),
+                "song0000004",
+                "Let It Happen",
+                "Someone Else",
+                Some(467),
+            ),
+            entry(
+                None,
+                "song0000001",
+                "Let It Happen",
+                "Tame Impala",
+                Some(467),
+            ),
+            entry(Some("h"), "song0000005", "Rosé", "ROSÉ", Some(200)),
+            entry(
+                Some("i"),
+                "video000003",
+                "ROSE (Official Video)",
+                "Rose",
+                Some(198),
+            ),
+            // Chaining across 2 s steps must not merge tracks 4 s apart from the first kept copy.
+            entry(Some("j"), "video000004", "Rosé", "Rose", Some(203)),
+            // First copy lacking set_video_id still counts as first occurrence so later copy removes.
+            entry(None, "song0000006", "Borderline", "Tame Impala", Some(237)),
+            entry(
+                Some("k"),
+                "song0000006",
+                "Borderline",
+                "Tame Impala",
+                Some(237),
+            ),
+        ];
+
+        let dupes = duplicate_tracks(&tracks);
+        let found: Vec<(usize, &str)> = dupes
+            .iter()
+            .map(|(i, t)| (*i, t.set_video_id.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            found,
+            [(1, "b"), (2, "c"), (9, "i"), (12, "k")],
+            "keeps first occurrence, matches video ID and title+artist+duration within 2 s only"
+        );
+    }
+
+    #[test]
+    fn takes_and_restores_duplicate_batches_in_place() {
+        let mut p = page(&["a", "b", "c", "d", "e"]);
+        let entries = HashSet::from(["b".to_owned(), "d".to_owned()]);
+        let taken = take_entries(&mut p, &entries).unwrap();
+        let taken_ids: Vec<(usize, &str)> = taken
+            .iter()
+            .map(|(i, t)| (*i, t.set_video_id.as_deref().unwrap()))
+            .collect();
+        assert_eq!(taken_ids, [(1, "b"), (3, "d")]);
+        assert_eq!(order(&p), ["a", "c", "e"]);
+        assert_eq!(p.header.as_ref().unwrap().count, Some(503));
+        assert!(take_entries(&mut p, &entries).is_none());
+
+        let restored = put_entries(&mut p, &taken);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(order(&p), ["a", "b", "c", "d", "e"]);
+        assert_eq!(p.header.as_ref().unwrap().count, Some(505));
+        assert!(
+            put_entries(&mut p, &taken).is_empty(),
+            "never duplicates on retry"
+        );
+    }
+
+    #[test]
+    fn inserts_new_playlist_card_into_library_pages_right_after_liked_music() {
+        let liked = Card::bare(CardKind::Playlist, "LM", "Liked music");
+        let older = Card::bare(CardKind::Playlist, "PLold", "Older");
+        let created = Card::bare(CardKind::Playlist, "PLnew", "Fresh");
+
+        let mut lib = Page {
+            sections: vec![Section::Cards {
+                title: "Playlists".into(),
+                cards: vec![liked, older],
+                layout: CardLayout::Grid,
+            }],
+            ..Default::default()
+        };
+        assert!(insert_playlist_card_in_page(
+            &Route::Library,
+            &mut lib,
+            &created
+        ));
+        assert!(!insert_playlist_card_in_page(
+            &Route::Library,
+            &mut lib,
+            &created
+        ));
+        let ids: Vec<&str> = lib.sections[0]
+            .cards()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, ["LM", "PLnew", "PLold"]);
+
+        // Empty Library seeds a Playlists section at the top.
+        let mut empty_lib = Page::default();
+        assert!(insert_playlist_card_in_page(
+            &Route::Library,
+            &mut empty_lib,
+            &created
+        ));
+        assert_eq!(empty_lib.sections.len(), 1);
+        assert_eq!(empty_lib.sections[0].title(), "Playlists");
+        assert_eq!(empty_lib.sections[0].cards()[0].id, "PLnew");
+
+        // An empty Playlists section (all playlists filed in folders) receives the card in place.
+        let mut filed_lib = Page {
+            sections: vec![Section::Cards {
+                title: "Playlists".into(),
+                cards: Vec::new(),
+                layout: CardLayout::Grid,
+            }],
+            ..Default::default()
+        };
+        assert!(insert_playlist_card_in_page(
+            &Route::Library,
+            &mut filed_lib,
+            &created
+        ));
+        assert_eq!(filed_lib.sections.len(), 1);
+        assert_eq!(filed_lib.sections[0].cards()[0].id, "PLnew");
+
+        // LibraryPlaylists inserts even when its grid starts empty.
+        let mut playlists_page = Page {
+            sections: vec![Section::Cards {
+                title: String::new(),
+                cards: Vec::new(),
+                layout: CardLayout::Grid,
+            }],
+            ..Default::default()
+        };
+        assert!(insert_playlist_card_in_page(
+            &Route::LibraryPlaylists,
+            &mut playlists_page,
+            &created
+        ));
+        assert_eq!(playlists_page.sections[0].cards()[0].id, "PLnew");
     }
 }
