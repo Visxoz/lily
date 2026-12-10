@@ -15,6 +15,14 @@ export struct TrackItem {
     episode: bool,
     /// Has a radio: no local file, upload or episode.
     radio: bool,
+    /// Marked explicit by YouTube.
+    explicit: bool,
+    /// Episode progress bar fill in 0..1, or negative when none.
+    episode-progress: float,
+    /// Podcast episode finished or marked listened.
+    listened: bool,
+    /// Picked in page multi-select mode.
+    selected: bool,
 }
 
 export struct CardItem {
@@ -26,9 +34,11 @@ export struct CardItem {
     round: bool,
     /// Pinned to Library, marked in the sidebar and on Library's cards.
     pinned: bool,
+    /// Optional SVG icon path when a card or chip draws an icon instead of art.
+    icon: string,
 }
 
-export enum RowKind { greeting, header, title, columns, track, carousel, grid, chips, tiles, top, songs }
+export enum RowKind { greeting, header, title, columns, track, carousel, grid, chips, tiles, top, songs, replay-stats, nav-chips, card-list, empty-note }
 
 /// One row of the virtualised page list.
 export struct RowItem {
@@ -65,6 +75,35 @@ export struct RowItem {
     /// The artist can be subscribed to, and whether they are.
     can-subscribe: bool,
     subscribed: bool,
+    /// Collapsible artist bio or playlist/show description.
+    description: string,
+    /// Own playlist header offers removing duplicate entries.
+    can-dedup: bool,
+    /// Uploads header offers uploading song files.
+    can-upload: bool,
+    /// Library Playlists header or title offers making a new playlist.
+    can-create-playlist: bool,
+    /// Local playlist header offers saving a copy to YouTube when signed in.
+    can-save-to-youtube: bool,
+    /// Local playlist header always keeps its overflow menu for rename/delete.
+    can-manage-local: bool,
+    /// Folder header offers adding playlists, renaming and deleting the folder.
+    can-manage-folder: bool,
+    /// Podcast show header offers date order and hiding listened episodes.
+    is-podcast-show: bool,
+    oldest-first: bool,
+    hides-listened: bool,
+    can-sort-oldest: bool,
+    /// Section title sort/filter menu choices and active index (-1 for none).
+    sort-labels: [string],
+    sort-index: int,
+    sort-target: string,
+    /// Non-empty opens a full subpage from a section title's More button.
+    more-route: string,
+    /// Compact card layout for Library grids.
+    compact-grid: bool,
+    /// Library Playlists section title shows folder/import buttons beside +.
+    action-bar: bool,
     // track rows and their column header
     track: TrackItem,
     numbered: bool,
@@ -100,6 +139,20 @@ export struct AccentChoice {
     colour: color,
     /// Taken from the playing song's artwork rather than `colour`.
     artwork: bool,
+}
+
+/// A SponsorBlock segment band drawn along the seek bar.
+export struct SeekBand {
+    start: float,
+    end: float,
+    colour: color,
+}
+
+/// One chapter of a podcast episode or video.
+export struct ChapterItem {
+    title: string,
+    time: string,
+    start: float,
 }
 
 /// One of the account's playlists, offered for saving a song to.
@@ -163,6 +216,9 @@ export global Api {
     /// box, empty for none, and where its best part starts as a fraction, -1 for none.
     in property <string> replay-curve;
     in property <float> best-part: -1;
+    /// Active SponsorBlock skip bands and chapter boundary ticks on the seek bar.
+    in property <[SeekBand]> skip-bands;
+    in property <[float]> chapter-marks;
     in property <bool> is-playing;
     /// Advanced a few times a second while playing; drives the equalisers
     /// without repainting every frame.
@@ -181,9 +237,177 @@ export global Api {
     /// album's, whose header menu does.
     in property <bool> uploads-shown;
     in property <bool> upload-album;
+    /// Current page is a playlist kept on this PC.
+    in property <bool> local-playlist;
+    /// Current list is long and alphabetically sorted, so dragging the scrollbar shows a letter HUD.
+    in property <bool> letter-scroller;
+    /// Mirrors Spotify sign-in so Library's Import menu hides Spotify when signed out.
+    in-out property <bool> spotify-signed-in;
+    /// Podcast chapters tab loading and error states.
+    in property <bool> chapters-loading;
+    in property <string> chapters-error;
+
+    callback track-select(section: int, index: int, control: bool, shift: bool);
+    callback section-sort(target: string, index: int);
+    callback section-more(route: string);
+    callback jump-section(index: int);
+    callback open-about();
+    callback track-song-block-label(section: int, index: int) -> string;
+    callback track-listened-label(section: int, index: int) -> string;
+    callback song-block-label(id: string) -> string;
+    callback song-listened-label(id: string) -> string;
+    callback song-action(action: string, id: string);
+    callback folder-label(kind: string, id: string) -> string;
+    callback scroll-letter(fraction: float) -> string;
+    callback retry-chapters();
 
     /// The rating known for `id`: only the playing song's is.
     public pure function rating-of(id: string) -> int {
         id == root.playing-id ? root.playing-rating : 0
     }
+}
+
+/// Floating multi-select action bar for songs on the current page.
+export global PageSelection {
+    in property <bool> active;
+    in property <int> count;
+    in property <bool> can-remove;
+    in property <bool> can-download;
+    in property <bool> can-save;
+    in property <bool> all-downloaded;
+    callback cancel();
+    callback play-next();
+    callback queue();
+    callback download();
+    callback save();
+    callback remove();
+}
+
+/// Live upload progress banner shown across pages while song uploads run.
+export global UploadBanner {
+    in property <bool> running;
+    in property <string> label;
+    in property <float> progress;
+    callback cancel();
+}
+
+/// Multi-select and inline playlist creation hooks for `PlaylistPicker`.
+export global PlaylistPickerExtras {
+    in property <bool> dirty;
+    in property <bool> creating;
+    in property <bool> local;
+    callback toggle(index: int);
+    callback create(name: string);
+    callback save();
+    callback close();
+}
+
+/// One grouped credit line for a song.
+export struct CreditEntry {
+    role: string,
+    names: string,
+}
+
+export global CreditsDialogState {
+    in-out property <bool> open;
+    in property <bool> loading;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> error;
+    in property <[CreditEntry]> items;
+    callback close();
+}
+
+/// One alternate song or video version offered by "Other versions".
+export struct VersionChoice {
+    id: string,
+    title: string,
+    artists: string,
+    duration: string,
+    video: bool,
+    current: bool,
+    art: image,
+}
+
+export global VersionsDialogState {
+    in-out property <bool> open;
+    in property <bool> loading;
+    in property <string> title;
+    in property <string> error;
+    in property <bool> has-override;
+    in property <[VersionChoice]> items;
+    callback pick(index: int);
+    callback revert();
+    callback close();
+}
+
+/// One YouTube song candidate for matching a local file.
+export struct LocalMatchChoice {
+    id: string,
+    title: string,
+    artists: string,
+    duration: string,
+    art: image,
+}
+
+export global LocalMatchState {
+    in-out property <bool> open;
+    in property <bool> loading;
+    in property <string> file-title;
+    in property <string> current-match;
+    in property <bool> has-override;
+    in-out property <string> query;
+    in property <string> error;
+    in property <[LocalMatchChoice]> results;
+    callback search(query: string);
+    callback pick(index: int);
+    callback mark-unmatched();
+    callback clear-override();
+    callback close();
+}
+
+/// One folder or playlist option inside the folder picker / fill dialog.
+export struct FolderChoice {
+    id: string,
+    name: string,
+    subtitle: string,
+    checked: bool,
+}
+
+export global FolderDialogState {
+    in-out property <bool> open;
+    /// 0 pick folder for a playlist, 1 fill a folder, 2 new playlist, 3 new/rename folder.
+    in property <int> mode;
+    in property <string> title;
+    in property <string> current-folder-name;
+    in property <string> input-text;
+    in-out property <string> filter;
+    in property <[FolderChoice]> items;
+    callback toggle(index: int);
+    callback remove-from-folder();
+    callback submit-name(name: string);
+    callback start-new-folder();
+    callback filter-changed(text: string);
+    callback close();
+}
+
+export global AboutTextState {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> text;
+    callback copy();
+    callback close();
+}
+
+export global ConfirmDedupState {
+    in-out property <bool> open;
+    in property <string> message;
+    callback confirm();
+    callback close();
+}
+
+/// Triggers a smooth jump in `PageView` when a Library section chip is clicked.
+export global PageJump {
+    in-out property <int> seq;
+    in-out property <length> target-y;
 }
