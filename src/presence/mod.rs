@@ -13,6 +13,8 @@ use url::Url;
 
 use ipc::{Ipc, OP_CLOSE};
 
+use crate::settings::DiscordDisplay;
+
 mod ipc;
 
 const DISCORD_CLIENT_ID: &str = "1282436714408841276";
@@ -41,7 +43,7 @@ const TEXT_MAX_UNITS: usize = 128;
 const TEXT_FILLER: char = '\u{3164}';
 const ELLIPSIS: char = '…';
 const URL_MAX_CHARS: usize = 256;
-const PAUSED_TEXT: &str = "⏸︎";
+const PAUSED_TEXT: &str = "Paused";
 const LISTEN_BUTTON_LABEL: &str = "Listen on YouTube Music";
 const WATCH_URL: &str = "https://music.youtube.com/watch?v=";
 
@@ -51,7 +53,7 @@ const EVENT_ERROR: &str = "ERROR";
 const MAX_DURATION_SECS: f64 = 24.0 * 60.0 * 60.0;
 /// currentTime can run marginally past duration as a track ends.
 const POSITION_SLACK_SECS: f64 = 5.0;
-const ARTWORK_DOMAINS: &[&str] = &["ytimg.com", "googleusercontent.com"];
+const ARTWORK_DOMAINS: &[&str] = &["ytimg.com", "googleusercontent.com", "ggpht.com"];
 
 pub struct Track {
     pub video_id: String,
@@ -64,15 +66,43 @@ pub struct Track {
     pub paused: bool,
 }
 
+/// Extra playback context and user preferences for a Discord presence update.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    pub buffering: bool,
+    pub episode: bool,
+    pub speed: f64,
+    pub display: DiscordDisplay,
+    pub show_paused: bool,
+    pub show_button: bool,
+    pub hide_episodes: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            buffering: false,
+            episode: false,
+            speed: 1.0,
+            display: DiscordDisplay::Song,
+            show_paused: true,
+            show_button: true,
+            hide_episodes: false,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Presence {
     url: String,
     title: String,
-    artist: String,
+    artist: Option<String>,
     album: Option<String>,
     artwork_url: Option<String>,
     paused: bool,
-    /// Start and end in Unix milliseconds, absent while paused.
+    display: DiscordDisplay,
+    show_button: bool,
+    /// Start and end in Unix milliseconds, absent while paused or buffering.
     span: Option<(i64, i64)>,
 }
 
@@ -91,15 +121,15 @@ fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-fn clamp_text(text: &str) -> Option<String> {
+fn clamp_text_within(text: &str, max_units: usize, min_units: usize) -> Option<String> {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() || max_units == 0 {
         return None;
     }
-    let mut clamped = if utf16_len(text) <= TEXT_MAX_UNITS {
+    let mut clamped = if utf16_len(text) <= max_units {
         text.to_owned()
     } else {
-        let budget = TEXT_MAX_UNITS - ELLIPSIS.len_utf16();
+        let budget = max_units.saturating_sub(ELLIPSIS.len_utf16());
         let mut used = 0;
         let end = text
             .char_indices()
@@ -108,11 +138,46 @@ fn clamp_text(text: &str) -> Option<String> {
                 (used > budget).then_some(i)
             })
             .unwrap_or(text.len());
-        format!("{}{ELLIPSIS}", &text[..end])
+        format!("{}{ELLIPSIS}", text[..end].trim_end())
     };
-    let short_by = TEXT_MIN_UNITS.saturating_sub(utf16_len(&clamped));
+    let short_by = min_units.min(max_units).saturating_sub(utf16_len(&clamped));
     clamped.extend(std::iter::repeat_n(TEXT_FILLER, short_by));
     Some(clamped)
+}
+
+fn clamp_text(text: &str) -> Option<String> {
+    clamp_text_within(text, TEXT_MAX_UNITS, TEXT_MIN_UNITS)
+}
+
+fn format_speed(speed: f64) -> Option<String> {
+    if !speed.is_finite() || speed < 0.05 || (speed - 1.0).abs() <= 0.01 {
+        return None;
+    }
+    let mut text = format!("{speed:.2}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    Some(text)
+}
+
+/// Formats `details` with an optional `[1.25×]` speed badge, reserving UTF-16 budget first.
+fn format_details(title: &str, speed: f64) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rate) = format_speed(speed) {
+        let badge = format!(" [{rate}×]");
+        let title_budget = TEXT_MAX_UNITS.saturating_sub(utf16_len(&badge));
+        if title_budget >= TEXT_MIN_UNITS {
+            let clamped = clamp_text_within(trimmed, title_budget, 1)?;
+            return clamp_text(&format!("{clamped}{badge}"));
+        }
+    }
+    clamp_text(trimmed)
 }
 
 /// Accepts https URLs on YouTube's image hosts only, as Discord fetches the
@@ -126,7 +191,14 @@ fn trusted_artwork_url(raw: &str) -> Option<String> {
 }
 
 impl Track {
-    fn validate(self, now_ms: i64) -> Result<Presence, &'static str> {
+    fn validate_with(
+        self,
+        options: Options,
+        now_ms: i64,
+    ) -> Result<Option<Presence>, &'static str> {
+        if (options.episode && options.hide_episodes) || (self.paused && !options.show_paused) {
+            return Ok(None);
+        }
         if !crate::api::is_video_id(&self.video_id) {
             return Err("malformed video ID");
         }
@@ -141,8 +213,8 @@ impl Track {
         if !(0.0..=max_position).contains(&self.position) {
             return Err("position out of range");
         }
-        let title = clamp_text(&self.title).ok_or("missing title")?;
-        let artist = clamp_text(&self.artist).ok_or("missing artist")?;
+        let title = format_details(&self.title, options.speed).ok_or("missing title")?;
+        let artist = clamp_text(&self.artist);
 
         let artwork_url = self.artwork_url.as_deref().and_then(|raw| {
             let trusted = trusted_artwork_url(raw);
@@ -151,19 +223,22 @@ impl Track {
             }
             trusted
         });
-        let span = (!self.paused && self.duration > 0.0).then(|| {
+        // Omit progress timestamps while buffering so Discord doesn't drift ahead of a stalled track.
+        let span = (!self.paused && !options.buffering && self.duration > 0.0).then(|| {
             let start = now_ms - (self.position * 1000.0) as i64;
             (start, start + (self.duration * 1000.0) as i64)
         });
-        Ok(Presence {
+        Ok(Some(Presence {
             url: format!("{WATCH_URL}{}", self.video_id),
             title,
             artist,
             album: self.album.as_deref().and_then(clamp_text),
             artwork_url,
             paused: self.paused,
+            display: options.display,
+            show_button: options.show_button,
             span,
-        })
+        }))
     }
 }
 
@@ -184,30 +259,43 @@ impl Presence {
             && self.album == other.album
             && self.artwork_url == other.artwork_url
             && self.paused == other.paused
+            && self.display == other.display
+            && self.show_button == other.show_button
     }
 
     fn activity(&self) -> Activity<'_> {
-        let large_text = if self.paused {
-            Some(PAUSED_TEXT)
-        } else {
-            self.album.as_deref()
+        let status_display = match self.display {
+            DiscordDisplay::Song => StatusDisplayType::Details,
+            DiscordDisplay::Artist => match self.artist {
+                Some(_) => StatusDisplayType::State,
+                None => StatusDisplayType::Details,
+            },
+            DiscordDisplay::App => StatusDisplayType::Name,
         };
-        let mut assets = Assets::new();
-        if let Some(url) = &self.artwork_url {
-            assets = assets.large_image(url.as_str());
-        }
-        if let Some(text) = large_text {
-            assets = assets.large_text(text);
-        }
-
-        let activity = Activity::new()
+        let mut activity = Activity::new()
             .activity_type(ActivityType::Listening)
-            .status_display_type(StatusDisplayType::Details)
+            .status_display_type(status_display)
             .details(self.title.as_str())
-            .details_url(self.url.as_str())
-            .state(self.artist.as_str())
-            .assets(assets)
-            .buttons(vec![Button::new(LISTEN_BUTTON_LABEL, self.url.as_str())]);
+            .details_url(self.url.as_str());
+        if let Some(artist) = &self.artist {
+            activity = activity.state(artist.as_str());
+        }
+        // Only emit `assets` when artwork is present so Discord never gets an imageless assets object.
+        if let Some(url) = &self.artwork_url {
+            let large_text = if self.paused {
+                Some(PAUSED_TEXT)
+            } else {
+                self.album.as_deref()
+            };
+            let mut assets = Assets::new().large_image(url.as_str());
+            if let Some(text) = large_text {
+                assets = assets.large_text(text);
+            }
+            activity = activity.assets(assets);
+        }
+        if self.show_button {
+            activity = activity.buttons(vec![Button::new(LISTEN_BUTTON_LABEL, self.url.as_str())]);
+        }
         match self.span {
             Some((start, end)) => activity.timestamps(Timestamps::new().start(start).end(end)),
             None => activity,
@@ -246,6 +334,17 @@ impl Worker {
         }
     }
 
+    fn apply_update(&mut self, presence: Option<Presence>, now: Instant) {
+        // Clears bypass the 1 s debounce so pausing, stopping or toggling off clears straight away.
+        let delay = if presence.is_some() {
+            DEBOUNCE
+        } else {
+            Duration::ZERO
+        };
+        self.wanted = presence;
+        self.send_at = Some(now + delay);
+    }
+
     fn run(mut self) {
         loop {
             let message = match self.next_wake() {
@@ -256,8 +355,7 @@ impl Worker {
             };
             match message {
                 Ok(Message::Update(presence)) => {
-                    self.wanted = presence;
-                    self.send_at = Some(Instant::now() + DEBOUNCE);
+                    self.apply_update(presence, Instant::now());
                 }
                 Ok(Message::Shutdown(ack)) => {
                     self.clear();
@@ -371,7 +469,8 @@ impl Worker {
                     (unix_millis() - start) / 1000,
                     (end - start) / 1000
                 ),
-                None => log::debug!("activity: {} (paused)", wanted.title),
+                None if wanted.paused => log::debug!("activity: {} (paused)", wanted.title),
+                None => log::debug!("activity: {} (no timestamps)", wanted.title),
             }
         }
         self.paused_since = match (accepted && wanted.paused, self.paused_since) {
@@ -440,13 +539,16 @@ impl PresenceHandle {
         }
     }
 
-    /// Shows `track`, or clears the activity for `None`.
-    pub fn update(&self, track: Option<Track>) {
-        let update = match track.map(|t| t.validate(unix_millis())).transpose() {
-            Ok(update) => update,
+    /// Shows `track` with `options`, or clears on `None`, hidden, or invalid input.
+    pub fn update_with(&self, track: Option<Track>, options: Options) {
+        let update = match track
+            .map(|t| t.validate_with(options, unix_millis()))
+            .transpose()
+        {
+            Ok(update) => update.flatten(),
             Err(reason) => {
-                log::debug!("skipped presence update: {reason}");
-                return;
+                log::debug!("cleared presence on invalid update: {reason}");
+                None
             }
         };
         // Only fails once the worker has shut down during exit.
