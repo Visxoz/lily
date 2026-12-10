@@ -3,23 +3,26 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    path::Path,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use slint::{Color, Image};
 use tokio::{
     runtime::Handle,
-    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+    sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch},
+    task::AbortHandle,
 };
 
 mod colour;
 mod disk;
 
-use colour::{Decoded, decode};
-pub use colour::{readable, vivid};
+pub(crate) use colour::valid_image_dimensions;
+use colour::{Decoded, decode, downscale, look_for_edge};
+pub use colour::{frost_from_rgba, frost_scrim, look_from_rgba, readable, vivid};
 pub use disk::prune_disk;
-use disk::{disk_dir, disk_name, save};
+use disk::{disk_dir, disk_name, read as read_disk, save};
 
 // Logical sizes artwork is drawn at.
 pub const ROW: u32 = 48;
@@ -44,6 +47,8 @@ const LARGE_UNUSED_FOR: Duration = Duration::from_secs(5 * 60);
 /// Thumbnails are a few KB each and share HTTP/2 connections, so a page's
 /// worth is fetched widely in parallel.
 const PARALLEL_FETCHES: usize = 16;
+/// Low-concurrency lane so background prefetch never starves on-demand visible art.
+const PREFETCH_SLOTS: usize = 4;
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
@@ -69,10 +74,34 @@ pub fn set_hidden(hidden: bool) {
     });
 }
 
+#[derive(Default)]
+struct Backdrops {
+    player: Option<Image>,
+    header: Option<Image>,
+}
+
+impl Backdrops {
+    fn get(&self, edge: u32) -> Option<&Image> {
+        match edge {
+            PLAYER => self.player.as_ref(),
+            HEADER => self.header.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn set(&mut self, edge: u32, image: Image) {
+        match edge {
+            PLAYER => self.player = Some(image),
+            HEADER => self.header = Some(image),
+            _ => {}
+        }
+    }
+}
+
 struct Cache {
     images: HashMap<String, Cached>,
     accents: HashMap<String, Color>,
-    backdrops: HashMap<String, Image>,
+    backdrops: HashMap<String, Backdrops>,
     bytes: usize,
     budget: usize,
 }
@@ -101,6 +130,40 @@ impl Cache {
         let entry = self.images.get_mut(key)?;
         entry.used = now;
         Some(&entry.image)
+    }
+
+    /// Finds any already-decoded larger square tier for `canonical` without
+    /// refreshing its recency timestamp.
+    fn larger_cached(&self, canonical: &str, tier: u32) -> Option<Image> {
+        larger_tiers(tier)
+            .find_map(|larger| self.images.get(&square_key(canonical, larger)))
+            .map(|entry| entry.image.clone())
+    }
+
+    /// Computes accent/backdrop lazily when a plain edge (`ROW`/`CARD`) loaded
+    /// the same canonical tier before `PLAYER`/`HEADER` asked for its colours.
+    fn ensure_look(&mut self, key: &str, edge: u32) {
+        let need_accent =
+            matches!(edge, PLAYER | HEADER | BANNER) && !self.accents.contains_key(key);
+        let need_backdrop = matches!(edge, PLAYER | HEADER)
+            && self.backdrops.get(key).and_then(|b| b.get(edge)).is_none();
+        if !need_accent && !need_backdrop {
+            return;
+        }
+        let Some(rgba) = self.images.get(key).and_then(|e| e.image.to_rgba8()) else {
+            return;
+        };
+        if let Some((accent, backdrop)) = look_for_edge(&rgba, edge) {
+            if let Some(accent) = accent {
+                self.accents.insert(key.to_owned(), accent);
+            }
+            if let Some(backdrop) = backdrop {
+                self.backdrops
+                    .entry(key.to_owned())
+                    .or_default()
+                    .set(edge, Image::from_rgba8(backdrop));
+            }
+        }
     }
 
     fn insert(&mut self, key: String, image: Image, now: Instant) {
@@ -170,6 +233,50 @@ fn permits(edge: u32) -> &'static Arc<Semaphore> {
     pool.get_or_init(|| Arc::new(Semaphore::new(PARALLEL_FETCHES)))
 }
 
+fn prefetch_permits() -> &'static Arc<Semaphore> {
+    static PREFETCH: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    PREFETCH.get_or_init(|| Arc::new(Semaphore::new(PREFETCH_SLOTS)))
+}
+
+fn in_flight() -> &'static Mutex<HashMap<String, watch::Receiver<bool>>> {
+    static IN_FLIGHT: OnceLock<Mutex<HashMap<String, watch::Receiver<bool>>>> = OnceLock::new();
+    IN_FLIGHT.get_or_init(Default::default)
+}
+
+/// Removes `url` from `in_flight` and wakes waiters even if the download task aborts.
+struct InFlightGuard {
+    url: String,
+    tx: watch::Sender<bool>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        in_flight()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.url);
+        let _ = self.tx.send(true);
+    }
+}
+
+enum Claim {
+    Owned(InFlightGuard),
+    Wait(watch::Receiver<bool>),
+}
+
+fn claim_in_flight(url: &str) -> Claim {
+    let mut map = in_flight().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(rx) = map.get(url) {
+        return Claim::Wait(rx.clone());
+    }
+    let (tx, rx) = watch::channel(false);
+    map.insert(url.to_owned(), rx);
+    Claim::Owned(InFlightGuard {
+        url: url.to_owned(),
+        tx,
+    })
+}
+
 /// Returns a cached image without fetching. `edge` is in logical pixels.
 pub fn cached(url: &str, edge: u32) -> Option<Image> {
     cached_key(&key(url, edge))
@@ -187,17 +294,71 @@ pub fn cached_or_empty(url: Option<&str>, edge: u32) -> Image {
 
 /// A colour from the artwork for backgrounds behind it, once loaded.
 pub fn accent(url: &str, edge: u32) -> Option<Color> {
-    CACHE.with(|c| c.borrow().accents.get(&key(url, edge)).copied())
+    let key = key(url, edge);
+    CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        cache.ensure_look(&key, edge);
+        cache.accents.get(&key).copied()
+    })
 }
 
 /// What is drawn behind artwork at `edge`, once loaded: the player's colours
 /// where they sit, or a page header's blurred copy.
 pub fn backdrop(url: &str, edge: u32) -> Option<Image> {
-    CACHE.with(|c| c.borrow().backdrops.get(&key(url, edge)).cloned())
+    let key = key(url, edge);
+    CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        cache.ensure_look(&key, edge);
+        cache.backdrops.get(&key).and_then(|b| b.get(edge)).cloned()
+    })
+}
+
+/// Rounds a banner dimension up to a 64 px step, clamped to `64..=2048`.
+fn quantise_banner(pixels: u32) -> u32 {
+    pixels.clamp(64, 2048).div_ceil(64) * 64
+}
+
+/// Quantised `(width, height)` for a banner drawn at `pixels` physical height.
+fn banner_size(pixels: u32) -> (u32, u32) {
+    (
+        quantise_banner(pixels.saturating_mul(4)),
+        quantise_banner(pixels),
+    )
+}
+
+fn square_key(canonical: &str, tier: u32) -> String {
+    format!("{tier}:{canonical}")
+}
+
+fn key_for(url: &str, edge: u32, pixels: u32) -> String {
+    let canon = crate::api::canonical_key(url);
+    if edge == BANNER {
+        let (w, h) = banner_size(pixels);
+        format!("banner:{w}x{h}:{canon}")
+    } else {
+        square_key(&canon, crate::api::snap_artwork_tier(pixels))
+    }
 }
 
 fn key(url: &str, edge: u32) -> String {
-    format!("{}:{url}", physical(edge))
+    key_for(url, edge, physical(edge))
+}
+
+/// Larger canonical square tiers above `tier`, smallest first.
+fn larger_tiers(tier: u32) -> impl Iterator<Item = u32> {
+    crate::api::ARTWORK_TIERS
+        .into_iter()
+        .filter(move |&candidate| candidate > tier)
+}
+
+/// URL requested from the CDN and disk cache for `url` at `edge` and `pixels`.
+fn request_url(url: &str, edge: u32, pixels: u32) -> String {
+    if edge == BANNER {
+        let (w, h) = banner_size(pixels);
+        crate::api::cropped(url, w, h)
+    } else {
+        crate::api::resize_thumb(url, crate::api::snap_artwork_tier(pixels))
+    }
 }
 
 fn physical(edge: u32) -> u32 {
@@ -213,7 +374,8 @@ pub async fn load(
     edge: u32,
     wanted: impl FnOnce() -> bool,
 ) -> Option<Image> {
-    let key = key(url, edge);
+    let pixels = physical(edge);
+    let key = key_for(url, edge, pixels);
     if let Some(image) = cached_key(&key) {
         return Some(image);
     }
@@ -245,8 +407,24 @@ pub async fn load(
     let alone = PENDING.with(|p| p.borrow().get(&key).is_some_and(Vec::is_empty));
     let fetched = if alone && !wanted() {
         None
+    } else if edge != BANNER
+        && let Some(rgba) = {
+            let tier = crate::api::snap_artwork_tier(pixels);
+            let canon = crate::api::canonical_key(url);
+            CACHE
+                .with(|c| c.borrow().larger_cached(&canon, tier))
+                .and_then(|img| img.to_rgba8())
+        }
+    {
+        // Reuse the larger in-memory tier locally instead of touching disk or wire.
+        drop(permit);
+        let tier = crate::api::snap_artwork_tier(pixels);
+        rt.spawn_blocking(move || downscale(&rgba, tier, edge))
+            .await
+            .ok()
+            .flatten()
     } else {
-        fetch(rt, url.to_owned(), edge, permit).await
+        fetch(rt, url.to_owned(), edge, pixels, permit).await
     };
     let image = fetched.map(|(buffer, accent, backdrop)| {
         let image = Image::from_rgba8(buffer);
@@ -258,7 +436,9 @@ pub async fn load(
             if let Some(backdrop) = backdrop {
                 cache
                     .backdrops
-                    .insert(key.clone(), Image::from_rgba8(backdrop));
+                    .entry(key.clone())
+                    .or_default()
+                    .set(edge, Image::from_rgba8(backdrop));
             }
             cache.insert(key.clone(), image.clone(), Instant::now());
         });
@@ -271,13 +451,133 @@ pub async fn load(
     image
 }
 
+/// True when `req_url` or any larger canonical square tier already sits on disk.
+fn disk_has_tier(dir: &Path, raw_url: &str, req_url: &str, tier: u32) -> bool {
+    if dir.join(disk_name(req_url)).is_file() {
+        return true;
+    }
+    larger_tiers(tier).any(|larger| {
+        let larger_url = crate::api::resize_thumb(raw_url, larger);
+        larger_url != req_url && dir.join(disk_name(&larger_url)).is_file()
+    })
+}
+
+/// Warms `url` at logical square `edge` into the disk cache using the prefetch lane,
+/// returning `None` on a RAM hit, in-flight download, or disallowed host.
+pub fn prefetch(rt: &Handle, url: &str, edge: u32) -> Option<AbortHandle> {
+    let tier = crate::api::snap_artwork_tier(physical(edge));
+    let canon = crate::api::canonical_key(url);
+    let key = square_key(&canon, tier);
+    let in_ram = CACHE.with(|c| {
+        let cache = c.borrow();
+        cache.images.contains_key(&key) || cache.larger_cached(&canon, tier).is_some()
+    });
+    if in_ram || PENDING.with(|p| p.borrow().contains_key(&key)) {
+        return None;
+    }
+    if crate::downloads::cover(url).is_some() || crate::local::owns(url.as_ref()) {
+        return None;
+    }
+    let req_url = crate::api::resize_thumb(url, tier);
+    if !crate::http::allowed(&req_url) {
+        return None;
+    }
+    if in_flight()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(&req_url)
+    {
+        return None;
+    }
+    let raw_url = url.to_owned();
+    let task = rt.spawn(async move {
+        // Acquire the 4-slot prefetch lane before the shared pool so visible art keeps priority.
+        let Ok(_prefetch_permit) = Arc::clone(prefetch_permits()).acquire_owned().await else {
+            return;
+        };
+        let on_disk = tokio::task::spawn_blocking({
+            let raw_url = raw_url.clone();
+            let req_url = req_url.clone();
+            move || disk_has_tier(disk_dir(), &raw_url, &req_url, tier)
+        })
+        .await
+        .unwrap_or(false);
+        if on_disk {
+            return;
+        }
+        let Ok(_other_permit) = Arc::clone(permits(CARD)).acquire_owned().await else {
+            return;
+        };
+        let Claim::Owned(_guard) = claim_in_flight(&req_url) else {
+            return;
+        };
+        let Ok(response) = crate::http::client()
+            .get(&req_url)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+        else {
+            return;
+        };
+        let Ok(bytes) = response.bytes().await else {
+            return;
+        };
+        let valid = tokio::task::spawn_blocking({
+            let bytes = bytes.clone();
+            move || valid_image_dimensions(&bytes).is_some()
+        })
+        .await
+        .unwrap_or(false);
+        if !valid {
+            return;
+        }
+        // Finish the disk write before dropping `_guard` so waiting visible loads hit disk.
+        let _ = tokio::task::spawn_blocking(move || save(disk_dir(), &req_url, &bytes)).await;
+    });
+    Some(task.abort_handle())
+}
+
+/// Reads `req_url` or any larger cached square tier from `dir`, downscaling locally.
+fn read_disk_tier(
+    dir: &Path,
+    raw_url: &str,
+    req_url: &str,
+    edge: u32,
+    target: u32,
+) -> Option<Decoded> {
+    if let Some(bytes) = read_disk(dir, req_url)
+        && let Some(decoded) = decode(&bytes, target, edge)
+    {
+        return Some(decoded);
+    }
+    if edge == BANNER {
+        return None;
+    }
+    for larger in larger_tiers(target) {
+        let larger_url = crate::api::resize_thumb(raw_url, larger);
+        if larger_url != req_url
+            && let Some(bytes) = read_disk(dir, &larger_url)
+            && let Some(decoded) = decode(&bytes, target, edge)
+        {
+            return Some(decoded);
+        }
+    }
+    None
+}
+
 async fn fetch(
     rt: &Handle,
     url: String,
     edge: u32,
+    pixels: u32,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Option<Decoded> {
-    let pixels = physical(edge);
+    let target = if edge == BANNER {
+        banner_size(pixels).1
+    } else {
+        crate::api::snap_artwork_tier(pixels)
+    };
     // A download's cover, or a local file's own. Any other path fails the
     // host check below.
     let file = crate::downloads::cover(&url)
@@ -291,33 +591,47 @@ async fn fetch(
         return rt
             .spawn_blocking(move || {
                 let _permits = (permit, decoding);
-                decode(&crate::local::artwork(&file)?, pixels, edge)
+                decode(&crate::local::artwork(&file)?, target, edge)
             })
             .await
             .ok()?;
     }
-    // googleusercontent renders any size, so ask for the pixels drawn rather
-    // than download a larger rendition and scale it down. Banners keep the
-    // wide rendition they came with, as a square size would crop them.
-    let url = if edge == BANNER {
-        url
-    } else {
-        crate::api::resize_thumb(&url, pixels)
-    };
-    if !crate::http::allowed(&url) {
+    let req_url = request_url(&url, edge, pixels);
+    if !crate::http::allowed(&req_url) {
         log::debug!("skipped artwork from a host YouTube does not use");
         return None;
     }
     rt.spawn(async move {
         let _permit = permit;
-        let kept = disk_dir().join(disk_name(&url));
-        let kept =
-            tokio::task::spawn_blocking(move || decode(&std::fs::read(kept).ok()?, pixels, edge));
+        let kept = tokio::task::spawn_blocking({
+            let url = url.clone();
+            let req_url = req_url.clone();
+            move || read_disk_tier(disk_dir(), &url, &req_url, edge, target)
+        });
         if let Ok(Some(decoded)) = kept.await {
             return Some(decoded);
         }
+        // If a background prefetch is already downloading this URL, wait for its disk write.
+        let guard = match claim_in_flight(&req_url) {
+            Claim::Owned(guard) => Some(guard),
+            Claim::Wait(mut rx) => {
+                let _ = rx.wait_for(|&done| done).await;
+                let kept = tokio::task::spawn_blocking({
+                    let url = url.clone();
+                    let req_url = req_url.clone();
+                    move || read_disk_tier(disk_dir(), &url, &req_url, edge, target)
+                });
+                if let Ok(Some(decoded)) = kept.await {
+                    return Some(decoded);
+                }
+                match claim_in_flight(&req_url) {
+                    Claim::Owned(guard) => Some(guard),
+                    Claim::Wait(_) => None,
+                }
+            }
+        };
         let bytes = crate::http::client()
-            .get(&url)
+            .get(&req_url)
             .timeout(Duration::from_secs(20))
             .send()
             .await
@@ -328,12 +642,15 @@ async fn fetch(
             .ok()?;
         let decoded = tokio::task::spawn_blocking({
             let bytes = bytes.clone();
-            move || decode(&bytes, pixels, edge)
+            move || decode(&bytes, target, edge)
         })
         .await
         .ok()??;
         // Only bytes that decoded are kept, and after the image is on its way.
-        tokio::task::spawn_blocking(move || save(disk_dir(), &url, &bytes));
+        tokio::task::spawn_blocking(move || {
+            save(disk_dir(), &req_url, &bytes);
+            drop(guard);
+        });
         Some(decoded)
     })
     .await
@@ -362,7 +679,11 @@ mod tests {
         assert_eq!(cache.bytes, CACHE_BUDGET, "a key put in again counts once");
         assert!(cache.used("0", at(8)).is_some());
         cache.accents.insert("1".into(), Color::default());
-        cache.backdrops.insert("1".into(), blank(4));
+        cache
+            .backdrops
+            .entry("1".into())
+            .or_default()
+            .set(PLAYER, blank(4));
         cache.insert("8".into(), blank(1024), at(9));
         assert!(cache.images.contains_key("0"), "used most recently but one");
         assert!(!cache.images.contains_key("1"), "the least recently used");
@@ -408,5 +729,189 @@ mod tests {
         assert!(cache.images.contains_key("kept cover"));
         assert!(cache.images.contains_key("row"), "small images stay");
         assert_eq!(cache.bytes, (512 * 512 + 48 * 48 + 64 * 64) * 4);
+    }
+
+    #[test]
+    fn snaps_square_edges_to_three_tiers_and_shares_canonical_keys() {
+        use crate::api::{CARD_TIER, PLAYER_TIER, SMALL_TIER};
+
+        assert_eq!(SMALL_TIER, 128);
+        assert_eq!(CARD_TIER, 384);
+        assert_eq!(PLAYER_TIER, 800);
+
+        let small_url = "https://lh3.googleusercontent.com/abc=w120-h120-l80-rj";
+        let card_url = "https://lh3.googleusercontent.com/abc=w544-h544-l90-rj";
+        assert_eq!(
+            key_for(small_url, ROW, ROW),
+            key_for(card_url, PLAYER, PLAYER),
+            "different FIFE suffixes collapse to the same 128 tier key"
+        );
+        assert_eq!(
+            key_for(small_url, CARD, CARD),
+            key_for(card_url, HEADER, HEADER),
+            "cards and headers share the 384 tier key"
+        );
+        assert_eq!(
+            request_url(small_url, COVER, COVER),
+            "https://lh3.googleusercontent.com/abc=w800-h800-l80-rj"
+        );
+        assert_eq!(
+            request_url(small_url, COVER, (COVER as f32 * 1.5).round() as u32),
+            "https://lh3.googleusercontent.com/abc=w800-h800-l80-rj",
+            "150% DPI cover stays capped at the 800 tier"
+        );
+    }
+
+    #[test]
+    fn reuses_larger_cached_tier_from_memory_and_disk() {
+        use std::io::Cursor;
+
+        let url = "https://lh3.googleusercontent.com/tier-reuse=w120-h120-l80-rj";
+        let canon = crate::api::canonical_key(url);
+
+        // In-memory reuse: an 800px cover serves 384px and 128px locally.
+        let mut cache = Cache::default();
+        let mut big = SharedPixelBuffer::new(800, 800);
+        big.make_mut_slice()
+            .fill(slint::Rgba8Pixel::new(220, 40, 40, 255));
+        cache.insert(
+            square_key(&canon, crate::api::PLAYER_TIER),
+            Image::from_rgba8(big),
+            Instant::now(),
+        );
+        let reused = cache
+            .larger_cached(&canon, crate::api::SMALL_TIER)
+            .expect("finds 800 tier for 128 ask");
+        let rgba = reused.to_rgba8().unwrap();
+        let (small, accent, backdrop) = downscale(&rgba, crate::api::SMALL_TIER, PLAYER).unwrap();
+        assert_eq!((small.width(), small.height()), (128, 128));
+        assert!(accent.is_some() && backdrop.is_some());
+        assert!(
+            cache
+                .larger_cached(&canon, crate::api::PLAYER_TIER)
+                .is_none(),
+            "no tier above 800"
+        );
+
+        // Lazy colour derivation when ROW populated the tier before PLAYER.
+        let key128 = square_key(&canon, crate::api::SMALL_TIER);
+        cache.insert(key128.clone(), Image::from_rgba8(small), Instant::now());
+        assert!(!cache.accents.contains_key(&key128));
+        cache.ensure_look(&key128, PLAYER);
+        assert!(cache.accents.contains_key(&key128));
+        assert!(
+            cache
+                .backdrops
+                .get(&key128)
+                .and_then(|b| b.get(PLAYER))
+                .is_some()
+        );
+
+        // On-disk reuse: 800px file serves a 128px request without touching network.
+        let dir = std::env::temp_dir().join(format!("lily-tier-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            256,
+            256,
+            image::Rgb([20, 140, 220]),
+        ))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+        let url_800 = crate::api::resize_thumb(url, crate::api::PLAYER_TIER);
+        let url_128 = crate::api::resize_thumb(url, crate::api::SMALL_TIER);
+        save(&dir, &url_800, &png.into_inner());
+        let (buf, ..) = read_disk_tier(&dir, url, &url_128, ROW, crate::api::SMALL_TIER)
+            .expect("decodes from the larger 800 tier on disk");
+        assert_eq!((buf.width(), buf.height()), (128, 128));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quantises_banners_to_64px_steps_capped_at_2048() {
+        assert_eq!(quantise_banner(1), 64);
+        assert_eq!(quantise_banner(64), 64);
+        assert_eq!(quantise_banner(65), 128);
+        assert_eq!(quantise_banner(360), 384);
+        assert_eq!(quantise_banner(2048), 2048);
+        assert_eq!(quantise_banner(4000), 2048);
+
+        assert_eq!(banner_size(BANNER), (1472, 384));
+        assert_eq!(banner_size(BANNER * 2), (2048, 768));
+
+        let url = "https://lh3.googleusercontent.com/artist=w2880-h1200-p-l90-rj";
+        assert_eq!(
+            request_url(url, BANNER, BANNER),
+            "https://lh3.googleusercontent.com/artist=w1472-h384-p-l80-rj"
+        );
+        assert_eq!(
+            request_url(url, BANNER, BANNER * 2),
+            "https://lh3.googleusercontent.com/artist=w2048-h768-p-l80-rj"
+        );
+    }
+
+    #[test]
+    fn prefetch_skips_ram_disk_and_disallowed_hosts_with_bounded_lane() {
+        use crate::api::{CARD_TIER, PLAYER_TIER, SMALL_TIER};
+
+        assert_eq!(PREFETCH_SLOTS, 4);
+        const { assert!(PREFETCH_SLOTS < PARALLEL_FETCHES) };
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Disallowed host skips immediately without spawning.
+        assert!(prefetch(rt.handle(), "https://example.com/art.jpg", CARD).is_none());
+
+        // RAM hit (exact or larger tier) skips immediately without spawning.
+        let url = "https://lh3.googleusercontent.com/prefetch-ram=w120-h120-l80-rj";
+        let canon = crate::api::canonical_key(url);
+        CACHE.with(|c| {
+            c.borrow_mut()
+                .insert(square_key(&canon, PLAYER_TIER), blank(16), Instant::now());
+        });
+        assert!(prefetch(rt.handle(), url, COVER).is_none());
+        assert!(prefetch(rt.handle(), url, CARD).is_none());
+        assert!(prefetch(rt.handle(), url, ROW).is_none());
+        CACHE.with(|c| {
+            c.borrow_mut()
+                .images
+                .remove(&square_key(&canon, PLAYER_TIER))
+        });
+
+        // At 300% DPI, logical CARD snaps to PLAYER_TIER just like `load()`.
+        set_scale(3.0);
+        let hi_url = "https://lh3.googleusercontent.com/prefetch-dpi=w120-h120-l80-rj";
+        let hi_canon = crate::api::canonical_key(hi_url);
+        assert_eq!(crate::api::snap_artwork_tier(physical(CARD)), PLAYER_TIER);
+        CACHE.with(|c| {
+            c.borrow_mut().insert(
+                square_key(&hi_canon, PLAYER_TIER),
+                blank(16),
+                Instant::now(),
+            );
+        });
+        assert!(prefetch(rt.handle(), hi_url, CARD).is_none());
+        CACHE.with(|c| {
+            c.borrow_mut()
+                .images
+                .remove(&square_key(&hi_canon, PLAYER_TIER))
+        });
+        set_scale(1.0);
+
+        // Disk hit on exact or larger tier satisfies `disk_has_tier`.
+        let dir = std::env::temp_dir().join(format!("lily-prefetch-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk_url = "https://lh3.googleusercontent.com/prefetch-disk=w120-h120-l80-rj";
+        let url_small = crate::api::resize_thumb(disk_url, SMALL_TIER);
+        let url_card = crate::api::resize_thumb(disk_url, CARD_TIER);
+        let url_player = crate::api::resize_thumb(disk_url, PLAYER_TIER);
+        assert!(!disk_has_tier(&dir, disk_url, &url_card, CARD_TIER));
+        save(&dir, &url_card, &[1, 2, 3]);
+        assert!(disk_has_tier(&dir, disk_url, &url_card, CARD_TIER));
+        assert!(disk_has_tier(&dir, disk_url, &url_small, SMALL_TIER));
+        assert!(!disk_has_tier(&dir, disk_url, &url_player, PLAYER_TIER));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
