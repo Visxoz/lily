@@ -14,6 +14,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub use spotify::SpotifyPlaylist;
@@ -21,18 +22,136 @@ use url::Url;
 
 use crate::{
     api::{Track, import::ImportRow},
+    lru::LruCache,
     settings::touch,
 };
 
 /// Answers kept for the run, at a few hundred bytes each.
 const LOOKUP_LIMIT: usize = 500;
+/// Confirmed misses kept across launches so artless tracks aren't re-queried.
+const MISS_LIMIT: usize = 2_000;
+const MISS_TTL_SECS: i64 = 14 * 24 * 60 * 60;
+const MISS_CLOCK_SKEW_SECS: i64 = 3_600;
+const MISS_SAVE_DELAY: Duration = Duration::from_secs(1);
+const MISS_FILE_LIMIT: u64 = 1 << 20;
 /// About 25 Apple covers at 8 MB, or 50 Canvases at 4 MB.
 const DISK_BUDGET: u64 = 200 << 20;
 /// Far past any clip, so a hostile answer can't fill the disk.
 const CLIP_LIMIT: usize = 64 << 20;
 
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn is_fresh_miss(recorded: u64, now: u64) -> bool {
+    let age = i128::from(now) - i128::from(recorded);
+    age >= -i128::from(MISS_CLOCK_SKEW_SECS) && age < i128::from(MISS_TTL_SECS)
+}
+
+/// Persistent negative lookup cache stored oldest-to-newest to preserve LRU order.
+struct MissStore {
+    entries: LruCache<String, u64>,
+    loaded: bool,
+    generation: u64,
+    saved_generation: u64,
+    pending_save: bool,
+}
+
+impl MissStore {
+    fn new() -> Self {
+        Self {
+            entries: LruCache::new(MISS_LIMIT),
+            loaded: false,
+            generation: 0,
+            saved_generation: 0,
+            pending_save: false,
+        }
+    }
+
+    fn ensure_loaded(&mut self, path: &Path, now: u64) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        let Some(stored) =
+            crate::settings::read_json_within::<Vec<(String, u64)>>(path, MISS_FILE_LIMIT)
+        else {
+            return;
+        };
+        for (key, ts) in stored {
+            if is_fresh_miss(ts, now) && self.entries.peek(&key).is_none() {
+                self.entries.set(key, ts);
+            }
+        }
+    }
+
+    /// Returns `(is_fresh_hit, dirty)` where `dirty` signals an expired entry was pruned.
+    fn contains(&mut self, key: &str, path: &Path, now: u64) -> (bool, bool) {
+        self.ensure_loaded(path, now);
+        let Some(&recorded) = self.entries.peek(key) else {
+            return (false, false);
+        };
+        if is_fresh_miss(recorded, now) {
+            let _ = self.entries.get(key);
+            (true, false)
+        } else {
+            self.entries.remove(key);
+            self.generation += 1;
+            (false, true)
+        }
+    }
+
+    fn record(&mut self, key: String, path: &Path, now: u64) {
+        self.ensure_loaded(path, now);
+        // Prune expired misses before LRU eviction drops a fresh one.
+        if self.entries.len() >= MISS_LIMIT && self.entries.peek(&key).is_none() {
+            self.entries.retain(|_, &ts| is_fresh_miss(ts, now));
+        }
+        self.entries.set(key, now);
+        self.generation += 1;
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        if self.entries.remove(key).is_some() {
+            self.generation += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn remove_prefix(&mut self, prefix: &str, path: &Path, now: u64) -> bool {
+        self.ensure_loaded(path, now);
+        let before = self.entries.len();
+        self.entries.retain(|k, _| !k.starts_with(prefix));
+        if self.entries.len() != before {
+            self.generation += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn snapshot(&self) -> Vec<(String, u64)> {
+        self.entries
+            .iter()
+            .map(|(k, &ts)| (k.clone(), ts))
+            .collect()
+    }
+}
+
+fn write_misses_file(path: &Path, entries: &[(String, u64)]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    crate::settings::save_json(path, &entries, "motion misses");
+}
+
 pub struct Motion {
     dir: PathBuf,
+    misses_path: PathBuf,
     apple: apple::Apple,
     spotify: spotify::Spotify,
     tidal: tidal::Tidal,
@@ -41,7 +160,8 @@ pub struct Motion {
     /// By song (a Canvas, or Tidal's unless for the album) or album (Apple,
     /// Tidal), the clip's address or none; one that couldn't be asked isn't
     /// kept, so the next play asks again.
-    lookups: Mutex<HashMap<String, Option<Url>>>,
+    lookups: Mutex<LruCache<String, Option<Url>>>,
+    misses: Arc<Mutex<MissStore>>,
     finding: Finding,
 }
 
@@ -90,7 +210,9 @@ impl Motion {
             apple: apple::Apple::new(storefront, dir.join("apple-token.txt")),
             spotify: spotify::Spotify::new(dir.join("spotify.json")),
             cookie: Mutex::new(crate::platform::secret::read(&cookie_path())),
-            lookups: Mutex::default(),
+            lookups: Mutex::new(LruCache::new(LOOKUP_LIMIT)),
+            misses: Arc::new(Mutex::new(MissStore::new())),
+            misses_path: dir.join("misses.json"),
             finding: Mutex::default(),
             dir,
         }
@@ -98,6 +220,11 @@ impl Motion {
 
     pub fn spotify_signed_in(&self) -> bool {
         lock(&self.cookie).is_some()
+    }
+
+    /// Metadata-only probe for an already-downloaded clip without touching mtime or network.
+    pub fn cached_clip(&self, track: &Track) -> Option<PathBuf> {
+        cached_clip_in(&self.dir, track, self.spotify_signed_in())
     }
 
     /// Checks the cookie with Spotify, then keeps it, encrypted.
@@ -134,13 +261,17 @@ impl Motion {
         }
         *lock(&self.cookie) = cookie;
         lock(&self.lookups).retain(|key, _| !key.starts_with(CANVAS));
+        let cleared = lock(&self.misses).remove_prefix(CANVAS, &self.misses_path, unix_secs());
+        if cleared {
+            self.schedule_miss_save();
+        }
     }
 
     /// The track's clip on disk, downloaded first should it need to be:
     /// `Ok(None)` when it has none.
     pub async fn clip(&self, track: &Track) -> Result<Option<PathBuf>, String> {
-        // Their names stay off other sites.
-        if track.is_local() || track.upload {
+        // Local files, private uploads and podcast episodes never query third-party art.
+        if track.is_local() || track.upload || track.is_episode() {
             return Ok(None);
         }
         let cookie = lock(&self.cookie).clone();
@@ -153,7 +284,7 @@ impl Motion {
                 let Some(url) = self.lookup(key, self.canvas(&cookie, track)).await? else {
                     return Ok(false);
                 };
-                self.download(&url, &path).await.map(|()| true)
+                self.download(&url, &path, None).await.map(|()| true)
             };
             // Spotify failing still leaves Apple's cover.
             match once(&self.finding, &path, find).await {
@@ -175,18 +306,17 @@ impl Motion {
                 .apple
                 .square_cover(client, track.album_name(), &artist.name);
             if let Some(master) = self.lookup(format!("{APPLE}{album}"), search).await? {
-                let url = apple::clip_url(client, &master).await?;
-                return self.download(&url, &path).await.map(|()| true);
+                let media = apple::clip_media(client, &master).await?;
+                return self
+                    .download(&media.url, &path, media.byte_end)
+                    .await
+                    .map(|()| true);
             }
             // Tidal's only where Apple surely has none.
-            let Some(sharp) = self.tidal_cover(track, album, &artist.name).await? else {
+            let Some(clip) = self.tidal_cover(track, album, &artist.name).await? else {
                 return Ok(false);
             };
-            if let Err(e) = self.download(&sharp, &path).await {
-                log::debug!("Tidal's sharper cover couldn't be had: {e}");
-                let small = sharp.join(tidal::SMALL).map_err(|e| e.to_string())?;
-                self.download(&small, &path).await?;
-            }
+            self.download(&clip, &path, None).await?;
             Ok(true)
         };
         Ok(once(&self.finding, &path, find).await?.then_some(path))
@@ -203,10 +333,21 @@ impl Motion {
         let album_key = format!("{TIDAL}{album_id}");
         let song_key = format!("{TIDAL}{}", track.id);
         {
-            let lookups = lock(&self.lookups);
-            if let Some(found) = lookups.get(&album_key).or_else(|| lookups.get(&song_key)) {
-                return Ok(found.clone());
+            let mut lookups = lock(&self.lookups);
+            if let Some(found) = lookups.get(&album_key).cloned() {
+                return Ok(found);
             }
+            if let Some(found) = lookups.get(&song_key).cloned() {
+                return Ok(found);
+            }
+        }
+        if self.is_missed(&album_key) {
+            lock(&self.lookups).set(album_key, None);
+            return Ok(None);
+        }
+        if self.is_missed(&song_key) {
+            lock(&self.lookups).set(song_key, None);
+            return Ok(None);
         }
         let found = self
             .tidal
@@ -262,7 +403,7 @@ impl Motion {
     fn spotify_cookie(&self) -> Result<String, String> {
         lock(&self.cookie)
             .clone()
-            .ok_or_else(|| "Spotify isn't signed in".to_owned())
+            .ok_or_else(|| crate::i18n::tr_noop!("Spotify isn't signed in").to_owned())
     }
 
     /// Forgets a sign-in Spotify took as signed out.
@@ -291,8 +432,12 @@ impl Motion {
         key: String,
         ask: impl Future<Output = Result<Option<Url>, String>>,
     ) -> Result<Option<Url>, String> {
-        if let Some(found) = lock(&self.lookups).get(&key) {
-            return Ok(found.clone());
+        if let Some(found) = lock(&self.lookups).get(&key).cloned() {
+            return Ok(found);
+        }
+        if self.is_missed(&key) {
+            lock(&self.lookups).set(key, None);
+            return Ok(None);
         }
         let found = ask.await?;
         self.remember(key, found.clone());
@@ -300,28 +445,116 @@ impl Motion {
     }
 
     fn remember(&self, key: String, found: Option<Url>) {
-        let mut lookups = lock(&self.lookups);
-        // All at once, as asking again costs only a search.
-        if lookups.len() >= LOOKUP_LIMIT {
-            lookups.clear();
+        lock(&self.lookups).set(key.clone(), found.clone());
+        if found.is_none() {
+            lock(&self.misses).record(key, &self.misses_path, unix_secs());
+            self.schedule_miss_save();
+        } else if lock(&self.misses).remove(&key) {
+            self.schedule_miss_save();
         }
-        lookups.insert(key, found);
+    }
+
+    fn is_missed(&self, key: &str) -> bool {
+        let (hit, dirty) = lock(&self.misses).contains(key, &self.misses_path, unix_secs());
+        if dirty {
+            self.schedule_miss_save();
+        }
+        hit
+    }
+
+    /// Debounces writes to `misses.json` by 1 s when running inside Tokio.
+    fn schedule_miss_save(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let (generation, snapshot) = {
+                let store = lock(&self.misses);
+                if store.saved_generation == store.generation {
+                    return;
+                }
+                (store.generation, store.snapshot())
+            };
+            write_misses_file(&self.misses_path, &snapshot);
+            let mut store = lock(&self.misses);
+            store.saved_generation = store.saved_generation.max(generation);
+            return;
+        };
+        {
+            let mut store = lock(&self.misses);
+            if store.pending_save {
+                return;
+            }
+            store.pending_save = true;
+        }
+        let misses = Arc::clone(&self.misses);
+        let path = self.misses_path.clone();
+        handle.spawn(async move {
+            loop {
+                tokio::time::sleep(MISS_SAVE_DELAY).await;
+                let (generation, snapshot) = {
+                    let mut store = lock(&misses);
+                    if store.saved_generation == store.generation {
+                        store.pending_save = false;
+                        return;
+                    }
+                    (store.generation, store.snapshot())
+                };
+                let write_path = path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    write_misses_file(&write_path, &snapshot);
+                })
+                .await;
+                let mut store = lock(&misses);
+                store.saved_generation = store.saved_generation.max(generation);
+                if store.saved_generation == store.generation {
+                    store.pending_save = false;
+                    return;
+                }
+            }
+        });
     }
 
     /// Streamed to a file of its own and renamed in, so the clip is never
     /// held in memory and one cut short is never kept.
-    async fn download(&self, url: &Url, path: &Path) -> Result<(), String> {
-        let response = get(crate::http::motion_client(), url.as_str())
+    async fn download(&self, url: &Url, path: &Path, byte_end: Option<u64>) -> Result<(), String> {
+        let ranged = byte_end.filter(|&end| end > 0 && end <= CLIP_LIMIT as u64);
+        let mut response = get_range(crate::http::motion_client(), url.as_str(), ranged)
             .await
             .map_err(|e| format!("could not download a clip: {e}"))?;
         let keep_failed = |e: std::io::Error| format!("could not keep a clip: {e}");
         std::fs::create_dir_all(&self.dir).map_err(keep_failed)?;
         let partial = crate::settings::partial(path, "part");
         let mut file = std::fs::File::create(&partial).map_err(keep_failed)?;
-        let written = crate::http::each_chunk(response, CLIP_LIMIT, |chunk| {
-            file.write_all(chunk).map_err(|e| e.to_string())
-        })
-        .await
+        // If a server ignored `Range` and answered 200 OK, stop after `end` bytes.
+        let written = if response.status() == reqwest::StatusCode::OK
+            && let Some(end) = ranged
+        {
+            let cap = end as usize;
+            let mut total = 0usize;
+            let mut result = Ok(());
+            while total < cap {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let take = chunk.len().min(cap - total);
+                        if let Err(e) = file.write_all(&chunk[..take]) {
+                            result = Err(e.to_string());
+                            break;
+                        }
+                        total += take;
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        result = Err(e.without_url().to_string());
+                        break;
+                    }
+                }
+            }
+            result
+        } else {
+            let limit = ranged.map_or(CLIP_LIMIT, |end| end as usize);
+            crate::http::each_chunk(response, limit, |chunk| {
+                file.write_all(chunk).map_err(|e| e.to_string())
+            })
+            .await
+        }
         .map_err(|e| format!("could not download a clip: {e}"));
         // Closed first, as Windows renames no open file.
         drop(file);
@@ -338,6 +571,23 @@ impl Motion {
 const CANVAS: &str = "canvas ";
 const APPLE: &str = "apple ";
 const TIDAL: &str = "tidal ";
+
+/// Metadata-only probe in `dir` for a cached Canvas (when signed in to Spotify) or album clip.
+fn cached_clip_in(dir: &Path, track: &Track, spotify_signed_in: bool) -> Option<PathBuf> {
+    if track.is_local() || track.upload || track.is_episode() {
+        return None;
+    }
+    if spotify_signed_in && let Some(name) = file_name(&track.id, "canvas") {
+        let path = dir.join(name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let album = track.album_id()?;
+    let name = file_name(album, "square")?;
+    let path = dir.join(name);
+    path.is_file().then_some(path)
+}
 
 /// A Canvas's by song, Apple's and Tidal's by album, so songs sharing their
 /// album's cover play it on; only the ID's safe characters, as YouTube
@@ -363,14 +613,31 @@ fn prune(dir: &Path, kept: &Path, budget: u64) {
     );
 }
 
+fn range_header(byte_end: Option<u64>) -> Option<String> {
+    let end = byte_end.filter(|&n| n > 0 && n <= CLIP_LIMIT as u64)?;
+    Some(format!("bytes=0-{}", end - 1))
+}
+
 /// From an allowed host only.
 async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    get_range(client, url, None).await
+}
+
+async fn get_range(
+    client: &reqwest::Client,
+    url: &str,
+    byte_end: Option<u64>,
+) -> Result<reqwest::Response, String> {
     let url = Url::parse(url)
         .ok()
         .filter(crate::http::motion_allowed)
         .ok_or("the address isn't allowed")?;
     let host = url.host_str().unwrap_or_default().to_owned();
-    crate::http::send_unless_busy(client.get(url))
+    let mut request = client.get(url);
+    if let Some(range) = range_header(byte_end) {
+        request = request.header(reqwest::header::RANGE, range);
+    }
+    crate::http::send_unless_busy(request)
         .await
         .and_then(|r| {
             r.error_for_status()
@@ -436,5 +703,175 @@ mod tests {
         assert!(dir.join("c.mp4").exists());
         assert!(dir.join("token.txt").exists(), "only clips count");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn misses_cache_persists_respects_14d_ttl_clock_skew_cap_2000_and_clears_canvas_on_spotify_auth()
+     {
+        let dir = std::env::temp_dir().join(format!("lily-motion-misses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("misses.json");
+        let now = 1_800_000_000u64;
+
+        let mut store = MissStore::new();
+        store.record(format!("{CANVAS}song1"), &file, now);
+        store.record(format!("{APPLE}album1"), &file, now);
+        store.record(format!("{TIDAL}album2"), &file, now);
+        write_misses_file(&file, &store.snapshot());
+
+        // Reloads from disk and respects 14-day TTL and 1-hour future clock-skew guard.
+        let mut reloaded = MissStore::new();
+        assert_eq!(
+            reloaded.contains(&format!("{APPLE}album1"), &file, now),
+            (true, false)
+        );
+        assert_eq!(
+            reloaded.contains(
+                &format!("{APPLE}album1"),
+                &file,
+                now + MISS_TTL_SECS as u64 - 1
+            ),
+            (true, false)
+        );
+        assert_eq!(
+            reloaded.contains(&format!("{TIDAL}album2"), &file, now + MISS_TTL_SECS as u64),
+            (false, true),
+            "expired at exact 14d boundary"
+        );
+        assert!(is_fresh_miss(now + MISS_CLOCK_SKEW_SECS as u64, now));
+        assert!(!is_fresh_miss(now + MISS_CLOCK_SKEW_SECS as u64 + 1, now));
+        assert!(!is_fresh_miss(u64::MAX, now));
+
+        // Spotify auth changes clear only `canvas ` entries.
+        assert!(reloaded.remove_prefix(CANVAS, &file, now));
+        assert_eq!(
+            reloaded.contains(&format!("{CANVAS}song1"), &file, now),
+            (false, false)
+        );
+        assert_eq!(
+            reloaded.contains(&format!("{APPLE}album1"), &file, now),
+            (true, false)
+        );
+
+        // Capacity cap of 2000 evicts oldest fresh entries and prunes expired first.
+        let mut capped = MissStore::new();
+        capped.loaded = true;
+        for i in 0..MISS_LIMIT {
+            let ts = if i < 10 {
+                now - MISS_TTL_SECS as u64 - 10
+            } else {
+                now
+            };
+            capped.entries.set(format!("k{i}"), ts);
+        }
+        capped.record("fresh-new".to_owned(), &file, now);
+        assert_eq!(capped.entries.len(), MISS_LIMIT - 10 + 1);
+        assert!(
+            capped.entries.peek("k10").is_some(),
+            "expired pruned before fresh"
+        );
+        for i in 0..20 {
+            capped.record(format!("extra-{i}"), &file, now);
+        }
+        assert_eq!(capped.entries.len(), MISS_LIMIT);
+        assert!(
+            capped.entries.peek("k10").is_none(),
+            "oldest fresh evicted past 2000"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn skips_episodes_immediately() {
+        let motion = Motion::new();
+        let episode = Track {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Episode 1".into(),
+            episode: Some(Box::default()),
+            ..Default::default()
+        };
+        assert_eq!(motion.clip(&episode).await, Ok(None));
+    }
+
+    #[test]
+    fn formats_byterange_header_within_clip_limit() {
+        assert_eq!(range_header(None), None);
+        assert_eq!(range_header(Some(0)), None);
+        assert_eq!(range_header(Some(1024)).as_deref(), Some("bytes=0-1023"));
+        assert_eq!(range_header(Some(CLIP_LIMIT as u64 + 1)), None);
+    }
+
+    #[test]
+    fn cached_clip_probes_disk_only_by_auth_and_skips_local_uploads_and_episodes() {
+        let dir = std::env::temp_dir().join(format!("lily-motion-cached-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let track = Track {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Song".into(),
+            album: Some(("MPREb_album1".into(), "Album".into())),
+            ..Default::default()
+        };
+        let canvas = dir.join("dQw4w9WgXcQ-canvas.mp4");
+        let square = dir.join("MPREb_album1-square.mp4");
+
+        // Nothing on disk returns None without creating files.
+        assert_eq!(cached_clip_in(&dir, &track, true), None);
+        assert_eq!(cached_clip_in(&dir, &track, false), None);
+
+        std::fs::write(&square, b"sq").unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&square)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(
+            cached_clip_in(&dir, &track, false).as_deref(),
+            Some(square.as_path())
+        );
+        assert_eq!(
+            std::fs::metadata(&square).unwrap().modified().unwrap(),
+            old,
+            "probing stays metadata-only without touching mtime"
+        );
+        // Signed in without a Canvas still reuses the cached album cover.
+        assert_eq!(
+            cached_clip_in(&dir, &track, true).as_deref(),
+            Some(square.as_path())
+        );
+
+        std::fs::write(&canvas, b"cv").unwrap();
+        assert_eq!(
+            cached_clip_in(&dir, &track, true).as_deref(),
+            Some(canvas.as_path()),
+            "signed in prefers Canvas"
+        );
+        assert_eq!(
+            cached_clip_in(&dir, &track, false).as_deref(),
+            Some(square.as_path()),
+            "signed out ignores Canvas"
+        );
+
+        let upload = Track {
+            upload: true,
+            ..track.clone()
+        };
+        let episode = Track {
+            episode: Some(Box::default()),
+            ..track.clone()
+        };
+        let local = Track {
+            id: "C:\\Music\\track.flac".into(),
+            ..track
+        };
+        assert_eq!(cached_clip_in(&dir, &upload, true), None);
+        assert_eq!(cached_clip_in(&dir, &episode, true), None);
+        assert_eq!(cached_clip_in(&dir, &local, true), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
