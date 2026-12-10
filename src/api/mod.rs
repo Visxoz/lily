@@ -1,4 +1,5 @@
 mod account;
+mod cache;
 mod convert;
 mod format;
 mod history;
@@ -6,23 +7,32 @@ mod home_feed;
 pub mod import;
 mod innertube;
 mod library;
+pub mod listening_history;
 pub mod lyrics;
 mod model;
 mod pages;
 mod parse;
+mod upload_file;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::OnceCell;
-
-pub use convert::{CARD_THUMB, resize_thumb, sort_by_artist};
+pub use convert::{
+    ARTWORK_TIERS, CARD_THUMB, album_artist, canonical_key, cropped, resize_thumb,
+    snap_artwork_tier, sort_by_artist, sort_key,
+};
+#[cfg(test)]
+pub use convert::{CARD_TIER, PLAYER_TIER, SMALL_TIER};
 pub use format::{format_duration, playlist_meta, plays, songs};
 pub use history::{Watched, Watchtime, forget_tracking, keep_tracking};
 pub use home_feed::{add_recent, arrange as arrange_home, shelf_title};
+pub use innertube::{ContentLocale, prune_cookies};
 pub use library::{PlaylistOption, Rating};
 pub use lyrics::Lyrics;
+pub use lyrics::with_known_duration;
 pub use model::*;
-pub use pages::Replays;
+pub use pages::{Chapter, Credit, Markers, Replays, chapter_at};
+pub use parse::locale::AlbumType;
+pub use upload_file::{UPLOAD_LIMIT, UPLOAD_TYPES};
 
 /// Longest playlist loaded in one go.
 const PLAYLIST_LIMIT: usize = 500;
@@ -79,27 +89,23 @@ fn video_id(id: &str) -> Result<&str> {
 /// Only the same title by one of the same artists counts, so an edit is
 /// never swapped for the original or a namesake by someone else.
 fn is_song_version(video: &Track, song: &Track) -> bool {
-    let same_artist = |a: &ArtistRef, b: &ArtistRef| {
-        (a.id.is_some() && a.id == b.id) || a.name.eq_ignore_ascii_case(&b.name)
-    };
-    fn folded(title: &str) -> impl Iterator<Item = char> + '_ {
-        title.trim().chars().flat_map(char::to_lowercase)
-    }
-    folded(&song.title).eq(folded(&video.title))
-        && song
-            .artists
-            .iter()
-            .any(|s| video.artists.iter().any(|v| same_artist(s, v)))
+    model::folded(song.title.trim()).eq(model::folded(video.title.trim()))
+        && song.is_by_any(&video.artists)
 }
+
+type CachedGenres = Option<(ContentLocale, Arc<Vec<pages::Genre>>)>;
 
 #[derive(Clone)]
 pub struct Api {
     tube: innertube::InnerTube,
-    /// Moods & genres, asked for once a session: the list is the same for
-    /// every account and barely changes, and Home and Explore both show it.
-    genres: Arc<OnceCell<Vec<pages::Genre>>>,
-    /// Last run's visitor ID, which the first Home request takes.
-    saved_visitor: Arc<std::sync::Mutex<Option<String>>>,
+    /// Moods & genres, cached per resolved locale for the session.
+    genres: Arc<Mutex<CachedGenres>>,
+    /// 7-day locale-keyed disk cache for moods & genres.
+    moods: Arc<pages::MoodsCache>,
+    /// Eagerly started Home continuation batches, cleared on account or locale change.
+    home_prefetch: Arc<home_feed::HomePrefetch>,
+    /// Session LRU caches and in-flight request coalescing.
+    cache: Arc<cache::ApiCache>,
 }
 
 impl Api {
@@ -111,12 +117,26 @@ impl Api {
     }
 
     /// A client keeping its sign-in in `dir`.
-    fn in_dir(dir: &std::path::Path, visitor: Option<String>) -> Self {
-        Self {
-            tube: innertube::InnerTube::new(dir),
-            genres: Default::default(),
-            saved_visitor: Arc::new(std::sync::Mutex::new(visitor)),
+    pub(crate) fn in_dir(dir: &std::path::Path, visitor: Option<String>) -> Self {
+        let tube = innertube::InnerTube::new(dir);
+        if let Some(id) = visitor {
+            tube.seed_visitor(id);
         }
+        Self {
+            tube,
+            genres: Default::default(),
+            moods: Arc::new(pages::MoodsCache::new(dir.join("moods"))),
+            home_prefetch: Arc::new(home_feed::HomePrefetch::new()),
+            cache: Arc::new(cache::ApiCache::new()),
+        }
+    }
+
+    /// Updates Music language & region, clearing in-flight Home batches and session caches.
+    pub fn set_content_locale(&self, locale: ContentLocale) {
+        self.tube.set_locale(locale);
+        self.home_prefetch.clear();
+        self.cache.clear();
+        *self.genres.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Requests sent signed out.
@@ -137,9 +157,11 @@ impl Api {
         self.tube.visitor(fresh).await.map_err(Into::into)
     }
 
-    /// Drops a visitor ID YouTube refused, so later songs don't send it.
+    /// Drops a visitor ID YouTube refused, so later songs don't send it, nor
+    /// Home batches already asked with it linger.
     pub fn forget_visitor(&self, visitor: &str) {
-        self.tube.forget_visitor(visitor)
+        self.tube.forget_visitor(visitor);
+        self.home_prefetch.clear();
     }
 }
 
