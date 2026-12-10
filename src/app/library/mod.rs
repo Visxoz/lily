@@ -4,6 +4,7 @@
 
 mod blocked;
 pub(super) mod import;
+pub(super) mod local_library;
 pub(super) mod offline;
 pub(super) mod pins;
 pub(super) mod playlist_edit;
@@ -11,20 +12,247 @@ mod radar;
 pub(super) mod replay;
 mod uploads;
 
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use super::App;
+use super::{App, browse::actions::find_song, state::PageStamp};
 use crate::{
-    Api as ApiGlobal, PlaylistChoice, RowKind,
-    api::{Header, Rating, Route},
-    i18n::{self, tr},
+    Api as ApiGlobal, PlaylistChoice, PlaylistPickerExtras, RowKind,
+    api::{
+        self, Card, CardKind, Header, LibraryList, LibrarySort, More, Page, PlaylistOption, Rating,
+        Route, Section, Track,
+    },
+    i18n::{self, tr, trn},
 };
+
+#[derive(Default)]
+struct PickerSession {
+    generation: u64,
+    tracks: Vec<Track>,
+    ids: Vec<String>,
+    initial_contains: HashSet<String>,
+    selected: HashSet<String>,
+    local: bool,
+    account: u64,
+}
+
+thread_local! {
+    /// Active multi-track playlist picker selection on the UI thread; offered options live in `State.saving`.
+    static PICKER: RefCell<PickerSession> = RefCell::default();
+}
+
+/// Deduplicates picker tracks by ID in order, optionally requiring valid YouTube video IDs.
+fn dedupe_picker_tracks(tracks: Vec<Track>, require_video_id: bool) -> (Vec<Track>, Vec<String>) {
+    let mut seen = HashSet::with_capacity(tracks.len());
+    let mut kept = Vec::with_capacity(tracks.len());
+    let mut ids = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        if track.id.is_empty() || (require_video_id && !api::is_video_id(&track.id)) {
+            continue;
+        }
+        if seen.insert(track.id.clone()) {
+            ids.push(track.id.clone());
+            kept.push(track);
+        }
+    }
+    (kept, ids)
+}
+
+/// Computes playlists to add to and playlists to remove from, in their displayed order.
+fn picker_diff(
+    offered: &[PlaylistOption],
+    initial_contains: &HashSet<String>,
+    selected: &HashSet<String>,
+) -> (Vec<PlaylistOption>, Vec<PlaylistOption>) {
+    let mut to_add = Vec::new();
+    let mut to_remove = Vec::new();
+    for playlist in offered {
+        let was = initial_contains.contains(&playlist.id);
+        let now = selected.contains(&playlist.id);
+        if !was && now {
+            to_add.push(playlist.clone());
+        } else if was && !now {
+            to_remove.push(playlist.clone());
+        }
+    }
+    (to_add, to_remove)
+}
+
+/// Removes every playlist entry matching `video_ids` from one of the account's own playlists.
+async fn remove_ids_from_playlist(
+    api: &api::Api,
+    playlist_id: &str,
+    video_ids: &[String],
+) -> api::Result<()> {
+    let mut page = api
+        .page(&Route::Playlist(playlist_id.to_owned()), true)
+        .await?;
+    while page.more.is_some() {
+        let (next, whole) = api.complete(page).await;
+        page = next;
+        if !whole {
+            return Err(tr!("Could not load the whole playlist").to_owned());
+        }
+    }
+    let wanted: HashSet<&str> = video_ids.iter().map(String::as_str).collect();
+    let matching: Vec<Track> = page
+        .into_header_tracks()
+        .into_iter()
+        .filter(|t| wanted.contains(t.id.as_str()) && t.set_video_id.is_some())
+        .collect();
+    if matching.is_empty() {
+        return Ok(());
+    }
+    api.remove_from_playlist(playlist_id, &matching).await
+}
+
+fn picker_choices_model(
+    offered: &[PlaylistOption],
+    selected: &HashSet<String>,
+) -> ModelRc<PlaylistChoice> {
+    let choices: Vec<PlaylistChoice> = offered
+        .iter()
+        .map(|p| PlaylistChoice {
+            title: p.title.as_str().into(),
+            contains: selected.contains(&p.id),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(choices))
+}
+
+fn album_year(meta: &str) -> Option<&str> {
+    let first = meta.split(" \u{2022} ").next()?.trim();
+    (first.len() == 4 && first.bytes().all(|b| b.is_ascii_digit())).then_some(first)
+}
+
+/// Builds a Library shelf card from `header`, formatting album subtitles to match YouTube's
+/// `"Album • Artist • Year"` so local Artist and Year sorts stay accurate.
+fn library_card_for(route: &Route, header: &Header) -> Option<Card> {
+    let mut card = Card::pinning(route, header)?;
+    if matches!(route, Route::Album(_)) && !header.label.is_empty() && !header.subtitle.is_empty() {
+        card.subtitle = match album_year(&header.meta) {
+            Some(year) => format!(
+                "{} \u{2022} {} \u{2022} {year}",
+                header.label, header.subtitle
+            ),
+            None => format!("{} \u{2022} {}", header.label, header.subtitle),
+        };
+    }
+    Some(card)
+}
+
+fn list_card_kind(list: LibraryList) -> Option<CardKind> {
+    match list {
+        LibraryList::Playlists => Some(CardKind::Playlist),
+        LibraryList::Albums => Some(CardKind::Album),
+        LibraryList::Artists => Some(CardKind::Artist),
+        LibraryList::Podcasts => Some(CardKind::Podcast),
+        LibraryList::Songs => None,
+    }
+}
+
+fn shelf_matches(section: &Section, list: LibraryList) -> bool {
+    let Section::Cards { title, cards, .. } = section else {
+        return false;
+    };
+    cards
+        .first()
+        .is_some_and(|c| Some(c.kind) == list_card_kind(list))
+        || title == list.title()
+}
+
+fn shelf_has_more(more: Option<&More>, list: LibraryList) -> bool {
+    matches!(
+        more,
+        Some(More::Library(rest)) if rest.iter().any(|(k, _)| Some(*k) == list_card_kind(list))
+    )
+}
+
+/// Patches a cached `Route::Library` shelf in place; returns `false` when the caller
+/// must fall back to forgetting the page (e.g. adding under a non-`Added` sort or missing shelf).
+fn patch_shelf_in_page(
+    page: &mut Page,
+    list: LibraryList,
+    card: Option<&Card>,
+    id: &str,
+    added: bool,
+    can_prepend: bool,
+) -> bool {
+    let Some(index) = page.sections.iter().position(|s| shelf_matches(s, list)) else {
+        return !added && !shelf_has_more(page.more.as_ref(), list);
+    };
+    let has_more = shelf_has_more(page.more.as_ref(), list);
+    let Section::Cards { cards, .. } = &mut page.sections[index] else {
+        return false;
+    };
+    if !added {
+        cards.retain(|c| c.id != id && card.is_none_or(|k| c.id != k.id));
+        if cards.is_empty() {
+            if has_more {
+                return false;
+            }
+            // Signed-in Library keeps an empty Playlists section so its action bar stays reachable.
+            if list != LibraryList::Playlists {
+                page.sections.remove(index);
+            }
+        }
+        return true;
+    }
+    if !can_prepend {
+        return false;
+    }
+    let Some(card) = card else {
+        return false;
+    };
+    if cards.iter().any(|c| c.id == card.id || c.id == id) {
+        return true;
+    }
+    let at = if list == LibraryList::Playlists && cards.first().is_some_and(|c| c.id == "LM") {
+        1
+    } else {
+        0
+    };
+    cards.insert(at, card.clone());
+    true
+}
+
+/// Patches a cached `Route::Library` entry in place without renewing `stamp.fetched_at`.
+fn patch_cached_library(
+    entry: &mut (Page, PageStamp),
+    stamp_seq: &mut u64,
+    list: LibraryList,
+    card: Option<&Card>,
+    id: &str,
+    added: bool,
+    can_prepend: bool,
+) -> bool {
+    let (page, stamp) = entry;
+    if !patch_shelf_in_page(page, list, card, id, added, can_prepend) {
+        return false;
+    }
+    *stamp_seq += 1;
+    stamp.version = *stamp_seq;
+    true
+}
 
 impl App {
     pub(super) fn playing_id(&self) -> Option<String> {
         self.state.borrow().queue.current().map(|t| t.id.clone())
+    }
+
+    fn set_playing_rating_if_changed(&self, value: i32) {
+        let ui = self.ui();
+        let global = ui.global::<ApiGlobal>();
+        if global.get_playing_rating() != value {
+            global.set_playing_rating(value);
+        }
+    }
+
+    /// Resets the shown rating immediately while the actual rating lookup is deferred.
+    pub(super) fn reset_rating(&self) {
+        self.state.borrow_mut().rating_generation += 1;
+        self.set_playing_rating_if_changed(0);
     }
 
     pub(super) fn load_rating(self: &Rc<Self>, id: String) {
@@ -33,7 +261,7 @@ impl App {
             state.rating_generation += 1;
             state.signed_in.then_some(state.rating_generation)
         };
-        self.ui().global::<ApiGlobal>().set_playing_rating(0);
+        self.set_playing_rating_if_changed(0);
         let Some(generation) = generation else {
             return;
         };
@@ -43,13 +271,23 @@ impl App {
                 return;
             }
             match result {
-                Ok(rating) => app
-                    .ui()
-                    .global::<ApiGlobal>()
-                    .set_playing_rating(rating.index()),
+                Ok(rating) => app.set_playing_rating_if_changed(rating.index()),
                 Err(e) => log::debug!("could not load the song's rating: {e}"),
             }
         });
+    }
+
+    /// Blocks or unblocks a single song, purging future queue copies and skipping if playing.
+    pub(in crate::app) fn toggle_block_song(self: &Rc<Self>, track: &Track) {
+        let mut blocked = false;
+        self.update_settings(|s| blocked = s.blocked_songs.toggle(track));
+        self.show_blocked();
+        if blocked {
+            self.toast(tr!("Blocked {}", track.title));
+            self.leave_out_and_skip(|t| t.id == track.id);
+        } else {
+            self.toast(tr!("Unblocked {}", track.title));
+        }
     }
 
     /// Rating the playing song as it already is takes that back. Disliking it
@@ -81,8 +319,10 @@ impl App {
             async move { api.rate(&rated, rating).await },
             move |app, result| match result {
                 Ok(()) => {
+                    app.state.borrow_mut().songs_revision += 1;
                     // Liked music, the "LM" playlist, is shown afresh when next opened.
                     app.forget_page(&Route::Playlist("LM".into()));
+                    app.forget_page(&Route::LibrarySongs);
                     app.toast(match (rating, before) {
                         (Rating::Like, _) => tr!("Added to your liked songs"),
                         (Rating::Dislike, _) => tr!("Disliked"),
@@ -115,7 +355,23 @@ impl App {
         if ui.get_page_loading() || !ui.get_page_error().is_empty() {
             return;
         }
-        let (route, id, on, done, failed, account) = {
+        if !subscribe && !self.state.borrow().signed_in {
+            let saved_target = {
+                let state = self.state.borrow();
+                state.page.header.as_ref().and_then(|header| {
+                    let card = Card::pinning(&state.route, header)
+                        .filter(local_library::can_save_locally)?;
+                    Some((state.route.clone(), card))
+                })
+            };
+            if let Some((route, card)) = saved_target
+                && let Some(saved) = self.toggle_saved_locally(card)
+            {
+                self.show_local_saved(&route, saved);
+            }
+            return;
+        }
+        let (route, id, on, done, failed, account, card) = {
             let mut state = self.state.borrow_mut();
             let Some(header) = &state.page.header else {
                 return;
@@ -128,6 +384,7 @@ impl App {
             let (Some(now), Some(id)) = (now, id.clone()) else {
                 return;
             };
+            let card = library_card_for(&state.route, header);
             // `failed` is filled with the error once it comes.
             let (done, failed) = match (subscribe, !now) {
                 (false, true) => (
@@ -150,7 +407,15 @@ impl App {
             if !state.library_edits.insert(id.clone()) {
                 return;
             }
-            (state.route.clone(), id, !now, done, failed, state.account)
+            (
+                state.route.clone(),
+                id,
+                !now,
+                done,
+                failed,
+                state.account,
+                card,
+            )
         };
         self.show_in_library(&route, subscribe, &id, on);
         let api = self.api.clone();
@@ -171,9 +436,30 @@ impl App {
                 );
                 match result {
                     Ok(()) => {
-                        // The Library page lists what was saved, so it loads afresh.
-                        app.state.borrow_mut().page_cache.remove(&Route::Library);
-                        if matches!(route, Route::Playlist(_)) {
+                        {
+                            let mut state = app.state.borrow_mut();
+                            if subscribe {
+                                state.artists_revision += 1;
+                            } else if matches!(route, Route::Album(_)) {
+                                state.artists_revision += 1;
+                                state.songs_revision += 1;
+                            }
+                        }
+                        let list = if subscribe {
+                            Some(LibraryList::Artists)
+                        } else {
+                            match &route {
+                                Route::Album(_) => Some(LibraryList::Albums),
+                                Route::Playlist(_) => Some(LibraryList::Playlists),
+                                Route::Podcast(_) => Some(LibraryList::Podcasts),
+                                _ => None,
+                            }
+                        };
+                        match list {
+                            Some(list) => app.patch_library_shelf(list, card.as_ref(), &id, on),
+                            None => app.forget_page(&Route::Library),
+                        }
+                        if !subscribe && matches!(route, Route::Playlist(_)) {
                             app.load_library();
                         }
                         app.toast(done);
@@ -182,6 +468,75 @@ impl App {
                 }
             },
         );
+    }
+
+    /// Forgets the affected subpage and patches cached `Route::Library` in place without renewing
+    /// its TTL, falling back to forgetting `Route::Library` when the shelf cannot be patched.
+    fn patch_library_shelf(&self, list: LibraryList, card: Option<&Card>, id: &str, added: bool) {
+        // Subpages reload afresh so extras like LibraryPodcasts' "New episodes" stay up to date.
+        self.forget_page(&list.route());
+        let (can_prepend, hides_podcasts) = {
+            let state = self.state.borrow();
+            (
+                state.settings.library_sort(list) == LibrarySort::Added,
+                state.settings.hides_podcasts,
+            )
+        };
+        if list == LibraryList::Podcasts && hides_podcasts {
+            return;
+        }
+        let patched = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            if let Some(entry) = state.page_cache.get_mut(&Route::Library)
+                && patch_cached_library(
+                    entry,
+                    &mut state.page_stamp_seq,
+                    list,
+                    card,
+                    id,
+                    added,
+                    can_prepend,
+                )
+            {
+                *state.page_edits.entry(Route::Library).or_default() += 1;
+                true
+            } else {
+                false
+            }
+        };
+        if patched {
+            self.keep_on_disk(&Route::Library);
+        } else {
+            self.forget_page(&Route::Library);
+        }
+    }
+
+    /// Updates the open page header's saved icon after a signed-out local save toggle.
+    fn show_local_saved(&self, route: &Route, saved: bool) {
+        let shown = {
+            let mut state = self.state.borrow_mut();
+            if let Some((cached, _)) = state.page_cache.get_mut(route)
+                && let Some(header) = cached.header.as_mut()
+            {
+                header.saved = Some(saved);
+            }
+            if state.route == *route
+                && let Some(header) = state.page.header.as_mut()
+            {
+                header.saved = Some(saved);
+                true
+            } else {
+                false
+            }
+        };
+        if shown
+            && let Some(i) = self.find_row(RowKind::Header)
+            && let Some(mut row) = self.rows().row_data(i)
+        {
+            row.saved = saved;
+            self.rows().set_row_data(i, row);
+        }
     }
 
     /// Shows whether the page of `route` that saves or subscribes by `id` is
@@ -222,40 +577,114 @@ impl App {
         }
     }
 
+    /// Opens the playlist picker for one song, sharing the multi-track code path.
     pub(super) fn open_playlist_picker(self: &Rc<Self>, id: String) {
+        let track = find_song(&self.state.borrow(), &id)
+            .cloned()
+            .unwrap_or_else(|| Track {
+                id,
+                ..Default::default()
+            });
+        self.open_multi_playlist_picker(vec![track]);
+    }
+
+    /// Opens the multi-playlist picker for one or more tracks (YouTube signed in, LocalLibrary signed out).
+    pub(in crate::app) fn open_multi_playlist_picker(self: &Rc<Self>, tracks: Vec<Track>) {
+        let (signed_in, account) = {
+            let state = self.state.borrow();
+            (state.signed_in, state.account)
+        };
+        let (tracks, ids) = dedupe_picker_tracks(tracks, signed_in);
+        if ids.is_empty() {
+            return;
+        }
         let ui = self.ui();
+        let extras = ui.global::<PlaylistPickerExtras>();
+        extras.set_dirty(false);
+        extras.set_creating(false);
+        extras.set_local(!signed_in);
         ui.set_playlist_choices(ModelRc::default());
         ui.set_picker_loading(true);
         ui.set_picker_open(true);
-        self.state.borrow_mut().saving = Some((id.clone(), Vec::new()));
+
+        let generation = PICKER.with_borrow_mut(|session| {
+            let generation = session.generation.wrapping_add(1);
+            *session = PickerSession {
+                generation,
+                tracks,
+                ids: ids.clone(),
+                initial_contains: HashSet::new(),
+                selected: HashSet::new(),
+                local: !signed_in,
+                account,
+            };
+            generation
+        });
+        let key = generation.to_string();
+        self.state.borrow_mut().saving = Some((key.clone(), Vec::new()));
+
+        if !signed_in {
+            let playlists = self.state.borrow().local_library.options(&ids);
+            let initial: HashSet<String> = playlists
+                .iter()
+                .filter(|p| p.contains)
+                .map(|p| p.id.clone())
+                .collect();
+            PICKER.with_borrow_mut(|session| {
+                if session.generation == generation {
+                    session.initial_contains.clone_from(&initial);
+                    session.selected = initial.clone();
+                }
+            });
+            ui.set_playlist_choices(picker_choices_model(&playlists, &initial));
+            ui.set_picker_loading(false);
+            if let Some((_, offered)) = self
+                .state
+                .borrow_mut()
+                .saving
+                .as_mut()
+                .filter(|(saving, _)| *saving == key)
+            {
+                *offered = playlists;
+            }
+            return;
+        }
+
         let api = self.api.clone();
-        let requested = id.clone();
         self.spawn(
-            async move { api.playlists_for(&requested).await },
+            async move { api.playlists_for(&ids).await },
             move |app, result| {
                 let ui = app.ui();
                 let mut state = app.state.borrow_mut();
-                let Some((_, offered)) = state.saving.as_mut().filter(|(saving, _)| *saving == id)
+                if state.account != account {
+                    return;
+                }
+                let Some((_, offered)) = state.saving.as_mut().filter(|(saving, _)| *saving == key)
                 else {
                     return;
                 };
                 match result {
                     Ok(playlists) => {
-                        let choices: Vec<PlaylistChoice> = playlists
+                        let initial: HashSet<String> = playlists
                             .iter()
-                            .map(|p| PlaylistChoice {
-                                title: p.title.as_str().into(),
-                                contains: p.contains,
-                            })
+                            .filter(|p| p.contains)
+                            .map(|p| p.id.clone())
                             .collect();
+                        PICKER.with_borrow_mut(|session| {
+                            if session.generation == generation {
+                                session.initial_contains.clone_from(&initial);
+                                session.selected = initial.clone();
+                            }
+                        });
+                        let choices = picker_choices_model(&playlists, &initial);
                         *offered = playlists;
-                        ui.set_playlist_choices(ModelRc::new(VecModel::from(choices)));
+                        drop(state);
+                        ui.set_playlist_choices(choices);
                         ui.set_picker_loading(false);
                     }
                     Err(e) => {
-                        state.saving = None;
                         drop(state);
-                        ui.set_picker_open(false);
+                        app.close_playlist_picker();
                         app.toast(tr!("Couldn't load your playlists: {}", e));
                     }
                 }
@@ -263,34 +692,482 @@ impl App {
         );
     }
 
-    pub(super) fn pick_playlist(self: &Rc<Self>, index: usize) {
-        self.ui().set_picker_open(false);
-        let Some((id, offered)) = self.state.borrow_mut().saving.take() else {
-            return;
+    /// Toggles selection of the playlist at `index` in the open picker and returns its checked state.
+    pub(in crate::app) fn toggle_playlist_pick(&self, index: usize) -> bool {
+        let playlist_id = {
+            let state = self.state.borrow();
+            let Some((_, offered)) = state.saving.as_ref() else {
+                return false;
+            };
+            let Some(playlist) = offered.get(index) else {
+                return false;
+            };
+            playlist.id.clone()
         };
-        let Some(playlist) = offered.into_iter().nth(index) else {
-            return;
-        };
-        if playlist.contains {
-            self.toast(tr!("Already in \u{201c}{}\u{201d}", playlist.title));
+        let checked = PICKER.with_borrow_mut(|session| {
+            if !session.selected.remove(&playlist_id) {
+                session.selected.insert(playlist_id);
+                true
+            } else {
+                false
+            }
+        });
+        let ui = self.ui();
+        let choices = ui.get_playlist_choices();
+        if let Some(mut choice) = choices.row_data(index) {
+            choice.contains = checked;
+            choices.set_row_data(index, choice);
+        }
+        ui.global::<PlaylistPickerExtras>()
+            .set_dirty(self.picker_has_changes());
+        checked
+    }
+
+    /// Whether the user has added or removed any playlist checks since the picker opened.
+    pub(in crate::app) fn picker_has_changes(&self) -> bool {
+        PICKER.with_borrow(|session| session.selected != session.initial_contains)
+    }
+
+    /// Creates a new playlist inline inside the open picker and checks it immediately.
+    pub(in crate::app) fn create_picker_playlist(self: &Rc<Self>, title: String) {
+        let title = title.trim().to_owned();
+        if title.is_empty() {
             return;
         }
+        let (generation, local, account) =
+            PICKER.with_borrow(|session| (session.generation, session.local, session.account));
+        let key = generation.to_string();
+        if !self
+            .state
+            .borrow()
+            .saving
+            .as_ref()
+            .is_some_and(|(saving, _)| *saving == key)
+        {
+            return;
+        }
+        if local {
+            let Some(id) = self.create_local_playlist(title.clone(), Vec::new()) else {
+                return;
+            };
+            self.insert_picker_playlist(generation, id, title);
+            return;
+        }
+        let ui = self.ui();
+        let extras = ui.global::<PlaylistPickerExtras>();
+        if extras.get_creating() {
+            return;
+        }
+        extras.set_creating(true);
         let api = self.api.clone();
-        let target = playlist.id.clone();
+        let name = title.clone();
         self.spawn(
-            async move { api.add_to_playlist(&target, &[id]).await },
-            move |app, result| match result {
-                Ok(()) => {
-                    // Shown afresh, with the song, when next opened.
-                    app.forget_page(&Route::Playlist(playlist.id));
-                    app.toast(tr!("Saved to \u{201c}{}\u{201d}", playlist.title));
+            async move { api.create_playlist(&name, &[]).await },
+            move |app, result| {
+                if PICKER.with_borrow(|session| session.generation == generation) {
+                    app.ui()
+                        .global::<PlaylistPickerExtras>()
+                        .set_creating(false);
                 }
-                Err(e) => app.toast(tr!(
-                    "Couldn't save to \u{201c}{}\u{201d}: {}",
-                    playlist.title,
-                    e
-                )),
+                let created = match result {
+                    Ok(created) => created,
+                    Err(e) => {
+                        app.toast(tr!("Couldn't create the playlist: {}", e));
+                        return;
+                    }
+                };
+                if app.state.borrow().account != account {
+                    return;
+                }
+                let card = Card {
+                    kind: CardKind::Playlist,
+                    id: created.id.clone(),
+                    title: title.clone(),
+                    subtitle: tr!("Playlist \u{2022} {}", api::songs(0)),
+                    thumb: None,
+                    track: None,
+                };
+                app.add_created_playlist_card(card);
+                app.insert_picker_playlist(generation, created.id, title);
             },
         );
+    }
+
+    fn insert_picker_playlist(&self, generation: u64, id: String, title: String) {
+        let key = generation.to_string();
+        let mut state = self.state.borrow_mut();
+        let Some((_, offered)) = state.saving.as_mut().filter(|(saving, _)| *saving == key) else {
+            return;
+        };
+        if !offered.iter().any(|p| p.id == id) {
+            offered.insert(
+                0,
+                PlaylistOption {
+                    id: id.clone(),
+                    title,
+                    contains: false,
+                },
+            );
+        }
+        let model = PICKER.with_borrow_mut(|session| {
+            if session.generation == generation {
+                session.selected.insert(id);
+            }
+            picker_choices_model(offered, &session.selected)
+        });
+        drop(state);
+        let ui = self.ui();
+        ui.set_playlist_choices(model);
+        ui.global::<PlaylistPickerExtras>()
+            .set_dirty(self.picker_has_changes());
+    }
+
+    /// Closes the playlist picker and clears any unsaved selection state.
+    pub(in crate::app) fn close_playlist_picker(&self) {
+        let ui = self.ui();
+        ui.set_picker_open(false);
+        ui.set_picker_loading(false);
+        let extras = ui.global::<PlaylistPickerExtras>();
+        extras.set_dirty(false);
+        extras.set_creating(false);
+        self.state.borrow_mut().saving = None;
+        PICKER.with_borrow_mut(|session| {
+            session.generation = session.generation.wrapping_add(1);
+            session.tracks.clear();
+            session.ids.clear();
+            session.initial_contains.clear();
+            session.selected.clear();
+        });
+    }
+
+    /// Commits every checked addition and unchecked removal from the picker in parallel.
+    pub(in crate::app) fn save_multi_playlist_picks(self: &Rc<Self>) {
+        let ui = self.ui();
+        ui.set_picker_open(false);
+        let extras = ui.global::<PlaylistPickerExtras>();
+        extras.set_dirty(false);
+        extras.set_creating(false);
+        let Some((_, offered)) = self.state.borrow_mut().saving.take() else {
+            return;
+        };
+        let (tracks, ids, initial, selected, local, account) = PICKER.with_borrow_mut(|session| {
+            session.generation = session.generation.wrapping_add(1);
+            let tracks = std::mem::take(&mut session.tracks);
+            let ids = std::mem::take(&mut session.ids);
+            let initial = std::mem::take(&mut session.initial_contains);
+            let selected = std::mem::take(&mut session.selected);
+            (
+                tracks,
+                ids,
+                initial,
+                selected,
+                session.local,
+                session.account,
+            )
+        });
+        let (to_add, to_remove) = picker_diff(&offered, &initial, &selected);
+        if to_add.is_empty() && to_remove.is_empty() {
+            return;
+        }
+        if local {
+            self.edit_local_library(|lib| {
+                let mut changed = false;
+                for playlist in &to_add {
+                    changed |= local_library::add_tracks(lib, &playlist.id, tracks.clone());
+                }
+                for playlist in &to_remove {
+                    changed |= local_library::remove_tracks(lib, &playlist.id, &ids);
+                }
+                ((), changed)
+            });
+            self.refresh_local_view(None);
+            self.toast_picker_summary(&to_add, &to_remove, &[], None);
+            return;
+        }
+
+        let api = self.api.clone();
+        let add_count = to_add.len();
+        let total = add_count + to_remove.len();
+        self.spawn(
+            async move {
+                let mut tasks = tokio::task::JoinSet::new();
+                for (idx, playlist) in to_add.into_iter().enumerate() {
+                    let api = api.clone();
+                    let ids = ids.clone();
+                    tasks.spawn(async move {
+                        let res = api.add_missing(&playlist.id, &ids).await;
+                        (idx, playlist, true, res)
+                    });
+                }
+                for (offset, playlist) in to_remove.into_iter().enumerate() {
+                    let api = api.clone();
+                    let ids = ids.clone();
+                    tasks.spawn(async move {
+                        let res = remove_ids_from_playlist(&api, &playlist.id, &ids).await;
+                        (add_count + offset, playlist, false, res)
+                    });
+                }
+                let mut outcomes = Vec::with_capacity(total);
+                while let Some(joined) = tasks.join_next().await {
+                    if let Ok(item) = joined {
+                        outcomes.push(item);
+                    }
+                }
+                outcomes.sort_unstable_by_key(|(idx, ..)| *idx);
+                outcomes
+            },
+            move |app, outcomes| {
+                let same_account = app.state.borrow().account == account;
+                let mut added_ok = Vec::new();
+                let mut removed_ok = Vec::new();
+                let mut failed = Vec::new();
+                let mut first_error = None;
+                for (_, playlist, added, res) in outcomes {
+                    match res {
+                        Ok(()) => {
+                            if same_account {
+                                // Shown afresh with the new songs when next opened.
+                                app.forget_page(&Route::Playlist(playlist.id.clone()));
+                            }
+                            if added {
+                                added_ok.push(playlist);
+                            } else {
+                                removed_ok.push(playlist);
+                            }
+                        }
+                        Err(err) => {
+                            if first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                            failed.push(format!("\u{201c}{}\u{201d}", playlist.title));
+                        }
+                    }
+                }
+                if same_account && (!added_ok.is_empty() || !removed_ok.is_empty()) {
+                    app.forget_page(&Route::LibraryPlaylists);
+                }
+                app.toast_picker_summary(&added_ok, &removed_ok, &failed, first_error.as_deref());
+            },
+        );
+    }
+
+    fn toast_picker_summary(
+        self: &Rc<Self>,
+        added: &[PlaylistOption],
+        removed: &[PlaylistOption],
+        failed: &[String],
+        first_error: Option<&str>,
+    ) {
+        if !failed.is_empty() {
+            let reason = first_error.unwrap_or_default();
+            self.toast(tr!("Couldn't save to {}: {}", failed.join(", "), reason));
+        } else if added.len() == 1 && removed.is_empty() {
+            self.toast(tr!("Saved to \u{201c}{}\u{201d}", added[0].title));
+        } else if removed.len() == 1 && added.is_empty() {
+            self.toast(tr!("Removed from \u{201c}{}\u{201d}", removed[0].title));
+        } else if !added.is_empty() && removed.is_empty() {
+            self.toast(trn!(
+                "Saved to {n} playlist",
+                "Saved to {n} playlists",
+                added.len() as u64
+            ));
+        } else {
+            let changed = (added.len() + removed.len()) as u64;
+            if changed > 0 {
+                self.toast(trn!(
+                    "Updated {n} playlist",
+                    "Updated {n} playlists",
+                    changed
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn option(id: &str, title: &str, contains: bool) -> PlaylistOption {
+        PlaylistOption {
+            id: id.into(),
+            title: title.into(),
+            contains,
+        }
+    }
+
+    #[test]
+    fn dedupes_picker_tracks_and_computes_add_remove_diffs() {
+        let track = |id: &str| Track {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        let (kept, ids) = dedupe_picker_tracks(
+            vec![
+                track("dQw4w9WgXcQ"),
+                track("kJQP7kiw5Fk"),
+                track("dQw4w9WgXcQ"),
+                track(r"C:\Music\local.flac"),
+            ],
+            true,
+        );
+        assert_eq!(ids, ["dQw4w9WgXcQ", "kJQP7kiw5Fk"]);
+        assert_eq!(kept.len(), 2);
+
+        // Signed-out picker still deduplicates tracks without rejecting non-YouTube IDs.
+        let (_, local_ids) = dedupe_picker_tracks(
+            vec![track("dQw4w9WgXcQ"), track("dQw4w9WgXcQ"), track("local-1")],
+            false,
+        );
+        assert_eq!(local_ids, ["dQw4w9WgXcQ", "local-1"]);
+
+        let offered = vec![
+            option("PLnew", "Created Inline", false),
+            option("PL1", "Road Trip", false),
+            option("PL2", "Gym", true),
+            option("PL3", "Chill", true),
+        ];
+        let initial = HashSet::from(["PL2".into(), "PL3".into()]);
+        // Check PLnew and PL1, uncheck PL2, leave PL3 checked.
+        let selected = HashSet::from(["PLnew".into(), "PL1".into(), "PL3".into()]);
+        let (to_add, to_remove) = picker_diff(&offered, &initial, &selected);
+        assert_eq!(
+            to_add.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["PLnew", "PL1"]
+        );
+        assert_eq!(
+            to_remove.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["PL2"]
+        );
+    }
+
+    #[test]
+    fn patches_library_shelves_in_place_and_falls_back_when_needed() {
+        use crate::api::CardLayout;
+
+        let lib = Page {
+            sections: vec![
+                Section::Cards {
+                    title: "Playlists".into(),
+                    cards: vec![
+                        Card::bare(CardKind::Playlist, "LM", "Liked music"),
+                        Card::bare(CardKind::Playlist, "PLold", "Old Mix"),
+                    ],
+                    layout: CardLayout::Grid,
+                },
+                Section::Cards {
+                    title: "Albums".into(),
+                    cards: vec![Card::bare(CardKind::Album, "MPREb_1", "First")],
+                    layout: CardLayout::Grid,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut entry = (
+            lib,
+            PageStamp {
+                fetched_at: 1_000,
+                touched: 1,
+                version: 1,
+            },
+        );
+        let mut seq = 1;
+
+        // Prepending a playlist under Added sort keeps Liked music first and preserves original TTL.
+        let new_pl = Card::bare(CardKind::Playlist, "PLnew", "Fresh");
+        assert!(patch_cached_library(
+            &mut entry,
+            &mut seq,
+            LibraryList::Playlists,
+            Some(&new_pl),
+            "PLnew",
+            true,
+            true,
+        ));
+        assert_eq!(entry.1.fetched_at, 1_000);
+        assert_eq!(entry.1.version, 2);
+        let pl_ids: Vec<&str> = entry.0.sections[0]
+            .cards()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(pl_ids, ["LM", "PLnew", "PLold"]);
+
+        // Adding under a non-Added sort falls back to forgetting the page.
+        let album_card = library_card_for(
+            &Route::Album("MPREb_2".into()),
+            &Header {
+                label: "Album".into(),
+                title: "Second".into(),
+                subtitle: "Artist".into(),
+                meta: "2024 \u{2022} 10 songs".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(album_card.subtitle, "Album \u{2022} Artist \u{2022} 2024");
+        assert!(!patch_cached_library(
+            &mut entry,
+            &mut seq,
+            LibraryList::Albums,
+            Some(&album_card),
+            "OLAK5uy_save",
+            true,
+            false,
+        ));
+        assert_eq!(entry.1.version, 2);
+
+        // Adding under Added sort prepends the album card in place without renewing `fetched_at`.
+        assert!(patch_cached_library(
+            &mut entry,
+            &mut seq,
+            LibraryList::Albums,
+            Some(&album_card),
+            "OLAK5uy_save",
+            true,
+            true,
+        ));
+        assert_eq!(entry.1.fetched_at, 1_000);
+        assert_eq!(entry.1.version, 3);
+        let album_ids: Vec<&str> = entry.0.sections[1]
+            .cards()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(album_ids, ["MPREb_2", "MPREb_1"]);
+
+        // Removing works under any sort and matches `card.id` even when `id` is `save_id`.
+        assert!(patch_cached_library(
+            &mut entry,
+            &mut seq,
+            LibraryList::Albums,
+            Some(&album_card),
+            "OLAK5uy_save",
+            false,
+            false,
+        ));
+        assert_eq!(entry.1.fetched_at, 1_000);
+        assert_eq!(entry.1.version, 4);
+        let album_ids: Vec<&str> = entry.0.sections[1]
+            .cards()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(album_ids, ["MPREb_1"]);
+
+        // Missing shelf on add falls back to forget.
+        let artist_card = Card::bare(CardKind::Artist, "UC1", "Band");
+        assert!(!patch_cached_library(
+            &mut entry,
+            &mut seq,
+            LibraryList::Artists,
+            Some(&artist_card),
+            "UC1",
+            true,
+            true,
+        ));
+        assert_eq!(entry.1.version, 4);
     }
 }
