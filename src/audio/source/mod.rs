@@ -10,9 +10,10 @@ mod download;
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
+    ops::{Deref, DerefMut},
     os::windows::fs::FileExt,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
 };
 
@@ -24,6 +25,15 @@ use super::Keep;
 /// googlevideo throttles large single requests, so the file is fetched in
 /// ranges no bigger than this, each within one aligned block.
 const CHUNK: u64 = 1024 * 1024;
+const INITIAL_RANGE_LEN: u64 = 256 * 1024;
+const SECOND_RANGE_LEN: u64 = 512 * 1024;
+const START_THRESHOLD: u64 = 256 * 1024;
+const PLAY_CUSHION: u64 = 1_536 * 1024;
+const PAUSE_CUSHION: u64 = 256 * 1024;
+const UPCOMING_LIMIT: u64 = CHUNK;
+/// Long files sought past `SKIP_PREFIX_AFTER` skip backfilling the start.
+const SKIP_PREFIX_OVER: u64 = 12 * CHUNK;
+const SKIP_PREFIX_AFTER: u64 = 2 * CHUNK;
 /// Streams longer than this, which only long mixes and uploads reach, keep
 /// only the blocks around the read position; songs are held whole, for replays.
 const WINDOW_FROM: u64 = 64 * CHUNK;
@@ -32,6 +42,142 @@ const WINDOW_FROM: u64 = 64 * CHUNK;
 const KEEP_BEHIND: usize = 4;
 const KEEP_AHEAD: usize = 8;
 
+/// Adaptive pacing state kept alongside `blocks::State` under the same mutex.
+#[derive(Default)]
+struct Pacing {
+    paced: bool,
+    paused: bool,
+    upcoming_cap: Option<u64>,
+    /// Demand floor raised before blocking reads so probes and seeks never stall.
+    needed_byte: u64,
+}
+
+#[derive(Default)]
+struct DownloadState {
+    inner: State,
+    pacing: Pacing,
+}
+
+impl Deref for DownloadState {
+    type Target = State;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl DerefMut for DownloadState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl DownloadState {
+    pub(super) fn wraps_before(&self) -> bool {
+        !self.inner.window
+            && !(self.pacing.paced
+                && self.inner.total > SKIP_PREFIX_OVER
+                && self.inner.pos > SKIP_PREFIX_AFTER)
+    }
+
+    pub(super) fn next_range(&self) -> Option<u64> {
+        if self.inner.total == 0 {
+            return Some(self.inner.run_end(0));
+        }
+        if self.wraps_before() {
+            return self.inner.next_range();
+        }
+        let count = self.inner.total.div_ceil(CHUNK) as usize;
+        let from = ((self.inner.pos / CHUNK) as usize).min(count - 1);
+        let ahead = if self.inner.window {
+            (from + KEEP_AHEAD).min(count)
+        } else {
+            count
+        };
+        let missing = |&b: &usize| {
+            (self.inner.held(b) as u64) < (self.inner.total - b as u64 * CHUNK).min(CHUNK)
+        };
+        (from..ahead)
+            .find(missing)
+            .map(|b| b as u64 * CHUNK + self.inner.held(b) as u64)
+    }
+
+    pub(super) fn allowed_end(&self) -> u64 {
+        if !self.pacing.paced {
+            return u64::MAX;
+        }
+        if let Some(cap) = self.pacing.upcoming_cap {
+            let base = if self.pacing.paused {
+                PAUSE_CUSHION.min(cap)
+            } else {
+                cap
+            };
+            return base.max(self.pacing.needed_byte);
+        }
+        let base = self.inner.pos;
+        let allowed = if self.pacing.paused {
+            if base < INITIAL_RANGE_LEN {
+                PAUSE_CUSHION
+            } else {
+                base.saturating_add(PAUSE_CUSHION)
+            }
+        } else if base < START_THRESHOLD {
+            SECOND_RANGE_LEN
+        } else {
+            base.saturating_add(PLAY_CUSHION)
+        };
+        allowed.max(self.pacing.needed_byte)
+    }
+
+    pub(super) fn should_wait(&self, start: u64) -> bool {
+        if !self.pacing.paced {
+            return false;
+        }
+        if self.pacing.paused && start < (self.inner.pos / CHUNK) * CHUNK {
+            return true;
+        }
+        start >= self.allowed_end()
+    }
+
+    /// Updates the reader position and reports whether the download thread should wake.
+    fn advance_pos(&mut self, pos: u64) -> bool {
+        if self.inner.done || self.inner.pos == pos {
+            self.inner.pos = pos;
+            if pos >= self.pacing.needed_byte {
+                self.pacing.needed_byte = 0;
+            }
+            return false;
+        }
+        let prev_block = self.inner.pos / CHUNK;
+        let was_ready = self.next_range().is_some_and(|off| !self.should_wait(off));
+        self.inner.pos = pos;
+        if pos >= self.pacing.needed_byte {
+            self.pacing.needed_byte = 0;
+        }
+        self.inner.pos / CHUNK != prev_block
+            || (!was_ready && self.next_range().is_some_and(|off| !self.should_wait(off)))
+    }
+}
+
+/// Exclusive end of one HTTP range starting at `start`: ramps `256 KiB -> 512 KiB -> 1 MiB`
+/// when paced, or aligned 1 MiB blocks when unpaced.
+pub(super) fn range_end(start: u64, total: u64, paced: bool) -> u64 {
+    if total == 0 {
+        return u64::MAX;
+    }
+    if paced && start < CHUNK {
+        let boundary = if start < INITIAL_RANGE_LEN {
+            INITIAL_RANGE_LEN
+        } else if start < SECOND_RANGE_LEN {
+            SECOND_RANGE_LEN
+        } else {
+            CHUNK
+        };
+        return boundary.min(total);
+    }
+    ((start / CHUNK + 1) * CHUNK).min(total)
+}
+
 pub struct Source {
     pub url: String,
     /// Length YouTube reports up front, or 0 if it did not.
@@ -39,6 +185,8 @@ pub struct Source {
     pub headers: Vec<(String, String)>,
     /// Its first bytes, fetched ahead from the same URL, or none.
     pub head: Vec<u8>,
+    /// SABR byte-range session when YouTube offered no direct URL.
+    pub sabr: Option<Arc<crate::streams::sabr::SabrSession>>,
 }
 
 /// Asks YouTube again for the stream, as googlevideo sometimes serves a URL's
@@ -80,8 +228,10 @@ pub fn in_use(path: &Path) -> bool {
 
 #[derive(Default)]
 pub struct Download {
-    state: Mutex<State>,
+    state: Mutex<DownloadState>,
     changed: Condvar,
+    /// Wakes async SABR token/reload waits immediately when cancelled.
+    cancel: Arc<crate::streams::sabr::Cancel>,
     /// A file read in place, set before `done`.
     file: OnceLock<File>,
     /// The URL it started from, which a replay is matched on; empty for a file.
@@ -91,15 +241,22 @@ pub struct Download {
 }
 
 impl Download {
+    fn lock(&self) -> MutexGuard<'_, DownloadState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn sized(size: u64) -> Self {
         let download = Self::default();
-        download.state.lock().unwrap().total = size;
+        download.lock().total = size;
         download
     }
 
-    /// With `keep`, the stream is written out once whole, unless it is a
-    /// window, which never is.
-    pub fn start(mut source: Source, refresh: Refresh, keep: Option<Keep>) -> Arc<Self> {
+    fn start_with(
+        mut source: Source,
+        refresh: Refresh,
+        keep: Option<Keep>,
+        pacing: Pacing,
+    ) -> Arc<Self> {
         // Only here, as `fetch_all` must keep every byte.
         let window = source.size > WINDOW_FROM;
         let keep = keep.filter(|_| !window);
@@ -108,8 +265,12 @@ impl Download {
             _in_use: keep.as_ref().map(|keep| InUse::new(&keep.path)),
             ..Self::sized(source.size)
         };
-        let state = download.state.get_mut().unwrap();
+        let state = download
+            .state
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         state.window = window;
+        state.pacing = pacing;
         // `run` carries on after the bytes held. Taken, as the source is kept
         // for refreshes all song long.
         state.put(0, &std::mem::take(&mut source.head));
@@ -120,6 +281,63 @@ impl Download {
             .spawn(move || worker.run(source, refresh, keep))
             .expect("download thread spawns");
         download
+    }
+
+    /// Starts a paced active stream download; with `keep`, written out once whole
+    /// unless windowed or prefix-skipped.
+    pub fn start(source: Source, refresh: Refresh, keep: Option<Keep>, paused: bool) -> Arc<Self> {
+        Self::start_with(
+            source,
+            refresh,
+            keep,
+            Pacing {
+                paced: true,
+                paused,
+                upcoming_cap: None,
+                needed_byte: 0,
+            },
+        )
+    }
+
+    /// Starts a paced download for a queued next track, capped at 1 MiB (256 KiB
+    /// while paused) until promoted.
+    pub fn start_upcoming(
+        source: Source,
+        refresh: Refresh,
+        keep: Option<Keep>,
+        paused: bool,
+    ) -> Arc<Self> {
+        Self::start_with(
+            source,
+            refresh,
+            keep,
+            Pacing {
+                paced: true,
+                paused,
+                upcoming_cap: Some(UPCOMING_LIMIT),
+                needed_byte: 0,
+            },
+        )
+    }
+
+    /// Updates paused pacing (`256 KiB` cushion while paused, `1.5 MiB` while playing).
+    pub fn set_paused(&self, paused: bool) {
+        let mut state = self.lock();
+        if state.pacing.paused != paused {
+            state.pacing.paused = paused;
+            drop(state);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Lifts the upcoming 1 MiB cap and applies `paused` once a queued track becomes active.
+    pub fn promote_from_upcoming(&self, paused: bool) {
+        let mut state = self.lock();
+        if state.pacing.upcoming_cap.take().is_some() || state.pacing.paused != paused {
+            state.pacing.paused = paused;
+            drop(state);
+            self.changed.notify_all();
+        }
     }
 
     /// Serves `path`; a file that won't open fails the first read. Opened on
@@ -134,7 +352,7 @@ impl Download {
             .name("file-open".into())
             .spawn(move || {
                 let opened = File::open(&path).and_then(|f| Ok((f.metadata()?.len(), f)));
-                let mut state = worker.state.lock().unwrap();
+                let mut state = worker.lock();
                 match opened {
                     Ok((len, file)) => {
                         let _ = worker.file.set(file);
@@ -156,7 +374,11 @@ impl Download {
     pub fn fetch_all(source: Source, refresh: Refresh) -> Result<Vec<Vec<u8>>, String> {
         let download = Self::sized(source.size);
         download.run(source, refresh, None);
-        let state = download.state.into_inner().unwrap();
+        let state = download
+            .state
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .inner;
         if let Some(e) = state.error {
             return Err(e);
         }
@@ -165,31 +387,20 @@ impl Download {
 
     /// Stops the download and fails any blocked read.
     pub fn cancel(&self) {
-        self.end(true);
-    }
-
-    /// `cancel`, unless all of it has arrived, so one being kept is written out.
-    pub fn cancel_unless_done(&self) {
-        self.end(false);
-    }
-
-    fn end(&self, done_too: bool) {
-        let mut state = self.state.lock().unwrap();
-        if state.done && !done_too {
-            return;
-        }
+        let mut state = self.lock();
         state.cancelled = true;
         // Nothing reads a cancelled download, though a slot or a thread
         // waiting on the network may hold it a while yet.
         state.blocks = Vec::new();
         drop(state);
+        self.cancel.cancel();
         self.changed.notify_all();
     }
 
     /// Where the bytes held from the read position run to, as a fraction of
     /// the stream.
     pub fn progress(&self) -> f32 {
-        let state = self.state.lock().unwrap();
+        let state = self.lock();
         if state.done {
             1.0
         } else if state.total == 0 {
@@ -202,23 +413,18 @@ impl Download {
     /// Whether all of `url` is held in memory, so it can play again from
     /// there. A cancelled download is emptied, even one that was done.
     pub fn whole(&self, url: &str) -> bool {
-        let state = self.state.lock().unwrap();
-        self.serves(url) && state.done && !state.cancelled
-    }
-
-    /// Whether it downloads `url`, whole yet or not.
-    pub fn serves(&self, url: &str) -> bool {
-        !self.url.is_empty() && self.url == url
+        let state = self.lock();
+        !self.url.is_empty() && self.url == url && state.done && !state.cancelled
     }
 
     /// Whether it gave up on a connection that stopped answering, rather
     /// than on a refusal or a bad file.
     pub fn dropped(&self) -> bool {
-        self.state.lock().unwrap().dropped
+        self.lock().dropped
     }
 
     pub fn reader(self: &Arc<Self>) -> StreamReader {
-        self.state.lock().unwrap().readers += 1;
+        self.lock().readers += 1;
         StreamReader {
             download: Arc::clone(self),
             pos: 0,
@@ -233,12 +439,14 @@ pub struct StreamReader {
 
 impl Read for StreamReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut state = self.download.state.lock().unwrap();
-        // The download follows the reader, and a window waits on it moving on.
-        if state.pos / CHUNK != self.pos / CHUNK {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut state = self.download.lock();
+        // The download follows the reader, waking only on block changes or unblocked pacing.
+        if state.advance_pos(self.pos) {
             self.download.changed.notify_all();
         }
-        state.pos = self.pos;
         loop {
             if state.cancelled {
                 // Not `Interrupted`, which Symphonia's exact reads retry
@@ -258,6 +466,11 @@ impl Read for StreamReader {
                 let n = buf.len().min(held.len());
                 buf[..n].copy_from_slice(&held[..n]);
                 self.pos += n as u64;
+                let wake = state.advance_pos(self.pos);
+                drop(state);
+                if wake {
+                    self.download.changed.notify_all();
+                }
                 return Ok(n);
             }
             if state.total > 0 && self.pos >= state.total {
@@ -266,7 +479,19 @@ impl Read for StreamReader {
             if let Some(e) = &state.error {
                 return Err(io::Error::other(e.clone()));
             }
-            state = self.download.changed.wait(state).unwrap();
+            // Always raise demand before blocking so moov-at-end seeks and
+            // Automix intro/tail reads never deadlock under pacing.
+            let need = self.pos.saturating_add(1);
+            if state.pacing.needed_byte < need || state.pos != self.pos {
+                state.pos = self.pos;
+                state.pacing.needed_byte = state.pacing.needed_byte.max(need);
+                self.download.changed.notify_all();
+            }
+            state = self
+                .download
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -285,7 +510,7 @@ impl Drop for StreamReader {
 
 impl Seek for StreamReader {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        let total = self.download.state.lock().unwrap().total;
+        let total = self.download.lock().total;
         let target = match from {
             SeekFrom::Start(n) => Some(n),
             SeekFrom::Current(n) => self.pos.checked_add_signed(n),
@@ -303,7 +528,7 @@ impl MediaSource for StreamReader {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        let total = self.download.state.lock().unwrap().total;
+        let total = self.download.lock().total;
         (total > 0).then_some(total)
     }
 }
@@ -363,22 +588,6 @@ mod tests {
         assert!(!download.whole(URL), "cancelled, so emptied");
     }
 
-    #[test]
-    fn a_read_ahead_stops_only_until_all_of_it_has_arrived() {
-        let download = Download {
-            url: URL.into(),
-            ..Download::default()
-        };
-        assert!(download.serves(URL), "whole or not");
-        download.state.lock().unwrap().put(0, &[1, 2, 3]);
-        download.state.lock().unwrap().done = true;
-        download.cancel_unless_done();
-        assert!(download.whole(URL), "left to be written out");
-        download.state.lock().unwrap().done = false;
-        download.cancel_unless_done();
-        assert!(download.state.lock().unwrap().cancelled);
-    }
-
     pub(super) const MB: u64 = CHUNK;
 
     pub(super) fn fill(state: &mut State, block: u64) {
@@ -416,5 +625,202 @@ mod tests {
             reader.seek(SeekFrom::Current(i64::MAX)).is_err(),
             "overflow"
         );
+    }
+
+    fn paced_state(total: u64, paused: bool, upcoming_cap: Option<u64>) -> DownloadState {
+        DownloadState {
+            inner: State {
+                total,
+                ..State::default()
+            },
+            pacing: Pacing {
+                paced: true,
+                paused,
+                upcoming_cap,
+                needed_byte: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn paced_ranges_step_256k_512k_1m_and_clamp_to_total() {
+        assert_eq!(range_end(0, 4 * MB, true), INITIAL_RANGE_LEN);
+        assert_eq!(range_end(64 * 1024, 4 * MB, true), INITIAL_RANGE_LEN);
+        assert_eq!(range_end(INITIAL_RANGE_LEN, 4 * MB, true), SECOND_RANGE_LEN);
+        assert_eq!(range_end(SECOND_RANGE_LEN, 4 * MB, true), MB);
+        assert_eq!(range_end(MB, 4 * MB, true), 2 * MB);
+        assert_eq!(range_end(0, 100 * 1024, true), 100 * 1024);
+        assert_eq!(range_end(0, 4 * MB, false), MB);
+        assert_eq!(range_end(0, 0, true), u64::MAX);
+    }
+
+    #[test]
+    fn paused_start_holds_at_256k_unpaused_holds_at_512k_until_start_threshold_then_widens_to_1_5m()
+    {
+        let mut state = paced_state(4 * MB, true, None);
+        assert_eq!(state.allowed_end(), PAUSE_CUSHION);
+        assert!(!state.should_wait(0));
+        assert!(state.should_wait(PAUSE_CUSHION));
+
+        state.pacing.paused = false;
+        assert_eq!(state.allowed_end(), SECOND_RANGE_LEN);
+        assert!(!state.should_wait(INITIAL_RANGE_LEN));
+        assert!(state.should_wait(SECOND_RANGE_LEN));
+
+        state.pos = START_THRESHOLD;
+        assert_eq!(state.allowed_end(), START_THRESHOLD + PLAY_CUSHION);
+        assert!(!state.should_wait(SECOND_RANGE_LEN));
+        assert!(!state.should_wait(MB));
+        assert!(state.should_wait(START_THRESHOLD + PLAY_CUSHION));
+    }
+
+    #[test]
+    fn upcoming_cap_holds_at_1m_until_promoted_and_demand_overrides_both() {
+        let mut state = paced_state(4 * MB, false, Some(UPCOMING_LIMIT));
+        assert_eq!(state.allowed_end(), UPCOMING_LIMIT);
+        assert!(!state.should_wait(512 * 1024));
+        assert!(state.should_wait(UPCOMING_LIMIT));
+
+        state.pacing.paused = true;
+        assert_eq!(state.allowed_end(), PAUSE_CUSHION);
+        assert!(state.should_wait(PAUSE_CUSHION));
+
+        // Demand floor overrides both upcoming and paused caps.
+        state.pos = 3 * MB;
+        state.pacing.needed_byte = 3 * MB + 1;
+        assert_eq!(state.allowed_end(), 3 * MB + 1);
+        assert!(!state.should_wait(3 * MB));
+
+        let download = Arc::new(Download::sized(4 * MB));
+        {
+            let mut s = download.lock();
+            s.pacing = Pacing {
+                paced: true,
+                paused: true,
+                upcoming_cap: Some(UPCOMING_LIMIT),
+                needed_byte: 0,
+            };
+            s.pos = START_THRESHOLD;
+        }
+        download.promote_from_upcoming(false);
+        let s = download.lock();
+        assert_eq!(s.pacing.upcoming_cap, None);
+        assert!(!s.pacing.paused);
+        assert_eq!(s.allowed_end(), START_THRESHOLD + PLAY_CUSHION);
+    }
+
+    #[test]
+    fn long_file_over_12m_sought_past_2m_skips_prefix_backfill_and_never_caches_partial() {
+        let mut state = paced_state(16 * MB, false, None);
+        state.pos = 3 * MB;
+        assert!(!state.wraps_before());
+        for block in 3..16 {
+            fill(&mut state, block);
+        }
+        assert_eq!(state.next_range(), None, "skips prefix backfill");
+        assert!(state.run_end(0) < state.total, "never treated as whole");
+
+        // Seeking back into the first 2 MiB fetches from pos and re-enables prefix wrap.
+        state.pos = MB;
+        assert!(state.wraps_before());
+        assert_eq!(state.next_range(), Some(MB));
+        fill(&mut state, 1);
+        fill(&mut state, 2);
+        assert_eq!(state.next_range(), Some(0));
+    }
+
+    #[test]
+    fn paused_short_file_seek_near_end_skips_prefix_backfill_until_unpaused() {
+        let mut state = paced_state(4 * MB, true, None);
+        state.pos = 3 * MB;
+        fill(&mut state, 3);
+        assert_eq!(state.next_range(), Some(0));
+        assert!(state.should_wait(0), "paused skips prefix backfill");
+
+        state.pacing.paused = false;
+        assert!(!state.should_wait(0), "unpausing resumes prefix backfill");
+    }
+
+    #[test]
+    fn stream_reader_blocking_read_raises_demand_preventing_moov_at_end_deadlock() {
+        let download = Arc::new(Download::sized(4 * MB));
+        {
+            let mut state = download.lock();
+            state.pacing = Pacing {
+                paced: true,
+                paused: true,
+                upcoming_cap: Some(UPCOMING_LIMIT),
+                needed_byte: 0,
+            };
+            state.put(0, &vec![0u8; PAUSE_CUSHION as usize]);
+        }
+        let mut reader = download.reader();
+        let worker = thread::spawn(move || {
+            reader.seek(SeekFrom::Start(3 * MB + 100)).unwrap();
+            let mut buf = [0u8; 4];
+            let n = reader.read(&mut buf).unwrap();
+            (n, buf)
+        });
+
+        let state = download.lock();
+        let (mut state, _) = download
+            .changed
+            .wait_timeout_while(state, std::time::Duration::from_secs(5), |s| {
+                s.pacing.needed_byte < 3 * MB + 101
+            })
+            .unwrap();
+        assert!(state.pacing.needed_byte >= 3 * MB + 101);
+        assert!(!state.should_wait(3 * MB), "demand unblocks moov block");
+        fill(&mut state, 3);
+        drop(state);
+        download.changed.notify_all();
+
+        let (n, buf) = worker.join().unwrap();
+        assert_eq!((n, buf), (4, [3; 4]));
+        assert_eq!(
+            download.lock().pacing.needed_byte,
+            0,
+            "demand cleared once satisfied"
+        );
+    }
+
+    #[test]
+    fn advance_pos_wakes_only_on_block_change_or_unblocked_pacing() {
+        let mut state = paced_state(4 * MB, false, None);
+        fill(&mut state, 0);
+        fill(&mut state, 1);
+        state.pos = START_THRESHOLD;
+        assert_eq!(state.next_range(), Some(2 * MB));
+        assert!(state.should_wait(2 * MB));
+
+        // Sub-block reads while pacing stays blocked must not spuriously wake.
+        assert!(!state.advance_pos(START_THRESHOLD + 4_096));
+        assert!(!state.advance_pos(512 * 1024));
+        // Crossing the 1.5 MiB cushion threshold unblocks block 2 and wakes once.
+        assert!(state.advance_pos(512 * 1024 + 1));
+        assert!(!state.advance_pos(512 * 1024 + 4_096));
+        // Crossing into the next 1 MiB block wakes for window/range updates.
+        assert!(state.advance_pos(MB));
+        state.done = true;
+        assert!(!state.advance_pos(2 * MB));
+    }
+
+    #[test]
+    fn paused_start_honours_pause_cushion_from_the_start() {
+        let source = Source {
+            url: URL.into(),
+            size: 4 * MB,
+            headers: Vec::new(),
+            head: vec![0; PAUSE_CUSHION as usize],
+            sabr: None,
+        };
+        let download = Download::start(source, Box::new(|_| Err("no refresh".into())), None, true);
+        {
+            let state = download.lock();
+            assert!(state.pacing.paused);
+            assert_eq!(state.next_range(), Some(PAUSE_CUSHION));
+            assert!(state.should_wait(PAUSE_CUSHION));
+        }
+        download.cancel();
     }
 }
