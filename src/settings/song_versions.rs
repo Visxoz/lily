@@ -1,0 +1,115 @@
+//! Persistent 512-entry LRU cache mapping music video IDs to their official song versions.
+
+use std::path::{Path, PathBuf};
+
+use super::{SONG_VERSIONS_SAVES, data_dir, read_json_within};
+use crate::{api::Track, lru::LruCache};
+
+const MAX_ENTRIES: usize = 512;
+const MAX_BYTES: u64 = 1 << 20;
+
+fn path() -> PathBuf {
+    data_dir().join("song-versions.json")
+}
+
+/// Ordered LRU cache of resolved video-to-song swaps; transient errors are never stored.
+pub struct SongVersionsCache {
+    cache: LruCache<String, Option<Track>>,
+}
+
+impl Default for SongVersionsCache {
+    fn default() -> Self {
+        Self::new(MAX_ENTRIES)
+    }
+}
+
+impl SongVersionsCache {
+    fn new(limit: usize) -> Self {
+        Self {
+            cache: LruCache::new(limit),
+        }
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&path(), MAX_ENTRIES)
+    }
+
+    fn load_from(file: &Path, limit: usize) -> Self {
+        let mut cache = LruCache::new(limit);
+        if let Some(entries) = read_json_within::<Vec<(String, Option<Track>)>>(file, MAX_BYTES) {
+            for (id, song) in entries {
+                if !id.is_empty() {
+                    cache.set(id, song);
+                }
+            }
+        }
+        Self { cache }
+    }
+
+    /// Looks up `video_id`, promoting a hit to MRU.
+    pub fn get(&mut self, video_id: &str) -> Option<Option<&Track>> {
+        self.cache.get(video_id).map(Option::as_ref)
+    }
+
+    /// Reads `video_id` without changing recency order.
+    pub fn peek(&self, video_id: &str) -> Option<Option<&Track>> {
+        self.cache.peek(video_id).map(Option::as_ref)
+    }
+
+    /// Stores a confirmed result (`Some(song)` or `None` for no song version), evicting LRU past 512.
+    pub fn put(&mut self, video_id: String, song: Option<Track>) {
+        self.cache.set(video_id, song);
+    }
+
+    /// Snapshot ordered oldest-to-newest so LRU recency survives restarts.
+    pub fn snapshot(&self) -> Vec<(String, Option<Track>)> {
+        self.cache
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// Writes `entries` atomically under `SONG_VERSIONS_SAVES`.
+    pub fn save_entries(ticket: u64, entries: &[(String, Option<Track>)]) -> bool {
+        SONG_VERSIONS_SAVES.save(ticket, &path(), &entries, "song versions")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: format!("Song {id}"),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn evicts_oldest_used_and_round_trips_recency_on_disk() {
+        let dir = std::env::temp_dir().join(format!("lily-song-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("song-versions.json");
+
+        let mut cache = SongVersionsCache::new(3);
+        cache.put("v1".into(), Some(track("s1")));
+        cache.put("v2".into(), None);
+        cache.put("v3".into(), Some(track("s3")));
+        // Touch v1 so v2 becomes the least-recently used entry.
+        assert_eq!(cache.get("v1").unwrap().unwrap().id, "s1");
+        cache.put("v4".into(), Some(track("s4")));
+        assert!(cache.peek("v2").is_none());
+        assert!(cache.peek("v1").is_some());
+
+        let snap = cache.snapshot();
+        crate::settings::save_json(&file, &snap, "test song versions");
+        let mut reloaded = SongVersionsCache::load_from(&file, 3);
+        assert_eq!(reloaded.get("v1").unwrap().unwrap().id, "s1");
+        assert_eq!(reloaded.get("v4").unwrap().unwrap().id, "s4");
+        assert!(reloaded.peek("v2").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
