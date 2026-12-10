@@ -1,33 +1,193 @@
 use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel};
 
-use crate::app::{App, HistoryEntry, s};
+use crate::app::{App, HistoryEntry, HomeAheadOutcome, library, s, state::PageStamp};
 use crate::{
     Api as ApiGlobal, AppWindow,
-    api::{self, Page, Route, UploadList},
-    i18n::{self, tr},
+    api::{
+        self, Card, CardKind, CardLayout, Header, LibraryList, LibrarySort, Page, QueueMode,
+        ReplayPeriod, Route, Section, UploadList,
+    },
+    i18n::{self, tr, trn},
     settings,
 };
 
-const PAGE_FRESH_FOR: Duration = Duration::from_secs(5 * 60);
-const PAGE_CACHE_SIZE: usize = 12;
-const SUGGEST_DELAY: Duration = Duration::from_millis(150);
+const PAGE_CACHE_SIZE: usize = 36;
+const SUGGEST_DELAY: Duration = Duration::from_millis(280);
 
-/// Whether an expired copy shows while it reloads: not one half-loaded, whose
-/// continuation expired too, nor one paging on scroll, as refreshing fetches all.
-fn shows_expired(route: &Route, page: &Page) -> bool {
-    page.more.is_none() && !route.pages_on_scroll()
+thread_local! {
+    /// True while Explore's "Your artists" cache walk is in flight on the UI thread.
+    static EXPLORE_ARTISTS_ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn explore_artists_loading() -> bool {
+    EXPLORE_ARTISTS_ACTIVE.with(Cell::get)
+}
+
+fn search_filter_count(hides_podcasts: bool) -> usize {
+    if hides_podcasts { 6 } else { 8 }
+}
+
+/// Whether an expired copy shows while it reloads: any page loaded whole,
+/// including scroll-paged lists that finished, so stale continuations never show.
+fn shows_expired(page: &Page) -> bool {
+    page.more.is_none()
+}
+
+/// Own playlists have `editable`/`saved`/`save_id` stripped on disk, so they always revalidate.
+fn is_stripped_own_playlist(route: &Route, page: &Page, signed_in: bool) -> bool {
+    signed_in
+        && matches!(route, Route::Playlist(id) if id.starts_with("PL"))
+        && page.header.as_ref().is_some_and(|h| h.saved.is_none())
+}
+
+/// Drops expired partial entries and evicts the least-recently-accessed page past `PAGE_CACHE_SIZE`,
+/// never evicting `current` whose refresh may be in flight.
+fn prune_page_cache(
+    cache: &mut HashMap<Route, (Page, PageStamp)>,
+    incoming: &Route,
+    current: &Route,
+    now: u64,
+) {
+    cache.retain(|kept, (copy, stamp)| {
+        settings::page_is_fresh(kept, Some(stamp.fetched_at), now) || shows_expired(copy)
+    });
+    while !cache.contains_key(incoming) && cache.len() >= PAGE_CACHE_SIZE {
+        let Some(oldest) = cache
+            .iter()
+            .filter(|(kept, _)| **kept != *current)
+            .min_by_key(|(_, (_, stamp))| stamp.touched)
+            .map(|(r, _)| r.clone())
+        else {
+            break;
+        };
+        cache.remove(&oldest);
+    }
+}
+
+/// Fetches a page from YouTube using per-section Library sorts where relevant.
+async fn fetch_route(
+    api: &api::Api,
+    route: &Route,
+    signed_in: bool,
+    sorts: &HashMap<LibraryList, LibrarySort>,
+    include_podcasts: bool,
+) -> api::Result<Page> {
+    let sort = |list: LibraryList| sorts.get(&list).copied().unwrap_or_default();
+    match route {
+        Route::Library => api.library_with_sorts_opts(sorts, include_podcasts).await,
+        Route::LibraryPlaylists => {
+            api.library_list_page(LibraryList::Playlists, sort(LibraryList::Playlists))
+                .await
+        }
+        Route::LibraryAlbums => {
+            api.library_list_page(LibraryList::Albums, sort(LibraryList::Albums))
+                .await
+        }
+        Route::LibraryArtists => {
+            api.library_list_page(LibraryList::Artists, sort(LibraryList::Artists))
+                .await
+        }
+        Route::LibrarySongs => {
+            api.library_list_page(LibraryList::Songs, sort(LibraryList::Songs))
+                .await
+        }
+        Route::LibraryPodcasts => fetch_podcasts_page(api, sort(LibraryList::Podcasts)).await,
+        _ => api.page(route, signed_in).await,
+    }
+}
+
+/// Fetches Podcasts subpage: all subscribed shows plus the `RDPN` new-episodes list in parallel.
+async fn fetch_podcasts_page(api: &api::Api, sort: LibrarySort) -> api::Result<Page> {
+    // Drain show continuations up front so `More::Cards` doesn't collide with prepended sections.
+    let shows_fut = async {
+        let mut page = api.library_list_page(LibraryList::Podcasts, sort).await?;
+        while page.more.is_some() {
+            let (next, whole) = api.complete(page).await;
+            page = next;
+            if !whole {
+                break;
+            }
+        }
+        Ok::<Page, String>(page)
+    };
+    let rdpn_route = Route::Playlist("RDPN".into());
+    let rdpn_fut = api.page(&rdpn_route, true);
+    let (shows_res, rdpn_res) = tokio::join!(shows_fut, rdpn_fut);
+    let shows_page = shows_res?;
+    let header = shows_page.header.unwrap_or_else(|| Header {
+        label: tr!("Library").to_owned(),
+        title: LibraryList::Podcasts.title().to_owned(),
+        ..Default::default()
+    });
+    let mut sections = Vec::with_capacity(2);
+    if let Ok(rdpn) = rdpn_res {
+        let episodes = rdpn.into_header_tracks();
+        if !episodes.is_empty() {
+            sections.push(Section::Tracks {
+                title: tr!("New episodes").to_owned(),
+                tracks: episodes,
+                mode: QueueMode::Section,
+                numbered: false,
+            });
+        }
+    }
+    let shows: Vec<Card> = shows_page
+        .sections
+        .into_iter()
+        .flat_map(|section| match section {
+            Section::Cards { cards, .. } => cards,
+            Section::Tracks { .. } => Vec::new(),
+        })
+        .filter(|card| !matches!(card.id.as_str(), "RDPN" | "SE"))
+        .collect();
+    if !shows.is_empty() {
+        sections.push(Section::Cards {
+            title: tr!("Your shows").to_owned(),
+            cards: shows,
+            layout: CardLayout::Grid,
+        });
+    }
+    Ok(Page {
+        header: Some(header),
+        sections,
+        ..Default::default()
+    })
+}
+
+/// Loads every batch of a Library list (`Artists` or `Songs`) for Explore filtering.
+async fn fetch_whole_library_list(api: &api::Api, list: LibraryList) -> api::Result<Page> {
+    let mut page = api.library_list_page(list, LibrarySort::Added).await?;
+    while page.more.is_some() {
+        let (next, whole) = api.complete(page).await;
+        page = next;
+        if !whole {
+            break;
+        }
+    }
+    Ok(page)
 }
 
 impl App {
-    pub(in crate::app) fn navigate(self: &Rc<Self>, route: Route, push: bool) {
+    pub(in crate::app) fn navigate(self: &Rc<Self>, mut route: Route, push: bool) {
         let ui = self.ui();
-        let (generation, from_search) = {
+        let (generation, from_search, hides_podcasts) = {
             let mut state = self.state.borrow_mut();
+            let hides_podcasts = state.settings.hides_podcasts;
+            if hides_podcasts
+                && let Route::Search(
+                    query,
+                    Some(api::SearchKind::Podcasts | api::SearchKind::Episodes),
+                ) = route
+            {
+                route = Route::Search(query, None);
+            }
             if push {
                 if state.route == route && state.page_generation > 0 {
                     return;
@@ -44,13 +204,22 @@ impl App {
             let from_search = matches!(state.route, Route::Search(..));
             state.route = route.clone();
             state.page_generation += 1;
+            state.section_scroll_rows.clear();
+            state.letter_index.clear();
             let online = state.account_history();
             state.history_shown =
                 (route == Route::History).then_some((state.page_generation, online));
-            (state.page_generation, from_search)
+            (state.page_generation, from_search, hides_podcasts)
         };
-        // Its rows go without a leave.
+        // Its rows go without a leave, and selection belongs only to the old page.
+        self.clear_page_selection();
         self.forget_guess();
+        if route != Route::Home {
+            self.cancel_home_art_prefetch();
+        }
+        if push {
+            self.prefetch_card_header(&route);
+        }
         self.update_nav(&ui);
         ui.invoke_close_search();
         let signed_in = self.state.borrow().signed_in;
@@ -60,6 +229,8 @@ impl App {
                 // Song lists with a header, as a playlist's.
                 Route::Playlist(_)
                 | Route::Podcast(_)
+                | Route::LibrarySongs
+                | Route::LocalPlaylist(_)
                 | Route::History
                 | Route::LocalFiles
                 | Route::Downloads
@@ -71,7 +242,14 @@ impl App {
                 Route::Home if signed_in => "home",
                 Route::Home => "trending",
                 Route::Explore => "chips",
-                Route::Library | Route::ReleaseRadar | Route::Uploads(_) => "grid",
+                Route::Library
+                | Route::LibraryPlaylists
+                | Route::LibraryAlbums
+                | Route::LibraryArtists
+                | Route::LibraryPodcasts
+                | Route::Folder(_)
+                | Route::ReleaseRadar
+                | Route::Uploads(_) => "grid",
                 Route::Search(_, None) => "search",
                 Route::Search(_, Some(kind)) if kind.songs() => "songs",
                 Route::Search(..) => "cards",
@@ -81,6 +259,8 @@ impl App {
         ui.set_page_loading(true);
         let global = ui.global::<ApiGlobal>();
         global.set_history_shown(route == Route::History);
+        global.set_local_playlist(matches!(route, Route::LocalPlaylist(_)));
+        global.set_letter_scroller(false);
         // Until the page loads and says whether it is one.
         global.set_uploads_shown(false);
         global.set_upload_album(false);
@@ -90,10 +270,13 @@ impl App {
         match &route {
             Route::Search(query, kind) => {
                 ui.set_search_text(query.into());
-                // Kept from the search before, so its pills aren't made again.
-                if !from_search {
-                    let filters: Vec<SharedString> =
-                        api::SearchKind::filter_labels().map(Into::into).collect();
+                let expected = search_filter_count(hides_podcasts);
+                // Kept from the search before unless podcast visibility changed.
+                if !from_search || global.get_page_filters().row_count() != expected {
+                    let filters: Vec<SharedString> = api::SearchKind::filter_labels()
+                        .take(expected)
+                        .map(Into::into)
+                        .collect();
                     global.set_page_filters(ModelRc::new(VecModel::from(filters)));
                 }
                 global.set_page_filter(api::SearchKind::filter(*kind));
@@ -110,15 +293,41 @@ impl App {
         }
 
         if route == Route::Library && !signed_in {
+            let page =
+                library::local_library::local_library_page(&self.state.borrow().local_library);
             ui.set_page_loading(false);
-            self.show_error(tr!("Sign in to see your playlists, albums and artists.").into());
-            ui.set_sign_in_open(true);
+            match page {
+                Some(page) => self.show_page(page),
+                None => self
+                    .show_error(tr!("Sign in to see your playlists, albums and artists.").into()),
+            }
+            return;
+        }
+        if matches!(
+            route,
+            Route::LibraryPlaylists
+                | Route::LibraryAlbums
+                | Route::LibraryArtists
+                | Route::LibrarySongs
+                | Route::LibraryPodcasts
+        ) && !signed_in
+        {
+            ui.set_page_loading(false);
+            self.show_error(tr!("Sign in to see your library.").into());
             return;
         }
         // Signed in, the History page is the account's own, fetched fresh
         // each visit; the local one stands in when plays aren't sent there.
         let online_history = self.state.borrow().account_history();
         match route {
+            Route::Folder(id) => {
+                self.show_folder_page(&id);
+                return;
+            }
+            Route::LocalPlaylist(id) => {
+                self.show_local_playlist(&id);
+                return;
+            }
             Route::History if !online_history => {
                 self.show_local_history();
                 return;
@@ -143,10 +352,12 @@ impl App {
         }
 
         // An expired copy shows while a fresh one loads behind it.
-        if let Some((page, fresh, cached_at)) = self.cached_page(&route) {
+        if let Some((page, fresh, cached_version)) = self.cached_page(&route) {
             self.show_loaded(page);
             if !fresh {
-                self.refresh_page(route, signed_in, generation, cached_at);
+                self.refresh_page(route, signed_in, generation, cached_version);
+            } else if route == Route::Home && signed_in {
+                self.load_account_photo(false);
             }
             return;
         }
@@ -170,16 +381,449 @@ impl App {
         }
     }
 
-    /// The copy kept on disk shows at once, as expired, while a fresh one
-    /// loads behind it; without one, the page loads as any other.
+    /// Shows `Route::Folder(id)`, refreshing playlist metadata from Library caches when present.
+    pub(in crate::app) fn show_folder_page(self: &Rc<Self>, id: &str) {
+        let page = {
+            let state = self.state.borrow();
+            state
+                .settings
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .map(|folder| {
+                    let fresh_card = |kind: CardKind, card_id: &str| -> Option<&Card> {
+                        [Route::Library, Route::LibraryPlaylists]
+                            .iter()
+                            .filter_map(|r| state.page_cache.get(r))
+                            .flat_map(|(p, _)| p.sections.iter())
+                            .flat_map(Section::cards)
+                            .chain(&state.library)
+                            .find(|c| c.kind == kind && c.id == card_id)
+                    };
+                    let cards: Vec<Card> = folder
+                        .playlists
+                        .iter()
+                        .map(|card| {
+                            fresh_card(card.kind, &card.id)
+                                .cloned()
+                                .unwrap_or_else(|| card.clone())
+                        })
+                        .collect();
+                    let count = cards.len() as u64;
+                    let header = Header {
+                        label: tr!("Folder").to_owned(),
+                        title: folder.name.clone(),
+                        meta: trn!("{n} playlist", "{n} playlists", count),
+                        ..Default::default()
+                    };
+                    let sections = if cards.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Section::Cards {
+                            title: String::new(),
+                            cards,
+                            layout: CardLayout::Grid,
+                        }]
+                    };
+                    Page {
+                        header: Some(header),
+                        sections,
+                        ..Default::default()
+                    }
+                })
+        };
+        self.show_or_empty(page, tr!("This folder doesn't exist."));
+    }
+
+    /// Refreshes the sidebar and redraws Library, Library subpages, Folder or LocalPlaylist.
+    pub(in crate::app) fn refresh_library_view(self: &Rc<Self>) {
+        self.list_library();
+        let ui = self.ui();
+        let (route, signed_in, loading, more, paused) = {
+            let state = self.state.borrow();
+            (
+                state.route.clone(),
+                state.signed_in,
+                ui.get_page_loading(),
+                state.page.more.is_some(),
+                state.more_paused == Some(state.page_generation),
+            )
+        };
+        match route {
+            Route::Library if !signed_in => {
+                let page =
+                    library::local_library::local_library_page(&self.state.borrow().local_library);
+                self.prepare_reshow();
+                ui.set_page_loading(false);
+                match page {
+                    Some(page) => {
+                        ui.set_page_error(SharedString::new());
+                        self.show_page(page);
+                    }
+                    None => self.show_error(
+                        tr!("Sign in to see your playlists, albums and artists.").into(),
+                    ),
+                }
+            }
+            Route::Folder(id) => {
+                self.prepare_reshow();
+                self.show_folder_page(&id);
+            }
+            Route::LocalPlaylist(id) => {
+                self.prepare_reshow();
+                self.show_local_playlist(&id);
+            }
+            Route::Library
+            | Route::LibraryPlaylists
+            | Route::LibraryAlbums
+            | Route::LibraryArtists
+            | Route::LibrarySongs
+            | Route::LibraryPodcasts
+                if !loading && (!more || paused) =>
+            {
+                let cached = self
+                    .state
+                    .borrow()
+                    .page_cache
+                    .get(&route)
+                    .map(|(page, _)| page.clone());
+                self.prepare_reshow();
+                match cached {
+                    Some(page) => self.show_page(page),
+                    None => self.navigate(route, false),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens a section's "More" destination or playlist import action.
+    pub(in crate::app) fn open_section_more(self: &Rc<Self>, route: &str) {
+        if let Some(id) = route.strip_prefix("playlist:") {
+            if !id.is_empty() {
+                self.navigate(Route::Playlist(id.to_owned()), true);
+            }
+            return;
+        }
+        match route {
+            "library-playlists" => self.navigate(Route::LibraryPlaylists, true),
+            "library-albums" => self.navigate(Route::LibraryAlbums, true),
+            "library-artists" => self.navigate(Route::LibraryArtists, true),
+            "library-songs" => self.navigate(Route::LibrarySongs, true),
+            "library-podcasts" => self.navigate(Route::LibraryPodcasts, true),
+            "import-file" => self.import_from_file(),
+            "import-spotify" => self.import_from_spotify(),
+            "release-radar" => self.navigate(Route::ReleaseRadar, true),
+            "replay" => self.navigate(
+                Route::Replay(ReplayPeriod::Month(library::replay::this_month())),
+                true,
+            ),
+            "uploads" => self.navigate(Route::Uploads(UploadList::Songs), true),
+            "uploaded-albums" => self.navigate(Route::Uploads(UploadList::Albums), true),
+            "uploaded-artists" => self.navigate(Route::Uploads(UploadList::Artists), true),
+            _ => {}
+        }
+    }
+
+    /// Drops cached Explore "Your artists" data so the next visit reloads for the new locale.
+    pub(in crate::app) fn invalidate_explore_artists(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.library_artists_ids.clear();
+            state.library_artists_names.clear();
+            state.library_artists_rev = None;
+            state.liked_artist_ids.clear();
+            state.liked_artist_names.clear();
+            state.liked_artists_rev = None;
+        }
+        self.explore_artists_ticket
+            .set(self.explore_artists_ticket.get().wrapping_add(1));
+        self.explore_artists_queued.set(false);
+        EXPLORE_ARTISTS_ACTIVE.with(|active| active.set(false));
+        let _ = settings::LIBRARY_ARTISTS_SAVES.ticket();
+        settings::LibraryArtistsDisk::remove();
+        super::page::clear_explore_radar();
+    }
+
+    /// Loads Library's Artists, liked songs' credited artists and cached Radar releases for Explore,
+    /// reusing the 24-hour disk cache when revisions are untouched and serialising concurrent runs.
+    pub(in crate::app) fn ensure_explore_artists(self: &Rc<Self>, generation: u64) {
+        let (
+            account,
+            artists_rev,
+            songs_rev,
+            need_artists,
+            need_liked,
+            need_radar,
+            try_disk_artists,
+            try_disk_liked,
+        ) = {
+            let state = self.state.borrow();
+            if state.route != Route::Explore
+                || !state.signed_in
+                || state.settings.new_releases != settings::NewReleases::YourArtists
+            {
+                return;
+            }
+            let need_artists =
+                state.library_artists_rev != Some((state.account, state.artists_revision));
+            let need_liked = state.liked_artists_rev != Some((state.account, state.songs_revision));
+            let need_radar = !super::page::explore_radar_fresh(state.account);
+            if !need_artists && !need_liked && !need_radar {
+                return;
+            }
+            let try_disk_artists =
+                need_artists && state.artists_revision == 0 && state.library_artists_rev.is_none();
+            let try_disk_liked =
+                need_liked && state.songs_revision == 0 && state.liked_artists_rev.is_none();
+            (
+                state.account,
+                state.artists_revision,
+                state.songs_revision,
+                need_artists,
+                need_liked,
+                need_radar,
+                try_disk_artists,
+                try_disk_liked,
+            )
+        };
+        if EXPLORE_ARTISTS_ACTIVE.with(Cell::get) {
+            self.explore_artists_queued.set(true);
+            return;
+        }
+        EXPLORE_ARTISTS_ACTIVE.with(|active| active.set(true));
+        let ticket = self.explore_artists_ticket.get().wrapping_add(1);
+        self.explore_artists_ticket.set(ticket);
+        self.explore_artists_queued.set(false);
+
+        let api = self.api.clone();
+        let rt = self.rt.clone();
+        self.spawn(
+            async move {
+                let disk = if need_artists || need_liked {
+                    rt.spawn_blocking(settings::LibraryArtistsDisk::load)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                let disk_artists = try_disk_artists
+                    .then(|| {
+                        disk.as_ref().filter(|d| d.artists_fresh()).map(|d| {
+                            (
+                                d.library_ids.iter().cloned().collect::<HashSet<_>>(),
+                                d.library_names.iter().cloned().collect::<HashSet<_>>(),
+                            )
+                        })
+                    })
+                    .flatten();
+                let disk_liked = try_disk_liked
+                    .then(|| {
+                        disk.as_ref().filter(|d| d.liked_fresh()).map(|d| {
+                            (
+                                d.liked_ids.iter().cloned().collect::<HashSet<_>>(),
+                                d.liked_names.iter().cloned().collect::<HashSet<_>>(),
+                            )
+                        })
+                    })
+                    .flatten();
+                let fetch_artists = need_artists && disk_artists.is_none();
+                let fetch_liked = need_liked && disk_liked.is_none();
+
+                let artists_fut = async {
+                    if fetch_artists {
+                        Some(fetch_whole_library_list(&api, LibraryList::Artists).await)
+                    } else {
+                        None
+                    }
+                };
+                let liked_fut = async {
+                    if fetch_liked {
+                        Some(fetch_whole_library_list(&api, LibraryList::Songs).await)
+                    } else {
+                        None
+                    }
+                };
+                let radar_fut = async {
+                    if need_radar {
+                        let now = PageStamp::unix_now();
+                        rt.spawn_blocking(move || settings::Radar::load(now).releases_cards())
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    }
+                };
+                let (artists_res, liked_res, radar_cards) =
+                    tokio::join!(artists_fut, liked_fut, radar_fut);
+                Some((
+                    (disk, disk_artists, disk_liked),
+                    (artists_res, liked_res),
+                    radar_cards,
+                ))
+            },
+            move |app, result| {
+                if app.explore_artists_ticket.get() != ticket {
+                    return;
+                }
+                EXPLORE_ARTISTS_ACTIVE.with(|active| active.set(false));
+                let Some((
+                    (disk, disk_artists, disk_liked),
+                    (artists_res, liked_res),
+                    radar_cards,
+                )) = result
+                else {
+                    return;
+                };
+                let loading = app.ui().get_page_loading();
+                let (reshow, save_disk, rerun) = {
+                    let mut state = app.state.borrow_mut();
+                    if state.account != account {
+                        return;
+                    }
+                    if let Some(cards) = radar_cards {
+                        super::page::store_explore_radar(account, cards);
+                    }
+                    let mut fetched_liked = false;
+                    if let Some((ids, names)) = disk_liked
+                        && state
+                            .liked_artists_rev
+                            .is_none_or(|(acc, r)| acc != account || r <= songs_rev)
+                    {
+                        state.liked_artist_ids = ids;
+                        state.liked_artist_names = names;
+                        state.liked_artists_rev = Some((account, songs_rev));
+                    } else if let Some(Ok(page)) = liked_res
+                        && state
+                            .liked_artists_rev
+                            .is_none_or(|(acc, r)| acc != account || r <= songs_rev)
+                    {
+                        let mut ids = HashSet::new();
+                        let mut names = HashSet::new();
+                        for section in &page.sections {
+                            if let Section::Tracks { tracks, .. } = section {
+                                for track in tracks {
+                                    for artist in &track.artists {
+                                        if let Some(id) = artist.id.as_deref()
+                                            && !id.is_empty()
+                                        {
+                                            ids.insert(id.to_owned());
+                                        }
+                                        let folded = super::page::fold_artist_name(&artist.name);
+                                        if !folded.is_empty() {
+                                            names.insert(folded);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        state.liked_artist_ids = ids;
+                        state.liked_artist_names = names;
+                        state.liked_artists_rev = Some((account, songs_rev));
+                        fetched_liked = true;
+                    }
+                    let mut fetched_artists = false;
+                    if let Some((ids, names)) = disk_artists
+                        && state
+                            .library_artists_rev
+                            .is_none_or(|(acc, r)| acc != account || r <= artists_rev)
+                    {
+                        state.library_artists_ids = ids;
+                        state.library_artists_names = names;
+                        state.library_artists_rev = Some((account, artists_rev));
+                    } else if let Some(Ok(page)) = artists_res
+                        && state
+                            .library_artists_rev
+                            .is_none_or(|(acc, r)| acc != account || r <= artists_rev)
+                    {
+                        let mut ids = HashSet::new();
+                        let mut names = HashSet::new();
+                        for section in &page.sections {
+                            for card in section.cards() {
+                                if !card.id.is_empty() {
+                                    ids.insert(card.id.clone());
+                                }
+                                let folded = super::page::fold_artist_name(&card.title);
+                                if !folded.is_empty() {
+                                    names.insert(folded);
+                                }
+                            }
+                        }
+                        state.library_artists_ids = ids;
+                        state.library_artists_names = names;
+                        state.library_artists_rev = Some((account, artists_rev));
+                        fetched_artists = true;
+                    }
+                    let save_disk = (fetched_artists || fetched_liked).then(|| {
+                        let now = PageStamp::unix_now();
+                        let mut updated = disk.unwrap_or_default();
+                        if fetched_artists {
+                            updated.artists_fetched_at = now;
+                            updated.library_ids =
+                                state.library_artists_ids.iter().cloned().collect();
+                            updated.library_names =
+                                state.library_artists_names.iter().cloned().collect();
+                        }
+                        if fetched_liked {
+                            updated.liked_fetched_at = now;
+                            updated.liked_ids = state.liked_artist_ids.iter().cloned().collect();
+                            updated.liked_names =
+                                state.liked_artist_names.iter().cloned().collect();
+                        }
+                        updated
+                    });
+                    let same_explore = state.route == Route::Explore
+                        && state.page_generation >= generation
+                        && !loading
+                        && state.settings.new_releases == settings::NewReleases::YourArtists;
+                    let reshow = same_explore
+                        .then(|| {
+                            state
+                                .page_cache
+                                .get(&Route::Explore)
+                                .map(|(p, _)| p.clone())
+                        })
+                        .flatten();
+                    let rerun = app.explore_artists_queued.replace(false)
+                        || state.artists_revision != artists_rev
+                        || state.songs_revision != songs_rev;
+                    (reshow, save_disk, rerun)
+                };
+                if let Some(updated) = save_disk {
+                    let save_ticket = settings::LIBRARY_ARTISTS_SAVES.ticket();
+                    app.rt.spawn_blocking(move || {
+                        updated.save(save_ticket);
+                    });
+                }
+                if let Some(page) = reshow {
+                    app.prepare_reshow();
+                    app.show_page(page);
+                }
+                if rerun {
+                    let current_gen = app.state.borrow().page_generation;
+                    app.ensure_explore_artists(current_gen);
+                }
+            },
+        );
+    }
+
+    /// Shows the disk copy at once; skips revalidation while still within its per-route TTL,
+    /// and refreshes behind it when expired or stripped.
     fn load_kept_page(self: &Rc<Self>, route: Route, signed_in: bool, generation: u64) {
         let asked = route.clone();
-        let (account, revision, edits) = {
+        let (account, revision, edits, language, region) = {
             let state = self.state.borrow();
             let edits = state.page_edits.get(&route).copied();
-            (state.account, state.library_revision, edits)
+            (
+                state.account,
+                state.library_revision,
+                edits,
+                state.settings.content_language.clone(),
+                state.settings.content_region.clone(),
+            )
         };
-        let shown = move |app: &Rc<Self>, kept: Option<Page>| {
+        let shown = move |app: &Rc<Self>, kept: Option<(Page, Option<u64>)>| {
             let stands = {
                 let state = app.state.borrow();
                 if state.page_generation != generation {
@@ -191,25 +835,42 @@ impl App {
                     && state.page_edits.get(&route).copied() == edits
                     && !state.page_cache.contains_key(&route)
             };
-            let Some(page) = kept.filter(|_| stands) else {
+            let Some((page, disk_fetched_at)) = kept.filter(|_| stands) else {
                 return app.fetch_page(route, signed_in, generation);
             };
-            let at = (Instant::now().checked_sub(PAGE_FRESH_FOR)).unwrap_or_else(Instant::now);
-            app.admit_page(route.clone(), page.clone(), at);
+            let stripped = is_stripped_own_playlist(&route, &page, signed_in);
+            let fetched_at = if stripped {
+                0
+            } else {
+                disk_fetched_at.unwrap_or(0)
+            };
+            let stamp = app.admit_page(route.clone(), page.clone(), fetched_at);
+            let fresh = settings::page_is_fresh(&route, Some(fetched_at), PageStamp::unix_now());
             app.ui().set_page_loading(false);
-            app.show_page(page);
-            app.refresh_page(route, signed_in, generation, at);
+            app.show_loaded(page);
+            if !fresh {
+                app.refresh_page(route, signed_in, generation, stamp.version);
+            }
         };
-        let load = self.rt.spawn_blocking(move || settings::load_page(&asked));
+        let load = self.rt.spawn_blocking(move || {
+            settings::load_page_with_age(&asked, language.as_deref(), region.as_deref())
+        });
         self.spawn(load, move |app, kept| shown(app, kept.ok().flatten()));
     }
 
     fn fetch_page(self: &Rc<Self>, route: Route, signed_in: bool, generation: u64) {
         let api = self.api.clone();
         let asked = route.clone();
-        let account = self.state.borrow().account;
+        let (account, sorts, include_podcasts) = {
+            let state = self.state.borrow();
+            (
+                state.account,
+                state.settings.library_sorts.clone(),
+                !state.settings.hides_podcasts,
+            )
+        };
         self.spawn(
-            async move { api.page(&asked, signed_in).await },
+            async move { fetch_route(&api, &asked, signed_in, &sorts, include_podcasts).await },
             move |app, result| {
                 // The history isn't cached, so a song just played shows, nor
                 // a page of an account since signed out of.
@@ -219,16 +880,18 @@ impl App {
         );
     }
 
-    /// The cached copy of `route`, whether it is fresh, and when it was cached.
-    pub(in crate::app) fn cached_page(&self, route: &Route) -> Option<(Page, bool, Instant)> {
-        self.state
-            .borrow()
-            .page_cache
-            .get(route)
-            .and_then(|(page, at)| {
-                let fresh = at.elapsed() < PAGE_FRESH_FOR;
-                (fresh || shows_expired(route, page)).then(|| (page.clone(), fresh, *at))
-            })
+    /// The cached copy of `route`, whether it is fresh, and its stamp version.
+    pub(in crate::app) fn cached_page(&self, route: &Route) -> Option<(Page, bool, u64)> {
+        let now = PageStamp::unix_now();
+        let mut state = self.state.borrow_mut();
+        let (page, stamp) = state.page_cache.get(route)?;
+        let fresh = settings::page_is_fresh(route, Some(stamp.fetched_at), now);
+        if !fresh && !shows_expired(page) {
+            return None;
+        }
+        let found = (page.clone(), fresh, stamp.version);
+        state.touch_page_stamp(route);
+        Some(found)
     }
 
     fn page_loaded(
@@ -256,33 +919,52 @@ impl App {
         }
     }
 
-    /// Fetches the whole of the expired page on screen, cached at `cached_at`,
-    /// and swaps it in where the user has scrolled to should it differ, or
-    /// takes it without redrawing should it show the same. A failure keeps the copy.
+    /// Refreshes the expired page on screen (matching `cached_version`) and swaps it in where the
+    /// user has scrolled should it differ, or takes it without redrawing when unchanged.
     fn refresh_page(
         self: &Rc<Self>,
         route: Route,
         signed_in: bool,
         generation: u64,
-        cached_at: Instant,
+        cached_version: u64,
     ) {
         let home = route == Route::Home && signed_in;
         if home {
-            // As with each fresh feed, so a changed picture shows.
-            self.load_account_photo();
+            // Checked at most once per 24 h unless forced on sign-in.
+            self.load_account_photo(false);
         }
-        let revision = self.state.borrow().library_revision;
+        let (revision, edits, sorts, include_podcasts, oldest_first, songs_by_artist) = {
+            let state = self.state.borrow();
+            let oldest_first = matches!(
+                &route,
+                Route::Podcast(id) if state.settings.oldest_first_shows.contains(id)
+            );
+            let songs_by_artist = route == Route::LibrarySongs
+                && state.settings.library_sort(LibraryList::Songs) == LibrarySort::Artist;
+            (
+                state.library_revision,
+                state.page_edits.get(&route).copied(),
+                state.settings.library_sorts.clone(),
+                !state.settings.hides_podcasts,
+                oldest_first,
+                songs_by_artist,
+            )
+        };
         let api = self.api.clone();
         let asked = route.clone();
-        let edits = self.state.borrow().page_edits.get(&route).copied();
         self.spawn(
             async move {
-                let mut page = api.page(&asked, signed_in).await?;
-                while page.more.is_some() {
-                    let whole;
-                    (page, whole) = api.complete(page).await;
-                    if !whole {
-                        return Err("part of it failed".to_owned());
+                let mut page =
+                    fetch_route(&api, &asked, signed_in, &sorts, include_podcasts).await?;
+                let needs_full =
+                    super::page::needs_full_page_with(&asked, &page, oldest_first, songs_by_artist);
+                if !asked.pages_on_scroll() || needs_full {
+                    while page.more.is_some() {
+                        let whole;
+                        (page, whole) = api.complete(page).await;
+                        if !whole {
+                            return Err("part of it failed".to_owned());
+                        }
                     }
                 }
                 Ok(page)
@@ -295,15 +977,13 @@ impl App {
                         return;
                     }
                 };
-                // Put in order for the comparison, so shown without sorting again.
-                let mut sorted = None;
-                let (ours, swap, adopt) = {
+                let (ours, current, swap, adopt) = {
                     let state = app.state.borrow();
                     // Gone, as after a like or signing out, it is to load
                     // afresh. Still ours, it is cached even once the user has
                     // moved on. Replaced while still on screen, it was by an
                     // earlier refresh from a visit left and come back to.
-                    let Some((cached, at)) = state.page_cache.get(&route) else {
+                    let Some((cached, stamp)) = state.page_cache.get(&route) else {
                         return;
                     };
                     if state.page_edits.get(&route).copied() != edits {
@@ -313,7 +993,7 @@ impl App {
                     if state.library_revision != revision {
                         super::page::keep_library_state(&mut page, Some(cached));
                     }
-                    let ours = *at == cached_at;
+                    let ours = stamp.version == cached_version;
                     let current = state.page_generation == generation;
                     if !ours && !current {
                         return;
@@ -321,31 +1001,22 @@ impl App {
                     // Home's shelves differ on every load and Home never moves
                     // what is shown, so its fresh feed waits for the next visit.
                     let (swap, adopt) = if current && !home {
-                        // Against the fresh copy as it would show.
-                        let shown_as = if super::page::orders_albums(&state, &page) {
-                            let mut sections = page.sections.clone();
-                            api::sort_by_artist(&mut sections);
-                            &*sorted.insert(sections)
-                        } else {
-                            &page.sections
-                        };
-                        let same =
-                            state.page.header == page.header && state.page.sections == *shown_as;
+                        let same = cached.header == page.header && cached.sections == page.sections;
                         // The disk's copy of an own playlist lacks its entry IDs,
                         // which no row shows, so it takes them without redrawing.
                         let adopt = !same
                             && page.header.as_ref().is_some_and(|h| h.editable)
                             && settings::kept_alike(
-                                (&state.page.header, &state.page.sections),
-                                (&page.header, shown_as),
+                                (&cached.header, &cached.sections),
+                                (&page.header, &page.sections),
                             );
                         (!same && !adopt, adopt)
                     } else {
                         (false, false)
                     };
-                    (ours, swap, adopt)
+                    (ours, current, swap, adopt)
                 };
-                if ours && home {
+                if ours && home && page.more.is_none() {
                     app.save_home(page.sections.clone());
                 }
                 log::debug!(
@@ -362,6 +1033,9 @@ impl App {
                 );
                 if !swap && !adopt {
                     if ours {
+                        if home && current {
+                            app.prefetch_home_art(&page);
+                        }
                         app.cache_page(route, page);
                     }
                     return;
@@ -369,21 +1043,13 @@ impl App {
                 if ours {
                     app.cache_page(route, page.clone());
                 }
-                let arranged = sorted.is_some();
-                if let Some(sections) = sorted {
-                    page.sections = sections;
-                }
                 if adopt {
                     app.state.borrow_mut().page = page;
                     app.offer_edits();
                     return;
                 }
                 app.prepare_reshow();
-                if arranged {
-                    app.show_arranged(page);
-                } else {
-                    app.show_loaded(page);
-                }
+                app.show_loaded(page);
             },
         );
     }
@@ -400,38 +1066,78 @@ impl App {
     /// Should the feed fail before any of it shows, the last whole one stands
     /// in, or the charts: rather that than a fresh one missing shelves.
     fn load_personal_home(self: &Rc<Self>, generation: u64) {
-        // Asked with each fresh feed, so a changed or failed picture shows
-        // within minutes.
-        self.load_account_photo();
+        enum PersonalHome {
+            FreshDisk(Page, u64),
+            Fetched(Page),
+            Fallback(Vec<Section>),
+        }
+
+        // Checked at most once per 24 h unless forced on sign-in.
+        self.load_account_photo(false);
         let api = self.api.clone();
         let ahead = self.home_ahead.take();
+        let account = self.state.borrow().account;
         self.spawn(
             async move {
-                let result = match ahead {
-                    Some(ahead) => ahead.await.unwrap_or_else(|e| Err(e.to_string())),
-                    None => api.page(&Route::Home, true).await,
+                let outcome = match ahead {
+                    Some(ahead) => ahead
+                        .await
+                        .unwrap_or_else(|e| HomeAheadOutcome::Fetched(Err(e.to_string()))),
+                    None => {
+                        HomeAheadOutcome::Fetched(api.page(&Route::Home, true).await.map(Box::new))
+                    }
                 };
-                result.map_err(|e| {
-                    log::warn!("could not load the personal home feed: {e}");
-                    settings::load_home().map(api::arrange_home)
-                })
+                match outcome {
+                    HomeAheadOutcome::FreshDisk(sections, fetched_at) => {
+                        Some(PersonalHome::FreshDisk(
+                            Page {
+                                sections: api::arrange_home(sections),
+                                ..Page::default()
+                            },
+                            fetched_at,
+                        ))
+                    }
+                    HomeAheadOutcome::Fetched(Ok(page)) => Some(PersonalHome::Fetched(*page)),
+                    HomeAheadOutcome::Fetched(Err(e)) => {
+                        log::warn!("could not load the personal home feed: {e}");
+                        tokio::task::spawn_blocking(|| settings::load_home().map(api::arrange_home))
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(PersonalHome::Fallback)
+                    }
+                }
             },
-            move |app, result| match result {
-                Ok(page) => {
+            move |app, outcome| match outcome {
+                Some(PersonalHome::FreshDisk(page, fetched_at)) => {
+                    if app.state.borrow().page_generation != generation {
+                        return;
+                    }
+                    if app.state.borrow().account == account {
+                        app.admit_page(Route::Home, page.clone(), fetched_at);
+                    }
+                    app.ui().set_page_loading(false);
+                    app.show_loaded(page);
+                }
+                Some(PersonalHome::Fetched(page)) => {
+                    let same_account = app.state.borrow().account == account;
                     // A feed still arriving is saved once whole.
-                    if page.more.is_none() && app.state.borrow().page_generation == generation {
+                    if same_account
+                        && page.more.is_none()
+                        && app.state.borrow().page_generation == generation
+                    {
                         app.save_home(page.sections.clone());
                     }
-                    app.page_loaded(generation, Ok(page), Some(Route::Home));
+                    app.page_loaded(generation, Ok(page), same_account.then_some(Route::Home));
                 }
-                Err(Some(sections)) => {
+                Some(PersonalHome::Fallback(sections)) => {
                     let page = Page {
                         sections,
                         ..Default::default()
                     };
                     app.page_loaded(generation, Ok(page), None);
                 }
-                Err(None) => {
+                None => {
                     if app.state.borrow().page_generation == generation {
                         app.show_public_home(generation);
                     }
@@ -450,37 +1156,38 @@ impl App {
     }
 
     pub(in crate::app) fn save_home(self: &Rc<Self>, sections: Vec<api::Section>) {
-        if !self.state.borrow().signed_in {
+        let (signed_in, language, region) = {
+            let state = self.state.borrow();
+            (
+                state.signed_in,
+                state.settings.content_language.clone(),
+                state.settings.content_region.clone(),
+            )
+        };
+        if !signed_in {
             return;
         }
-        self.spawn(async move { settings::save_home(&sections) }, |_, ()| {});
+        let save = self.rt.spawn_blocking(move || {
+            settings::save_home_for(&sections, language.as_deref(), region.as_deref());
+        });
+        self.spawn(save, |_, _| {});
     }
 
     pub(in crate::app) fn cache_page(&self, route: Route, page: Page) {
-        self.admit_page(route.clone(), page, Instant::now());
+        self.admit_page(route.clone(), page, PageStamp::unix_now());
         self.keep_on_disk(&route);
     }
 
-    /// Into the memory cache alone, as cached at `at`.
-    fn admit_page(&self, route: Route, page: Page, at: Instant) {
+    /// Into the memory cache alone, stamped with `fetched_at` (`0` = expired / forced refresh).
+    fn admit_page(&self, route: Route, page: Page, fetched_at: u64) -> PageStamp {
+        let now = PageStamp::unix_now();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        let cache = &mut state.page_cache;
-        // Expired pages are kept to show while they reload, but not those
-        // `navigate` loads afresh.
-        cache.retain(|kept, (copy, at)| at.elapsed() < PAGE_FRESH_FOR || shows_expired(kept, copy));
-        if !cache.contains_key(&route)
-            && cache.len() >= PAGE_CACHE_SIZE
-            && let Some(oldest) = cache
-                .iter()
-                // Never the page shown, whose refresh may be on its way.
-                .filter(|(kept, _)| **kept != state.route)
-                .min_by_key(|(_, (_, at))| *at)
-                .map(|(r, _)| r.clone())
-        {
-            cache.remove(&oldest);
-        }
-        cache.insert(route, (page, at));
+        let current = state.route.clone();
+        prune_page_cache(&mut state.page_cache, &route, &current, now);
+        let stamp = state.next_page_stamp(fetched_at);
+        state.page_cache.insert(route, (page, stamp));
+        stamp
     }
 
     /// Saves the cached copy to disk off the UI thread, else removes the
@@ -489,14 +1196,34 @@ impl App {
         if !settings::keeps_page(route) {
             return;
         }
-        let page = (self.state.borrow().page_cache.get(route))
-            .map(|(page, _)| page)
-            .filter(|page| settings::worth_saving(page))
-            .cloned();
+        let (page, no_overwrite_full, language, region) = {
+            let state = self.state.borrow();
+            let page = state
+                .page_cache
+                .get(route)
+                .map(|(page, _)| page)
+                .filter(|page| settings::worth_saving(page))
+                .cloned();
+            let no_overwrite_full = *route == Route::Library && state.settings.hides_podcasts;
+            (
+                page,
+                no_overwrite_full,
+                state.settings.content_language.clone(),
+                state.settings.content_region.clone(),
+            )
+        };
         let ticket = settings::page_ticket(route);
         let route = route.clone();
-        self.rt
-            .spawn_blocking(move || settings::save_page(&route, page, ticket));
+        self.rt.spawn_blocking(move || {
+            settings::save_page_with_flags(
+                &route,
+                page,
+                ticket,
+                no_overwrite_full,
+                language.as_deref(),
+                region.as_deref(),
+            );
+        });
     }
 
     /// Out of the cache and off the disk, so it next loads afresh.
@@ -527,14 +1254,31 @@ impl App {
         }
     }
 
-    /// A page from YouTube, or for uploads, should there be none, the
+    /// A page from YouTube, or for an empty uploaded album or artist, the
     /// message in its place.
     fn show_loaded(self: &Rc<Self>, page: Page) {
-        let none = page.sections.is_empty() && self.state.borrow().route.is_upload();
+        let (none, home, explore_gen) = {
+            let state = self.state.borrow();
+            let none = page.sections.is_empty()
+                && state.route.is_upload()
+                && !matches!(state.route, Route::Uploads(_));
+            let home = state.route == Route::Home;
+            let explore_gen = (state.route == Route::Explore).then_some(state.page_generation);
+            (none, home, explore_gen)
+        };
+        if let Some(generation) = explore_gen {
+            self.ensure_explore_artists(generation);
+        }
+        if home {
+            self.prefetch_home_art(&page);
+        }
         self.show_or_empty(
             (!none).then_some(page),
             tr!("Music you upload to YouTube Music shows up here."),
         );
+        if home {
+            self.maybe_warm_premium_after_home();
+        }
     }
 
     /// A message in place of the page, dropping the last page's scroll and tint.
@@ -551,28 +1295,12 @@ impl App {
         ui.set_page_empty(false);
     }
 
-    /// Redraws Library in place in the new order. If it's still loading,
-    /// the next step does that instead.
+    /// Toggles showing Albums first on artist pages and redraws in place if on one.
     pub(in crate::app) fn set_albums_by_artist(self: &Rc<Self>, on: bool) {
         self.update_settings(|s| s.albums_by_artist = on);
-        let ui = self.ui();
-        let cached = {
-            let state = self.state.borrow();
-            let shown = state.route == Route::Library && state.signed_in && !ui.get_page_loading();
-            // Redrawing now would ask again for the step that's already on its way.
-            if !shown || state.page.more.is_some() {
-                return;
-            }
-            state
-                .page_cache
-                .get(&Route::Library)
-                .map(|(page, _)| page.clone())
-        };
-        self.prepare_reshow();
-        match cached {
-            // Even expired, so the setting alone asks for nothing.
-            Some(page) => self.show_page(page),
-            None => self.navigate(Route::Library, false),
+        let on_artist = matches!(self.state.borrow().route, Route::Artist(_));
+        if on_artist {
+            self.reshow_page();
         }
     }
 
@@ -624,7 +1352,17 @@ impl App {
 
     pub(in crate::app) fn update_nav(&self, ui: &AppWindow) {
         let state = self.state.borrow();
-        ui.set_nav_current(state.route.nav_name().into());
+        let nav = match state.route {
+            Route::LibraryPlaylists
+            | Route::LibraryAlbums
+            | Route::LibraryArtists
+            | Route::LibrarySongs
+            | Route::LibraryPodcasts
+            | Route::Folder(_)
+            | Route::LocalPlaylist(_) => "library",
+            _ => state.route.nav_name(),
+        };
+        ui.set_nav_current(nav.into());
         ui.set_can_back(!state.back.is_empty());
         ui.set_can_forward(!state.forward.is_empty());
     }
@@ -651,6 +1389,11 @@ impl App {
             let state = self.state.borrow();
             match &state.route {
                 Route::Search(query, shown) => {
+                    if index < 0
+                        || index as usize >= search_filter_count(state.settings.hides_podcasts)
+                    {
+                        return;
+                    }
                     let kind = api::SearchKind::from_filter(index);
                     if *shown == kind {
                         return;
@@ -728,5 +1471,113 @@ impl App {
                     },
                 );
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_lru_evicts_least_recently_touched_and_spares_current_route() {
+        let now = 1_750_000_000;
+        let mut cache = HashMap::new();
+        for i in 0..PAGE_CACHE_SIZE {
+            let route = Route::Album(format!("MPREb_{i}"));
+            cache.insert(
+                route,
+                (
+                    Page::default(),
+                    PageStamp {
+                        fetched_at: now,
+                        touched: i as u64 + 1,
+                        version: i as u64 + 1,
+                    },
+                ),
+            );
+        }
+        // Touch the earliest-fetched album so album 1 becomes least recently accessed.
+        cache
+            .get_mut(&Route::Album("MPREb_0".into()))
+            .unwrap()
+            .1
+            .touched = 1_000;
+        let current = Route::Album("MPREb_1".into());
+        let incoming = Route::Album("MPREb_new".into());
+        prune_page_cache(&mut cache, &incoming, &current, now);
+        assert_eq!(cache.len(), PAGE_CACHE_SIZE - 1);
+        assert!(cache.contains_key(&Route::Album("MPREb_0".into())));
+        assert!(
+            cache.contains_key(&current),
+            "never evicts the route on screen"
+        );
+        assert!(
+            !cache.contains_key(&Route::Album("MPREb_2".into())),
+            "evicts lowest access sequence among non-current pages"
+        );
+
+        // Expired partial page drops while an expired complete page stays to show during refresh.
+        let partial_route = Route::Playlist("PLpartial".into());
+        let whole_route = Route::Playlist("PLwhole".into());
+        let partial = Page {
+            more: Some(api::More::Search(String::new())),
+            ..Page::default()
+        };
+        cache.insert(
+            partial_route.clone(),
+            (
+                partial,
+                PageStamp {
+                    fetched_at: 0,
+                    touched: 2_000,
+                    version: 2_000,
+                },
+            ),
+        );
+        cache.insert(
+            whole_route.clone(),
+            (
+                Page::default(),
+                PageStamp {
+                    fetched_at: 0,
+                    touched: 2_001,
+                    version: 2_001,
+                },
+            ),
+        );
+        prune_page_cache(&mut cache, &Route::Home, &current, now);
+        assert!(!cache.contains_key(&partial_route));
+        assert!(cache.contains_key(&whole_route));
+    }
+
+    #[test]
+    fn detects_stripped_own_playlist_copies_on_disk() {
+        let own_disk = Page {
+            header: Some(Header {
+                title: "My Mix".into(),
+                editable: false,
+                saved: None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let other_disk = Page {
+            header: Some(Header {
+                title: "Theirs".into(),
+                editable: false,
+                saved: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let pl = Route::Playlist("PL123".into());
+        assert!(is_stripped_own_playlist(&pl, &own_disk, true));
+        assert!(!is_stripped_own_playlist(&pl, &own_disk, false));
+        assert!(!is_stripped_own_playlist(&pl, &other_disk, true));
+        assert!(!is_stripped_own_playlist(
+            &Route::Album("MPREb_1".into()),
+            &own_disk,
+            true
+        ));
     }
 }
