@@ -8,8 +8,11 @@ use crate::api::{
     Result, Track,
     convert::ROW_THUMB,
     err,
-    innertube::Query,
-    parse::{Navigation, Runs, Sections, Thumbnails, Watch, artists, each, episode},
+    innertube::{Query, masks},
+    parse::{
+        Badge, Navigation, Runs, Sections, Thumbnails, Watch, artists_in, each, episode_in,
+        is_explicit,
+    },
     video_id,
 };
 
@@ -22,34 +25,72 @@ pub struct Details {
     pub lyrics_id: Option<String>,
 }
 
-pub(super) async fn suggestions(q: &Query, query: &str) -> Vec<String> {
+/// `None` when the network call failed, so transient errors aren't cached as empty.
+pub(super) async fn suggestions(q: &Query, query: &str) -> Option<Vec<String>> {
+    let q = q.clone().field_mask(masks::SEARCH_SUGGESTIONS);
     let asked = q.post("music/get_search_suggestions", json!({ "input": query }));
-    asked.await.map(|json| terms(&json)).unwrap_or_default()
+    asked.await.ok().map(|json| terms(&json))
 }
 
 /// Asked as the account, as a private playlist's radio is its owner's alone.
 pub(super) async fn radio(q: &Query, playlist_id: &str) -> Result<Vec<Track>> {
+    let q = q.pinned().signed_in();
+    let signed_in = q.is_signed_in();
+    let q = q.field_mask(masks::radio(signed_in));
+    let lang = q.hl();
     let body = json!({ "playlistId": playlist_id, "params": RADIO });
-    ask(&q.clone().signed_in(), body).await?.tracks()
+    ask(&q, body).await?.tracks_in(&lang)
 }
 
-pub(super) async fn track_radio(q: &Query, id: &str, with_song: bool) -> Result<Vec<Track>> {
+/// Returns the track's radio and, when the first queue item is `id`, any harvested Lyrics tab ID.
+pub(super) async fn track_radio(
+    q: &Query,
+    id: &str,
+    with_song: bool,
+) -> Result<(Vec<Track>, Option<Option<String>>)> {
+    let q = q.pinned().field_mask(masks::radio(false));
+    let lang = q.hl();
     let id = video_id(id)?;
     let mut body = json!({ "playlistId": format!("RDAMVM{id}"), "params": RADIO });
     // Asked with its video, the radio starts with the song itself.
     if with_song {
         body["videoId"] = id.into();
     }
-    ask(q, body).await?.tracks()
+    let next = ask(&q, body).await?;
+    let tracks = next.tracks_in(&lang)?;
+    let lyrics_id = tracks
+        .first()
+        .is_some_and(|t| t.id == id)
+        .then(|| next.lyrics_browse_id())
+        .flatten();
+    Ok((tracks, lyrics_id))
 }
 
-pub(super) async fn details(q: &Query, id: &str) -> Result<Details> {
+/// Lyrics tab browse ID alone from `/next` (`None` = confirmed unavailable).
+pub(super) async fn lyrics_browse_id(q: &Query, id: &str) -> Result<Option<String>> {
     let id = video_id(id)?;
-    ask(q, json!({ "videoId": id })).await?.details(id)
+    let q = q.clone().field_mask(masks::LYRICS_NEXT);
+    ask(&q, json!({ "videoId": id }))
+        .await?
+        .lyrics_browse_id()
+        .ok_or_else(|| "YouTube sent no song details".into())
+}
+
+/// Lyrics tab browse ID plus track duration from `/next`.
+pub(super) async fn lyrics_and_length(q: &Query, id: &str) -> Result<Details> {
+    let id = video_id(id)?;
+    let q = q.clone().field_mask(masks::LYRICS_NEXT_WITH_LENGTH);
+    ask(&q, json!({ "videoId": id })).await?.details(id)
+}
+
+/// Harvests the Lyrics tab browse ID from any `/next` reply (`None` if tabs are absent).
+pub(in crate::api) fn extract_lyrics_browse_id(json: &str) -> Option<Option<String>> {
+    serde_json::from_str::<Next>(json).ok()?.lyrics_browse_id()
 }
 
 /// Plain lyrics' body and source line; none when YouTube has none.
 pub(super) async fn lyrics(q: &Query, lyrics_id: &str) -> Result<Option<(String, String)>> {
+    let q = q.clone().field_mask(masks::PLAIN_LYRICS);
     plain_lyrics(&q.browse(lyrics_id, None).await.map_err(err)?)
 }
 
@@ -147,6 +188,7 @@ struct PanelVideo {
     length_text: Runs,
     /// "Artist • Album • 2022", or for videos "Artist • 250M views".
     long_byline_text: Runs,
+    badges: Vec<Badge>,
     thumbnail: Thumbnails,
     navigation_endpoint: Navigation,
 }
@@ -166,9 +208,9 @@ impl Next {
     }
 
     /// The queue's songs; an empty queue is how YouTube refuses a radio.
-    fn tracks(&self) -> Result<Vec<Track>> {
+    fn tracks_in(&self, language: &str) -> Result<Vec<Track>> {
         let tracks: Vec<Track> = (self.queue().into_iter().flatten())
-            .filter_map(PanelVideo::track)
+            .filter_map(|video| video.track_in(language))
             .collect();
         if tracks.is_empty() {
             return Err("YouTube has no radio for this".into());
@@ -176,14 +218,23 @@ impl Next {
         Ok(tracks)
     }
 
-    fn details(&self, id: &str) -> Result<Details> {
-        let mut queue = self.queue().ok_or("YouTube sent no song details")?;
-        let song = queue.find(|v| v.video_id == id);
-        let lyrics_id = (self.tabs())
+    /// `None` when tabs are absent; `Some(None)` when the Lyrics tab is greyed out or missing.
+    fn lyrics_browse_id(&self) -> Option<Option<String>> {
+        self.tabs().next()?;
+        let id = self
+            .tabs()
             .filter(|t| !t.unselectable)
             .filter_map(|t| t.endpoint.browse_endpoint.as_ref())
             .find(|b| b.page_type() == "MUSIC_PAGE_TYPE_TRACK_LYRICS")
-            .map(|b| b.browse_id.clone());
+            .map(|b| b.browse_id.clone())
+            .filter(|id| !id.is_empty());
+        Some(id)
+    }
+
+    fn details(&self, id: &str) -> Result<Details> {
+        let mut queue = self.queue().ok_or("YouTube sent no song details")?;
+        let song = queue.find(|v| v.video_id == id);
+        let lyrics_id = self.lyrics_browse_id().flatten();
         Ok(Details {
             duration: song.and_then(|v| v.length_text.duration()),
             lyrics_id,
@@ -200,16 +251,16 @@ impl PanelItem {
 }
 
 impl PanelVideo {
-    fn track(self) -> Option<Track> {
+    fn track_in(self, language: &str) -> Option<Track> {
         if self.video_id.is_empty() {
             return None;
         }
         let watch = self.navigation_endpoint.watch_endpoint.as_ref();
         let (artists, episode) = if watch.is_some_and(Watch::is_episode) {
-            let (shows, episode) = episode([&self.long_byline_text]);
+            let (shows, episode) = episode_in([&self.long_byline_text], language);
             (shows, Some(episode))
         } else {
-            (artists(&self.long_byline_text.runs), None)
+            (artists_in(&self.long_byline_text.runs, language), None)
         };
         Some(Track {
             title: self.title.text(),
@@ -219,6 +270,7 @@ impl PanelVideo {
             duration: self.length_text.duration(),
             thumb: self.thumbnail.pick(ROW_THUMB),
             video: watch.is_some_and(Watch::is_video),
+            explicit: is_explicit(&self.badges),
             id: self.video_id,
             ..Default::default()
         })
@@ -364,7 +416,7 @@ mod tests {
             r#"{"playlistPanelVideoRenderer":{"videoId":7}}"#.to_owned(),
             item("anEpisode01", EPISODE, EPISODE_BYLINE),
         ];
-        let tracks = parse(&next(&items)).tracks().unwrap();
+        let tracks = parse(&next(&items)).tracks_in("en").unwrap();
         let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
         let expected = ["yjDMUQPpJk4", "y6120QOlsfU", "wrappedSong", "anEpisode01"];
         assert_eq!(ids, expected, "odd items skipped");
@@ -375,7 +427,7 @@ mod tests {
         assert_eq!(song.album, Some(album));
         assert_eq!(song.duration, Some(176));
         let thumb = song.thumb.as_deref().unwrap();
-        assert!(thumb.ends_with("=w120-h120-l90-rj"));
+        assert!(thumb.ends_with("=w120-h120-l80-rj"));
         assert!(!song.video);
         assert!(tracks[1].video);
         assert_eq!(tracks[1].artist_names(), "Darude");
@@ -388,9 +440,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_explicit_badge_on_queue_items() {
+        let explicit_item = item("exp1", SONG, SONG_BYLINE).replace(
+            r#""videoId":"exp1","#,
+            r#""videoId":"exp1","badges":[{"musicInlineBadgeRenderer":{"icon":{"iconType":"MUSIC_EXPLICIT_BADGE"}}}],"#,
+        );
+        let tracks = parse(&next(&[explicit_item])).tracks_in("en").unwrap();
+        assert!(tracks[0].explicit);
+    }
+
+    #[test]
     fn has_no_radio_without_a_queue() {
-        assert!(parse("{}").tracks().is_err());
-        assert!(parse(&next(&[])).tracks().is_err(), "an empty queue too");
+        assert!(parse("{}").tracks_in("en").is_err());
+        assert!(
+            parse(&next(&[])).tracks_in("en").is_err(),
+            "an empty queue too"
+        );
         assert!(parse("{}").details("y6120QOlsfU").is_err());
     }
 
@@ -405,6 +470,21 @@ mod tests {
         assert_eq!(details.lyrics_id.as_deref(), Some("MPLYt_1"));
         let other = parse(&next(&items)).details("y6120QOlsfU").unwrap();
         assert_eq!(other.duration, None, "only the song's own length");
+    }
+
+    #[test]
+    fn extracts_lyrics_browse_id_without_queue_and_respects_unselectable() {
+        let tabs_only = r#"{"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[
+            {"tabRenderer":{}},
+            {"tabRenderer":{"unselectable":false,"endpoint":{"browseEndpoint":{"browseId":"MPLYt_ok","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_TRACK_LYRICS"}}}}}}
+        ]}}}}}"#;
+        assert_eq!(
+            extract_lyrics_browse_id(tabs_only),
+            Some(Some("MPLYt_ok".into()))
+        );
+        let unselectable = tabs_only.replace("\"unselectable\":false", "\"unselectable\":true");
+        assert_eq!(extract_lyrics_browse_id(&unselectable), Some(None));
+        assert_eq!(extract_lyrics_browse_id("{}"), None);
     }
 
     #[test]
