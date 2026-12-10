@@ -4,10 +4,16 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
+    sync::PoisonError,
     time::{Duration, Instant},
 };
 
-use super::{CHUNK, Download, Keep, Refresh, Source};
+use reqwest::StatusCode;
+
+use super::{
+    CHUNK, Download, DownloadState, KEEP_AHEAD, Keep, Refresh, Source, blocks::State, range_end,
+};
+use crate::streams::{query_ranged_url, sabr::SabrError, send_query_ranged};
 
 const READ_BUF: usize = 64 * 1024;
 const MAX_RETRIES: u32 = 4;
@@ -16,9 +22,9 @@ const MAX_RETRIES: u32 = 4;
 const RIDE_OUT: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
-/// Fresh URLs asked for in a row without a whole range arriving from them:
-/// the same client once more, then each of the others.
-const MAX_REFRESHES: u32 = crate::streams::CLIENT_COUNT as u32;
+/// Fresh URLs asked for in a row without a whole range arriving: each plain
+/// client plus the token path.
+const MAX_REFRESHES: u32 = crate::streams::CLIENT_COUNT as u32 + 1;
 
 impl Download {
     /// With `keep`, the stream is handed to it once whole.
@@ -34,8 +40,8 @@ impl Download {
         let mut failing_since = None;
         let mut buf = vec![0; READ_BUF];
         loop {
-            let (offset, total) = {
-                let mut state = self.state.lock().unwrap();
+            let (offset, total, paced) = {
+                let mut state = self.lock();
                 loop {
                     if state.cancelled {
                         return;
@@ -50,25 +56,42 @@ impl Download {
                         return;
                     }
                     state.evict();
-                    if let Some(offset) = state.next_range() {
-                        break (offset, state.total);
+                    match state.next_range() {
+                        Some(offset) if !state.should_wait(offset) => {
+                            break (offset, state.total, state.pacing.paced);
+                        }
+                        Some(offset) => {
+                            if state.abandoned {
+                                drop(state);
+                                return self.cancel();
+                            }
+                            state = self
+                                .changed
+                                .wait_while(state, |s| {
+                                    !s.cancelled
+                                        && !s.abandoned
+                                        && s.next_range() == Some(offset)
+                                        && s.should_wait(offset)
+                                })
+                                .unwrap_or_else(PoisonError::into_inner);
+                        }
+                        None => {
+                            if state.abandoned {
+                                // Frees the window, and fails any late reader at once.
+                                drop(state);
+                                return self.cancel();
+                            }
+                            state = self
+                                .changed
+                                .wait_while(state, |s| {
+                                    !s.cancelled && !s.abandoned && s.next_range().is_none()
+                                })
+                                .unwrap_or_else(PoisonError::into_inner);
+                        }
                     }
-                    if state.abandoned {
-                        // Frees the window, and fails any late reader at once.
-                        drop(state);
-                        return self.cancel();
-                    }
-                    // The window ahead is held, so on once the reader moves.
-                    let block = state.pos / CHUNK;
-                    state = self
-                        .changed
-                        .wait_while(state, |s| {
-                            !s.cancelled && !s.abandoned && s.pos / CHUNK == block
-                        })
-                        .unwrap();
                 }
             };
-            let error = match self.fetch(&source, offset, total, &mut buf) {
+            let error = match self.fetch(&source, offset, total, paced, &mut buf) {
                 Ok(()) => {
                     retries = 0;
                     drops = 0;
@@ -79,7 +102,7 @@ impl Download {
                 Err(e) => e,
             };
             let arrived = {
-                let state = self.state.lock().unwrap();
+                let state = self.lock();
                 // Nobody reads a cancelled download, so it neither waits nor asks.
                 if state.cancelled {
                     return;
@@ -110,6 +133,7 @@ impl Download {
                 // A host that won't answer at all is left at once for the
                 // second one YouTube names, as its web player does.
                 if !arrived
+                    && source.sabr.is_none()
                     && let Some(url) = second_host(&source.url)
                     && check_host(&url).is_ok()
                 {
@@ -123,8 +147,8 @@ impl Download {
                     self.wait(delay);
                     continue;
                 }
-                self.state.lock().unwrap().dropped = true;
-            } else if is_retryable(&*error) && retries < MAX_RETRIES {
+                self.lock().dropped = true;
+            } else if source.sabr.is_none() && is_retryable(&*error) && retries < MAX_RETRIES {
                 retries += 1;
                 log::debug!("download chunk failed, retrying ({retries}): {error}");
                 self.wait(RETRY_DELAY * retries);
@@ -143,7 +167,7 @@ impl Download {
             let mut block = Vec::with_capacity(CHUNK as usize);
             for b in 0.. {
                 {
-                    let state = self.state.lock().unwrap();
+                    let state = self.lock();
                     // Emptied, so what is left would be cut short.
                     if state.cancelled {
                         return Err(io::Error::other("download cancelled"));
@@ -162,52 +186,76 @@ impl Download {
         }
     }
 
-    /// Sleeps for `delay`, or until cancelled.
-    fn wait(&self, delay: Duration) {
-        let state = self.state.lock().unwrap();
-        let _ = self
+    /// Sleeps for `delay`, or until cancelled; returns `false` if cancelled.
+    fn wait(&self, delay: Duration) -> bool {
+        let state = self.lock();
+        let (state, _) = self
             .changed
-            .wait_timeout_while(state, delay, |s| !s.cancelled);
+            .wait_timeout_while(state, delay, |s| !s.cancelled)
+            .unwrap_or_else(PoisonError::into_inner);
+        !state.cancelled
     }
 
     /// Ends the download with `error`, which a blocked read then returns.
     fn fail(&self, error: String) {
-        self.state.lock().unwrap().error = Some(error);
+        self.lock().error = Some(error);
         self.changed.notify_all();
     }
 
     /// Fetches one range starting at `offset`, reading through `buf`: to the
-    /// end of its block, or all of a stream of unknown length.
+    /// end of its paced step/block (or contiguous gap over SABR), or all of an unsized stream.
     fn fetch(
         &self,
         source: &Source,
         offset: u64,
         total: u64,
+        paced: bool,
         buf: &mut [u8],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut request = crate::http::blocking_client().get(&source.url);
-        for (name, value) in &source.headers {
-            request = request.header(name, value);
+        if let Some(sabr) = &source.sabr {
+            return self.fetch_sabr(sabr, offset, total, buf);
         }
         let mut end = u64::MAX;
+        let mut range_param = None;
+        let mut ranged_url = None;
         if total > 0 {
-            // Ends on a megabyte, so starting after a prefetched head doesn't
-            // push the first range past where cut-off URLs start refusing.
-            end = ((offset / CHUNK + 1) * CHUNK).min(total);
+            end = range_end(offset, total, paced);
             let last = end - 1;
-            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-{last}"));
+            if let Some(url) = query_ranged_url(&source.url, offset, last) {
+                range_param = Some(format!("{offset}-{last}"));
+                ranged_url = Some(url);
+            }
         }
-        let mut response = request
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(reqwest::Error::without_url)?;
-        // Anything but a partial answer starts at the file's first byte,
-        // which must not follow the bytes already held.
-        if offset > 0 && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        let query_ranged = ranged_url.is_some();
+        let mut response = if let (Some(url), Some(range)) = (ranged_url, range_param) {
+            send_query_ranged(&url, &source.headers, &range)?
+        } else {
+            let mut request = crate::http::blocking_client().get(&source.url);
+            for (name, value) in &source.headers {
+                request = request.header(name, value);
+            }
+            if total > 0 {
+                let last = end - 1;
+                request = request.header(reqwest::header::RANGE, format!("bytes={offset}-{last}"));
+            }
+            request
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(reqwest::Error::without_url)?
+        };
+        let has_range_param = query_param(response.url().as_str(), "range").is_some();
+        if !range_response_ok(
+            response.status(),
+            offset,
+            end,
+            query_ranged,
+            has_range_param,
+            response.content_length(),
+        ) {
             return Err(Box::new(WholeFile));
         }
         if total == 0 {
-            self.state.lock().unwrap().total = response.content_length().unwrap_or(0);
+            self.lock().total = response.content_length().unwrap_or(0);
         }
 
         let mut at = offset;
@@ -221,27 +269,146 @@ impl Download {
             if n == 0 {
                 break;
             }
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock();
             // A seek out of the window would only see this block dropped.
             if state.cancelled || !state.kept((at / CHUNK) as usize) {
                 return Ok(());
             }
             state.put(at, &buf[..n]);
+            let next_at = at + n as u64;
+            let abandon = should_abandon_range(&state, offset, end, next_at, total);
             drop(state);
             self.changed.notify_all();
-            at += n as u64;
+            if abandon {
+                return Ok(());
+            }
+            at = next_at;
         }
         // An empty answer would be asked again forever.
         if at == offset {
             return Err("the server sent no bytes".into());
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock();
         // All of a stream of unknown length has arrived, so now it is known.
         if state.total == 0 {
             state.total = at;
         }
         Ok(())
     }
+
+    /// Streams a contiguous gap over SABR so it avoids per-megabyte round trips.
+    fn fetch_sabr(
+        &self,
+        sabr: &crate::streams::sabr::SabrSession,
+        offset: u64,
+        total: u64,
+        buf: &mut [u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let end = {
+            let state = self.lock();
+            let allowed = state.allowed_end();
+            let floor = range_end(offset, state.total, state.pacing.paced);
+            let gap = gap_end(&state.inner, offset);
+            if state.total > 0 {
+                gap.min(allowed.max(floor))
+            } else {
+                gap
+            }
+        };
+        let mut wrote = 0u64;
+        let mut stopped_early = false;
+        sabr.fetch_range(
+            offset,
+            end,
+            &self.cancel,
+            buf,
+            |at, slice| {
+                let mut state = self.lock();
+                if state.cancelled || !state.kept((at / CHUNK) as usize) {
+                    stopped_early = true;
+                    return false;
+                }
+                state.put(at, slice);
+                wrote += slice.len() as u64;
+                // Jump immediately if the reader sought away; keep going at `end` so SABR
+                // drains the boundary segment into `Leftover` and saves `Continuation`.
+                let next_at = at + slice.len() as u64;
+                let keep_going = if next_at < end && total > 0 {
+                    state.next_range().is_some_and(|wanted| {
+                        (next_at..next_at.saturating_add(CHUNK).min(end)).contains(&wanted)
+                    })
+                } else {
+                    true
+                };
+                if !keep_going {
+                    stopped_early = true;
+                }
+                drop(state);
+                self.changed.notify_all();
+                keep_going
+            },
+            |delay| self.wait(delay),
+        )?;
+        if wrote == 0 && !stopped_early && !self.lock().cancelled {
+            return Err("the server sent no bytes".into());
+        }
+        Ok(())
+    }
+}
+
+/// Breaks an in-flight range early once a seek leaves `offset..end` unwanted.
+fn should_abandon_range(
+    state: &DownloadState,
+    offset: u64,
+    end: u64,
+    next_at: u64,
+    total: u64,
+) -> bool {
+    total > 0
+        && next_at < end
+        && state
+            .next_range()
+            .is_none_or(|wanted| !(offset..end).contains(&wanted))
+}
+
+/// Where the contiguous gap from `offset` ends: next held block, window end, or file end.
+fn gap_end(state: &State, offset: u64) -> u64 {
+    let limit = if state.window {
+        let from = (state.pos / CHUNK) as usize;
+        ((from + KEEP_AHEAD) as u64 * CHUNK).min(state.total)
+    } else {
+        state.total
+    };
+    let after = (offset / CHUNK) as usize + 1;
+    let next_held = (after..state.blocks.len())
+        .find(|&b| !state.blocks[b].is_empty())
+        .map_or(limit, |b| (b as u64 * CHUNK).min(limit));
+    next_held.max(((offset / CHUNK + 1) * CHUNK).min(limit))
+}
+
+/// Accepts HTTP 206, or HTTP 200 only at byte 0 or for a bounded query-ranged
+/// response whose final URL still carries `range=`.
+fn range_response_ok(
+    status: StatusCode,
+    offset: u64,
+    end: u64,
+    query_ranged: bool,
+    has_range_param: bool,
+    content_length: Option<u64>,
+) -> bool {
+    if status == StatusCode::PARTIAL_CONTENT {
+        return true;
+    }
+    if status != StatusCode::OK {
+        return false;
+    }
+    if query_ranged {
+        if offset > 0 && (!has_range_param || content_length.is_none()) {
+            return false;
+        }
+        return content_length.is_none_or(|n| n <= end.saturating_sub(offset));
+    }
+    offset == 0
 }
 
 /// The wait before retrying after `retries` failures in a row, doubling, or
@@ -263,6 +430,9 @@ fn check_host(url: &str) -> Result<(), String> {
 fn is_connection(error: &(dyn std::error::Error + 'static)) -> bool {
     error.is::<io::Error>()
         || error
+            .downcast_ref::<SabrError>()
+            .is_some_and(SabrError::is_connection)
+        || error
             .downcast_ref::<reqwest::Error>()
             .is_some_and(|e| e.status().is_none())
 }
@@ -282,9 +452,12 @@ impl std::error::Error for WholeFile {}
 /// Whether googlevideo refused the URL itself rather than one request.
 fn is_refused(error: &(dyn std::error::Error + 'static)) -> bool {
     error
-        .downcast_ref::<reqwest::Error>()
-        .and_then(reqwest::Error::status)
-        == Some(reqwest::StatusCode::FORBIDDEN)
+        .downcast_ref::<SabrError>()
+        .is_some_and(SabrError::is_refused)
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .and_then(reqwest::Error::status)
+            == Some(StatusCode::FORBIDDEN)
 }
 
 /// Whether another try on the same URL could succeed.
@@ -297,10 +470,27 @@ fn is_retryable(error: &(dyn std::error::Error + 'static)) -> bool {
 fn refreshed(refresh: &mut Refresh, old: &Source, again: bool) -> Result<Source, String> {
     let new = refresh(again)?;
     check_host(&new.url)?;
-    if new.size != old.size || !same_file(&old.url, &new.url) {
+    if new.size != old.size || !same_encode(old, &new) {
         return Err("YouTube served a different file".into());
     }
     Ok(new)
+}
+
+fn matches_sabr(url: &str, sabr: &crate::streams::sabr::SabrSession) -> bool {
+    query_param(url, "itag").and_then(|v| v.parse::<u32>().ok()) == Some(sabr.itag)
+        && query_param(url, "lmt").and_then(|v| v.parse::<u64>().ok()) == Some(sabr.last_modified)
+}
+
+/// Verifies `(itag, lmt, size)` match across plain-URL and SABR transitions.
+fn same_encode(old: &Source, new: &Source) -> bool {
+    match (&old.sabr, &new.sabr) {
+        (None, None) => same_file(&old.url, &new.url),
+        (None, Some(sabr)) => matches_sabr(&old.url, sabr),
+        (Some(old_sabr), Some(new_sabr)) => {
+            old_sabr.itag == new_sabr.itag && old_sabr.last_modified == new_sabr.last_modified
+        }
+        (Some(sabr), None) => matches_sabr(&new.url, sabr),
+    }
 }
 
 /// Whether two googlevideo URLs serve the same file: the same format, of
@@ -349,9 +539,12 @@ mod tests {
     use super::*;
     use std::{sync::Arc, thread};
 
-    use crate::audio::source::{
-        KEEP_AHEAD,
-        tests::{MB, URL, fill},
+    use crate::{
+        audio::source::{
+            KEEP_AHEAD, Pacing,
+            tests::{MB, URL, fill},
+        },
+        streams::next_ranged_redirect,
     };
 
     #[test]
@@ -379,6 +572,7 @@ mod tests {
             size,
             headers: Vec::new(),
             head: Vec::new(),
+            sabr: None,
         }
     }
 
@@ -494,7 +688,7 @@ mod tests {
             head: head.clone(),
             ..source(URL, MB + 10)
         };
-        let download = Download::start(source, refresh_to(URL, MB + 10), Some(keep));
+        let download = Download::start(source, refresh_to(URL, MB + 10), Some(keep), false);
         assert!(crate::audio::in_use(&path), "spared as it is written");
         kept.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), head);
@@ -585,5 +779,243 @@ mod tests {
         assert_eq!(query_param(url, "itag"), Some("251"));
         assert_eq!(query_param(url, "clen"), None);
         assert_eq!(query_param("https://a/v", "itag"), None);
+    }
+
+    #[test]
+    fn builds_query_range_for_googlevideo_without_reencoding_signed_params() {
+        let url = "https://rr1---sn-abc.googlevideo.com/videoplayback?sparams=a%2Cb&sig=x%2By%3D&range=0-10";
+        assert_eq!(
+            query_ranged_url(url, 1024, 2047).as_deref(),
+            Some(
+                "https://rr1---sn-abc.googlevideo.com/videoplayback?sparams=a%2Cb&sig=x%2By%3D&range=1024-2047"
+            )
+        );
+        assert_eq!(
+            query_ranged_url("https://googlevideo.com/videoplayback", 0, 99).as_deref(),
+            Some("https://googlevideo.com/videoplayback?range=0-99")
+        );
+        assert_eq!(
+            query_ranged_url("https://evilgooglevideo.com/v?a=1", 0, 99),
+            None
+        );
+        assert_eq!(
+            query_ranged_url("http://rr1.googlevideo.com/v?a=1", 0, 99),
+            None
+        );
+        assert_eq!(query_ranged_url("https://example.com/v?a=1", 0, 99), None);
+        assert_eq!(query_ranged_url(url, 100, 50), None);
+    }
+
+    #[test]
+    fn preserves_range_across_googlevideo_redirects_and_rejects_off_domain() {
+        let cur = "https://rr1.googlevideo.com/videoplayback?sparams=a%2Cb&range=1024-2047";
+        assert_eq!(
+            next_ranged_redirect(
+                cur,
+                "https://rr2.googlevideo.com/videoplayback?sparams=a%2Cb",
+                "1024-2047"
+            )
+            .unwrap(),
+            "https://rr2.googlevideo.com/videoplayback?sparams=a%2Cb&range=1024-2047"
+        );
+        assert_eq!(
+            next_ranged_redirect(cur, "/videoplayback?id=1&range=0-99", "1024-2047").unwrap(),
+            "https://rr1.googlevideo.com/videoplayback?id=1&range=1024-2047"
+        );
+        assert!(next_ranged_redirect(cur, "https://www.youtube.com/watch", "1024-2047").is_err());
+        assert!(
+            next_ranged_redirect(cur, "http://rr2.googlevideo.com/videoplayback", "1024-2047")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn accepts_http_200_past_zero_only_for_bounded_query_ranges() {
+        assert!(range_response_ok(
+            StatusCode::PARTIAL_CONTENT,
+            100,
+            200,
+            false,
+            false,
+            None
+        ));
+        assert!(!range_response_ok(
+            StatusCode::OK,
+            100,
+            200,
+            false,
+            false,
+            Some(100)
+        ));
+        assert!(range_response_ok(
+            StatusCode::OK,
+            0,
+            200,
+            false,
+            false,
+            Some(500)
+        ));
+        assert!(range_response_ok(
+            StatusCode::OK,
+            100,
+            200,
+            true,
+            true,
+            Some(100)
+        ));
+        assert!(
+            !range_response_ok(StatusCode::OK, 100, 200, true, false, Some(100)),
+            "redirect dropped range="
+        );
+        assert!(
+            !range_response_ok(StatusCode::OK, 100, 200, true, true, None),
+            "chunked 200 past byte 0 cannot be trusted"
+        );
+        assert!(range_response_ok(StatusCode::OK, 0, 200, true, true, None));
+        assert!(!range_response_ok(
+            StatusCode::OK,
+            100,
+            200,
+            true,
+            true,
+            Some(101)
+        ));
+        assert!(!range_response_ok(
+            StatusCode::OK,
+            0,
+            200,
+            true,
+            true,
+            Some(201)
+        ));
+    }
+
+    #[test]
+    fn sabr_seek_away_on_windowed_stream_does_not_fail_zero_bytes() {
+        let download = Arc::new(Download::sized(100 * MB));
+        {
+            let mut state = download.lock();
+            state.window = true;
+            state.pos = 0;
+        }
+        // Build a minimal UMP response carrying 4 bytes at offset 0.
+        let mut hdr = Vec::new();
+        crate::proto::push_varint_field(&mut hdr, 1, 1);
+        crate::proto::push_varint_field(&mut hdr, 3, 251);
+        crate::proto::push_varint_field(&mut hdr, 6, 0);
+        crate::proto::push_varint_field(&mut hdr, 8, 1);
+        crate::proto::push_varint_field(&mut hdr, 14, 4);
+        let mut wire = Vec::new();
+        wire.push(20);
+        wire.push(hdr.len() as u8);
+        wire.extend_from_slice(&hdr);
+        wire.push(21);
+        wire.push(5);
+        wire.push(1);
+        wire.extend_from_slice(b"INIT");
+
+        let moved = Arc::clone(&download);
+        let sabr = crate::streams::sabr::SabrSession::with_transport(
+            "https://rr1.googlevideo.com/videoplayback".into(),
+            251,
+            100 * MB,
+            "ua".into(),
+            crate::streams::sabr::SabrDetails {
+                video_id: "dQw4w9WgXcQ".into(),
+                last_modified: 1,
+                xtags: None,
+                config: vec![1],
+                duration_ms: 600_000,
+            },
+            Box::new(move |_, _, _| {
+                // Simulate reader seeking far away before the first media bytes arrive.
+                moved.lock().pos = 50 * MB;
+                Ok((200, Box::new(io::Cursor::new(wire.clone()))))
+            }),
+            crate::streams::sabr::TokenHooks {
+                token: Box::new(|_, _| Some("AQID".into())),
+                discard: Box::new(|| {}),
+            },
+            Box::new(|_| Err(SabrError::Refused)),
+        );
+        let mut buf = vec![0u8; 4096];
+        download
+            .fetch_sabr(&sabr, 0, 100 * MB, &mut buf)
+            .expect("seeking away mid-request must not fail with zero bytes");
+    }
+
+    #[test]
+    fn sabr_gap_end_runs_to_next_held_block_or_total() {
+        let mut state = State {
+            total: 5 * MB + 100,
+            ..State::default()
+        };
+        assert_eq!(gap_end(&state, 0), 5 * MB + 100);
+        fill(&mut state, 3);
+        assert_eq!(gap_end(&state, 0), 3 * MB);
+        assert_eq!(gap_end(&state, 4 * MB), 5 * MB + 100);
+    }
+
+    #[test]
+    fn matches_encode_across_plain_and_sabr_refreshes() {
+        let sabr = |itag, last_modified| {
+            Arc::new(crate::streams::sabr::SabrSession::new(
+                "https://rr1.googlevideo.com/videoplayback".into(),
+                itag,
+                4171552,
+                "ua".into(),
+                crate::streams::sabr::SabrDetails {
+                    video_id: "dQw4w9WgXcQ".into(),
+                    last_modified,
+                    xtags: None,
+                    config: vec![1],
+                    duration_ms: 1000,
+                },
+                crate::streams::sabr::TokenHooks {
+                    token: Box::new(|_, _| None),
+                    discard: Box::new(|| {}),
+                },
+                Box::new(|_| Err(SabrError::Refused)),
+            ))
+        };
+        let plain = source(URL, 4171552);
+        let sabr_same = Source {
+            sabr: Some(sabr(251, 1_700_000_000_000_000)),
+            ..source("https://rr2.googlevideo.com/videoplayback", 4171552)
+        };
+        let sabr_other_lmt = Source {
+            sabr: Some(sabr(251, 999)),
+            ..source("https://rr2.googlevideo.com/videoplayback", 4171552)
+        };
+        assert!(same_encode(&plain, &sabr_same));
+        assert!(same_encode(&sabr_same, &plain));
+        assert!(same_encode(&sabr_same, &sabr_same));
+        assert!(!same_encode(&plain, &sabr_other_lmt));
+        assert!(!same_encode(&sabr_same, &sabr_other_lmt));
+    }
+
+    #[test]
+    fn forward_seek_into_held_tail_aborts_in_flight_prefix_range() {
+        let mut state = DownloadState {
+            inner: State {
+                total: 16 * MB,
+                ..State::default()
+            },
+            pacing: Pacing {
+                paced: true,
+                paused: false,
+                upcoming_cap: None,
+                needed_byte: 0,
+            },
+        };
+        for block in 3..16 {
+            fill(&mut state, block);
+        }
+        state.put(0, &vec![0u8; 64 * 1024]);
+        // While still in block 0, prefix fetch `0..MB` continues normally.
+        assert!(!should_abandon_range(&state, 0, MB, 64 * 1024, 16 * MB));
+        // Seeking into held tail past 2 MiB makes `next_range` None and aborts the prefix range.
+        state.pos = 3 * MB;
+        assert!(should_abandon_range(&state, 0, MB, 64 * 1024, 16 * MB));
     }
 }
