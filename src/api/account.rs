@@ -1,35 +1,52 @@
+use std::future::Future;
+
+use serde_json::Value;
+
 use super::{
     Api, Result, err,
-    innertube::{REMIX, WEB},
+    innertube::{Error, REMIX, WEB, answered_signed_out, masks},
 };
 
 impl Api {
     /// Signs in with a `Cookie` header's value or a Netscape cookie file.
     pub async fn sign_in(&self, cookie: &str) -> Result<()> {
-        self.tube.sign_in(cookie).await.map_err(err)
+        self.tube.sign_in(cookie).await.map_err(err)?;
+        self.home_prefetch.clear();
+        self.cache.clear();
+        super::forget_tracking();
+        Ok(())
     }
 
     pub async fn sign_out(&self) {
         self.tube.sign_out();
+        self.home_prefetch.clear();
+        self.cache.clear();
+        super::forget_tracking();
     }
 
     /// The guide has the current picture, while the account menu can keep
     /// serving the one before a change, so the menu is only a fallback.
     pub async fn account_photo(&self) -> Result<Option<String>> {
-        let ask = async |client, endpoint: &str| {
-            self.user_query()
-                .post_as(client, endpoint, serde_json::json!({}))
-                .await
-        };
-        match ask(WEB, "guide").await {
-            Ok(guide) => match account_photo(&guide, GUIDE_PHOTO) {
+        let guide = self
+            .user_query()
+            .no_session_watch()
+            .field_mask(masks::GUIDE_PHOTO)
+            .post_as(WEB, "guide", serde_json::json!({}))
+            .await;
+        match guide {
+            Ok(body) => match guide_photo(&body) {
                 Some(url) => return Ok(Some(url)),
                 None => log::debug!("the guide has no account picture"),
             },
             Err(e) => log::debug!("the guide failed: {e}"),
         }
-        let menu = ask(REMIX, "account/account_menu").await.map_err(err)?;
-        Ok(account_photo(&menu, MENU_PHOTO))
+        let menu = self
+            .user_query()
+            .field_mask(masks::ACCOUNT_MENU)
+            .post_as(REMIX, "account/account_menu", serde_json::json!({}))
+            .await
+            .map_err(err)?;
+        Ok(menu_photo(&menu))
     }
 
     /// Whether a sign-in cookie is stored, without asking YouTube.
@@ -92,14 +109,34 @@ impl Api {
         self.tube.signed_out().await;
     }
 
-    /// Checks the stored cookie with YouTube, which costs a page load.
-    /// `None` when YouTube could not be asked.
+    /// Checks the stored cookie via a masked account menu call; `None` if unreachable.
     pub async fn cookie_valid(&self) -> Option<bool> {
-        self.tube
-            .login_valid()
-            .await
-            .map_err(|e| log::warn!("could not check the sign-in: {e}"))
-            .ok()
+        if !self.has_cookie() {
+            return Some(false);
+        }
+        session_validity(|| async {
+            self.user_query()
+                .no_session_watch()
+                .field_mask(masks::SESSION_CHECK)
+                .post_as(REMIX, "account/account_menu", serde_json::json!({}))
+                .await
+        })
+        .await
+    }
+}
+
+async fn session_validity<F, Fut>(fetch: F) -> Option<bool>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = std::result::Result<String, Error>>,
+{
+    match fetch().await {
+        Ok(json) => Some(is_signed_in_menu(&json)),
+        Err(Error::Status(401, _)) => Some(false),
+        Err(e) => {
+            log::warn!("could not check the sign-in: {e}");
+            None
+        }
     }
 }
 
@@ -115,14 +152,54 @@ fn same_login(sent: &str, stored: Option<&str>) -> bool {
 }
 
 const GUIDE_PHOTO: &str = "/userProfile/accountPhoto/thumbnails";
-const MENU_PHOTO: &str = "/actions/0/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer/accountPhoto/thumbnails";
+const MENU_HEADER: &str =
+    "/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer";
 
-/// The largest profile picture at `pointer` in a response, as a JPEG: an
-/// animated picture otherwise comes as a GIF, which artwork isn't decoded from.
-fn account_photo(json: &str, pointer: &str) -> Option<String> {
-    let response: serde_json::Value = serde_json::from_str(json).ok()?;
-    let url = response
-        .pointer(pointer)?
+/// Locates `activeAccountHeaderRenderer` across all actions rather than assuming index 0.
+fn account_menu_header(response: &Value) -> Option<&Value> {
+    response["actions"]
+        .as_array()?
+        .iter()
+        .find_map(|action| action.pointer(MENU_HEADER))
+}
+
+/// True when the account menu answers signed in with a non-empty account name.
+fn is_signed_in_menu(json: &str) -> bool {
+    if answered_signed_out(json) {
+        return false;
+    }
+    let Ok(response) = serde_json::from_str::<Value>(json) else {
+        return false;
+    };
+    let Some(header) = account_menu_header(&response) else {
+        return false;
+    };
+    let name = &header["accountName"];
+    if let Some(simple) = name["simpleText"].as_str()
+        && !simple.trim().is_empty()
+    {
+        return true;
+    }
+    name["runs"].as_array().is_some_and(|runs| {
+        runs.iter()
+            .any(|r| r["text"].as_str().is_some_and(|t| !t.trim().is_empty()))
+    })
+}
+
+fn guide_photo(json: &str) -> Option<String> {
+    let response: Value = serde_json::from_str(json).ok()?;
+    pick_photo(response.pointer(GUIDE_PHOTO)?)
+}
+
+fn menu_photo(json: &str) -> Option<String> {
+    let response: Value = serde_json::from_str(json).ok()?;
+    pick_photo(account_menu_header(&response)?.pointer("/accountPhoto/thumbnails")?)
+}
+
+/// The largest profile picture in `thumbnails`, as a JPEG: an animated
+/// picture otherwise comes as a GIF, which artwork isn't decoded from.
+fn pick_photo(thumbnails: &Value) -> Option<String> {
+    let url = thumbnails
         .as_array()?
         .iter()
         .max_by_key(|t| t["width"].as_u64().unwrap_or(0))?["url"]
@@ -138,26 +215,71 @@ fn account_photo(json: &str, pointer: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    const MENU: &str = r#"{"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":
+        {"activeAccountHeaderRenderer":{"accountName":{"runs":[{"text":"Alex"}]},
+        "accountPhoto":{"thumbnails":[
+            {"url":"https://yt3.ggpht.com/a=s88","width":88,"height":88},
+            {"url":"https://yt3.ggpht.com/a=s176","width":176,"height":176}]}}}}}}}]}"#;
+
     #[test]
-    fn reads_the_account_photo() {
-        let menu = r#"{"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":
-            {"activeAccountHeaderRenderer":{"accountName":{"runs":[{"text":"Alex"}]},
-            "accountPhoto":{"thumbnails":[
-                {"url":"https://yt3.ggpht.com/a=s88","width":88,"height":88},
-                {"url":"https://yt3.ggpht.com/a=s176","width":176,"height":176}]}}}}}}}]}"#;
+    fn reads_the_account_photo_and_scans_all_actions() {
         assert_eq!(
-            account_photo(menu, MENU_PHOTO).as_deref(),
+            menu_photo(MENU).as_deref(),
             Some("https://yt3.ggpht.com/a=s176-rj")
+        );
+        let second_action = r#"{"actions":[
+            {"signalServiceEndpoint":{}},
+            {"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":
+              {"activeAccountHeaderRenderer":{"accountName":{"simpleText":"Sam"},
+              "accountPhoto":{"thumbnails":[{"url":"https://yt3.ggpht.com/b=s176","width":176}]}}}}}}}]}"#;
+        assert_eq!(
+            menu_photo(second_action).as_deref(),
+            Some("https://yt3.ggpht.com/b=s176-rj")
         );
         let guide = r#"{"items":[],"userProfile":{"accountPhoto":{"thumbnails":[
             {"url":"https://yt3.ggpht.com/yti/b=s88-c-k-no-rj"}]}}}"#;
         assert_eq!(
-            account_photo(guide, GUIDE_PHOTO).as_deref(),
+            guide_photo(guide).as_deref(),
             Some("https://yt3.ggpht.com/yti/b=s88-c-k-no-rj")
         );
-        assert_eq!(account_photo(menu, GUIDE_PHOTO), None);
-        assert_eq!(account_photo("{}", MENU_PHOTO), None);
-        assert_eq!(account_photo("not json", MENU_PHOTO), None);
+        assert_eq!(guide_photo(MENU), None);
+        assert_eq!(menu_photo("{}"), None);
+        assert_eq!(menu_photo("not json"), None);
+    }
+
+    #[tokio::test]
+    async fn session_validity_from_account_menu() {
+        assert!(is_signed_in_menu(MENU));
+        assert!(!is_signed_in_menu(r#"{"actions":[]}"#));
+        let signed_out = r#"{"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"0"}]}]},
+            "actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":
+            {"activeAccountHeaderRenderer":{"accountName":{"runs":[{"text":"Alex"}]}}}}}}}]}"#;
+        assert!(!is_signed_in_menu(signed_out));
+
+        assert_eq!(
+            session_validity(|| async { Ok(MENU.to_owned()) }).await,
+            Some(true)
+        );
+        assert_eq!(
+            session_validity(|| async { Ok(r#"{"actions":[]}"#.to_owned()) }).await,
+            Some(false)
+        );
+        assert_eq!(
+            session_validity(|| async { Err(Error::Status(401, String::new())) }).await,
+            Some(false)
+        );
+        assert_eq!(
+            session_validity(|| async { Err(Error::Status(403, String::new())) }).await,
+            None
+        );
+        assert_eq!(
+            session_validity(|| async { Err(Error::Status(500, String::new())) }).await,
+            None
+        );
+        assert_eq!(
+            session_validity(|| async { Err(Error::Failed("offline".into())) }).await,
+            None
+        );
     }
 
     #[test]
