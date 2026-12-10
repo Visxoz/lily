@@ -1727,3 +1727,922 @@ msgstr "YouTube가 아티스트를 보내지 않았습니다"
 
 msgid "the account needs a YouTube channel to share playlists"
 msgstr "플레이리스트를 공유하려면 계정에 YouTube 채널이 있어야 합니다"
+
+msgid "Covers and remixes"
+msgstr "커버 및 리믹스"
+
+msgid "Featured playlists for you"
+msgstr "나를 위한 추천 플레이리스트"
+
+msgid "Live performances"
+msgstr "라이브 공연 영상"
+
+msgid "YouTube Music takes MP3, M4A, WMA, FLAC and OGG files."
+msgstr "YouTube Music은 MP3, M4A, WMA, FLAC, OGG 파일을 지원합니다."
+
+msgid "YouTube Music takes files under 300 MB."
+msgstr "YouTube Music은 300MB 미만의 파일을 지원합니다."
+
+msgid "{n} day ago"
+msgid_plural "{n} days ago"
+msgstr[0] "{n}일 전"
+
+msgid "{n} hr ago"
+msgid_plural "{n} hrs ago"
+msgstr[0] "{n}시간 전"
+
+msgid "{n} mo ago"
+msgid_plural "{n} mos ago"
+msgstr[0] "{n}개월 전"
+
+msgid "{n} wk ago"
+msgid_plural "{n} wks ago"
+msgstr[0] "{n}주 전"
+
+msgid "{n} yr ago"
+msgid_plural "{n} yrs ago"
+msgstr[0] "{n}년 전"
+
+msgid "{} hr"
+msgstr "{}시간"
+
+msgid "Card"
+msgstr "카드"
+
+msgid "Couldn't save the video: {}"
+msgstr "동영상을 저장할 수 없습니다: {}"
+
+msgid "Frost"
+msgstr "반투명"
+
+msgid "Glow"
+msgstr "글로우"
+
+msgid "Image"
+msgstr "이미지"
+
+msgid "MP4 video"
+msgstr "MP4 동영상"
+
+msgid "Saving…"
+msgstr "저장 중…"
+
+msgid "Share"
+msgstr "공유"
+
+msgid "Show Lily name"
+msgstr "Lily 이름 표시"
+
+msgid "Solid"
+msgstr "단색"
+
+msgid "Story"
+msgstr "스토리"
+
+msgid "The video couldn't be made."
+msgstr "동영상을 생성할 수 없습니다."
+
+msgid "Video"
+msgstr "동영상"
+
+msgid "Video saved"
+msgstr "동영상 저장됨"
+
+msgid "{} of {}"
+msgstr "{1} 중 {0}"
+
+msgid "Chapters"
+msgstr "챕터"
+
+msgid "Every song here is blocked or filtered out"
+msgstr "여기 있는 모든 노래가 차단되었거나 필터링되었습니다"
+
+msgid "From your file"
+msgstr "사용자 파일에서"
+
+msgid "Next in queue"
+msgstr "대기 목록의 다음 항목"
+
+msgid "No chapters"
+msgstr "챕터 없음"
+
+msgid "Skipped interaction reminder"
+msgstr "상호작용 알림 건너뜀"
+
+msgid "Skipped intro"
+msgstr "인트로 건너뜀"
+
+msgid "Skipped non-music part"
+msgstr "음악 외 구간 건너뜀"
+
+msgid "Skipped outro"
+msgstr "아웃트로 건너뜀"
+
+msgid "Skipped self-promotion"
+msgstr "자체 홍보 건너뜀"
+
+msgid "Skipped sponsor"
+msgstr "스폰서 건너뜀"
+
+msgid "Translation only"
+msgstr "번역만"
+
+msgid "Wrong lyrics"
+msgstr "잘못된 가사"
+
+msgid "+{} dB"
+msgstr "+{} dB"
+
+msgid "A playlist needs a name"
+msgstr "플레이리스트 이름을 입력하십시오"
+
+msgid "Add"
+msgstr "추가"
+
+msgid "Adding…"
+msgstr "추가 중…"
+
+msgid "Albums first on artist pages"
+msgstr "아티스트 페이지에서 앨범 먼저 표시"
+
+msgid "App"
+msgstr "앱"
+
+msgid "Apr"
+msgstr "4월"
+
+msgid "Artist pages show albums before songs."
+msgstr "아티스트 페이지에서는 노래보다 앨범을 먼저 표시합니다."
+
+msgid "Asks to like, subscribe or follow in episodes."
+msgstr "에피소드에서 좋아요, 구독 또는 팔로우를 요청하는 부분입니다."
+
+msgid "Audio files"
+msgstr "오디오 파일"
+
+msgid "Aug"
+msgstr "8월"
+
+msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
+msgstr "비트 감지를 다시 다운로드할 때까지 Automix는 기본 내장 템포 분석 기능을 사용합니다."
+
+msgid "Beat detection"
+msgstr "비트 감지"
+
+msgid "Blocked songs"
+msgstr "차단된 노래"
+
+msgid "Blocking"
+msgstr "차단"
+
+msgid "Browsing"
+msgstr "목록 및 페이지"
+
+msgid "Calendar"
+msgstr "캘린더"
+
+msgid "Can't save this on this PC"
+msgstr "이 PC에 저장할 수 없습니다"
+
+msgid "Charts, new releases and regional search results."
+msgstr "차트, 최신 음악 및 지역 검색 결과입니다."
+
+msgid "Choose files"
+msgstr "파일 선택"
+
+msgid "Close"
+msgstr "닫기"
+
+msgid "Compact"
+msgstr "컴팩트"
+
+msgid "Compact and List show the first rows of each list, with More for the rest."
+msgstr "‘컴팩트’와 ‘목록’에서는 각 목록의 처음 몇 줄만 표시되며, 나머지는 ‘더 보기’에서 볼 수 있습니다."
+
+msgid "Copied"
+msgstr "복사됨"
+
+msgid "Couldn't copy the report: {}"
+msgstr "보고서를 복사할 수 없습니다: {}"
+
+msgid "Couldn't create the playlist: {}"
+msgstr "플레이리스트를 생성할 수 없습니다: {}"
+
+msgid "Couldn't read Last.fm: {}"
+msgstr "Last.fm에서 읽을 수 없습니다: {}"
+
+msgid "Couldn't remove the duplicates: {}"
+msgstr "중복 항목을 제거할 수 없습니다: {}"
+
+msgid "Couldn't save Replay"
+msgstr "리플레이를 저장할 수 없습니다"
+
+msgid "Couldn't save Replay: {}"
+msgstr "리플레이를 저장할 수 없습니다: {}"
+
+msgid "Couldn't save to {}: {}"
+msgstr "{}에 저장할 수 없습니다: {}"
+
+msgid "Couldn't upload “{}”: {}"
+msgstr "‘{}’을(를) 업로드할 수 없습니다: {}"
+
+msgid "Created “{}”"
+msgstr "생성됨: ‘{}’"
+
+msgid "Cuts the silence before a song starts and after it ends, never within it."
+msgstr "노래가 시작되기 전과 끝난 후의 무음을 건너뜁니다. 노래 중간의 무음은 건너뛰지 않습니다."
+
+msgid "Dec"
+msgstr "12월"
+
+msgid "Downloading"
+msgstr "다운로드 중"
+
+msgid "End cards and credits in episodes."
+msgstr "에피소드의 엔드 카드와 크레딧입니다."
+
+msgid "Enter a Last.fm username"
+msgstr "Last.fm 사용자 이름을 입력하십시오"
+
+msgid "Explicit songs"
+msgstr "청소년 이용불가 노래"
+
+msgid "Feb"
+msgstr "2월"
+
+msgid "Fetch"
+msgstr "불러오기"
+
+msgid "Finds beats and bars with a neural network on this PC, for tighter blends. A one-time {} download."
+msgstr "이 PC의 신경망으로 비트와 마디를 찾아 더 정확하게 이어 줍니다. {} 1회 다운로드."
+
+msgid "Follow Windows"
+msgstr "Windows 설정 따름"
+
+msgid "Follow app language"
+msgstr "앱 언어 따름"
+
+msgid "Found no listening history in those files"
+msgstr "해당 파일에서 감상 기록을 찾을 수 없습니다"
+
+msgid "Friday"
+msgstr "금요일"
+
+msgid "From Spotify, Google Takeout or Last.fm."
+msgstr "Spotify, Google Takeout 또는 Last.fm에서 가져옵니다."
+
+msgid "Grid"
+msgstr "격자"
+
+msgid "Hide"
+msgstr "숨기기"
+
+msgid "Hide podcasts"
+msgstr "팟캐스트 숨기기"
+
+msgid "Import"
+msgstr "가져오기"
+
+msgid "Import listening history"
+msgstr "감상 기록 가져오기"
+
+msgid "Imported {n} play into Replay"
+msgid_plural "Imported {n} plays into Replay"
+msgstr[0] "리플레이에 재생 기록 {n}개 가져옴"
+
+msgid "In a row so far"
+msgstr "현재 연속 기록"
+
+msgid "Interaction reminders"
+msgstr "상호작용 알림"
+
+msgid "Intros"
+msgstr "인트로"
+
+msgid "Is playback working?"
+msgstr "재생이 정상적으로 작동합니까?"
+
+msgid "Its volunteers mark them, shared under CC BY-NC-SA 4.0. Only the start of a scrambled form of the video's ID is sent."
+msgstr "자원봉사자들이 구간을 표시하며 CC BY-NC-SA 4.0으로 공유됩니다. 동영상 ID를 변환한 값의 앞부분만 전송됩니다."
+
+msgid "Jan"
+msgstr "1월"
+
+msgid "Jul"
+msgstr "7월"
+
+msgid "Jun"
+msgstr "6월"
+
+msgid "Last.fm username"
+msgstr "Last.fm 사용자 이름"
+
+msgid "Library layout"
+msgstr "보관함 레이아웃"
+
+msgid "Lily asks YouTube and the lyrics hub as a song would. Copy the results into a bug report."
+msgstr "Lily가 노래를 재생할 때처럼 YouTube와 가사 허브에 요청합니다. 결과를 버그 보고서에 복사하십시오."
+
+msgid "List"
+msgstr "목록"
+
+msgid "Listened"
+msgstr "들음"
+
+msgid "Listening clock"
+msgstr "감상 시간대"
+
+msgid "Look"
+msgstr "스타일"
+
+msgid "Mar"
+msgstr "3월"
+
+msgid "Milestones"
+msgstr "주요 기록"
+
+msgid "Monday"
+msgstr "월요일"
+
+msgid "Most around {}"
+msgstr "가장 많이 들은 시간: {}"
+
+msgid "Music language"
+msgstr "음악 언어"
+
+msgid "Music region"
+msgstr "음악 지역"
+
+msgid "Network"
+msgstr "네트워크"
+
+msgid "No YouTube songs in this playlist"
+msgstr "이 플레이리스트에 YouTube 노래가 없습니다"
+
+msgid "No duplicates found"
+msgstr "중복 항목 없음"
+
+msgid "No languages match “{}”."
+msgstr "‘{}’ 검색어와 일치하는 언어가 없습니다."
+
+msgid "No regions match “{}”."
+msgstr "‘{}’ 검색어와 일치하는 지역이 없습니다."
+
+msgid "Non-music parts"
+msgstr "음악 외 구간"
+
+msgid "Nothing new to add"
+msgstr "추가할 새 항목 없음"
+
+msgid "Nothing new to add. Replay has these plays already, or they're older than it keeps."
+msgstr "추가할 새 항목이 없습니다. 리플레이에 이미 있는 재생 기록이거나 리플레이 보관 기간보다 오래된 기록입니다."
+
+msgid "Nov"
+msgstr "11월"
+
+msgid "Oct"
+msgstr "10월"
+
+msgid "Opening animations and title cards in episodes."
+msgstr "에피소드의 오프닝 애니메이션과 타이틀 카드입니다."
+
+msgid "Output"
+msgstr "출력"
+
+msgid "Outros"
+msgstr "아웃트로"
+
+msgid "Paid promotions in podcast episodes."
+msgstr "팟캐스트 에피소드의 유료 광고입니다."
+
+msgid "Parts from SponsorBlock"
+msgstr "SponsorBlock 구간"
+
+msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
+msgstr "Spotify의 확장 스트리밍 기록 파일이나 JSON으로 저장한 Google Takeout의 watch-history.json 파일을 선택하십시오."
+
+msgid "Playlists on this PC"
+msgstr "이 PC의 플레이리스트"
+
+msgid "Plugs for the host's own merchandise, channels or memberships in episodes."
+msgstr "에피소드에서 진행자가 자신의 상품, 채널 또는 멤버십을 홍보하는 부분입니다."
+
+msgid "Premium, {}"
+msgstr "Premium, {}"
+
+msgid "Radio and autoplay"
+msgstr "라디오 및 자동 재생"
+
+msgid "Read {} of {} pages from Last.fm"
+msgstr "Last.fm에서 {1}페이지 중 {0}페이지 읽음"
+
+msgid "Reading from Last.fm…"
+msgstr "Last.fm에서 읽는 중…"
+
+msgid "Reading listening history…"
+msgstr "감상 기록을 읽는 중…"
+
+msgid "Reads recent scrobbles for a public Last.fm username, up to the oldest month Replay keeps."
+msgstr "공개 Last.fm 사용자 이름의 최근 스크로블을 리플레이가 보관하는 가장 오래된 달까지 읽어 옵니다."
+
+msgid "Remove beat detection?"
+msgstr "비트 감지를 제거하시겠습니까?"
+
+msgid "Remove {}"
+msgstr "{} 제거"
+
+msgid "Removed from “{}”"
+msgstr "‘{}’ 플레이리스트에서 제거됨"
+
+msgid "Removed {n} duplicate"
+msgid_plural "Removed {n} duplicates"
+msgstr[0] "중복 항목 {n}개 제거됨"
+
+msgid "Run again"
+msgstr "다시 실행"
+
+msgid "Saturday"
+msgstr "토요일"
+
+msgid "Saved on this PC"
+msgstr "이 PC에 저장됨"
+
+msgid "Saved to {n} playlist"
+msgid_plural "Saved to {n} playlists"
+msgstr[0] "플레이리스트 {n}개에 저장됨"
+
+msgid "Saved while playing"
+msgstr "재생 중 저장됨"
+
+msgid "Scrobbling"
+msgstr "스크로블링"
+
+msgid "Search languages"
+msgstr "언어 검색"
+
+msgid "Search regions"
+msgstr "지역 검색"
+
+msgid "Self-promotion"
+msgstr "자체 홍보"
+
+msgid "Sep"
+msgstr "9월"
+
+msgid "Sign in to save to YouTube"
+msgstr "YouTube에 저장하려면 로그인하십시오"
+
+msgid "Skip"
+msgstr "건너뛰기"
+
+msgid "Skip leaves songs YouTube marks explicit out of what plays unless you pick one yourself. Hide takes them off pages too."
+msgstr "‘건너뛰기’는 YouTube에서 청소년 이용불가로 표시한 노래를 직접 선택하지 않는 한 재생하지 않습니다. ‘숨기기’는 페이지에서도 해당 노래를 숨깁니다."
+
+msgid "Skip silence"
+msgstr "무음 건너뛰기"
+
+msgid "Skips talking, skits and other parts of music videos that aren't the song."
+msgstr "뮤직 비디오에서 대화, 촌극 등 노래가 아닌 부분을 건너뜁니다."
+
+msgid "Song titles, artist names and descriptions from YouTube Music."
+msgstr "YouTube Music의 노래 제목, 아티스트 이름 및 설명입니다."
+
+msgid "Sponsors"
+msgstr "스폰서"
+
+msgid "Spotify or Google Takeout"
+msgstr "Spotify 또는 Google Takeout"
+
+msgid "Stereo"
+msgstr "스테레오"
+
+msgid "Storage"
+msgstr "저장 공간"
+
+msgid "Streaming"
+msgstr "스트리밍"
+
+msgid "Sunday"
+msgstr "일요일"
+
+msgid "T"
+msgstr "화"
+
+msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
+msgstr "홈, 보관함 및 검색에서 프로그램과 에피소드를 숨깁니다. 기록과 리플레이에는 재생한 항목이 그대로 남습니다."
+
+msgid "Test"
+msgstr "테스트"
+
+msgid "Testing…"
+msgstr "테스트 중…"
+
+msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
+msgstr "이 PC에서 YouTube 스트림, Premium 플레이어 및 가사 허브를 테스트하여 버그 보고서와 함께 공유할 수 있게 합니다."
+
+msgid "That isn't a song file."
+msgstr "노래 파일이 아닙니다."
+
+msgid "The file is empty."
+msgstr "파일이 비어 있습니다."
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "차단된 아티스트의 노래는 직접 선택하지 않으면 재생되지 않습니다. 여기에서 차단을 해제하면 다시 재생됩니다."
+
+msgid "These don't say how long you listened, so each play counts the whole song."
+msgstr "이 파일에는 감상 시간이 없으므로 각 재생을 노래 전체를 들은 것으로 계산합니다."
+
+msgid "They are left out of what plays unless you pick one yourself. Block a song from its menu."
+msgstr "차단된 노래는 직접 선택하지 않으면 재생되지 않습니다. 노래 메뉴에서 차단할 수 있습니다."
+
+msgid "They are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "차단된 노래는 직접 선택하지 않으면 재생되지 않습니다. 여기에서 차단을 해제하면 다시 재생됩니다."
+
+msgid "This playlist isn't on this PC."
+msgstr "이 플레이리스트는 이 PC에 없습니다."
+
+msgid "Thursday"
+msgstr "목요일"
+
+msgid "Tone"
+msgstr "음색"
+
+msgid "Top artist of {}"
+msgstr "{}년 가장 많이 들은 아티스트"
+
+msgid "Transitions"
+msgstr "전환"
+
+msgid "Troubleshooting"
+msgstr "문제 해결"
+
+msgid "Tuesday"
+msgstr "화요일"
+
+msgid "Unblock"
+msgstr "차단 해제"
+
+msgid "Updated {n} playlist"
+msgid_plural "Updated {n} playlists"
+msgstr[0] "플레이리스트 {n}개 업데이트됨"
+
+msgid "Updates and backup"
+msgstr "업데이트 및 백업"
+
+msgid "Uploaded. Songs show up once YouTube has processed them."
+msgstr "업로드했습니다. YouTube에서 처리가 끝나면 노래가 표시됩니다."
+
+msgid "Visit"
+msgstr "방문"
+
+msgid "W"
+msgstr "수"
+
+msgid "Wednesday"
+msgstr "수요일"
+
+msgid "Your longest run"
+msgstr "최장 연속 기록"
+
+msgid "{n} day"
+msgid_plural "{n} days"
+msgstr[0] "{n}일"
+
+msgid "{n} hour"
+msgid_plural "{n} hours"
+msgstr[0] "{n}시간"
+
+msgid "{n} play ready to add"
+msgid_plural "{n} plays ready to add"
+msgstr[0] "추가할 재생 기록 {n}개"
+
+msgid "{} Hz"
+msgstr "{} Hz"
+
+msgid "{} dB"
+msgstr "{} dB"
+
+msgid "{} kHz"
+msgstr "{} kHz"
+
+msgid "{} ms"
+msgstr "{} ms"
+
+msgid "{}: Failed. {}"
+msgstr "{}: 실패. {}"
+
+msgid "{}: Passed. {}"
+msgstr "{}: 통과. {}"
+
+msgid "A folder needs a name"
+msgstr "폴더 이름을 입력하십시오"
+
+msgid "Add playlists"
+msgstr "플레이리스트 추가"
+
+msgid "Add playlists to “{}”"
+msgstr "‘{}’ 폴더에 플레이리스트 추가"
+
+msgid "Added {n} song to the queue"
+msgid_plural "Added {n} songs to the queue"
+msgstr[0] "대기 목록에 {n}곡 추가됨"
+
+msgid "All episodes listened."
+msgstr "모든 에피소드를 들었습니다."
+
+msgid "Automatic match"
+msgstr "자동 매칭"
+
+msgid "Block song"
+msgstr "노래 차단"
+
+msgid "Continue listening"
+msgstr "이어서 듣기"
+
+msgid "Couldn't copy: {}"
+msgstr "복사할 수 없습니다: {}"
+
+msgid "Couldn't find other versions: {}"
+msgstr "다른 버전을 찾을 수 없습니다: {}"
+
+msgid "Couldn't load song credits: {}"
+msgstr "노래 크레딧을 불러올 수 없습니다: {}"
+
+msgid "Couldn't remove the songs: {}"
+msgstr "노래를 제거할 수 없습니다: {}"
+
+msgid "Created folder “{}”"
+msgstr "‘{}’ 폴더 생성됨"
+
+msgid "Created “{}” on this PC"
+msgstr "이 PC에 ‘{}’ 플레이리스트 생성됨"
+
+msgid "Creating playlist…"
+msgstr "플레이리스트 생성 중…"
+
+msgid "Delete folder"
+msgstr "폴더 삭제"
+
+msgid "Done"
+msgstr "완료"
+
+msgid "Everyone"
+msgstr "모든 사람"
+
+msgid "Filter playlists"
+msgstr "플레이리스트 필터링"
+
+msgid "Folder"
+msgstr "폴더"
+
+msgid "Folder name"
+msgstr "폴더 이름"
+
+msgid "Folders"
+msgstr "폴더"
+
+msgid "Hide listened"
+msgstr "들은 에피소드 숨기기"
+
+msgid "In “{}”"
+msgstr "‘{}’ 폴더에 있음"
+
+msgid "Loading releases from your artists…"
+msgstr "내 아티스트의 최신 음악을 불러오는 중…"
+
+msgid "Mark as listened"
+msgstr "들은 것으로 표시"
+
+msgid "Mark as unplayed"
+msgstr "듣지 않은 것으로 표시"
+
+msgid "Marked as no YouTube match"
+msgstr "일치하는 YouTube 노래 없음으로 표시됨"
+
+msgid "Match to YouTube song"
+msgstr "YouTube 노래와 매칭"
+
+msgid "Matched to {}"
+msgstr "매칭됨: {}"
+
+msgid "Matched to {} — {}"
+msgstr "매칭됨: {} — {}"
+
+msgid "Matched to “{}”"
+msgstr "매칭됨: ‘{}’"
+
+msgid "More"
+msgstr "더 보기"
+
+msgid "Move to folder"
+msgstr "폴더로 이동"
+
+msgid "Moved to “{}”"
+msgstr "‘{}’ 폴더로 이동됨"
+
+msgid "New episodes"
+msgstr "새로운 에피소드"
+
+msgid "New folder"
+msgstr "새로운 폴더"
+
+msgid "New playlist"
+msgstr "새로운 플레이리스트"
+
+msgid "Newest first"
+msgstr "최신순"
+
+msgid "No YouTube match"
+msgstr "일치하는 YouTube 노래 없음"
+
+msgid "No credits listed for this song."
+msgstr "이 노래에 등록된 크레딧이 없습니다."
+
+msgid "No folders yet."
+msgstr "아직 폴더가 없습니다."
+
+msgid "No matching playlists."
+msgstr "일치하는 플레이리스트가 없습니다."
+
+msgid "No matching songs found."
+msgstr "일치하는 노래를 찾을 수 없습니다."
+
+msgid "No new releases from your artists yet."
+msgstr "아직 내 아티스트의 최신 음악이 없습니다."
+
+msgid "No other versions found."
+msgstr "다른 버전을 찾을 수 없습니다."
+
+msgid "No playlists available."
+msgstr "사용할 수 있는 플레이리스트가 없습니다."
+
+msgid "No playlists in this folder yet."
+msgstr "이 폴더에 아직 플레이리스트가 없습니다."
+
+msgid "Oldest first"
+msgstr "오래된 순"
+
+msgid "Playlist name"
+msgstr "플레이리스트 이름"
+
+msgid "Queue"
+msgstr "대기 목록에 추가"
+
+msgid "Recently added"
+msgstr "최근 추가된 항목"
+
+msgid "Remove duplicates"
+msgstr "중복 항목 제거"
+
+msgid "Remove from “{}”"
+msgstr "‘{}’ 폴더에서 제거"
+
+msgid "Remove {n} duplicate song from this playlist? The first copy of each song will be kept."
+msgid_plural "Remove {n} duplicate songs from this playlist? The first copy of each song will be kept."
+msgstr[0] "이 플레이리스트에서 중복된 노래 {n}곡을 제거하시겠습니까? 각 노래의 첫 번째 항목은 유지됩니다."
+
+msgid "Removed from folder"
+msgstr "폴더에서 제거됨"
+
+msgid "Removed {n} download"
+msgid_plural "Removed {n} downloads"
+msgstr[0] "다운로드 {n}개 제거됨"
+
+msgid "Removed {n} song from playlist"
+msgid_plural "Removed {n} songs from playlist"
+msgstr[0] "플레이리스트에서 {n}곡 제거됨"
+
+msgid "Rename folder"
+msgstr "폴더 이름 변경"
+
+msgid "Renamed to “{}”"
+msgstr "이름 변경됨: ‘{}’"
+
+msgid "Save to YouTube"
+msgstr "YouTube에 저장"
+
+msgid "Saved as “{}” ({n} local file skipped)"
+msgid_plural "Saved as “{}” ({n} local files skipped)"
+msgstr[0] "‘{}’ 플레이리스트로 저장됨(로컬 파일 {n}개 건너뜀)"
+
+msgid "Search YouTube Music"
+msgstr "YouTube Music 검색"
+
+msgid "Select"
+msgstr "선택"
+
+msgid "Sign in to see your library."
+msgstr "보관함을 보려면 로그인하십시오."
+
+msgid "Song credits"
+msgstr "노래 크레딧"
+
+msgid "This folder doesn't exist."
+msgstr "이 폴더는 존재하지 않습니다."
+
+msgid "Unblock song"
+msgstr "노래 차단 해제"
+
+msgid "Upload songs"
+msgstr "노래 업로드"
+
+msgid "Uploading {} of {}"
+msgstr "{1}곡 중 {0}번째 업로드 중"
+
+msgid "Uploading {} of {} — {}"
+msgstr "{1}곡 중 {0}번째 업로드 중 — {2}"
+
+msgid "Use automatic match"
+msgstr "자동 매칭 사용"
+
+msgid "Use original"
+msgstr "원래 버전 사용"
+
+msgid "Using automatic match"
+msgstr "자동 매칭 사용 중"
+
+msgid "Using original version"
+msgstr "원래 버전 사용 중"
+
+msgid "Version updated"
+msgstr "버전 업데이트됨"
+
+msgid "View song credits"
+msgstr "노래 크레딧 보기"
+
+msgid "Year"
+msgstr "연도"
+
+msgid "You have no playlists on this PC yet."
+msgstr "이 PC에 아직 플레이리스트가 없습니다."
+
+msgid "Your artists"
+msgstr "내 아티스트"
+
+msgid "Your shows"
+msgstr "내 프로그램"
+
+msgid "{n} playlist"
+msgid_plural "{n} playlists"
+msgstr[0] "플레이리스트 {n}개"
+
+msgid "{n} song plays next"
+msgid_plural "{n} songs play next"
+msgstr[0] "{n}곡이 바로 다음에 재생됨"
+
+msgid "Could not load the whole playlist"
+msgstr "전체 플레이리스트를 불러올 수 없습니다"
+
+msgid "Couldn't load chapters: {}"
+msgstr "챕터를 불러올 수 없습니다: {}"
+
+msgid "Couldn't upload the songs"
+msgstr "노래를 업로드할 수 없습니다"
+
+msgid "Play your own audio files"
+msgstr "내 오디오 파일 재생"
+
+msgid "Plays matching FLAC and M4A files from your folders instead of streaming."
+msgstr "스트리밍 대신 폴더에 있는 일치하는 FLAC 및 M4A 파일을 재생합니다."
+
+msgid "Spotify isn't signed in"
+msgstr "Spotify에 로그인되어 있지 않습니다"
+
+msgid "That file is too large to read as listening history."
+msgstr "파일이 너무 커서 감상 기록으로 읽을 수 없습니다."
+
+msgid "Adds a button to open the song on YouTube Music."
+msgstr "YouTube Music에서 노래를 여는 버튼을 추가합니다."
+
+msgid "Hide podcast episodes"
+msgstr "팟캐스트 에피소드 숨기기"
+
+msgid "Keeps podcast episodes off your Discord status."
+msgstr "팟캐스트 에피소드를 Discord 상태에 표시하지 않습니다."
+
+msgid "Keeps the track on your Discord status while paused for up to 10 minutes."
+msgstr "일시 정지 중에도 최대 10분 동안 Discord 상태에 트랙을 계속 표시합니다."
+
+msgid "Show YouTube Music button"
+msgstr "YouTube Music 버튼 표시"
+
+msgid "Show when paused"
+msgstr "일시 정지 중에도 표시"
+
+msgid "Shows what you are listening to on Discord. Local files and uploads are never shared."
+msgstr "듣고 있는 음악을 Discord에 표시합니다. 로컬 파일과 업로드한 항목은 공유되지 않습니다."
+
+msgid "Shows “Listening to” followed by Lily."
+msgstr "“듣는 중”과 함께 Lily를 표시합니다."
+
+msgid "Shows “Listening to” followed by the artist."
+msgstr "“듣는 중”과 함께 아티스트를 표시합니다."
+
+msgid "Shows “Listening to” followed by the song title."
+msgstr "“듣는 중”과 함께 곡 제목을 표시합니다."
+
+msgid "Song"
+msgstr "곡"
+
+msgid "Status display"
+msgstr "상태 표시"
