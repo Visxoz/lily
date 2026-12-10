@@ -12,6 +12,7 @@ use crate::api::Track;
 pub(super) const LRC_RED: &str = Source::LrcRed.label();
 pub(super) const KUGOU: &str = Source::KuGou.label();
 const LRCLIB: &str = Source::Lrclib.label();
+const KUGOU_PAGE_SIZE: &str = "5";
 /// Larger answers are no lyrics.
 pub(super) const MAX_BODY: usize = 4 << 20;
 
@@ -62,6 +63,14 @@ struct Record {
     plain_lyrics: Option<String>,
 }
 
+#[derive(Debug, PartialEq)]
+enum LrclibLookup {
+    Lyrics(Box<Lyrics>),
+    /// Confirmed instrumental for the matching song, so skip `/api/search`.
+    Instrumental,
+    Miss,
+}
+
 /// LRCLIB's community lyrics, found by name and length, as it knows no video
 /// IDs.
 // shortcut: line timing only; its `lyricsfile` has word timing for many
@@ -77,8 +86,10 @@ pub(super) async fn lrclib(track: &Track) -> Option<Lyrics> {
         &[named[0], named[1], ("duration", &duration)],
     )
     .await;
-    if let Some(found) = exact.and_then(|data| record(serde_json::from_slice(&data).ok()?, track)) {
-        return Some(found);
+    match exact_lookup(exact.as_deref(), track) {
+        LrclibLookup::Lyrics(found) => return Some(*found),
+        LrclibLookup::Instrumental => return None,
+        LrclibLookup::Miss => {}
     }
     // The exact lookup wants the length to the second, which a record a little
     // off misses.
@@ -87,10 +98,23 @@ pub(super) async fn lrclib(track: &Track) -> Option<Lyrics> {
     searched(records, track)
 }
 
+fn exact_lookup(data: Option<&[u8]>, track: &Track) -> LrclibLookup {
+    let Some(data) = data else {
+        return LrclibLookup::Miss;
+    };
+    let Ok(rec) = serde_json::from_slice::<Record>(data) else {
+        return LrclibLookup::Miss;
+    };
+    record(rec, track)
+}
+
 /// The first timed record of the track's song, else the first untimed one.
 fn searched(records: Vec<Record>, track: &Track) -> Option<Lyrics> {
     let mut plain = None;
-    for found in records.into_iter().filter_map(|r| record(r, track)) {
+    for found in records.into_iter().filter_map(|r| match record(r, track) {
+        LrclibLookup::Lyrics(lyrics) => Some(*lyrics),
+        LrclibLookup::Instrumental | LrclibLookup::Miss => None,
+    }) {
         if found.is_synced() {
             return Some(found);
         }
@@ -99,22 +123,27 @@ fn searched(records: Vec<Record>, track: &Track) -> Option<Lyrics> {
     plain
 }
 
-/// `None` unless the record is the track's song and has words: LRCLIB gives
-/// its nearest record, which can be another song altogether.
-fn record(record: Record, track: &Track) -> Option<Lyrics> {
+/// Distinguishes matching lyrics, confirmed instrumentals, and non-matching misses.
+fn record(record: Record, track: &Track) -> LrclibLookup {
     let song = matching::same_song(
         track,
         &record.track_name,
         &record.artist_name,
         record.duration,
     );
-    if !song || record.instrumental == Some(true) {
-        return None;
+    if !song {
+        return LrclibLookup::Miss;
     }
-    lrclib_lyrics(
+    if record.instrumental == Some(true) {
+        return LrclibLookup::Instrumental;
+    }
+    match lrclib_lyrics(
         record.synced_lyrics.as_deref(),
         record.plain_lyrics.as_deref(),
-    )
+    ) {
+        Some(lyrics) => LrclibLookup::Lyrics(Box::new(lyrics)),
+        None => LrclibLookup::Miss,
+    }
 }
 
 /// The timed lyrics, else the text if there is any.
@@ -227,7 +256,7 @@ pub(super) async fn kugou(track: &Track) -> Option<Lyrics> {
         ("format", "json"),
         ("keyword", &keyword),
         ("page", "1"),
-        ("pagesize", "20"),
+        ("pagesize", KUGOU_PAGE_SIZE),
         ("showtype", "1"),
     ];
     let hash = kugou_hash(
@@ -384,7 +413,9 @@ mod tests {
         let answer = lrclib_answer(
             r#""instrumental":false,"plainLyrics":"Alpha\nBeta","syncedLyrics":"[00:13.13]Alpha\n[00:16.56]\n[00:27.16]Beta""#,
         );
-        let found = record(answer, &dummy()).unwrap();
+        let LrclibLookup::Lyrics(found) = record(answer, &dummy()) else {
+            panic!("expected lyrics");
+        };
         assert_eq!(found.lines, ["Alpha", "♪", "Beta"]);
         assert_eq!(found.starts, [13.13, 16.56, 27.16]);
         assert_eq!(found.source, LRCLIB);
@@ -397,17 +428,22 @@ mod tests {
         );
         assert_eq!(
             record(answer, &dummy()),
-            Some(Lyrics::plain("Alpha\n\nBeta", LRCLIB.into()))
+            LrclibLookup::Lyrics(Box::new(Lyrics::plain("Alpha\n\nBeta", LRCLIB.into())))
         );
     }
 
     #[test]
-    fn lrclib_instrumentals_and_other_songs_are_none() {
+    fn lrclib_instrumental_skips_search() {
         let none = lrclib_answer(r#""instrumental":true,"plainLyrics":null,"syncedLyrics":null"#);
-        assert_eq!(record(none, &dummy()), None);
+        assert_eq!(record(none, &dummy()), LrclibLookup::Instrumental);
         let stamp =
             lrclib_answer(r#""instrumental":true,"plainLyrics":"","syncedLyrics":"[00:00.00]""#);
-        assert_eq!(record(stamp, &dummy()), None);
+        assert_eq!(record(stamp, &dummy()), LrclibLookup::Instrumental);
+        let raw = br#"{"id":1,"trackName":"Dummy Song","artistName":"Dummy Artist","duration":200.0,"instrumental":true,"plainLyrics":null,"syncedLyrics":null}"#;
+        assert_eq!(
+            exact_lookup(Some(raw), &dummy()),
+            LrclibLookup::Instrumental
+        );
         let other = lrclib_answer(
             r#""instrumental":false,"plainLyrics":"Alpha","syncedLyrics":"[00:01.00]Alpha""#,
         );
@@ -416,8 +452,9 @@ mod tests {
                 other,
                 &track("Another Tune Entirely", Some("Dummy Artist"), Some(200))
             ),
-            None
+            LrclibLookup::Miss
         );
+        assert_eq!(KUGOU_PAGE_SIZE, "5");
     }
 
     #[test]
