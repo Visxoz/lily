@@ -10,9 +10,9 @@ use crate::api::{
     convert::{card_section, track_section},
     err,
     format::playlist_meta,
-    innertube::Query,
+    innertube::{Query, masks},
     of_account,
-    parse::{Browsed, Item, List},
+    parse::{Browsed, List},
     signed_in,
 };
 use crate::i18n::tr;
@@ -23,8 +23,9 @@ fn shelf(page: &Browsed) -> Result<List> {
     Ok(page.sections()?.lists().next().unwrap_or_default())
 }
 
-async fn browse(q: &Query, id: &str) -> Result<Browsed> {
-    let body = of_account(signed_in(q)?.browse(id, None).await.map_err(err)?)?;
+async fn browse(q: &Query, id: &str, mask: &'static str) -> Result<Browsed> {
+    let q = signed_in(q)?.field_mask(mask);
+    let body = of_account(q.browse(id, None).await.map_err(err)?)?;
     Browsed::read(&body)
 }
 
@@ -39,8 +40,8 @@ fn page_of(header: Header, section: Option<Section>, more: Option<More>) -> Page
 }
 
 /// The first page of songs, the rest left to `Api::complete`.
-fn songs_page(header: Header, list: &List) -> Page {
-    let (tracks, token) = playlist::rows(list);
+fn songs_page(header: Header, list: &List, language: &str) -> Page {
+    let (tracks, token) = playlist::rows_in(list, language);
     let mut seen = HashSet::new();
     let tracks = playlist::unseen(&mut seen, tracks);
     let header = Header {
@@ -58,8 +59,8 @@ fn songs_page(header: Header, list: &List) -> Page {
 }
 
 /// The first page of albums or artists, the rest left to `Api::complete`.
-fn cards_page(header: Header, list: &List, kind: CardKind) -> Page {
-    let cards = (list.items().filter_map(Item::card))
+fn cards_page(header: Header, list: &List, kind: CardKind, language: &str) -> Page {
+    let cards = (list.items().filter_map(|item| item.card_in(language)))
         .filter(|c| c.kind == kind)
         .collect();
     let more = list.next().map(|token| More::Cards(token, kind));
@@ -67,34 +68,39 @@ fn cards_page(header: Header, list: &List, kind: CardKind) -> Page {
 }
 
 pub(super) async fn page(q: &Query, list: UploadList) -> Result<Page> {
-    let shelf = shelf(&browse(q, list.browse_id()).await?)?;
+    let q = q.pinned();
+    let lang = q.hl();
+    let mask = masks::uploads(list == UploadList::Songs);
+    let shelf = shelf(&browse(&q, list.browse_id(), mask).await?)?;
     let header = Header {
         label: tr!("Library").to_owned(),
         title: list.title().to_owned(),
         ..Default::default()
     };
     Ok(match list {
-        UploadList::Songs => songs_page(header, &shelf),
-        UploadList::Albums => cards_page(header, &shelf, CardKind::Album),
-        UploadList::Artists => cards_page(header, &shelf, CardKind::Artist),
+        UploadList::Songs => songs_page(header, &shelf, &lang),
+        UploadList::Albums => cards_page(header, &shelf, CardKind::Album, &lang),
+        UploadList::Artists => cards_page(header, &shelf, CardKind::Artist, &lang),
     })
 }
 
 /// An uploaded artist's songs.
 pub(super) async fn artist(q: &Query, id: &str) -> Result<Page> {
-    let page = browse(q, id).await?;
+    let q = q.pinned();
+    let lang = q.hl();
+    let page = browse(&q, id, masks::UPLOADED_ARTIST).await?;
     let header = Header {
         label: tr!("Artist").to_owned(),
         title: page.title().unwrap_or_default(),
         ..Default::default()
     };
-    Ok(songs_page(header, &shelf(&page)?))
+    Ok(songs_page(header, &shelf(&page)?, &lang))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::ArtistRef;
+    use crate::api::{ArtistRef, parse::Item};
 
     const UPLOAD: &str = r#""watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"}}"#;
     const ARTIST: &str = "FEmusic_library_privately_owned_artist_detaila_po_x";
@@ -159,7 +165,7 @@ mod tests {
             r#"{{"musicShelfRenderer":{{"contents":[{rows}],"continuations":[{{"nextContinuationData":{{"continuation":"NEXT"}}}}]}}}}"#
         )))
         .unwrap();
-        let page = songs_page(Header::default(), &list);
+        let page = songs_page(Header::default(), &list, "en");
         let tracks = page.header_tracks();
         assert_eq!(tracks.len(), 2, "Shuffle all isn't a song");
         let track = &tracks[0];
@@ -203,13 +209,13 @@ mod tests {
         let card = list.items().find_map(Item::card).unwrap();
         assert_eq!((card.kind, card.id.as_str()), (CardKind::Album, ALBUM));
         assert_eq!(card.subtitle, "Album • The Lanterns");
-        let page = cards_page(Header::default(), &list, CardKind::Album);
+        let page = cards_page(Header::default(), &list, CardKind::Album, "en");
         assert_eq!(page.sections[0].cards().len(), 1);
         let Some(More::Cards(token, CardKind::Album)) = &page.more else {
             panic!("the rest to come a page at a time");
         };
         assert_eq!(token, "MORE");
-        let artists = cards_page(Header::default(), &list, CardKind::Artist);
+        let artists = cards_page(Header::default(), &list, CardKind::Artist, "en");
         assert!(artists.sections.is_empty() && artists.more.is_none());
 
         let row = format!(
@@ -232,8 +238,8 @@ mod tests {
         let none = r#"{"itemSectionRenderer":{"contents":[{"messageRenderer":{}}]}}"#;
         let list = shelf(&tabs(none)).unwrap();
         for page in [
-            songs_page(Header::default(), &list),
-            cards_page(Header::default(), &list, CardKind::Album),
+            songs_page(Header::default(), &list, "en"),
+            cards_page(Header::default(), &list, CardKind::Album, "en"),
         ] {
             assert!(page.header.is_some() && page.sections.is_empty() && page.more.is_none());
         }
@@ -247,7 +253,7 @@ mod tests {
             song("up3", "t_po_three")
         );
         let list = crate::api::parse::continued(&json).unwrap().unwrap();
-        let (tracks, next) = playlist::rows(&list);
+        let (tracks, next) = playlist::rows_in(&list, "en");
         let tracks = playlist::keep_entries(tracks, false);
         assert_eq!(tracks[0].upload_entity(), Some("t_po_three"));
         assert_eq!(next, None);

@@ -1,27 +1,17 @@
 //! The account's library and history, asked signed in.
 
 use crate::api::{
-    Card, CardKind, Result, Track, err,
-    innertube::Query,
+    Card, CardKind, LibraryList, LibrarySort, Result, Track, err,
+    innertube::{Query, masks},
     of_account,
     parse::{Browsed, Item, UNEXPECTED, continued, each},
     signed_in,
 };
 
-// Continuations of the library page, sorted as YouTube Music sorts them.
-pub(super) const ALBUMS: &str =
-    "4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
-pub(super) const ARTISTS: &str =
-    "4qmFsgIyEh5GRW11c2ljX2xpYnJhcnlfY29ycHVzX2FydGlzdHMaEGdnTUdLZ1FJQUJBQm9BWUI%3D";
-const PLAYLISTS: &str = "4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D";
-/// `FEmusic_library_non_music_audio_list`, recently added first. Read as
-/// `CardKind::Podcast`, it keeps the shows and drops the episode lists.
-pub(super) const PODCASTS: &str =
-    "4qmFsgI0EiRGRW11c2ljX2xpYnJhcnlfbm9uX211c2ljX2F1ZGlvX2xpc3QaDGdnTUdLZ1FJQUJBQg%3D%3D";
-
-/// The first page only.
-pub(super) async fn saved_playlists(q: &Query) -> Result<Vec<Card>> {
-    Ok(library_cards(q, PLAYLISTS, CardKind::Playlist).await?.0)
+/// The first page of saved playlists and any continuation token.
+pub(super) async fn saved_playlists(q: &Query) -> Result<(Vec<Card>, Option<String>)> {
+    let token = LibraryList::Playlists.token(LibrarySort::Added);
+    library_cards(q, &token, CardKind::Playlist).await
 }
 
 pub(super) async fn library_cards(
@@ -29,32 +19,49 @@ pub(super) async fn library_cards(
     token: &str,
     kind: CardKind,
 ) -> Result<(Vec<Card>, Option<String>)> {
-    let json = signed_in(q)?.continuation("browse", token).await;
-    read_cards(&of_account(json.map_err(err)?)?, kind)
+    let q = signed_in(q)?.pinned().field_mask(masks::LIBRARY_SHELF);
+    let lang = q.hl();
+    let json = q.continuation("browse", token).await;
+    read_cards(&of_account(json.map_err(err)?)?, kind, &lang)
+}
+
+/// First page of `FEmusic_liked_videos` (Library > Songs) and its continuation token.
+pub(super) async fn library_songs(
+    q: &Query,
+    sort: LibrarySort,
+) -> Result<(Vec<Track>, Option<String>)> {
+    let q = signed_in(q)?.pinned().field_mask(masks::LIBRARY_SHELF);
+    let lang = q.hl();
+    let token = LibraryList::Songs.token(sort);
+    let json = q.continuation("browse", &token).await;
+    let body = of_account(json.map_err(err)?)?;
+    let list = continued(&body)?.ok_or(UNEXPECTED)?;
+    Ok(super::playlist::rows_in(&list, &lang))
 }
 
 /// An unknown shape is an error, not an empty library.
-fn read_cards(json: &str, kind: CardKind) -> Result<(Vec<Card>, Option<String>)> {
+fn read_cards(json: &str, kind: CardKind, language: &str) -> Result<(Vec<Card>, Option<String>)> {
     let list = continued(json)?.ok_or(UNEXPECTED)?;
     let cards = list
         .items()
-        .filter_map(Item::card)
+        .filter_map(|item| item.card_in(language))
         .filter(|c| c.kind == kind);
     Ok((cards.collect(), list.next()))
 }
 
 /// Newest first, the first page only, a shelf a day.
 pub(super) async fn history(q: &Query) -> Result<Vec<Track>> {
-    let q = signed_in(q)?;
+    let q = signed_in(q)?.pinned().field_mask(masks::HISTORY);
+    let lang = q.hl();
     let json = q.browse("FEmusic_history", Some("oggECgIIAQ%3D%3D")).await;
-    read_history(&Browsed::read(&of_account(json.map_err(err)?)?)?)
+    read_history(&Browsed::read(&of_account(json.map_err(err)?)?)?, &lang)
 }
 
-fn read_history(page: &Browsed) -> Result<Vec<Track>> {
+fn read_history(page: &Browsed, language: &str) -> Result<Vec<Track>> {
     let mut tracks = Vec::new();
     for day in page.sections()?.lists() {
         tracks.extend(day.contents.iter().filter_map(|row| {
-            let mut track = each::<Item>([row]).next()?.track()?;
+            let mut track = each::<Item>([row]).next()?.track_in(language)?;
             track.set_video_id = removal_token(row.get());
             Some(track)
         }));
@@ -150,7 +157,7 @@ mod tests {
             album("MPREb_1", "Beck"),
             artist("UCx", "1 song")
         );
-        let page = read_cards(&json, CardKind::Album).unwrap();
+        let page = read_cards(&json, CardKind::Album, "en").unwrap();
         assert_eq!(
             shown(&page),
             (vec![("MPREb_1", "Album • Beck • 2019")], Some("NEXT")),
@@ -173,7 +180,7 @@ mod tests {
             tile("VLSE", "PLAYLIST", "Auto playlist"),
             tile("MPSPPLquiet", "PODCAST_SHOW_DETAIL_PAGE", "Harbour Radio")
         );
-        let page = read_cards(&json, CardKind::Podcast).unwrap();
+        let page = read_cards(&json, CardKind::Podcast, "en").unwrap();
         assert_eq!(
             shown(&page),
             (vec![("PLquiet", "Podcast • Harbour Radio")], None)
@@ -186,7 +193,7 @@ mod tests {
             r#"{{"continuationContents":{{"gridContinuation":{{"items":[{},{NEXT}]}}}}}}"#,
             album("MPREb_2", "Air")
         );
-        let page = read_cards(&grid, CardKind::Album).unwrap();
+        let page = read_cards(&grid, CardKind::Album, "en").unwrap();
         let air = vec![("MPREb_2", "Album • Air • 2019")];
         assert_eq!(shown(&page), (air, Some("NEXT")));
 
@@ -195,7 +202,7 @@ mod tests {
             artist("UCa", "1.2M subscribers"),
             artist("UCb", "")
         );
-        let page = read_cards(&shelf, CardKind::Artist).unwrap();
+        let page = read_cards(&shelf, CardKind::Artist, "en").unwrap();
         assert_eq!(
             shown(&page),
             (vec![("UCa", "1.2M subscribers"), ("UCb", "Artist")], None),
@@ -206,7 +213,7 @@ mod tests {
             r#"{{"onResponseReceivedActions":[{{"appendContinuationItemsAction":{{"continuationItems":[{},{NEXT}]}}}}]}}"#,
             album("MPREb_3", "Zed")
         );
-        let page = read_cards(&appended, CardKind::Album).unwrap();
+        let page = read_cards(&appended, CardKind::Album, "en").unwrap();
         let zed = vec![("MPREb_3", "Album • Zed • 2019")];
         assert_eq!(shown(&page), (zed, Some("NEXT")));
     }
@@ -229,7 +236,7 @@ mod tests {
             tile("PLmine", owned),
             tile("SE", auto)
         );
-        let page = read_cards(&json, CardKind::Playlist).unwrap();
+        let page = read_cards(&json, CardKind::Playlist, "en").unwrap();
         let want = vec![
             ("LM", "Playlist"),
             ("PLmine", "Playlist • Maker • 12 songs"),
@@ -243,11 +250,11 @@ mod tests {
         let json = r#"{"continuationContents":{"sectionListContinuation":{
             "contents":[{"itemSectionRenderer":{"contents":[{"messageRenderer":{"text":{"runs":[{"text":"No albums yet"}]}}}]}}],
             "continuations":[{"reloadContinuationData":{"continuation":"RELOAD"}}]}}}"#;
-        let empty = read_cards(json, CardKind::Album).unwrap();
+        let empty = read_cards(json, CardKind::Album, "en").unwrap();
         assert_eq!(empty, (Vec::new(), None));
-        let unknown = read_cards("{}", CardKind::Album);
+        let unknown = read_cards("{}", CardKind::Album, "en");
         assert!(unknown.is_err(), "an unknown shape");
-        assert!(read_cards("<html>", CardKind::Album).is_err());
+        assert!(read_cards("<html>", CardKind::Album, "en").is_err());
     }
 
     #[test]
@@ -280,7 +287,7 @@ mod tests {
             day("Today", &[&row("aaaaaaaaaaa"), greyed]),
             day("Yesterday", &[&row("bbbbbbbbbbb"), views])
         );
-        let tracks = read_history(&Browsed::read(&json).unwrap()).unwrap();
+        let tracks = read_history(&Browsed::read(&json).unwrap(), "en").unwrap();
         let ids: Vec<_> = tracks.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
             ids,
