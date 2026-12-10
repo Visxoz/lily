@@ -5,12 +5,9 @@ use std::{
 
 use slint::TimerMode;
 
-use super::{
-    App, State, TICK,
-    library::{playlist_edit::songs, replay::this_month},
-};
+use super::{App, State, TICK, library::playlist_edit::songs};
 use crate::{
-    api::{Page, ReplayMonth, Track, Watched, Watchtime},
+    api::{Page, Track, Watched, Watchtime},
     i18n::tr,
     settings,
 };
@@ -24,12 +21,10 @@ const REMOVAL_WAIT: Duration = Duration::from_secs(3);
 /// The song playing, and how much of it has been heard.
 #[derive(Default)]
 pub(super) struct Listening {
-    /// The song's ID and the month its play began in, until it counts; none
-    /// while history is paused.
-    unheard: Option<(String, ReplayMonth)>,
-    /// The song and month Replay counted the play in, which the time heard
-    /// since joins.
-    replay: Option<(String, ReplayMonth)>,
+    /// The song's ID until the play counts; none while history is paused.
+    unheard: Option<String>,
+    /// The song Replay counted the play for, which extra time heard joins.
+    replay: Option<String>,
     /// The setting as the play started: heard this long, or half a shorter
     /// song, the play reaches Listen again.
     counts_after: Duration,
@@ -113,7 +108,7 @@ async fn send_removal(
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Flush {
     /// On the web player's schedule.
     Due,
@@ -121,6 +116,14 @@ pub(super) enum Flush {
     Now,
     /// The play ended.
     Last,
+}
+
+/// Whether a watch-time ping goes out for `flush`; empty stretches send none, even at the end.
+fn watchtime_due(flush: Flush, heard: bool, elapsed: Duration, next_at: Duration) -> bool {
+    match flush {
+        Flush::Due => heard && elapsed >= next_at,
+        Flush::Now | Flush::Last => heard,
+    }
 }
 
 /// Adds a stretch played through, joining the last one it carries on from.
@@ -157,7 +160,6 @@ impl App {
     pub(super) fn record_play(self: &Rc<Self>) {
         // Gapless, repeat and restarting start a play without stopping.
         self.report_watchtime(Flush::Last);
-        let month = this_month();
         let reported = {
             let mut state = self.state.borrow_mut();
             let reports = state.reports_plays();
@@ -192,7 +194,7 @@ impl App {
             });
             let reported = watch.as_ref().map(|w| (track.id.clone(), w.started));
             playback.listening = Listening {
-                unheard: kept.then(|| (track.id.clone(), month)),
+                unheard: kept.then(|| track.id.clone()),
                 counts_after: Duration::from_secs(settings.play_counts_after.into()),
                 watch,
                 ..Listening::default()
@@ -232,22 +234,22 @@ impl App {
                     add_stretch(&mut watch.segments, last, position);
                     watch.position = position;
                 }
-                if let Some((id, month)) = &listening.replay
+                if let Some(id) = &listening.replay
                     && !moved.is_zero()
                     && !settings.history_paused
                 {
-                    replay.heard(id, *month, moved);
+                    replay.heard_at(id, moved, super::local_now());
                 }
             }
             let heard = listening.heard;
             let counts = play_counts(heard, length, listening.counts_after);
-            if let Some((id, month)) = listening.unheard.take_if(|_| counts) {
+            if let Some(id) = listening.unheard.take_if(|_| counts) {
                 history.mark_heard(&id);
                 if !settings.history_paused
                     && let Some(track) = queue.current().filter(|t| t.id == id)
                 {
-                    replay.count(track, month, heard);
-                    listening.replay = Some((id, month));
+                    replay.count_at(track, heard, super::local_now());
+                    listening.replay = Some(id);
                 }
             }
             (
@@ -323,11 +325,7 @@ impl App {
             let elapsed = watch.started.elapsed();
             let last = flush == Flush::Last;
             let heard = !watch.segments.is_empty();
-            let due = match flush {
-                Flush::Due => heard && elapsed >= watch.next_at,
-                Flush::Now => heard,
-                Flush::Last => true,
-            };
+            let due = watchtime_due(flush, heard, elapsed, watch.next_at);
             let url = match &watch.ping {
                 Some(ping) if due => {
                     let watched = Watched {
@@ -560,15 +558,25 @@ impl App {
     fn persist_in_background(self: &Rc<Self>) {
         let session = self.session();
         self.keep_episode_place();
-        let (history, picks, episodes) = {
-            let state = self.state.borrow();
+        let (history, picks, episodes, versions) = {
+            let mut state = self.state.borrow_mut();
             let picks = state.lyrics.picks.unsaved();
-            (state.history.unsaved(), picks, state.episodes.unsaved())
+            let versions = state.versions_dirty.then(|| {
+                state.versions_dirty = false;
+                state.versions.clone()
+            });
+            (
+                state.history.unsaved(),
+                picks,
+                state.episodes.unsaved(),
+                versions,
+            )
         };
         let session_ticket = settings::SESSION_SAVES.ticket();
         let history_ticket = settings::HISTORY_SAVES.ticket();
         let picks_ticket = settings::LYRICS_PICKS_SAVES.ticket();
         let episodes_ticket = settings::EPISODES_SAVES.ticket();
+        let versions_ticket = settings::VERSIONS_SAVES.ticket();
         let api = self.api.clone();
         self.spawn(
             async move {
@@ -585,9 +593,10 @@ impl App {
                 let episodes = episodes.and_then(|(episodes, revision)| {
                     episodes.save(episodes_ticket).then_some(revision)
                 });
-                (history, picks, episodes)
+                let versions_ok = versions.is_none_or(|v| v.save(versions_ticket));
+                ((history, picks), episodes, versions_ok)
             },
-            |app, (history, picks, episodes)| {
+            |app, ((history, picks), episodes, versions_ok)| {
                 let mut state = app.state.borrow_mut();
                 if let Some(revision) = history {
                     state.history.saved_up_to(revision);
@@ -597,6 +606,9 @@ impl App {
                 }
                 if let Some(revision) = episodes {
                     state.episodes.saved_up_to(revision);
+                }
+                if !versions_ok {
+                    state.versions_dirty = true;
                 }
             },
         );
@@ -628,11 +640,44 @@ impl App {
         {
             state.episodes.saved_up_to(revision);
         }
+        if state.versions_dirty && state.versions.save(settings::VERSIONS_SAVES.ticket()) {
+            state.versions_dirty = false;
+        }
         state.searches.save();
         state.scrobbler.save();
         drop(state);
         self.save_replay_now();
+        self.save_automix_now();
+        self.save_song_versions_now();
+        self.save_segments_now();
         self.api.save_session();
+    }
+
+    /// Marks the playing episode finished when playback reaches its natural end.
+    pub(super) fn mark_episode_ended(self: &Rc<Self>) {
+        let changed = {
+            let state = &mut *self.state.borrow_mut();
+            let Some(track) = state.queue.current().filter(|t| t.is_episode()) else {
+                return;
+            };
+            let length = state.playback.duration.max(track.seconds());
+            if length > 0.0 {
+                state.episodes.leave(&track.id, length, length)
+            } else {
+                state.episodes.set_listened(&track.id, true)
+            }
+        };
+        if changed {
+            self.persist_soon();
+        }
+    }
+
+    /// Marks episode `id` listened or unlistened.
+    pub(in crate::app) fn set_episode_listened(self: &Rc<Self>, id: &str, listened: bool) {
+        let changed = self.state.borrow_mut().episodes.set_listened(id, listened);
+        if changed {
+            self.persist_soon();
+        }
     }
 
     /// Keeps where the episode shown got to, once it has sounded or knows
@@ -696,6 +741,12 @@ impl App {
                 .filter(|i| window.contains(i))
                 .map(|i| i - window.start)
                 .collect(),
+            queued: state
+                .queue
+                .queued()
+                .filter(|i| window.contains(i))
+                .map(|i| i - window.start)
+                .collect(),
         })
     }
 
@@ -714,6 +765,7 @@ impl App {
             };
             state.set_queue(session.queue, session.index, false);
             state.queue.mark_recommended(session.recommended);
+            state.queue.mark_queued(session.queued);
             state.playback.resume = Some((track.id.clone(), position));
             state.playback.duration = track.duration.map_or(session.duration, f64::from);
             position
@@ -798,5 +850,17 @@ mod tests {
         assert_eq!(segments, [(0.0, 0.5)], "played on");
         add_stretch(&mut segments, 60.0, 60.25);
         assert_eq!(segments, [(0.0, 0.5), (60.0, 60.25)], "after a seek");
+    }
+
+    #[test]
+    fn skips_final_watchtime_ping_when_nothing_was_heard() {
+        let secs = Duration::from_secs;
+        assert!(!watchtime_due(Flush::Last, false, secs(10), secs(5)));
+        assert!(watchtime_due(Flush::Last, true, secs(0), secs(5)));
+        assert!(!watchtime_due(Flush::Now, false, secs(10), secs(5)));
+        assert!(watchtime_due(Flush::Now, true, secs(0), secs(5)));
+        assert!(!watchtime_due(Flush::Due, false, secs(10), secs(5)));
+        assert!(!watchtime_due(Flush::Due, true, secs(4), secs(5)));
+        assert!(watchtime_due(Flush::Due, true, secs(5), secs(5)));
     }
 }
