@@ -7,6 +7,7 @@ mod app;
 mod audio;
 mod audio_cache;
 mod autoeq;
+mod beat_model;
 mod downloads;
 mod google_sign_in;
 mod http;
@@ -17,13 +18,18 @@ mod launch;
 mod listenbrainz;
 mod local;
 mod logger;
+mod lru;
+mod lyrics_cache;
 mod lyrics_pass;
 mod motion;
 mod platform;
 mod presence;
+mod proto;
 mod queue;
 mod scrobbling;
+mod self_test;
 mod settings;
+mod sponsorblock;
 mod streams;
 mod update;
 
@@ -268,23 +274,57 @@ fn main() {
         .expect("Tokio runtime starts");
     runtime.spawn_blocking(images::prune_disk);
     runtime.spawn_blocking(settings::sweep_pages);
+    runtime.spawn_blocking(lyrics_cache::sweep);
 
     let api = api::Api::new();
-    // Every YouTube request waits for a visitor ID; fetching one now does it
-    // while the window is made. It is saved for the next run's first Home.
-    let warm = api.clone();
-    runtime.spawn(async move {
-        match warm.visitor_data(false).await {
-            Ok(visitor) => settings::save_visitor(&visitor),
-            Err(e) => log::debug!("could not fetch a visitor ID ahead: {e}"),
-        }
-    });
+    api.set_content_locale(api::ContentLocale::new(
+        settings.content_language.clone(),
+        settings.content_region.clone(),
+    ));
+    let signed_in = api.has_cookie();
+    // Warm the artwork hosts' TLS/H2 pools (and youtube.com when signed in)
+    // while the window initialises.
+    for (head, url) in [
+        (false, "https://yt3.googleusercontent.com/generate_204"),
+        (false, "https://lh3.googleusercontent.com/generate_204"),
+        (true, "https://i.ytimg.com/"),
+    ]
+    .into_iter()
+    .chain(signed_in.then_some((false, "https://www.youtube.com/generate_204")))
+    {
+        runtime.spawn(async move {
+            let client = http::client();
+            let req = if head {
+                client.head(url)
+            } else {
+                client.get(url)
+            };
+            let _ = req.send().await;
+        });
+    }
 
-    // YouTube takes most of a second to build the signed-in Home, so it is
-    // asked for now, while the window is made, rather than once it shows.
-    let home_ahead = api.has_cookie().then(|| {
+    // Check disk Home off-thread first; only hit YouTube on a miss.
+    let home_ahead = signed_in.then(|| {
         let api = api.clone();
-        runtime.spawn(async move { api.page(&api::Route::Home, true).await })
+        let language = settings.content_language.clone();
+        let region = settings.content_region.clone();
+        let ttl = settings::page_ttl(&api::Route::Home);
+        runtime.spawn(async move {
+            let disk = tokio::task::spawn_blocking(move || {
+                settings::fresh_saved_home(language.as_deref(), region.as_deref(), ttl)
+            })
+            .await
+            .ok()
+            .flatten();
+            match disk {
+                Some((sections, fetched_at)) => {
+                    app::HomeAheadOutcome::FreshDisk(sections, fetched_at)
+                }
+                None => app::HomeAheadOutcome::Fetched(
+                    api.page(&api::Route::Home, true).await.map(Box::new),
+                ),
+            }
+        })
     });
 
     audio_cache::set_budget(settings::mb_bytes(settings.audio_cache_mb));

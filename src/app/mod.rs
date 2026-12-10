@@ -5,11 +5,13 @@ mod account;
 mod artwork;
 mod bind;
 mod browse;
+mod dialogs;
 mod headphones;
 mod library;
 mod now_playing;
 mod playback;
 mod preferences;
+mod self_test;
 mod session;
 mod state;
 mod tasks;
@@ -19,8 +21,12 @@ mod window;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -28,9 +34,11 @@ use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tokio::{runtime::Handle, task::AbortHandle};
 
 use crate::{
-    AccentChoice, Api as ApiGlobal, AppWindow, CardItem, MiniPlayer, QueueItem, RowItem,
+    AccentChoice, Api as ApiGlobal, AppWindow, CardItem, ChapterItem, MiniPlayer, QueueItem,
+    RowItem, SettingsExtras,
     api::{self, Api, Page, Route},
-    audio::{Player, PlayerEvent, eq},
+    audio::{AutomixAnalyses, AutomixStore, Player, PlayerEvent, eq},
+    beat_model,
     downloads::Downloads,
     google_sign_in::SignIn,
     i18n::{self, tr},
@@ -38,13 +46,16 @@ use crate::{
     platform::media_controls::{Action, Controls},
     presence::PresenceHandle,
     queue::{Queue, Repeat},
-    settings::{self, AUDIO_CACHE_MB, Accent, CROSSFADE_SECS, RADIO_MINUTES, Settings},
+    settings::{
+        self, AUDIO_CACHE_MB, Accent, AutomixMemory, CROSSFADE_SECS, LyricsTranslation,
+        RADIO_MINUTES, Settings,
+    },
+    sponsorblock::SegmentMemory,
     update,
 };
 use artwork::RowArt;
 pub(crate) use now_playing::mini::window_attributes as mini_window_attributes;
 use playback::premium_state::PremiumShared;
-use playback::song_version::SongVersion;
 use preferences::proxy_detail;
 use state::{HistoryEntry, Playback, State};
 
@@ -57,6 +68,32 @@ const TOAST_FOR: Duration = Duration::from_secs(5);
 /// After the first page has had the network.
 const AFTER_STARTUP: Duration = Duration::from_secs(10);
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+/// Debounce before persisting cached Automix analyses to disk.
+const AUTOMIX_SAVE_AFTER: Duration = Duration::from_secs(60);
+
+/// Wraps `AutomixMemory` so writes on the audio thread set a lock-free dirty flag.
+struct AutomixStoreBridge {
+    memory: Arc<Mutex<AutomixMemory>>,
+    dirty: Arc<AtomicBool>,
+}
+
+impl AutomixStore for AutomixStoreBridge {
+    fn get(&self, key: &str, bytes: u64) -> Option<AutomixAnalyses> {
+        self.memory.get(key, bytes)
+    }
+
+    fn put(&self, key: &str, bytes: u64, analyses: AutomixAnalyses) {
+        self.memory.put(key, bytes, analyses);
+        self.dirty.store(true, Ordering::Release);
+    }
+}
+
+/// Download and installation status of the optional neural beat tracker.
+enum BeatModelState {
+    Absent,
+    Downloading(f32),
+    Installed(PathBuf),
+}
 
 pub struct App {
     ui: slint::Weak<AppWindow>,
@@ -93,6 +130,8 @@ pub struct App {
     eq_timer: Timer,
     /// Lights up the next lyric line as it starts, between ticks.
     lyric_timer: Timer,
+    /// Preview timer and active video export for the lyric share dialog.
+    lyric_share: now_playing::lyric_card::ShareState,
     premium: Arc<PremiumShared>,
     premium_shown: Cell<u8>,
     toast_timer: Timer,
@@ -112,6 +151,10 @@ pub struct App {
     motion_timer: Timer,
     /// Bumped as the clip is stopped, so a late lookup starts none.
     motion_generation: Cell<u64>,
+    /// 1.5 s settle delay before fetching animated artwork over the network.
+    motion_delay_timer: Timer,
+    /// In-flight animated artwork lookup aborted on hide, skip, or stop.
+    motion_fetch: Cell<Option<AbortHandle>>,
     update: RefCell<Option<update::Update>>,
     update_timer: Timer,
     cookie_timer: Timer,
@@ -131,6 +174,24 @@ pub struct App {
     replay_timer: Timer,
     /// Retries scrobbles a service could not take.
     scrobble_timer: Timer,
+    /// Debounces `nowPlaying` scrobble updates by 4 s so quick skips stay quiet.
+    scrobble_now_playing_timer: Timer,
+    /// Settles replays heatmap lookups by 1.5 s on non-episode tracks.
+    replays_timer: Timer,
+    /// Waits for initial Home paint (or 1.5 s fallback) before warming Premium.
+    premium_warm_pending: Cell<bool>,
+    premium_warm_timer: Timer,
+    /// Delays next-track prefetch by 4 s and cancels stale in-flight resolves.
+    prefetch_timer: Timer,
+    prefetch_pending: Cell<bool>,
+    prefetch_handles: RefCell<HashMap<String, AbortHandle>>,
+    /// Debounces writes to `song-versions.json`.
+    song_versions_timer: Timer,
+    /// Local files confirmed to have no embedded cover art this run.
+    embedded_cover_checked: RefCell<HashSet<String>>,
+    /// Serialises Explore's "Your artists" library refresh queue.
+    explore_artists_ticket: Cell<u64>,
+    explore_artists_queued: Cell<bool>,
     /// The signed-in Home, asked for as the app starts, for the first visit.
     home_ahead: RefCell<Option<HomeAhead>>,
     /// The local files as last read, loaded with the first scan.
@@ -140,9 +201,11 @@ pub struct App {
     local_check: Cell<Option<bool>>,
     /// The local library's revision Local files last showed.
     local_shown: Cell<u64>,
-    /// The FLAC files songs play from, with the library revision they were
+    /// The FLAC and M4A files songs play from, with the library revision they were
     /// read from; `None` while `own_flacs` is off.
     own_flacs: RefCell<Option<(u64, Arc<local::Matches>)>>,
+    /// Bumped whenever own-file matches rebuild so stale async scans drop cleanly.
+    own_flacs_generation: Cell<u64>,
     /// Songs whose own file failed to play this run, which stream instead.
     own_flacs_failed: RefCell<HashSet<String>>,
     /// YouTube's loudness for songs whose own file has no ReplayGain, by
@@ -164,12 +227,47 @@ pub struct App {
     audio_cache_asks: Cell<u64>,
     import: RefCell<library::import::Import>,
     tray: OnceCell<crate::platform::tray::Tray>,
+    /// Whether Windows' Battery Saver is on, to keep motion and read-ahead quiet.
+    saving_power: Cell<bool>,
     /// Set as the window minimises on its way to the tray.
     hide_pending: Cell<bool>,
     mini: RefCell<Option<MiniPlayer>>,
+    /// Disk-backed Automix analysis cache shared with the audio thread.
+    automix: Arc<Mutex<AutomixMemory>>,
+    automix_dirty: Arc<AtomicBool>,
+    automix_timer: Timer,
+    /// Optional Beat This! neural beat tracker state and active download task.
+    beat_model: RefCell<BeatModelState>,
+    beat_model_install: Cell<Option<AbortHandle>>,
+    beat_model_generation: Arc<AtomicU64>,
+    beat_model_removing: Cell<bool>,
+    beat_tracker_on: Cell<bool>,
+    /// Non-essential requests held back on non-gapless starts until sound or timeout.
+    deferred_start: RefCell<Option<playback::DeferredStart>>,
+    deferred_timer: Timer,
+    /// Fires on the beat when a SponsorBlock segment starts before the next tick.
+    sponsor_timer: Timer,
+    /// Generation and start timestamp for an active SponsorBlock skip Undo toast.
+    sponsor_undo: Cell<Option<(u64, f64)>>,
+    /// Debounces writes to `segments.json`.
+    segments_timer: Timer,
+    /// Podcast chapters listed in the side panel's Chapters tab.
+    chapters_model: Rc<VecModel<ChapterItem>>,
+    /// Active "Is playback working?" self-test dialog state.
+    self_test: RefCell<self_test::SelfTestState>,
+    /// Active Replay listening history import dialog state.
+    history_import: RefCell<library::replay::HistoryImportState>,
+    /// Active dialog states for credits, versions, local match, and folders.
+    dialogs: RefCell<dialogs::Dialogs>,
 }
 
-pub type HomeAhead = tokio::task::JoinHandle<api::Result<Page>>;
+/// Startup Home prefetch outcome: a fresh disk snapshot or a live YouTube fetch.
+pub enum HomeAheadOutcome {
+    FreshDisk(Vec<api::Section>, u64),
+    Fetched(api::Result<Box<Page>>),
+}
+
+pub type HomeAhead = tokio::task::JoinHandle<HomeAheadOutcome>;
 
 fn s(text: impl AsRef<str>) -> SharedString {
     SharedString::from(text.as_ref())
@@ -223,8 +321,15 @@ impl App {
         player.set_balance(settings.balance);
         player.set_reverb(settings.reverb);
         player.set_speed(settings.speed);
+        player.set_skip_silence(settings.skip_silence);
         player.set_pause_on_unplug(settings.pause_on_unplug);
         player.set_output_device(settings.output_device.as_ref().map(|d| d.id.clone()));
+        let automix = Arc::new(Mutex::new(AutomixMemory::load()));
+        let automix_dirty = Arc::new(AtomicBool::new(false));
+        player.set_automix_store(Some(Arc::new(AutomixStoreBridge {
+            memory: Arc::clone(&automix),
+            dirty: Arc::clone(&automix_dirty),
+        })));
 
         let premium = PremiumShared::new(settings.premium_account, settings.no_premium);
         settings::remove_old_cookie();
@@ -257,9 +362,14 @@ impl App {
                 lyrics: now_playing::lyrics::Lyrics::load(),
                 sung_spans: HashMap::new(),
                 sung_fetching: HashMap::new(),
+                sung_local_checked: HashSet::new(),
                 suggest_generation: 0,
                 page_cache: HashMap::new(),
-                song_versions: HashMap::new(),
+                page_access_seq: 0,
+                page_stamp_seq: 0,
+                song_versions: settings::SongVersionsCache::load(),
+                song_versions_dirty: false,
+                song_versions_looking: HashMap::new(),
                 history: settings::History::load(),
                 episodes: settings::Episodes::load(),
                 history_shown: None,
@@ -279,11 +389,29 @@ impl App {
                 library_generation: 0,
                 sleep: None,
                 replay_curves: Default::default(),
-                read_ahead: Default::default(),
                 radar_reading: false,
                 replay: Default::default(),
                 replay_periods: Vec::new(),
                 replay_story: None,
+                versions: settings::Versions::load(),
+                versions_dirty: false,
+                local_library: settings::LocalLibrary::load(),
+                local_matches: settings::local_matches::LocalMatches::load(),
+                page_selected: HashSet::new(),
+                page_select_anchor: None,
+                artists_revision: 0,
+                songs_revision: 0,
+                library_artists_ids: HashSet::new(),
+                library_artists_names: HashSet::new(),
+                library_artists_rev: None,
+                liked_artist_ids: HashSet::new(),
+                liked_artist_names: HashSet::new(),
+                liked_artists_rev: None,
+                section_scroll_rows: Vec::new(),
+                letter_index: Vec::new(),
+                dedup_pending: None,
+                segments: SegmentMemory::load(),
+                sponsor: Default::default(),
             }),
             rows: RefCell::default(),
             rows_route: RefCell::default(),
@@ -301,6 +429,7 @@ impl App {
             tick_idle: Cell::new(0),
             eq_timer: Timer::default(),
             lyric_timer: Timer::default(),
+            lyric_share: now_playing::lyric_card::ShareState::default(),
             premium: Arc::new(premium),
             premium_shown: Cell::new(u8::MAX),
             toast_timer: Timer::default(),
@@ -314,6 +443,8 @@ impl App {
             motion_playing: RefCell::new(None),
             motion_timer: Timer::default(),
             motion_generation: Cell::new(0),
+            motion_delay_timer: Timer::default(),
+            motion_fetch: Cell::new(None),
             update: RefCell::new(None),
             update_timer: Timer::default(),
             cookie_timer: Timer::default(),
@@ -326,12 +457,24 @@ impl App {
             persist_timer: Timer::default(),
             replay_timer: Timer::default(),
             scrobble_timer: Timer::default(),
+            scrobble_now_playing_timer: Timer::default(),
+            replays_timer: Timer::default(),
+            premium_warm_pending: Cell::new(false),
+            premium_warm_timer: Timer::default(),
+            prefetch_timer: Timer::default(),
+            prefetch_pending: Cell::new(false),
+            prefetch_handles: RefCell::default(),
+            song_versions_timer: Timer::default(),
+            embedded_cover_checked: RefCell::default(),
+            explore_artists_ticket: Cell::new(0),
+            explore_artists_queued: Cell::new(false),
             home_ahead: RefCell::new(home_ahead),
             local: Arc::default(),
             watcher: RefCell::new(None),
             local_check: Cell::new(None),
             local_shown: Cell::new(0),
             own_flacs: RefCell::default(),
+            own_flacs_generation: Cell::new(0),
             own_flacs_failed: RefCell::default(),
             own_flacs_loudness: RefCell::default(),
             output_devices: RefCell::default(),
@@ -343,8 +486,26 @@ impl App {
             audio_cache_asks: Cell::new(0),
             import: RefCell::default(),
             tray: OnceCell::new(),
+            saving_power: Cell::new(crate::platform::battery_saver()),
             hide_pending: Cell::new(false),
             mini: RefCell::new(None),
+            automix,
+            automix_dirty,
+            automix_timer: Timer::default(),
+            beat_model: RefCell::new(BeatModelState::Absent),
+            beat_model_install: Cell::new(None),
+            beat_model_generation: Arc::new(AtomicU64::new(0)),
+            beat_model_removing: Cell::new(false),
+            beat_tracker_on: Cell::new(false),
+            deferred_start: RefCell::new(None),
+            deferred_timer: Timer::default(),
+            sponsor_timer: Timer::default(),
+            sponsor_undo: Cell::new(None),
+            segments_timer: Timer::default(),
+            chapters_model: Rc::new(VecModel::default()),
+            self_test: RefCell::default(),
+            history_import: RefCell::default(),
+            dialogs: RefCell::default(),
         });
         app.bind(ui);
         app.attach_tray();
@@ -353,6 +514,10 @@ impl App {
         // As read at startup, which a change waits for.
         ui.set_language_shown(i18n::choice(&app.state.borrow().settings.language) as i32);
         app.apply_settings_to_ui(ui);
+        let extras = ui.global::<crate::LyricsExtras>();
+        let translation = app.state.borrow().settings.lyrics_translation;
+        extras.set_translate(translation.is_on());
+        extras.set_translate_only(translation == LyricsTranslation::Only);
         // Once, as the switches then hold them.
         ui.set_block_ai(app.state.borrow().settings.block_ai);
         ui.set_animated_art(app.state.borrow().settings.animated_art);
@@ -371,15 +536,15 @@ impl App {
         ui.set_rows(ModelRc::from(app.rows()));
         ui.set_library(ModelRc::from(Rc::clone(&app.library)));
         ui.set_queue(ModelRc::from(Rc::clone(&app.queue_model)));
+        ui.set_chapters(ModelRc::from(Rc::clone(&app.chapters_model)));
         ui.set_eq_gains(ModelRc::from(Rc::clone(&app.eq_gains)));
         ui.set_eq_max_db(eq::MAX_DB);
+        let prefs = ui.global::<SettingsExtras>();
+        prefs.set_beat_model_size(preferences::size_text(beat_model::DOWNLOAD_BYTES).into());
+        prefs.set_version(env!("CARGO_PKG_VERSION").into());
         let labels: Vec<SharedString> = eq::BANDS
             .iter()
-            .map(|&hz| match hz {
-                1_000.0.. => format!("{} kHz", hz / 1_000.0),
-                _ => format!("{hz} Hz"),
-            })
-            .map(Into::into)
+            .map(|&hz| preferences::eq_band_label(hz).into())
             .collect();
         ui.set_eq_bands(ModelRc::new(VecModel::from(labels)));
         let presets: Vec<SharedString> = (eq::PRESETS.iter())
@@ -438,6 +603,20 @@ impl App {
         Rc::clone(&self.rows.borrow())
     }
 
+    /// True while Battery Saver or a metered connection should suppress opportunistic prefetches.
+    pub(super) fn skips_prefetch(&self) -> bool {
+        self.saving_power.get() || crate::platform::network::metered()
+    }
+
+    /// Runs the deferred startup Premium warm-up once initial Home lands (or after fallback).
+    pub(super) fn maybe_warm_premium_after_home(self: &Rc<Self>) {
+        if !self.premium_warm_pending.replace(false) {
+            return;
+        }
+        self.premium_warm_timer.stop();
+        self.warm_premium();
+    }
+
     /// How much faster than the clock song time passes.
     fn speed(&self) -> f64 {
         f64::from(self.state.borrow().speed())
@@ -449,7 +628,7 @@ impl App {
         // The words stop where the sound did, and the next tick starts them again.
         if !playing {
             let clock = ui.global::<crate::LyricsClock>();
-            let at = self.state.borrow().lyrics.time(self.player.position());
+            let at = self.state.borrow().lyrics.time(self.position());
             clock.set_at(at as f32);
             clock.set_rate(0.0);
         }
@@ -458,10 +637,12 @@ impl App {
         self.sync_eq();
     }
 
-    /// The playing row's bars move only while playing on screen.
-    fn sync_eq(&self) {
+    /// The playing row's bars move only while playing on screen and visible.
+    pub(super) fn sync_eq(&self) {
         let ui = self.ui();
-        let on = ui.global::<ApiGlobal>().get_is_playing() && window::is_shown(&ui);
+        let on = ui.global::<ApiGlobal>().get_is_playing()
+            && window::is_shown(&ui)
+            && !(ui.get_full_player() && !ui.get_queue_drawer());
         if on != self.eq_timer.running() {
             if on {
                 self.eq_timer.restart();
@@ -471,6 +652,195 @@ impl App {
         }
     }
 
+    /// Arms a 60 s debounced disk write when the audio thread saved new Automix analyses.
+    pub(super) fn maybe_schedule_automix_save(self: &Rc<Self>) {
+        if !self.automix_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.automix_timer
+            .start(TimerMode::SingleShot, AUTOMIX_SAVE_AFTER, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.save_automix_in_background();
+                }
+            });
+    }
+
+    fn save_automix_in_background(self: &Rc<Self>) {
+        let unsaved = self
+            .automix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unsaved();
+        let Some((copy, revision)) = unsaved else {
+            return;
+        };
+        let ticket = settings::AUTOMIX_SAVES.ticket();
+        let save = self
+            .rt
+            .spawn_blocking(move || copy.save(ticket).then_some(revision));
+        self.spawn(save, |app, saved| {
+            if let Ok(Some(revision)) = saved {
+                app.automix
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .saved_up_to(revision);
+            }
+        });
+    }
+
+    /// Flushes any unsaved Automix analyses synchronously on exit.
+    pub(super) fn save_automix_now(&self) {
+        self.automix_timer.stop();
+        self.automix_dirty.store(false, Ordering::Release);
+        let unsaved = self
+            .automix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unsaved();
+        if let Some((copy, revision)) = unsaved
+            && copy.save(settings::AUTOMIX_SAVES.ticket())
+        {
+            self.automix
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .saved_up_to(revision);
+        }
+    }
+
+    pub(super) fn beat_model_installed(&self) -> bool {
+        matches!(&*self.beat_model.borrow(), BeatModelState::Installed(_))
+    }
+
+    /// Attaches the neural beat tracker only while Automix is enabled and weights exist.
+    pub(super) fn follow_beat_model(&self) {
+        let path = match &*self.beat_model.borrow() {
+            BeatModelState::Installed(path) if self.state.borrow().settings.automix => {
+                Some(path.clone())
+            }
+            _ => None,
+        };
+        let want = path.is_some();
+        if want == self.beat_tracker_on.get() {
+            return;
+        }
+        self.beat_tracker_on.set(want);
+        let tracker = path
+            .map(|p| Arc::new(beat_model::Tracker::new(p)) as Arc<dyn crate::audio::BeatTracking>);
+        self.player.set_beat_tracker(tracker);
+    }
+
+    fn sync_beat_model_ui(&self, error: Option<&str>) {
+        let ui = self.ui();
+        let (state, progress) = match &*self.beat_model.borrow() {
+            BeatModelState::Absent => (0, 0.0),
+            BeatModelState::Downloading(pct) => (1, *pct),
+            BeatModelState::Installed(_) => (2, 1.0),
+        };
+        ui.set_beat_model_state(state);
+        ui.set_beat_model_progress(progress);
+        ui.set_beat_model_error(error.unwrap_or_default().into());
+    }
+
+    /// Downloads and verifies the optional Beat This! weights.
+    pub(super) fn install_beat_model(self: &Rc<Self>) {
+        if self.beat_model_removing.get()
+            || matches!(
+                &*self.beat_model.borrow(),
+                BeatModelState::Downloading(_) | BeatModelState::Installed(_)
+            )
+        {
+            return;
+        }
+        let generation = self.beat_model_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.beat_model.borrow_mut() = BeatModelState::Downloading(0.0);
+        self.sync_beat_model_ui(None);
+        let weak_ui = self.ui.clone();
+        let gen_counter = Arc::clone(&self.beat_model_generation);
+        let work = async move {
+            match beat_model::install(move |pct| {
+                if gen_counter.load(Ordering::Acquire) != generation {
+                    return;
+                }
+                let pct = pct as f32;
+                let gen_inner = Arc::clone(&gen_counter);
+                let _ = weak_ui.upgrade_in_event_loop(move |ui| {
+                    if gen_inner.load(Ordering::Acquire) == generation {
+                        ui.set_beat_model_progress(pct);
+                    }
+                });
+            })
+            .await
+            {
+                Ok(path) => Ok(Some(path)),
+                Err(beat_model::InstallError::Cancelled) => Ok(None),
+                Err(err) => Err(err.to_string()),
+            }
+        };
+        let handle = self.spawn(work, move |app, result| {
+            if app.beat_model_generation.load(Ordering::Acquire) != generation {
+                return;
+            }
+            app.beat_model_install.set(None);
+            match result {
+                Ok(Some(path)) => {
+                    *app.beat_model.borrow_mut() = BeatModelState::Installed(path);
+                    app.sync_beat_model_ui(None);
+                    app.follow_beat_model();
+                }
+                Ok(None) => {
+                    *app.beat_model.borrow_mut() = BeatModelState::Absent;
+                    app.sync_beat_model_ui(None);
+                }
+                Err(err) => {
+                    *app.beat_model.borrow_mut() = BeatModelState::Absent;
+                    app.sync_beat_model_ui(Some(&err));
+                }
+            }
+        });
+        self.beat_model_install.set(Some(handle));
+    }
+
+    /// Cancels an in-flight beat model download.
+    pub(super) fn cancel_beat_model_install(&self) {
+        self.beat_model_generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(handle) = self.beat_model_install.take() {
+            handle.abort();
+        }
+        if matches!(&*self.beat_model.borrow(), BeatModelState::Downloading(_)) {
+            *self.beat_model.borrow_mut() = BeatModelState::Absent;
+            self.sync_beat_model_ui(None);
+        }
+    }
+
+    /// Detaches and deletes the local beat model weights.
+    pub(super) fn remove_beat_model(self: &Rc<Self>) {
+        self.cancel_beat_model_install();
+        let generation = self.beat_model_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.beat_model_removing.set(true);
+        *self.beat_model.borrow_mut() = BeatModelState::Absent;
+        self.follow_beat_model();
+        self.sync_beat_model_ui(None);
+        let remove = self.rt.spawn_blocking(beat_model::remove);
+        self.spawn(remove, move |app, result| {
+            if app.beat_model_generation.load(Ordering::Acquire) == generation {
+                app.beat_model_removing.set(false);
+            }
+            if let Ok(Err(e)) = result {
+                log::warn!("could not remove the beat model: {e}");
+                if app.beat_model_generation.load(Ordering::Acquire) == generation {
+                    app.sync_beat_model_ui(Some(&e.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Enables or disables leading/trailing silence trimming.
+    pub(super) fn set_skip_silence(&self, on: bool) {
+        self.update_settings(|s| s.skip_silence = on);
+        self.player.set_skip_silence(on);
+    }
+
     fn toast(self: &Rc<Self>, message: impl Into<String>) {
         self.toast_with(message.into(), "");
     }
@@ -478,6 +848,7 @@ impl App {
     /// `action` names a button on the toast, which runs `toast_acted`.
     fn toast_with(self: &Rc<Self>, message: String, action: &str) {
         // Its Undo goes with the toast it replaces.
+        self.sponsor_undo.set(None);
         self.send_history_removal(false, |_| {});
         log::info!("{message}");
         let ui = self.ui();
@@ -489,6 +860,7 @@ impl App {
             .start(TimerMode::SingleShot, TOAST_FOR, move || {
                 if let Some(app) = weak.upgrade() {
                     app.ui().set_toast_visible(false);
+                    app.sponsor_undo.set(None);
                     app.send_history_removal(false, |_| {});
                 }
             });
@@ -497,7 +869,11 @@ impl App {
     fn toast_acted(self: &Rc<Self>) {
         self.toast_timer.stop();
         self.ui().set_toast_visible(false);
-        self.undo_history_removal();
+        if let Some((generation, start)) = self.sponsor_undo.take() {
+            self.undo_sponsor_skip(generation, start);
+        } else {
+            self.undo_history_removal();
+        }
     }
 
     /// Starts background work once the event loop runs.
@@ -508,6 +884,19 @@ impl App {
         self.load_ai_artists(false);
         // Files deleted while the app was closed.
         self.local_files_changed();
+        // Check off-thread whether optional neural beat-tracking weights are installed.
+        let beat_gen = self.beat_model_generation.load(Ordering::Acquire);
+        let beat_check = self.rt.spawn_blocking(beat_model::installed);
+        self.spawn(beat_check, move |app, found| {
+            if app.beat_model_generation.load(Ordering::Acquire) == beat_gen
+                && matches!(&*app.beat_model.borrow(), BeatModelState::Absent)
+                && let Ok(Some(path)) = found
+            {
+                *app.beat_model.borrow_mut() = BeatModelState::Installed(path);
+                app.sync_beat_model_ui(None);
+                app.follow_beat_model();
+            }
+        });
         let app = Rc::clone(self);
         self.tick
             .start(TimerMode::Repeated, TICK, move || app.on_tick());
@@ -540,13 +929,21 @@ impl App {
             if let Some(id) = self.playing_id() {
                 self.load_rating(id);
             }
+        } else {
+            self.list_library();
         }
-        self.warm_premium();
-        // So the first Play needn't wait; after `signed_in`, which picks the path.
-        if let Some(id) = self.playing_id() {
-            let generation = self.state.borrow().playback.generation;
-            self.resolve_ahead(id, Some(generation));
-        }
+        // Defer Premium warm-up until initial Home paints (or 1.5 s fallback) so startup stays fast.
+        self.premium_warm_pending.set(true);
+        let weak = Rc::downgrade(self);
+        self.premium_warm_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(1500),
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.maybe_warm_premium_after_home();
+                }
+            },
+        );
         self.show_scrobbling();
         // Plays left over from a run that could not reach a service.
         self.send_scrobbles();
