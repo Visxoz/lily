@@ -1744,3 +1744,941 @@ msgstr "YouTube hat keinen Künstler gesendet"
 
 msgid "the account needs a YouTube channel to share playlists"
 msgstr "das Konto braucht einen YouTube-Kanal, um Playlists zu teilen"
+
+msgid "Covers and remixes"
+msgstr "Coverversionen und Remixe"
+
+msgid "Featured playlists for you"
+msgstr "Angesagte Playlists für dich"
+
+msgid "Live performances"
+msgstr "Liveauftritte"
+
+msgid "YouTube Music takes MP3, M4A, WMA, FLAC and OGG files."
+msgstr "YouTube Music nimmt MP3-, M4A-, WMA-, FLAC- und OGG-Dateien an."
+
+msgid "YouTube Music takes files under 300 MB."
+msgstr "YouTube Music nimmt Dateien unter 300 MB an."
+
+msgid "{n} day ago"
+msgid_plural "{n} days ago"
+msgstr[0] "vor {n} Tag"
+msgstr[1] "vor {n} Tagen"
+
+msgid "{n} hr ago"
+msgid_plural "{n} hrs ago"
+msgstr[0] "vor {n} Std."
+msgstr[1] "vor {n} Std."
+
+msgid "{n} mo ago"
+msgid_plural "{n} mos ago"
+msgstr[0] "vor {n} Mon."
+msgstr[1] "vor {n} Mon."
+
+msgid "{n} wk ago"
+msgid_plural "{n} wks ago"
+msgstr[0] "vor {n} Wo."
+msgstr[1] "vor {n} Wo."
+
+msgid "{n} yr ago"
+msgid_plural "{n} yrs ago"
+msgstr[0] "vor {n} J."
+msgstr[1] "vor {n} J."
+
+msgid "{} hr"
+msgstr "{} Std."
+
+msgid "Card"
+msgstr "Karte"
+
+msgid "Couldn't save the video: {}"
+msgstr "Video konnte nicht gesichert werden: {}"
+
+msgid "Frost"
+msgstr "Milchglas"
+
+msgid "Glow"
+msgstr "Leuchten"
+
+msgid "Image"
+msgstr "Bild"
+
+msgid "MP4 video"
+msgstr "MP4-Video"
+
+msgid "Saving…"
+msgstr "Sichern …"
+
+msgid "Share"
+msgstr "Teilen"
+
+msgid "Show Lily name"
+msgstr "Lily-Namen anzeigen"
+
+msgid "Solid"
+msgstr "Einfarbig"
+
+msgid "Story"
+msgstr "Story"
+
+msgid "The video couldn't be made."
+msgstr "Das Video konnte nicht erstellt werden."
+
+msgid "Video"
+msgstr "Video"
+
+msgid "Video saved"
+msgstr "Video gesichert"
+
+msgid "{} of {}"
+msgstr "{0} von {1}"
+
+msgid "Chapters"
+msgstr "Kapitel"
+
+msgid "Every song here is blocked or filtered out"
+msgstr "Alle Titel hier sind blockiert oder ausgefiltert"
+
+msgid "From your file"
+msgstr "Aus deiner Datei"
+
+msgid "Next in queue"
+msgstr "Als Nächstes in der Warteliste"
+
+msgid "No chapters"
+msgstr "Keine Kapitel"
+
+msgid "Skipped interaction reminder"
+msgstr "Interaktionserinnerung übersprungen"
+
+msgid "Skipped intro"
+msgstr "Intro übersprungen"
+
+msgid "Skipped non-music part"
+msgstr "Nicht-Musik-Abschnitt übersprungen"
+
+msgid "Skipped outro"
+msgstr "Outro übersprungen"
+
+msgid "Skipped self-promotion"
+msgstr "Eigenwerbung übersprungen"
+
+msgid "Skipped sponsor"
+msgstr "Sponsor übersprungen"
+
+msgid "Translation only"
+msgstr "Nur Übersetzung"
+
+msgid "Wrong lyrics"
+msgstr "Falscher Liedtext"
+
+msgid "+{} dB"
+msgstr "+{} dB"
+
+msgid "A playlist needs a name"
+msgstr "Eine Playlist braucht einen Namen"
+
+msgid "Add"
+msgstr "Hinzufügen"
+
+msgid "Adding…"
+msgstr "Hinzufügen …"
+
+msgid "Albums first on artist pages"
+msgstr "Alben zuerst auf Künstlerseiten"
+
+msgid "App"
+msgstr "App"
+
+msgid "Apr"
+msgstr "Apr"
+
+msgid "Artist pages show albums before songs."
+msgstr "Künstlerseiten zeigen Alben vor Titeln."
+
+msgid "Asks to like, subscribe or follow in episodes."
+msgstr "Aufrufe in Folgen, zu liken, zu abonnieren oder zu folgen."
+
+msgid "Audio files"
+msgstr "Audiodateien"
+
+msgid "Aug"
+msgstr "Aug"
+
+msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
+msgstr "Automix greift wieder auf die integrierte Tempoanalyse zurück, bis du die Beaterkennung erneut lädst."
+
+msgid "Beat detection"
+msgstr "Beaterkennung"
+
+msgid "Blocked songs"
+msgstr "Blockierte Titel"
+
+msgid "Blocking"
+msgstr "Blockieren"
+
+msgid "Browsing"
+msgstr "Navigation"
+
+msgid "Calendar"
+msgstr "Kalender"
+
+msgid "Can't save this on this PC"
+msgstr "Kann nicht auf diesem PC gesichert werden"
+
+msgid "Charts, new releases and regional search results."
+msgstr "Charts, Neuerscheinungen und regionale Suchergebnisse."
+
+msgid "Choose files"
+msgstr "Dateien wählen"
+
+msgid "Close"
+msgstr "Schließen"
+
+msgid "Compact"
+msgstr "Kompakt"
+
+msgid "Compact and List show the first rows of each list, with More for the rest."
+msgstr "„Kompakt“ und „Liste“ zeigen die ersten Zeilen jeder Liste, den Rest unter „Mehr“."
+
+msgid "Copied"
+msgstr "Kopiert"
+
+msgid "Couldn't copy the report: {}"
+msgstr "Bericht konnte nicht kopiert werden: {}"
+
+msgid "Couldn't create the playlist: {}"
+msgstr "Playlist konnte nicht erstellt werden: {}"
+
+msgid "Couldn't read Last.fm: {}"
+msgstr "Last.fm konnte nicht gelesen werden: {}"
+
+msgid "Couldn't remove the duplicates: {}"
+msgstr "Duplikate konnten nicht entfernt werden: {}"
+
+msgid "Couldn't save Replay"
+msgstr "Replay konnte nicht gesichert werden"
+
+msgid "Couldn't save Replay: {}"
+msgstr "Replay konnte nicht gesichert werden: {}"
+
+msgid "Couldn't save to {}: {}"
+msgstr "Sichern in {} nicht möglich: {}"
+
+msgid "Couldn't upload “{}”: {}"
+msgstr "Hochladen von „{}“ nicht möglich: {}"
+
+msgid "Created “{}”"
+msgstr "„{}“ erstellt"
+
+msgid "Cuts the silence before a song starts and after it ends, never within it."
+msgstr "Schneidet die Stille vor Beginn und nach Ende eines Titels heraus, nie mittendrin."
+
+msgid "Dec"
+msgstr "Dez"
+
+msgid "Downloading"
+msgstr "Wird geladen"
+
+msgid "End cards and credits in episodes."
+msgstr "Endkarten und Abspann in Folgen."
+
+msgid "Enter a Last.fm username"
+msgstr "Gib einen Last.fm-Benutzernamen ein"
+
+msgid "Explicit songs"
+msgstr "Explizite Titel"
+
+msgid "Feb"
+msgstr "Feb"
+
+msgid "Fetch"
+msgstr "Abrufen"
+
+msgid "Finds beats and bars with a neural network on this PC, for tighter blends. A one-time {} download."
+msgstr "Erkennt Beats und Takte mit einem neuronalen Netz auf diesem PC, für präzisere Übergänge. Einmaliger Download von {}."
+
+msgid "Follow Windows"
+msgstr "Wie Windows"
+
+msgid "Follow app language"
+msgstr "Wie App-Sprache"
+
+msgid "Found no listening history in those files"
+msgstr "In diesen Dateien wurde kein Hörverlauf gefunden"
+
+msgid "Friday"
+msgstr "Freitag"
+
+msgid "From Spotify, Google Takeout or Last.fm."
+msgstr "Von Spotify, Google Takeout oder Last.fm."
+
+msgid "Grid"
+msgstr "Raster"
+
+msgid "Hide"
+msgstr "Ausblenden"
+
+msgid "Hide podcasts"
+msgstr "Podcasts ausblenden"
+
+msgid "Import"
+msgstr "Importieren"
+
+msgid "Import listening history"
+msgstr "Hörverlauf importieren"
+
+msgid "Imported {n} play into Replay"
+msgid_plural "Imported {n} plays into Replay"
+msgstr[0] "{n} Wiedergabe in Replay importiert"
+msgstr[1] "{n} Wiedergaben in Replay importiert"
+
+msgid "In a row so far"
+msgstr "Bisher in Folge"
+
+msgid "Interaction reminders"
+msgstr "Interaktionserinnerungen"
+
+msgid "Intros"
+msgstr "Intros"
+
+msgid "Is playback working?"
+msgstr "Funktioniert die Wiedergabe?"
+
+msgid "Its volunteers mark them, shared under CC BY-NC-SA 4.0. Only the start of a scrambled form of the video's ID is sent."
+msgstr "Freiwillige von SponsorBlock markieren sie, geteilt unter CC BY-NC-SA 4.0. Gesendet wird nur der Anfang einer verschlüsselten Form der Video-ID."
+
+msgid "Jan"
+msgstr "Jan"
+
+msgid "Jul"
+msgstr "Jul"
+
+msgid "Jun"
+msgstr "Jun"
+
+msgid "Last.fm username"
+msgstr "Last.fm-Benutzername"
+
+msgid "Library layout"
+msgstr "Layout der Mediathek"
+
+msgid "Lily asks YouTube and the lyrics hub as a song would. Copy the results into a bug report."
+msgstr "Lily fragt YouTube und den Liedtext-Hub wie bei einem Titel ab. Kopiere die Ergebnisse in einen Fehlerbericht."
+
+msgid "List"
+msgstr "Liste"
+
+msgid "Listened"
+msgstr "Gehört"
+
+msgid "Listening clock"
+msgstr "Höruhr"
+
+msgid "Look"
+msgstr "Darstellung"
+
+msgid "Mar"
+msgstr "Mär"
+
+msgid "Milestones"
+msgstr "Meilensteine"
+
+msgid "Monday"
+msgstr "Montag"
+
+msgid "Most around {}"
+msgstr "Am meisten um {}"
+
+msgid "Music language"
+msgstr "Musiksprache"
+
+msgid "Music region"
+msgstr "Musikregion"
+
+msgid "Network"
+msgstr "Netzwerk"
+
+msgid "No YouTube songs in this playlist"
+msgstr "Keine YouTube-Titel in dieser Playlist"
+
+msgid "No duplicates found"
+msgstr "Keine Duplikate gefunden"
+
+msgid "No languages match “{}”."
+msgstr "Keine Sprachen passen zu „{}“."
+
+msgid "No regions match “{}”."
+msgstr "Keine Regionen passen zu „{}“."
+
+msgid "Non-music parts"
+msgstr "Nicht-Musik-Abschnitte"
+
+msgid "Nothing new to add"
+msgstr "Nichts Neues hinzuzufügen"
+
+msgid "Nothing new to add. Replay has these plays already, or they're older than it keeps."
+msgstr "Nichts Neues hinzuzufügen. Replay hat diese Wiedergaben schon, oder sie sind älter, als es aufbewahrt."
+
+msgid "Nov"
+msgstr "Nov"
+
+msgid "Oct"
+msgstr "Okt"
+
+msgid "Opening animations and title cards in episodes."
+msgstr "Eröffnungsanimationen und Titelkarten in Folgen."
+
+msgid "Output"
+msgstr "Ausgabe"
+
+msgid "Outros"
+msgstr "Outros"
+
+msgid "Paid promotions in podcast episodes."
+msgstr "Bezahlte Werbung in Podcastfolgen."
+
+msgid "Parts from SponsorBlock"
+msgstr "Abschnitte von SponsorBlock"
+
+msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
+msgstr "Wähle die Dateien des erweiterten Streamingverlaufs von Spotify oder watch-history.json aus einem als JSON gesicherten Google Takeout."
+
+msgid "Playlists on this PC"
+msgstr "Playlists auf diesem PC"
+
+msgid "Plugs for the host's own merchandise, channels or memberships in episodes."
+msgstr "Werbung des Hosts für eigene Merchandise-Artikel, Kanäle oder Mitgliedschaften in Folgen."
+
+msgid "Premium, {}"
+msgstr "Premium, {}"
+
+msgid "Radio and autoplay"
+msgstr "Radio und Autoplay"
+
+msgid "Read {} of {} pages from Last.fm"
+msgstr "{} von {} Seiten von Last.fm gelesen"
+
+msgid "Reading from Last.fm…"
+msgstr "Last.fm wird gelesen …"
+
+msgid "Reading listening history…"
+msgstr "Hörverlauf wird gelesen …"
+
+msgid "Reads recent scrobbles for a public Last.fm username, up to the oldest month Replay keeps."
+msgstr "Liest aktuelle Scrobbles eines öffentlichen Last.fm-Benutzernamens, bis zum ältesten Monat, den Replay aufbewahrt."
+
+msgid "Remove beat detection?"
+msgstr "Beaterkennung entfernen?"
+
+msgid "Remove {}"
+msgstr "{} entfernen"
+
+msgid "Removed from “{}”"
+msgstr "Aus „{}“ entfernt"
+
+msgid "Removed {n} duplicate"
+msgid_plural "Removed {n} duplicates"
+msgstr[0] "{n} Duplikat entfernt"
+msgstr[1] "{n} Duplikate entfernt"
+
+msgid "Run again"
+msgstr "Erneut ausführen"
+
+msgid "Saturday"
+msgstr "Samstag"
+
+msgid "Saved on this PC"
+msgstr "Auf diesem PC gesichert"
+
+msgid "Saved to {n} playlist"
+msgid_plural "Saved to {n} playlists"
+msgstr[0] "In {n} Playlist gesichert"
+msgstr[1] "In {n} Playlists gesichert"
+
+msgid "Saved while playing"
+msgstr "Beim Abspielen gesichert"
+
+msgid "Scrobbling"
+msgstr "Scrobbeln"
+
+msgid "Search languages"
+msgstr "Sprachen suchen"
+
+msgid "Search regions"
+msgstr "Regionen suchen"
+
+msgid "Self-promotion"
+msgstr "Eigenwerbung"
+
+msgid "Sep"
+msgstr "Sep"
+
+msgid "Sign in to save to YouTube"
+msgstr "Melde dich an, um bei YouTube zu sichern"
+
+msgid "Skip"
+msgstr "Überspringen"
+
+msgid "Skip leaves songs YouTube marks explicit out of what plays unless you pick one yourself. Hide takes them off pages too."
+msgstr "„Überspringen“ lässt Titel, die YouTube als explizit markiert, bei der Wiedergabe aus, außer du wählst selbst einen aus. „Ausblenden“ entfernt sie auch von den Seiten."
+
+msgid "Skip silence"
+msgstr "Stille überspringen"
+
+msgid "Skips talking, skits and other parts of music videos that aren't the song."
+msgstr "Überspringt Gerede, Sketche und andere Teile von Musikvideos, die nicht zum Titel gehören."
+
+msgid "Song titles, artist names and descriptions from YouTube Music."
+msgstr "Titel, Künstlernamen und Beschreibungen von YouTube Music."
+
+msgid "Sponsors"
+msgstr "Sponsoren"
+
+msgid "Spotify or Google Takeout"
+msgstr "Spotify oder Google Takeout"
+
+msgid "Stereo"
+msgstr "Stereo"
+
+msgid "Storage"
+msgstr "Speicher"
+
+msgid "Streaming"
+msgstr "Streaming"
+
+msgid "Sunday"
+msgstr "Sonntag"
+
+msgid "T"
+msgstr "D"
+
+msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
+msgstr "Entfernt Sendungen und Folgen aus der Startseite, der Mediathek und der Suche. Verlauf und Replay behalten, was du gespielt hast."
+
+msgid "Test"
+msgstr "Testen"
+
+msgid "Testing…"
+msgstr "Testen …"
+
+msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
+msgstr "Testet die Streams von YouTube, den Premium-Player und den Liedtext-Hub von diesem PC aus, zum Teilen mit einem Fehlerbericht."
+
+msgid "That isn't a song file."
+msgstr "Das ist keine Musikdatei."
+
+msgid "The file is empty."
+msgstr "Die Datei ist leer."
+
+msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "Ihre Titel werden nicht gespielt, außer du wählst selbst einen aus. Hebe hier die Blockierung auf, um einen Künstler wieder zuzulassen."
+
+msgid "These don't say how long you listened, so each play counts the whole song."
+msgstr "Diese geben nicht an, wie lange du zugehört hast, daher zählt jede Wiedergabe den ganzen Titel."
+
+msgid "They are left out of what plays unless you pick one yourself. Block a song from its menu."
+msgstr "Sie werden nicht gespielt, außer du wählst selbst einen aus. Blockiere einen Titel über sein Menü."
+
+msgid "They are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
+msgstr "Sie werden nicht gespielt, außer du wählst selbst einen aus. Hebe hier die Blockierung auf, um einen Titel wieder zuzulassen."
+
+msgid "This playlist isn't on this PC."
+msgstr "Diese Playlist ist nicht auf diesem PC."
+
+msgid "Thursday"
+msgstr "Donnerstag"
+
+msgid "Tone"
+msgstr "Klangbild"
+
+msgid "Top artist of {}"
+msgstr "Top-Künstler des Jahres {}"
+
+msgid "Transitions"
+msgstr "Übergänge"
+
+msgid "Troubleshooting"
+msgstr "Fehlerbehebung"
+
+msgid "Tuesday"
+msgstr "Dienstag"
+
+msgid "Unblock"
+msgstr "Nicht mehr blockieren"
+
+msgid "Updated {n} playlist"
+msgid_plural "Updated {n} playlists"
+msgstr[0] "{n} Playlist aktualisiert"
+msgstr[1] "{n} Playlists aktualisiert"
+
+msgid "Updates and backup"
+msgstr "Updates und Sicherung"
+
+msgid "Uploaded. Songs show up once YouTube has processed them."
+msgstr "Hochgeladen. Titel erscheinen, sobald YouTube sie verarbeitet hat."
+
+msgid "Visit"
+msgstr "Besuchen"
+
+msgid "W"
+msgstr "M"
+
+msgid "Wednesday"
+msgstr "Mittwoch"
+
+msgid "Your longest run"
+msgstr "Deine längste Serie"
+
+msgid "{n} day"
+msgid_plural "{n} days"
+msgstr[0] "{n} Tag"
+msgstr[1] "{n} Tage"
+
+msgid "{n} hour"
+msgid_plural "{n} hours"
+msgstr[0] "{n} Stunde"
+msgstr[1] "{n} Stunden"
+
+msgid "{n} play ready to add"
+msgid_plural "{n} plays ready to add"
+msgstr[0] "{n} Wiedergabe zum Hinzufügen bereit"
+msgstr[1] "{n} Wiedergaben zum Hinzufügen bereit"
+
+msgid "{} Hz"
+msgstr "{} Hz"
+
+msgid "{} dB"
+msgstr "{} dB"
+
+msgid "{} kHz"
+msgstr "{} kHz"
+
+msgid "{} ms"
+msgstr "{} ms"
+
+msgid "{}: Failed. {}"
+msgstr "{}: Fehlgeschlagen. {}"
+
+msgid "{}: Passed. {}"
+msgstr "{}: Bestanden. {}"
+
+msgid "A folder needs a name"
+msgstr "Ein Ordner braucht einen Namen"
+
+msgid "Add playlists"
+msgstr "Playlists hinzufügen"
+
+msgid "Add playlists to “{}”"
+msgstr "Playlists zu „{}“ hinzufügen"
+
+msgid "Added {n} song to the queue"
+msgid_plural "Added {n} songs to the queue"
+msgstr[0] "{n} Titel zur Warteliste hinzugefügt"
+msgstr[1] "{n} Titel zur Warteliste hinzugefügt"
+
+msgid "All episodes listened."
+msgstr "Alle Folgen gehört."
+
+msgid "Automatic match"
+msgstr "Automatische Zuordnung"
+
+msgid "Block song"
+msgstr "Titel blockieren"
+
+msgid "Continue listening"
+msgstr "Weiterhören"
+
+msgid "Couldn't copy: {}"
+msgstr "Kopieren nicht möglich: {}"
+
+msgid "Couldn't find other versions: {}"
+msgstr "Andere Versionen konnten nicht gefunden werden: {}"
+
+msgid "Couldn't load song credits: {}"
+msgstr "Mitwirkende konnten nicht geladen werden: {}"
+
+msgid "Couldn't remove the songs: {}"
+msgstr "Die Titel konnten nicht entfernt werden: {}"
+
+msgid "Created folder “{}”"
+msgstr "Ordner „{}“ erstellt"
+
+msgid "Created “{}” on this PC"
+msgstr "„{}“ auf diesem PC erstellt"
+
+msgid "Creating playlist…"
+msgstr "Playlist wird erstellt …"
+
+msgid "Delete folder"
+msgstr "Ordner löschen"
+
+msgid "Done"
+msgstr "Fertig"
+
+msgid "Everyone"
+msgstr "Alle"
+
+msgid "Filter playlists"
+msgstr "Playlists filtern"
+
+msgid "Folder"
+msgstr "Ordner"
+
+msgid "Folder name"
+msgstr "Ordnername"
+
+msgid "Folders"
+msgstr "Ordner"
+
+msgid "Hide listened"
+msgstr "Gehörte ausblenden"
+
+msgid "In “{}”"
+msgstr "In „{}“"
+
+msgid "Loading releases from your artists…"
+msgstr "Neuerscheinungen deiner Künstler werden geladen …"
+
+msgid "Mark as listened"
+msgstr "Als gehört markieren"
+
+msgid "Mark as unplayed"
+msgstr "Als nicht gehört markieren"
+
+msgid "Marked as no YouTube match"
+msgstr "Ohne YouTube-Zuordnung markiert"
+
+msgid "Match to YouTube song"
+msgstr "YouTube-Titel zuordnen"
+
+msgid "Matched to {}"
+msgstr "Zugeordnet zu {}"
+
+msgid "Matched to {} — {}"
+msgstr "Zugeordnet zu {} — {}"
+
+msgid "Matched to “{}”"
+msgstr "Zugeordnet zu „{}“"
+
+msgid "More"
+msgstr "Mehr"
+
+msgid "Move to folder"
+msgstr "In Ordner verschieben"
+
+msgid "Moved to “{}”"
+msgstr "In „{}“ verschoben"
+
+msgid "New episodes"
+msgstr "Neue Folgen"
+
+msgid "New folder"
+msgstr "Neuer Ordner"
+
+msgid "New playlist"
+msgstr "Neue Playlist"
+
+msgid "Newest first"
+msgstr "Neueste zuerst"
+
+msgid "No YouTube match"
+msgstr "Keine YouTube-Zuordnung"
+
+msgid "No credits listed for this song."
+msgstr "Für diesen Titel sind keine Mitwirkenden angegeben."
+
+msgid "No folders yet."
+msgstr "Noch keine Ordner."
+
+msgid "No matching playlists."
+msgstr "Keine passenden Playlists."
+
+msgid "No matching songs found."
+msgstr "Keine passenden Titel gefunden."
+
+msgid "No new releases from your artists yet."
+msgstr "Noch keine Neuerscheinungen deiner Künstler."
+
+msgid "No other versions found."
+msgstr "Keine anderen Versionen gefunden."
+
+msgid "No playlists available."
+msgstr "Keine Playlists verfügbar."
+
+msgid "No playlists in this folder yet."
+msgstr "Noch keine Playlists in diesem Ordner."
+
+msgid "Oldest first"
+msgstr "Älteste zuerst"
+
+msgid "Playlist name"
+msgstr "Name der Playlist"
+
+msgid "Queue"
+msgstr "Zur Warteliste"
+
+msgid "Recently added"
+msgstr "Zuletzt hinzugefügt"
+
+msgid "Remove duplicates"
+msgstr "Duplikate entfernen"
+
+msgid "Remove from “{}”"
+msgstr "Aus „{}“ entfernen"
+
+msgid "Remove {n} duplicate song from this playlist? The first copy of each song will be kept."
+msgid_plural "Remove {n} duplicate songs from this playlist? The first copy of each song will be kept."
+msgstr[0] "{n} doppelten Titel aus dieser Playlist entfernen? Die erste Kopie jedes Titels bleibt erhalten."
+msgstr[1] "{n} doppelte Titel aus dieser Playlist entfernen? Die erste Kopie jedes Titels bleibt erhalten."
+
+msgid "Removed from folder"
+msgstr "Aus Ordner entfernt"
+
+msgid "Removed {n} download"
+msgid_plural "Removed {n} downloads"
+msgstr[0] "{n} Download entfernt"
+msgstr[1] "{n} Downloads entfernt"
+
+msgid "Removed {n} song from playlist"
+msgid_plural "Removed {n} songs from playlist"
+msgstr[0] "{n} Titel aus der Playlist entfernt"
+msgstr[1] "{n} Titel aus der Playlist entfernt"
+
+msgid "Rename folder"
+msgstr "Ordner umbenennen"
+
+msgid "Renamed to “{}”"
+msgstr "Umbenannt in „{}“"
+
+msgid "Save to YouTube"
+msgstr "Bei YouTube sichern"
+
+msgid "Saved as “{}” ({n} local file skipped)"
+msgid_plural "Saved as “{}” ({n} local files skipped)"
+msgstr[0] "Als „{}“ gesichert ({n} lokale Datei übersprungen)"
+msgstr[1] "Als „{}“ gesichert ({n} lokale Dateien übersprungen)"
+
+msgid "Search YouTube Music"
+msgstr "YouTube Music durchsuchen"
+
+msgid "Select"
+msgstr "Auswählen"
+
+msgid "Sign in to see your library."
+msgstr "Melde dich an, um deine Mediathek zu sehen."
+
+msgid "Song credits"
+msgstr "Mitwirkende"
+
+msgid "This folder doesn't exist."
+msgstr "Dieser Ordner existiert nicht."
+
+msgid "Unblock song"
+msgstr "Titel nicht mehr blockieren"
+
+msgid "Upload songs"
+msgstr "Titel hochladen"
+
+msgid "Uploading {} of {}"
+msgstr "{} von {} wird hochgeladen"
+
+msgid "Uploading {} of {} — {}"
+msgstr "{} von {} wird hochgeladen — {}"
+
+msgid "Use automatic match"
+msgstr "Automatische Zuordnung nutzen"
+
+msgid "Use original"
+msgstr "Original verwenden"
+
+msgid "Using automatic match"
+msgstr "Automatische Zuordnung wird genutzt"
+
+msgid "Using original version"
+msgstr "Originalversion wird verwendet"
+
+msgid "Version updated"
+msgstr "Version aktualisiert"
+
+msgid "View song credits"
+msgstr "Mitwirkende anzeigen"
+
+msgid "Year"
+msgstr "Jahr"
+
+msgid "You have no playlists on this PC yet."
+msgstr "Du hast noch keine Playlists auf diesem PC."
+
+msgid "Your artists"
+msgstr "Deine Künstler"
+
+msgid "Your shows"
+msgstr "Deine Sendungen"
+
+msgid "{n} playlist"
+msgid_plural "{n} playlists"
+msgstr[0] "{n} Playlist"
+msgstr[1] "{n} Playlists"
+
+msgid "{n} song plays next"
+msgid_plural "{n} songs play next"
+msgstr[0] "{n} Titel wird als Nächstes gespielt"
+msgstr[1] "{n} Titel werden als Nächstes gespielt"
+
+msgid "Could not load the whole playlist"
+msgstr "Die gesamte Playlist konnte nicht geladen werden"
+
+msgid "Couldn't load chapters: {}"
+msgstr "Kapitel konnten nicht geladen werden: {}"
+
+msgid "Couldn't upload the songs"
+msgstr "Die Titel konnten nicht hochgeladen werden"
+
+msgid "Play your own audio files"
+msgstr "Deine eigenen Audiodateien abspielen"
+
+msgid "Plays matching FLAC and M4A files from your folders instead of streaming."
+msgstr "Spielt passende FLAC- und M4A-Dateien aus deinen Ordnern ab, statt zu streamen."
+
+msgid "Spotify isn't signed in"
+msgstr "Du bist nicht bei Spotify angemeldet"
+
+msgid "That file is too large to read as listening history."
+msgstr "Diese Datei ist zu groß, um als Hörverlauf gelesen zu werden."
+
+msgid "Adds a button to open the song on YouTube Music."
+msgstr "Fügt einen Button hinzu, um den Titel auf YouTube Music zu öffnen."
+
+msgid "Hide podcast episodes"
+msgstr "Podcast-Folgen ausblenden"
+
+msgid "Keeps podcast episodes off your Discord status."
+msgstr "Zeigt keine Podcast-Folgen in deinem Discord-Status an."
+
+msgid "Keeps the track on your Discord status while paused for up to 10 minutes."
+msgstr "Zeigt den Titel bei Pause bis zu 10 Minuten weiter in deinem Discord-Status an."
+
+msgid "Show YouTube Music button"
+msgstr "Button für YouTube Music anzeigen"
+
+msgid "Show when paused"
+msgstr "Bei Pause anzeigen"
+
+msgid "Shows what you are listening to on Discord. Local files and uploads are never shared."
+msgstr "Zeigt auf Discord, was du gerade hörst. Lokale Dateien und Uploads werden nie geteilt."
+
+msgid "Shows “Listening to” followed by Lily."
+msgstr "Zeigt „Hört“ gefolgt von Lily."
+
+msgid "Shows “Listening to” followed by the artist."
+msgstr "Zeigt „Hört“ gefolgt vom Künstler."
+
+msgid "Shows “Listening to” followed by the song title."
+msgstr "Zeigt „Hört“ gefolgt vom Songtitel."
+
+msgid "Song"
+msgstr "Titel"
+
+msgid "Status display"
+msgstr "Statusanzeige"
