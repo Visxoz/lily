@@ -1,4 +1,5 @@
 mod artist;
+mod credits;
 mod explore;
 mod library;
 mod next;
@@ -7,20 +8,28 @@ mod replays;
 mod search;
 mod uploads;
 
-use std::ops::Range;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::{Arc, PoisonError},
+};
 
-pub(super) use explore::Genre;
-pub use replays::Replays;
+pub use credits::Credit;
+pub(super) use explore::{Genre, MoodsCache};
+pub(super) use next::extract_lyrics_browse_id;
+pub(super) use playlist::playlist_video_ids;
+pub use replays::{Chapter, Markers, Replays, chapter_at};
 
 use super::{
-    Api, Card, CardKind, CardLayout, Header, Lyrics, More, Page, QueueMode, Result, Route,
-    SHELF_SONGS, Section, Track,
+    Api, Card, CardKind, CardLayout, Header, LibraryList, LibrarySort, Lyrics, More, MoreTracks,
+    Page, QueueMode, Result, Route, SHELF_SONGS, Section, Track,
     convert::{card_section, library_list, track_section},
     format::playlist_meta,
     home_feed,
     import::ImportRow,
-    innertube::Query,
+    innertube::{ContentLocale, Query, masks},
     is_upload_page, is_video_id, lyrics,
+    parse::locale::AlbumType,
 };
 use crate::http::FetchError;
 use crate::i18n::{tr, tr_noop};
@@ -64,6 +73,24 @@ async fn more_cards(
     }
 }
 
+/// Parses ISO-8601 datetimes (`2025-11-26T08:00:00Z`) or bare dates (`2025-11-26`) to UTC unix secs.
+fn parse_publish_date(json: &str) -> Option<i64> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let text = value
+        .pointer("/microformat/microformatDataRenderer/publishDate")?
+        .as_str()?
+        .trim();
+    if let Ok(dt) = time::OffsetDateTime::parse(
+        text,
+        &time::format_description::well_known::Iso8601::DEFAULT,
+    ) {
+        return Some(dt.unix_timestamp());
+    }
+    let date_fmt = time::macros::format_description!("[year]-[month]-[day]");
+    let date = time::Date::parse(text, date_fmt).ok()?;
+    Some(date.midnight().assume_utc().unix_timestamp())
+}
+
 impl Api {
     pub async fn page(&self, route: &Route, signed_in: bool) -> Result<Page> {
         let q = &self.query();
@@ -71,17 +98,36 @@ impl Api {
             Route::Home => self.home(signed_in).await,
             Route::Explore => self.explore().await,
             Route::Library => self.library().await,
-            Route::History => history(q).await,
-            Route::Downloads | Route::LocalFiles | Route::ReleaseRadar | Route::Replay(_) => {
-                Err("only on this PC".into())
+            Route::LibraryPlaylists => {
+                self.library_list_page(LibraryList::Playlists, LibrarySort::Added)
+                    .await
             }
-            Route::Search(query, None) => search::search(q, query).await,
+            Route::LibraryAlbums => {
+                self.library_list_page(LibraryList::Albums, LibrarySort::Added)
+                    .await
+            }
+            Route::LibraryArtists => {
+                self.library_list_page(LibraryList::Artists, LibrarySort::Added)
+                    .await
+            }
+            Route::LibrarySongs => {
+                self.library_list_page(LibraryList::Songs, LibrarySort::Added)
+                    .await
+            }
+            Route::LibraryPodcasts => {
+                self.library_list_page(LibraryList::Podcasts, LibrarySort::Added)
+                    .await
+            }
+            Route::History => history(q).await,
+            Route::Downloads
+            | Route::LocalFiles
+            | Route::ReleaseRadar
+            | Route::Replay(_)
+            | Route::Folder(_)
+            | Route::LocalPlaylist(_) => Err("only on this PC".into()),
+            Route::Search(query, None) => search::search(q, query, &self.cache).await,
             Route::Search(query, Some(kind)) => {
-                let (page, more) = search::search_kind(q, query, *kind).await?;
-                Ok(Page {
-                    more: more.map(More::Search),
-                    ..page
-                })
+                search::search_kind(q, query, *kind, &self.cache).await
             }
             Route::Uploads(list) => uploads::page(q, *list).await,
             Route::Album(id) => playlist::album(q, id).await,
@@ -105,39 +151,53 @@ impl Api {
         }
     }
 
-    /// Kept for the session; a failure isn't, so the next page asks again.
-    async fn genres(&self, q: &Query) -> Result<&[Genre]> {
-        let genres = self.genres.get_or_try_init(|| explore::genres(q)).await;
-        genres.map(Vec::as_slice)
+    /// Kept in RAM for the session and on disk for 7 days per resolved locale;
+    /// failures aren't cached so the next visit retries.
+    async fn genres(&self, q: &Query) -> Result<Arc<Vec<Genre>>> {
+        let locale = q.resolved_locale();
+        {
+            let guard = self.genres.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((cached_locale, list)) = guard.as_ref()
+                && *cached_locale == locale
+            {
+                return Ok(Arc::clone(list));
+            }
+        }
+        let moods = Arc::clone(&self.moods);
+        let disk_locale = locale.clone();
+        if let Ok(Some(cached)) =
+            tokio::task::spawn_blocking(move || moods.load(&disk_locale)).await
+        {
+            let cached = Arc::new(cached);
+            *self.genres.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((locale, Arc::clone(&cached)));
+            return Ok(cached);
+        }
+        let q = q.clone().locale(locale.clone());
+        let fetched = Arc::new(explore::genres(&q).await?);
+        *self.genres.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((locale.clone(), Arc::clone(&fetched)));
+        let moods = Arc::clone(&self.moods);
+        let to_save = Arc::clone(&fetched);
+        tokio::task::spawn_blocking(move || moods.save(&locale, &to_save));
+        Ok(fetched)
     }
 
     /// The personal feed signed in (the app picks a stand-in should it fail),
-    /// else the charts. The first sends last run's visitor ID, not waiting for one.
+    /// else the charts.
     async fn home(&self, signed_in: bool) -> Result<Page> {
-        let saved = self.saved_visitor.lock().ok().and_then(|mut v| v.take());
         if signed_in {
-            // Its own retries cover refusals; a fresh ID would only delay the saved feed.
-            return self.personal_home(saved.as_deref()).await;
-        }
-        if let Some(visitor) = saved {
-            match self
-                .public_home(&self.query().visitor(Some(&visitor)))
-                .await
-            {
-                Ok(page) => return Ok(page),
-                Err(e) => log::debug!("home with last run's visitor ID failed: {e}"),
-            }
+            return self.personal_home().await;
         }
         self.public_home(&self.query()).await
     }
 
-    async fn personal_home(&self, visitor: Option<&str>) -> Result<Page> {
-        let q = self.user_query();
-        let mut feed = home_feed::Feed::first(&q, visitor).await?;
-        let mut sections = feed.release();
+    async fn personal_home(&self) -> Result<Page> {
+        let q = self.user_query().pinned();
+        let (mut feed, mut sections) =
+            home_feed::Feed::first(&q, Some(&self.home_prefetch)).await?;
         while sections.is_empty() && !feed.done() {
-            feed.next(&q).await?;
-            sections = feed.release();
+            sections = feed.next_step(&q, Some(&self.home_prefetch), true).await?;
         }
         if sections.is_empty() {
             return Err("the personal home feed was empty".into());
@@ -150,41 +210,58 @@ impl Api {
         })
     }
 
+    /// Single-wave signed-out Home via masked `FEmusic_explore` + `FEmusic_charts`,
+    /// falling back lazily per shelf only when Explore omits one.
     async fn public_home(&self, q: &Query) -> Result<Page> {
-        // Trending follows the charts without waiting on the rest.
-        let charts = async {
-            let charts = explore::charts(q).await?;
-            // Chart lists come empty now; the Trending playlist has the tracks.
-            let trending = match &charts.trending_playlist {
+        let (feed_res, charts_res) = tokio::join!(explore::explore_feed(q), explore::charts(q));
+        let feed = feed_res.unwrap_or_default();
+        let charts = charts_res?;
+
+        let trending_fallback = async {
+            if !feed.trending.is_empty() {
+                return feed.trending;
+            }
+            match &charts.trending_playlist {
                 Some(id) => playlist::all_tracks(q, id, SHELF_SONGS)
                     .await
                     .unwrap_or_default(),
                 None => charts.trending,
-            };
-            Ok::<_, String>((trending, charts.artists))
+            }
         };
-        let genres = async { self.genres(q).await.unwrap_or_default() };
-        let (charts, new_albums, genres) =
-            tokio::join!(charts, explore::new_albums(q, HOME_SHELF), genres);
-        let (trending, mut artists) = charts?;
+        let albums_fallback = async {
+            if !feed.albums.is_empty() {
+                return feed.albums;
+            }
+            explore::new_release_albums(q, HOME_SHELF)
+                .await
+                .unwrap_or_default()
+        };
+        let genres_fallback = async {
+            if !feed.genres.is_empty() {
+                return feed.genres;
+            }
+            self.genres(q)
+                .await
+                .map(|g| g.iter().map(|g| g.card.clone()).collect())
+                .unwrap_or_default()
+        };
+
+        let (trending, mut albums, mut genres) =
+            tokio::join!(trending_fallback, albums_fallback, genres_fallback);
+        albums.truncate(HOME_SHELF);
+        genres.truncate(HOME_GENRES);
+        let mut artists = charts.artists;
         artists.truncate(HOME_SHELF);
+
         let sections = [
             track_section(
                 tr!("Trending"),
                 trending.into_iter().take(SHELF_SONGS).collect(),
                 QueueMode::Section,
             ),
-            card_section(
-                tr!("New releases"),
-                new_albums.unwrap_or_default(),
-                CardLayout::Carousel,
-            ),
+            card_section(tr!("New releases"), albums, CardLayout::Carousel),
             card_section(tr!("Top artists"), artists, CardLayout::Carousel),
-            genre_section(
-                tr!("Browse moods & genres"),
-                genres.iter().take(HOME_GENRES),
-                CardLayout::Chips,
-            ),
+            card_section(tr!("Browse moods & genres"), genres, CardLayout::Chips),
         ];
         Ok(sections_page(sections.into_iter().flatten().collect()))
     }
@@ -194,7 +271,8 @@ impl Api {
         let (genres, new_albums, new_videos) = tokio::join!(
             self.genres(q),
             explore::new_albums(q, usize::MAX),
-            explore::new_videos(q, HOME_SHELF)
+            // Keep the full list so page-level filtering doesn't truncate down to a handful.
+            explore::new_videos(q, usize::MAX)
         );
         let genres = genres?;
         let sections = [
@@ -223,12 +301,40 @@ impl Api {
     }
 
     async fn library(&self) -> Result<Page> {
+        self.library_with_sorts(&HashMap::new()).await
+    }
+
+    /// Fetches Library with per-section sort orders, including podcasts.
+    pub async fn library_with_sorts(
+        &self,
+        sorts: &HashMap<LibraryList, LibrarySort>,
+    ) -> Result<Page> {
+        self.library_with_sorts_opts(sorts, true).await
+    }
+
+    /// Fetches Library with per-section sort orders, skipping the podcasts browse when hidden.
+    pub async fn library_with_sorts_opts(
+        &self,
+        sorts: &HashMap<LibraryList, LibrarySort>,
+        include_podcasts: bool,
+    ) -> Result<Page> {
         let q = &self.query();
+        let sort = |list: LibraryList| sorts.get(&list).copied().unwrap_or_default();
+        let albums_tok = LibraryList::Albums.token(sort(LibraryList::Albums));
+        let artists_tok = LibraryList::Artists.token(sort(LibraryList::Artists));
+        let podcasts_tok = LibraryList::Podcasts.token(sort(LibraryList::Podcasts));
+        let podcasts_fut = async {
+            if include_podcasts {
+                library::library_cards(q, &podcasts_tok, CardKind::Podcast).await
+            } else {
+                Ok((Vec::new(), None))
+            }
+        };
         let (playlist_cards, albums, artists, podcasts) = tokio::join!(
             playlist::library_playlists(q),
-            library::library_cards(q, library::ALBUMS, CardKind::Album),
-            library::library_cards(q, library::ARTISTS, CardKind::Artist),
-            library::library_cards(q, library::PODCASTS, CardKind::Podcast),
+            library::library_cards(q, &albums_tok, CardKind::Album),
+            library::library_cards(q, &artists_tok, CardKind::Artist),
+            podcasts_fut,
         );
         let mut sections: Vec<Section> =
             card_section(tr!("Playlists"), playlist_cards?, CardLayout::Grid)
@@ -256,6 +362,67 @@ impl Api {
         })
     }
 
+    /// Loads one dedicated Library subpage (`Playlists`, `Albums`, `Artists`, `Songs`, `Podcasts`).
+    pub async fn library_list_page(&self, list: LibraryList, sort: LibrarySort) -> Result<Page> {
+        let q = &self.query();
+        let header = Header {
+            label: tr!("Library").to_owned(),
+            title: list.title().to_owned(),
+            ..Default::default()
+        };
+        let kind = match list {
+            LibraryList::Playlists => {
+                let (cards, next) = playlist::library_playlists_page(q).await?;
+                let more = next
+                    .filter(|_| !cards.is_empty())
+                    .map(|tok| More::Cards(tok, CardKind::Playlist));
+                return Ok(Page {
+                    header: Some(header),
+                    sections: Vec::from_iter(card_section("", cards, CardLayout::Grid)),
+                    more,
+                    ..Default::default()
+                });
+            }
+            LibraryList::Songs => {
+                let (tracks, token) = library::library_songs(q, sort).await?;
+                let mut seen = HashSet::new();
+                let tracks = playlist::keep_entries(playlist::unseen(&mut seen, tracks), false);
+                let header = Header {
+                    meta: playlist_meta(None, &tracks, token.is_none()),
+                    ..header
+                };
+                let more = token.map(|token| {
+                    More::Tracks(MoreTracks {
+                        token,
+                        count: None,
+                        seen,
+                    })
+                });
+                return Ok(Page {
+                    header: Some(header),
+                    sections: Vec::from_iter(track_section("", tracks, QueueMode::Section)),
+                    more,
+                    ..Default::default()
+                });
+            }
+            LibraryList::Albums => CardKind::Album,
+            LibraryList::Artists => CardKind::Artist,
+            LibraryList::Podcasts => CardKind::Podcast,
+        };
+        let token = list.token(sort);
+        let (cards, next) = library::library_cards(q, &token, kind).await?;
+        let more = next
+            .filter(|_| !cards.is_empty())
+            .map(|tok| More::Cards(tok, kind));
+        let cut_short = list == LibraryList::Albums && more.is_some();
+        Ok(Page {
+            header: Some(header),
+            sections: Vec::from_iter(card_section("", cards, CardLayout::Grid)),
+            more,
+            albums_cut_short: cut_short,
+        })
+    }
+
     /// Liked music followed by the saved playlists, for the sidebar.
     pub async fn library_playlists(&self) -> Result<Vec<Card>> {
         playlist::library_playlists(&self.query()).await
@@ -272,8 +439,11 @@ impl Api {
             Some(More::Tracks(rest)) => {
                 let count = rest.count;
                 let own = page.header.as_ref().is_some_and(|h| h.editable);
-                let shown = page.header_tracks().len();
-                let (extra, all) = playlist::playlist_rest(q, rest, shown, own).await;
+                let tracks_now = page.header_tracks();
+                let shown = tracks_now.len();
+                let include_delete_menu = tracks_now.iter().any(|t| t.upload);
+                let (extra, all) =
+                    playlist::playlist_rest(q, rest, shown, own, include_delete_menu).await;
                 whole = all;
                 if let Some(Section::Tracks { tracks, .. }) = page.sections.first_mut() {
                     tracks.extend(extra);
@@ -301,11 +471,17 @@ impl Api {
                 }
             }
             Some(More::Shelves(mut feed)) => {
-                if let Err(e) = feed.next(&self.user_query()).await {
-                    log::warn!("could not load more of the home feed: {e}");
-                    whole = false;
+                match feed
+                    .next_step(&self.user_query(), Some(&self.home_prefetch), false)
+                    .await
+                {
+                    Ok(more) => page.sections.extend(more),
+                    Err(e) => {
+                        log::warn!("could not load more of the home feed: {e}");
+                        whole = false;
+                        page.sections.extend(feed.release());
+                    }
                 }
-                page.sections.extend(feed.release());
                 if !feed.done() {
                     page.more = Some(More::Shelves(feed));
                 }
@@ -336,7 +512,12 @@ impl Api {
                     _ => None,
                 };
                 match more_cards(q, &token, kind, cards).await {
-                    Ok(next) => page.more = next.map(|next| More::Cards(next, kind)),
+                    Ok(Some(next)) => page.more = Some(More::Cards(next, kind)),
+                    Ok(None) => {
+                        if kind == CardKind::Album {
+                            page.albums_cut_short = false;
+                        }
+                    }
                     Err(()) => whole = false,
                 }
             }
@@ -352,11 +533,18 @@ impl Api {
                 .await?
                 .into_header_tracks()),
             CardKind::Playlist => self.playlist_tracks(id).await,
-            // shortcut: an uploaded artist's first page of songs alone; load
-            // the rest as its page does should people miss them.
-            CardKind::Artist if is_upload_page(id) => Ok(uploads::artist(&self.query(), id)
-                .await?
-                .into_header_tracks()),
+            // Load every batch of an uploaded artist's songs so Play queues all of them.
+            CardKind::Artist if is_upload_page(id) => {
+                let mut page = uploads::artist(&self.query(), id).await?;
+                while page.more.is_some() {
+                    let (next, whole) = self.complete(page).await;
+                    page = next;
+                    if !whole {
+                        break;
+                    }
+                }
+                Ok(page.into_header_tracks())
+            }
             // Top songs only, skipping the page's discography request.
             CardKind::Artist => artist::top_songs(&self.query(), id).await,
             // A show plays from its page, and its hundreds of hour-long
@@ -370,12 +558,55 @@ impl Api {
         playlist::playlist_tracks(&self.query(), id).await
     }
 
-    /// The releases an artist's page shows, in one signed-out request.
+    /// The releases an artist's page shows, with their release kind, in one signed-out request.
     pub async fn latest_releases(
         &self,
         artist_id: &str,
-    ) -> std::result::Result<Vec<Card>, FetchError> {
+    ) -> std::result::Result<Vec<(Card, AlbumType)>, FetchError> {
         artist::releases(&self.query(), artist_id).await
+    }
+
+    /// A video's publish timestamp (UTC unix seconds) from masked English `player` microformat.
+    pub async fn publish_date(
+        &self,
+        video_id: &str,
+    ) -> std::result::Result<Option<i64>, FetchError> {
+        let id = super::video_id(video_id).map_err(|message| FetchError {
+            message,
+            offline: false,
+            lasting: true,
+        })?;
+        let json = self
+            .query()
+            .field_mask(masks::PUBLISH_DATE)
+            .locale(ContentLocale::ENGLISH)
+            .post("player", serde_json::json!({ "videoId": id }))
+            .await?;
+        Ok(parse_publish_date(&json))
+    }
+
+    /// Minimal album video IDs (signed out) for Release Radar release-date lookups.
+    pub async fn album_video_ids(&self, id: &str) -> std::result::Result<Vec<String>, FetchError> {
+        playlist::album_video_ids(&self.query(), id).await
+    }
+
+    /// Credits sections for a song (`MPTC` browse); empty when YouTube has none.
+    pub async fn credits(&self, video_id: &str) -> Result<Vec<Credit>> {
+        let q = self.query().pinned();
+        let hl = q.hl();
+        if let Some(cached) = self.cache.credits(&hl, video_id) {
+            return Ok(cached);
+        }
+        let generation = self.cache.generation();
+        let list = credits::credits(&q, video_id).await?;
+        self.cache
+            .store_credits(&hl, video_id, list.clone(), generation);
+        Ok(list)
+    }
+
+    /// Other song and video takes of `track`, filtered by work title and artist.
+    pub async fn other_versions(&self, track: &Track) -> Result<Vec<Track>> {
+        search::other_versions(&self.query(), track).await
     }
 
     pub async fn radio(&self, radio_id: &str) -> Result<Vec<Track>> {
@@ -383,12 +614,24 @@ impl Api {
     }
 
     pub async fn track_radio(&self, video_id: &str) -> Result<Vec<Track>> {
-        next::track_radio(&self.query(), video_id, false).await
+        let generation = self.cache.generation();
+        let (tracks, lyrics_id) = next::track_radio(&self.query(), video_id, false).await?;
+        if let Some(lyrics_id) = lyrics_id {
+            self.cache
+                .store_lyrics_browse_id(video_id, lyrics_id, generation);
+        }
+        Ok(tracks)
     }
 
     /// The song itself, then its radio.
     pub async fn song_radio(&self, video_id: &str) -> Result<Vec<Track>> {
-        next::track_radio(&self.query(), video_id, true).await
+        let generation = self.cache.generation();
+        let (tracks, lyrics_id) = next::track_radio(&self.query(), video_id, true).await?;
+        if let Some(lyrics_id) = lyrics_id {
+            self.cache
+                .store_lyrics_browse_id(video_id, lyrics_id, generation);
+        }
+        Ok(tracks)
     }
 
     /// A music video's song, by title and artists; uploads (slowed edits and
@@ -407,50 +650,121 @@ impl Api {
         Ok(rows.iter().map(|row| row.song(&songs).cloned()).collect())
     }
 
-    /// YouTube's lyrics, or another site's better ones that agree with them,
-    /// first, then the rest that agree, one per source.
-    pub async fn lyrics(&self, track: &Track) -> Result<lyrics::Found> {
+    async fn resolve_lyrics_browse_id(&self, q: &Query, video_id: &str) -> Result<Option<String>> {
+        if let Some(cached) = self.cache.lyrics_browse_id(video_id) {
+            return Ok(cached);
+        }
+        if let Some(from_rating) = self.cache.join_rating_lyrics_id(video_id).await {
+            return Ok(from_rating);
+        }
+        self.cache
+            .coalesce_lyrics_browse_id(video_id, || next::lyrics_browse_id(q, video_id))
+            .await
+    }
+
+    async fn fetch_android_lyrics(&self, browse_id: &str) -> Result<lyrics::AndroidLyricsOutcome> {
+        if let Some(cached) = self.cache.timed_lyrics(browse_id) {
+            return Ok(lyrics::AndroidLyricsOutcome::Resolved(cached.map(Box::new)));
+        }
+        self.cache
+            .coalesce_android_lyrics(browse_id, || lyrics::fetch_android(browse_id))
+            .await
+    }
+
+    /// YouTube's timed or plain lyrics in one Android pass, falling back to web only if unresolved.
+    async fn youtube_lyrics(&self, q: &Query, lyrics_id: Option<String>) -> Result<Option<Lyrics>> {
+        let Some(lyrics_id) = lyrics_id else {
+            return Ok(None);
+        };
+        match self.fetch_android_lyrics(&lyrics_id).await {
+            Ok(lyrics::AndroidLyricsOutcome::Resolved(lyrics)) => {
+                return Ok(lyrics.map(|l| *l));
+            }
+            Ok(lyrics::AndroidLyricsOutcome::Unresolved) => {
+                log::debug!("timed lyrics came in an unknown shape");
+            }
+            Err(e) => log::debug!("timed lyrics failed: {e}"),
+        }
+        let generation = self.cache.generation();
+        let plain = next::lyrics(q, &lyrics_id).await?;
+        let lyrics = plain.map(|(body, footer)| Lyrics::plain(&body, footer));
+        self.cache
+            .store_timed_lyrics(&lyrics_id, lyrics.clone(), generation);
+        Ok(lyrics)
+    }
+
+    /// Fetches lyrics for `track`, reusing any already-fetched `existing` providers without re-querying them.
+    pub async fn lyrics_with_existing(
+        &self,
+        track: &Track,
+        existing: Vec<Lyrics>,
+        excluding: &HashSet<lyrics::Source>,
+    ) -> Result<lyrics::Found> {
         // A local file's name never leaves the PC, nor an upload's YouTube,
         // and an episode has no lyrics to find.
         if !is_video_id(&track.id) || track.upload || track.is_episode() {
             return Ok(lyrics::Found::default());
         }
         let q = &self.query();
-        let details = next::details(q, &track.id);
         // Only other sites need the length, and a music video never asks them.
         if track.duration.is_some() || track.video {
-            let own = async { youtube_lyrics(q, details.await?.lyrics_id).await };
-            return lyrics::find(track, own).await;
+            let own = async {
+                let id = self.resolve_lyrics_browse_id(q, &track.id).await?;
+                self.youtube_lyrics(q, id).await
+            };
+            return lyrics::find_with_existing(track, own, existing, excluding).await;
         }
-        // Home's rows lack it, so YouTube's details come first.
-        let details = details.await?;
+        // Home's rows lack duration, so ask `/next` for both length and the Lyrics tab first.
+        let generation = self.cache.generation();
+        let details = next::lyrics_and_length(q, &track.id).await?;
+        self.cache
+            .store_lyrics_browse_id(&track.id, details.lyrics_id.clone(), generation);
         let track = Track {
             duration: details.duration,
             ..track.clone()
         };
-        lyrics::find(&track, youtube_lyrics(q, details.lyrics_id)).await
+        let own = self.youtube_lyrics(q, details.lyrics_id);
+        lyrics::find_with_existing(&track, own, existing, excluding).await
     }
 
     /// Where a song is sung, by YouTube's timed lyrics; never the hub, so a
     /// song merely played starts no pass check.
     pub async fn sung(&self, id: &str) -> Result<Option<Vec<Range<f64>>>> {
-        let details = next::details(&self.query(), id).await?;
-        let Some(lyrics_id) = details.lyrics_id else {
+        let q = &self.query();
+        let Some(lyrics_id) = self.resolve_lyrics_browse_id(q, id).await? else {
             return Ok(None);
         };
-        Ok(lyrics::timed(&lyrics_id)
-            .await?
-            .as_ref()
-            .and_then(Lyrics::sung))
+        match self.fetch_android_lyrics(&lyrics_id).await? {
+            lyrics::AndroidLyricsOutcome::Resolved(lyrics) => {
+                Ok(lyrics.as_deref().and_then(Lyrics::sung))
+            }
+            lyrics::AndroidLyricsOutcome::Unresolved => Ok(None),
+        }
     }
 
-    /// Asked signed out, as it is the same for everyone.
-    pub async fn replays(&self, id: &str) -> Result<Option<Replays>> {
-        replays::replays(&self.query(), id).await
+    /// Replays heat map, with chapter markers included only when requested.
+    pub async fn markers_for(&self, id: &str, include_chapters: bool) -> Result<Markers> {
+        replays::markers(&self.query(), id, include_chapters).await
     }
 
     pub async fn suggestions(&self, query: &str) -> Vec<String> {
-        next::suggestions(&self.query(), query).await
+        if query.trim().is_empty() {
+            return Vec::new();
+        }
+        let q = self.query().pinned();
+        let locale = q.resolved_locale();
+        let hl = locale.hl();
+        let gl = locale.gl().unwrap_or_default();
+        if let Some(cached) = self.cache.suggestions(hl, gl, query) {
+            return cached;
+        }
+        let generation = self.cache.generation();
+        let Some(items) = next::suggestions(&q, query).await else {
+            return Vec::new();
+        };
+        self.cache
+            .store_suggestions(hl, gl, query, items.clone(), generation);
+        items
     }
 }
 
@@ -473,16 +787,17 @@ async fn history(q: &Query) -> Result<Page> {
     })
 }
 
-/// YouTube's timed lyrics, else its plain ones.
-async fn youtube_lyrics(q: &Query, lyrics_id: Option<String>) -> Result<Option<Lyrics>> {
-    let Some(lyrics_id) = lyrics_id else {
-        return Ok(None);
-    };
-    match lyrics::timed(&lyrics_id).await {
-        Ok(Some(lyrics)) => return Ok(Some(lyrics)),
-        Ok(None) => log::debug!("timed lyrics came in an unknown shape"),
-        Err(e) => log::debug!("timed lyrics failed: {e}"),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_iso_datetime_and_bare_date_publish_dates() {
+        let dt =
+            r#"{"microformat":{"microformatDataRenderer":{"publishDate":"2025-11-26T08:00:00Z"}}}"#;
+        assert_eq!(parse_publish_date(dt), Some(1_764_144_000));
+        let day = r#"{"microformat":{"microformatDataRenderer":{"publishDate":"2025-11-26"}}}"#;
+        assert_eq!(parse_publish_date(day), Some(1_764_115_200));
+        assert_eq!(parse_publish_date("{}"), None);
     }
-    let plain = next::lyrics(q, &lyrics_id).await?;
-    Ok(plain.map(|(body, footer)| Lyrics::plain(&body, footer)))
 }
