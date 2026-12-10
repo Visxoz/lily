@@ -6,8 +6,10 @@ use std::{
     rc::Rc,
 };
 
+use tokio::task::AbortHandle;
+
 use crate::app::{App, State};
-use crate::{api::Track, queue::Queue, settings::Blocked};
+use crate::{api::Track, queue::Queue, settings::Settings};
 
 /// The user's own tracks between two recommendations.
 const GAP_MIN: usize = 3;
@@ -32,21 +34,58 @@ pub(in crate::app) struct Smart {
     /// under it, so each check is a lookup.
     known: HashSet<String>,
     known_revision: Option<u64>,
+    /// Seeds whose radio yielded zero usable tracks, skipped until reset.
+    tried_seeds: HashSet<String>,
+    /// In-flight recommendation radio task, aborted on reset or toggle-off.
+    fetch: Option<AbortHandle>,
 }
 
 impl Smart {
     pub(in crate::app) fn reset(&mut self) {
         self.generation += 1;
         self.fetching = false;
+        if let Some(handle) = self.fetch.take() {
+            handle.abort();
+        }
         self.pool.clear();
+        self.tried_seeds.clear();
         self.gap = 0;
     }
 
-    /// Checks `blocked` as each is placed, so one blocked since its batch
-    /// arrived is left out too.
-    fn fresh(&mut self, blocked: &Blocked) -> Option<Track> {
+    /// Merges a finished radio batch into the pool, recording exhausted seeds.
+    fn receive(
+        &mut self,
+        seed_id: String,
+        tracks: Option<Vec<Track>>,
+        settings: &Settings,
+        generation: u64,
+    ) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.fetching = false;
+        self.fetch = None;
+        let Some(tracks) = tracks else {
+            return false;
+        };
+        let before = self.pool.len();
+        let known = &self.known;
+        self.pool.extend(
+            tracks
+                .into_iter()
+                .filter(|t| !known.contains(&t.id) && !leaves_out(settings, t) && !t.is_episode()),
+        );
+        if self.pool.len() == before {
+            self.tried_seeds.insert(seed_id);
+        }
+        !self.pool.is_empty()
+    }
+
+    /// Checks blocks and the explicit filter as each is placed, so one left
+    /// out since its batch arrived is skipped too.
+    fn fresh(&mut self, settings: &Settings) -> Option<Track> {
         while let Some(track) = self.pool.pop_front() {
-            if !self.known.contains(&track.id) && !blocked.has(&track) {
+            if !self.known.contains(&track.id) && !leaves_out(settings, &track) {
                 return Some(track);
             }
         }
@@ -62,11 +101,22 @@ impl Smart {
     }
 }
 
-/// One of the user's own tracks with a radio, so no local file, upload or
-/// episode, and never a blocked artist's, whose radio would be mostly theirs.
-fn seed(queue: &mut Queue<Track>, blocked: &Blocked) -> Option<String> {
-    let seeds = |(t, r): &(&Track, bool)| !r && t.seeds_radio() && !blocked.has(t);
+fn leaves_out(settings: &Settings, track: &Track) -> bool {
+    settings.blocked_artists.has(track)
+        || settings.blocked_songs.has(track)
+        || settings.explicit_filter.skips(track)
+}
+
+/// One of the user's own tracks with a radio: no local file, upload, episode,
+/// blocked track, explicit song filtered out, or seed already exhausted.
+fn seed(queue: &mut Queue<Track>, settings: &Settings, tried: &HashSet<String>) -> Option<String> {
+    let seeds = |(t, r): &(&Track, bool)| {
+        !r && t.seeds_radio() && !tried.contains(&t.id) && !leaves_out(settings, t)
+    };
     let own = queue.entries().filter(seeds).count();
+    if own == 0 {
+        return None;
+    }
     let pick = queue.random_below(own);
     queue
         .entries()
@@ -91,7 +141,6 @@ impl App {
                 settings,
                 ..
             } = &mut *state;
-            let blocked = &settings.blocked_artists;
             let Some(current) = queue.current_index() else {
                 return;
             };
@@ -101,7 +150,8 @@ impl App {
             smart.fill_known(queue, history.tracks().take(RECENT).map(|t| t.id.clone()));
             let mut run = usize::from(!queue.is_recommended(current));
             let mut ahead = 0;
-            let mut index = current + 1;
+            // Never among the songs the user queued.
+            let mut index = queue.queued_end();
             let before = queue.revision();
             // Ascending, each counting the ones before it, so the panel can
             // put them into its rows in this order.
@@ -119,7 +169,7 @@ impl App {
                     smart.gap = GAP_MIN + queue.random_below(GAP_MAX - GAP_MIN + 1);
                 }
                 if run >= smart.gap {
-                    let Some(track) = smart.fresh(blocked) else {
+                    let Some(track) = smart.fresh(settings) else {
                         dry = true;
                         break;
                     };
@@ -136,10 +186,13 @@ impl App {
                 index += 1;
             }
             smart.known_revision = Some(queue.revision());
-            let fetch = dry.then(|| seed(queue, blocked)).flatten().map(|seed| {
-                smart.fetching = true;
-                (seed, smart.generation)
-            });
+            let fetch = dry
+                .then(|| seed(queue, settings, &smart.tried_seeds))
+                .flatten()
+                .map(|seed| {
+                    smart.fetching = true;
+                    (seed, smart.generation)
+                });
             (before, inserted, fetch)
         };
         if !inserted.is_empty() {
@@ -152,32 +205,23 @@ impl App {
 
     fn smart_fetch(self: &Rc<Self>, seed: String, generation: u64) {
         let api = self.api.clone();
-        self.spawn(
+        let seed_id = seed.clone();
+        let handle = self.spawn(
             async move { api.track_radio(&seed).await },
             move |app, result| {
+                let tracks = match result {
+                    Ok(tracks) => Some(tracks),
+                    Err(e) => {
+                        log::debug!("smart shuffle could not fetch recommendations: {e}");
+                        None
+                    }
+                };
                 let fresh = {
                     let mut state = app.state.borrow_mut();
                     let State {
                         smart, settings, ..
                     } = &mut *state;
-                    if smart.generation != generation {
-                        return;
-                    }
-                    smart.fetching = false;
-                    match result {
-                        // A batch of blocked songs alone brings nothing new.
-                        Ok(tracks) => {
-                            let (known, blocked) = (&smart.known, &settings.blocked_artists);
-                            smart.pool.extend(tracks.into_iter().filter(|t| {
-                                !known.contains(&t.id) && !blocked.has(t) && !t.is_episode()
-                            }));
-                            !smart.pool.is_empty()
-                        }
-                        Err(e) => {
-                            log::debug!("smart shuffle could not fetch recommendations: {e}");
-                            false
-                        }
-                    }
+                    smart.receive(seed_id, tracks, settings, generation)
                 };
                 // Nothing new means nothing to place; the next track start
                 // asks again from another seed.
@@ -186,6 +230,10 @@ impl App {
                 }
             },
         );
+        let smart = &mut self.state.borrow_mut().smart;
+        if let Some(old) = smart.fetch.replace(handle) {
+            old.abort();
+        }
     }
 }
 
@@ -193,6 +241,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::api::ArtistRef;
+    use crate::settings::{Blocked, ExplicitFilter};
 
     fn song(id: &str) -> Track {
         Track {
@@ -215,21 +264,112 @@ mod tests {
     }
 
     #[test]
-    fn leaves_blocked_artists_out_of_seeds_and_picks() {
+    fn leaves_blocked_artists_songs_and_explicit_out_of_seeds_and_picks() {
         let mut queue = Queue::with_seed(7);
         queue.set((0..20).map(|i| song(&i.to_string())).collect(), 0, false);
-        let blocked = blocking((0..20).filter(|&i| i != 3).map(|i| i.to_string()));
+        let mut settings = Settings {
+            blocked_artists: blocking((0..20).filter(|&i| i != 3).map(|i| i.to_string())),
+            ..Settings::default()
+        };
+        let empty = HashSet::new();
         for _ in 0..10 {
-            assert_eq!(seed(&mut queue, &blocked).as_deref(), Some("3"));
+            assert_eq!(seed(&mut queue, &settings, &empty).as_deref(), Some("3"));
         }
-        assert_eq!(
-            seed(&mut queue, &blocking((0..20).map(|i| i.to_string()))),
-            None
+        settings.blocked_artists = blocking((0..20).map(|i| i.to_string()));
+        assert_eq!(seed(&mut queue, &settings, &empty), None);
+
+        // Blocked songs and explicit tracks are skipped as both seeds and picks.
+        let blocked_song = song("blocked");
+        let explicit_song = Track {
+            explicit: true,
+            ..song("explicit")
+        };
+        let clean_song = song("clean");
+        let mut queue = Queue::with_seed(11);
+        queue.set(
+            vec![
+                blocked_song.clone(),
+                explicit_song.clone(),
+                clean_song.clone(),
+            ],
+            0,
+            false,
         );
+        let mut settings = Settings {
+            explicit_filter: ExplicitFilter::Skip,
+            ..Settings::default()
+        };
+        settings.blocked_songs.block(&blocked_song);
+        for _ in 0..10 {
+            assert_eq!(
+                seed(&mut queue, &settings, &empty).as_deref(),
+                Some("clean")
+            );
+        }
 
         let mut smart = Smart::default();
-        smart.pool.extend([song("x"), song("y")]);
-        let blocked = blocking(["x".to_owned()]);
-        assert_eq!(smart.fresh(&blocked).map(|t| t.id).as_deref(), Some("y"));
+        smart.pool.extend([
+            song("artist-blocked"),
+            blocked_song.clone(),
+            explicit_song.clone(),
+            clean_song.clone(),
+        ]);
+        settings.blocked_artists = blocking(["artist-blocked".to_owned()]);
+        assert_eq!(
+            smart.fresh(&settings).map(|t| t.id).as_deref(),
+            Some("clean")
+        );
+        assert_eq!(smart.fresh(&settings), None);
+
+        // ExplicitFilter::Hide skips explicit picks too; Off lets them through.
+        settings.explicit_filter = ExplicitFilter::Hide;
+        assert!(leaves_out(&settings, &explicit_song));
+        settings.explicit_filter = ExplicitFilter::Off;
+        assert!(!leaves_out(&settings, &explicit_song));
+        smart.pool.push_back(explicit_song);
+        assert_eq!(
+            smart.fresh(&settings).map(|t| t.id).as_deref(),
+            Some("explicit")
+        );
+    }
+
+    #[test]
+    fn records_exhausted_seeds_and_aborts_in_flight_fetch_on_reset() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let task = rt.spawn(std::future::pending::<()>());
+        let mut smart = Smart {
+            fetching: true,
+            fetch: Some(task.abort_handle()),
+            known: HashSet::from(["already".to_owned()]),
+            ..Smart::default()
+        };
+        let settings = Settings::default();
+        let mut queue = Queue::with_seed(5);
+        queue.set(vec![song("s1"), song("s2")], 0, false);
+
+        // Transient error does not poison tried_seeds.
+        assert!(!smart.receive("s1".into(), None, &settings, 0));
+        assert!(!smart.tried_seeds.contains("s1"));
+
+        // Empty usable batch after filtering records s1 as exhausted so s2 is picked next.
+        assert!(!smart.receive("s1".into(), Some(vec![song("already")]), &settings, 0));
+        assert!(smart.tried_seeds.contains("s1"));
+        for _ in 0..10 {
+            assert_eq!(
+                seed(&mut queue, &settings, &smart.tried_seeds).as_deref(),
+                Some("s2")
+            );
+        }
+
+        // Reset aborts any in-flight handle and clears tried_seeds.
+        let task2 = rt.spawn(std::future::pending::<()>());
+        smart.fetch = Some(task2.abort_handle());
+        smart.reset();
+        assert!(smart.tried_seeds.is_empty());
+        assert!(smart.fetch.is_none());
+        assert!(rt.block_on(task2).unwrap_err().is_cancelled());
+        task.abort();
     }
 }
