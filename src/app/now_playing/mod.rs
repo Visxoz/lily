@@ -3,17 +3,18 @@
 
 pub(super) mod lyric_card;
 mod lyric_extras;
+mod lyric_video;
 pub(super) mod lyrics;
 pub(super) mod mini;
 pub(super) mod motion;
 pub(super) mod queue_panel;
 pub(super) mod replays;
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use slint::{ComponentHandle, Image, Model};
 
-use super::{App, s};
+use super::{App, playback::DeferredStart, s};
 use crate::{
     Api as ApiGlobal, AppWindow, QueueItem,
     api::{self, Track},
@@ -57,8 +58,17 @@ pub(super) fn queue_item(
 }
 
 impl App {
-    /// Shows `track` as the one playing everywhere it appears.
+    /// Shows `track` as the one playing everywhere it appears, firing all requests immediately.
     pub(super) fn present(self: &Rc<Self>, track: &Track, position: f64) {
+        let _ = self.present_with(track, position, false);
+    }
+
+    /// Shows `track` immediately, holding back non-essential network requests until sound starts.
+    pub(super) fn present_deferred(self: &Rc<Self>, track: &Track, position: f64) -> DeferredStart {
+        self.present_with(track, position, true)
+    }
+
+    fn present_with(self: &Rc<Self>, track: &Track, position: f64, defer: bool) -> DeferredStart {
         let ui = self.ui();
         // Not a song shown again, as on repeat or a retry.
         let new_song = ui.global::<ApiGlobal>().get_playing_id() != track.id.as_str();
@@ -70,36 +80,105 @@ impl App {
         ui.set_np_buffered(0.0);
         self.show_playing(true);
         ui.set_np_art(images::cached_or_empty(track.thumb.as_deref(), images::ROW));
-        self.load_player_art(track);
+        let cached_clip = self.cached_motion_clip(&ui, track);
+        let cover_deferred = self.load_player_art_inner(track, defer, Some(cached_clip.is_some()));
 
         self.show_media_track(track);
         self.refresh_queue();
         self.persist_soon();
+        if defer {
+            ui.set_np_loading(true);
+        }
         self.update_presence();
+        self.prepare_sponsorblock(track, new_song);
+
+        let mut deferred = DeferredStart {
+            generation: 0,
+            track_id: track.id.clone(),
+            radio: None,
+            cover: cover_deferred,
+            rating: false,
+            replays: false,
+            motion: false,
+            lyrics: false,
+            sponsor: false,
+        };
+
         // A retry or reopen of the same song keeps its clip going.
         if new_song {
-            self.refresh_motion();
-            self.load_rating(track.id.clone());
             self.leave_lyrics();
             self.forget_replays();
+            if defer {
+                self.reset_rating();
+                deferred.rating = self.state.borrow().signed_in;
+                if cached_clip.is_some() {
+                    // Disk-cached clips cost no network and cover the static art straight away.
+                    self.refresh_motion_with(cached_clip);
+                } else {
+                    self.stop_motion();
+                    deferred.motion = true;
+                }
+            } else {
+                self.refresh_motion_with(cached_clip);
+                self.load_rating(track.id.clone());
+            }
         }
-        self.load_replays();
-        self.load_lyrics();
-        // The same song again keeps its lyrics; light the line it starts at.
+        if defer {
+            let (replays_cached, lyrics_cached) = {
+                let state = self.state.borrow();
+                (
+                    state.replay_curves.has_cached(&track.id),
+                    state.lyrics.has_cached(&track.id),
+                )
+            };
+            if replays_cached {
+                self.load_replays();
+            } else if !track.is_local() && !track.upload {
+                deferred.replays = true;
+            }
+            if lyrics_cached {
+                self.load_lyrics();
+            } else {
+                if self.lyrics_visible(&ui) {
+                    ui.set_lyrics_loading(true);
+                }
+                deferred.lyrics = true;
+            }
+            deferred.sponsor = true;
+        } else {
+            self.load_replays();
+            self.load_lyrics();
+            self.load_sponsorblock();
+        }
+        // The same song again keeps its lyrics and chapters; light what it starts at.
         self.show_lyric_line(position);
+        self.update_active_chapter(position);
         self.sync_mini();
+        deferred
     }
 
     /// Gives the overlay the length in clock time, which Windows advances the position by.
     pub(super) fn show_media_track(&self, track: &Track) {
         if let Some(media) = self.media.borrow_mut().as_mut() {
             let large = track.large_thumb();
+            let (duration, speed) = {
+                let state = self.state.borrow();
+                let secs = track.seconds();
+                let duration = if secs > 0.0 {
+                    secs
+                } else if state.queue.current().is_some_and(|c| c.id == track.id) {
+                    state.playback.duration.max(0.0)
+                } else {
+                    0.0
+                };
+                (duration, f64::from(state.speed()))
+            };
             media.set_track(
                 &track.title,
                 &track.artist_names(),
                 track.album_name(),
                 large.as_deref(),
-                track.seconds() / self.speed(),
+                duration / speed,
             );
         }
     }
@@ -114,44 +193,156 @@ impl App {
 
     /// Loads `track`'s artwork and colours, unless another track is playing by then.
     pub(super) fn load_player_art(self: &Rc<Self>, track: &Track) {
-        self.load_cover();
+        self.load_player_art_inner(track, false, None);
+    }
+
+    /// Returns true if an uncached full-player cover fetch was deferred.
+    fn load_player_art_inner(
+        self: &Rc<Self>,
+        track: &Track,
+        defer_cover: bool,
+        motion_cached: Option<bool>,
+    ) -> bool {
+        let cover_deferred = if defer_cover {
+            self.load_cached_cover(track, motion_cached)
+        } else {
+            self.load_cover_inner(false, motion_cached);
+            false
+        };
         // Without artwork, or should it fail to load, the last song's colours
         // would linger. Cached artwork sets them again at once.
         self.ui().set_np_backdrop(Image::default());
+        let matched = self.matched_local_file(track);
+        if matched.is_some() {
+            self.keep_matched_cover(track);
+        }
         let Some(url) = track.thumb.clone() else {
-            self.set_artwork_accent(None);
-            return;
+            if let Some(local_file) = matched {
+                let id = track.id.clone();
+                self.load_matched_offline_cover(
+                    id.clone(),
+                    local_file,
+                    images::PLAYER,
+                    move |app, image, accent| {
+                        if !app.is_current(&id) {
+                            return;
+                        }
+                        let ui = app.ui();
+                        ui.set_np_art(image);
+                        app.sync_mini();
+                        if let Some(color) = accent {
+                            ui.set_np_accent(color);
+                            app.set_artwork_accent(images::vivid(color));
+                        }
+                    },
+                );
+            } else {
+                self.set_artwork_accent(None);
+            }
+            return cover_deferred;
         };
         let id = track.id.clone();
-        self.load_image(Some(url.clone()), images::PLAYER, move |app, image| {
-            if !app.is_current(&id) {
-                return;
+        let fallback_id = id.clone();
+        self.load_image_or(
+            Some(url.clone()),
+            images::PLAYER,
+            |_| true,
+            move |app, image| {
+                if !app.is_current(&id) {
+                    return;
+                }
+                let ui = app.ui();
+                ui.set_np_art(image);
+                app.sync_mini();
+                if let Some(color) = images::accent(&url, images::PLAYER) {
+                    ui.set_np_accent(color);
+                    app.set_artwork_accent(images::vivid(color));
+                }
+                ui.set_np_backdrop(images::backdrop(&url, images::PLAYER).unwrap_or_default());
+            },
+            move |app| {
+                if let Some(local_file) = matched {
+                    let check_id = fallback_id.clone();
+                    app.load_matched_offline_cover(
+                        fallback_id,
+                        local_file,
+                        images::PLAYER,
+                        move |app, image, accent| {
+                            if !app.is_current(&check_id) {
+                                return;
+                            }
+                            let ui = app.ui();
+                            ui.set_np_art(image);
+                            app.sync_mini();
+                            if let Some(color) = accent {
+                                ui.set_np_accent(color);
+                                app.set_artwork_accent(images::vivid(color));
+                            }
+                        },
+                    );
+                }
+            },
+        );
+        cover_deferred
+    }
+
+    /// Probes disk once for a cached motion clip while full-player animated art is active.
+    fn cached_motion_clip(&self, ui: &AppWindow, track: &Track) -> Option<PathBuf> {
+        if !ui.get_full_player()
+            || self.saving_power.get()
+            || !self.state.borrow().settings.animated_art
+        {
+            return None;
+        }
+        self.motion.cached_clip(track)
+    }
+
+    /// True when a cached motion clip will cover the full-player static artwork straight away.
+    fn motion_covers_static(&self, track: &Track) -> bool {
+        !self.saving_power.get()
+            && self.state.borrow().settings.animated_art
+            && self.motion.cached_clip(track).is_some()
+    }
+
+    /// Shows the full-player cover if already cached; otherwise returns true so S5 defers it.
+    fn load_cached_cover(&self, track: &Track, motion_cached: Option<bool>) -> bool {
+        let ui = self.ui();
+        ui.set_np_cover(Image::default());
+        if !ui.get_full_player() || self.art_hidden.get() {
+            if let Some(url) = &track.thumb {
+                images::cached(url, images::COVER);
             }
-            let ui = app.ui();
-            ui.set_np_art(image);
-            app.sync_mini();
-            if let Some(color) = images::accent(&url, images::PLAYER) {
-                ui.set_np_accent(color);
-                app.set_artwork_accent(images::vivid(color));
-            }
-            ui.set_np_backdrop(images::backdrop(&url, images::PLAYER).unwrap_or_default());
-        });
+            return false;
+        }
+        if let Some(url) = &track.thumb
+            && let Some(image) = images::cached(url, images::COVER)
+        {
+            ui.set_np_cover(image);
+            return false;
+        }
+        // Skip fetching high-res still cover over the network when cached motion covers it.
+        !motion_cached.unwrap_or_else(|| self.motion_covers_static(track))
     }
 
     /// Loads the playing track's artwork at the full player's size while it
     /// is open, and lets the last one go.
     pub(super) fn load_cover(self: &Rc<Self>) {
+        self.load_cover_inner(false, None);
+    }
+
+    /// Loads the full-player static cover even when a cached motion clip exists,
+    /// used as a fallback if animated decoding fails or animated art turns off.
+    pub(super) fn load_static_cover_fallback(self: &Rc<Self>) {
+        self.load_cover_inner(true, None);
+    }
+
+    fn load_cover_inner(self: &Rc<Self>, force_static: bool, motion_cached: Option<bool>) {
         let ui = self.ui();
         ui.set_np_cover(Image::default());
-        let Some((id, url)) = self
-            .state
-            .borrow()
-            .queue
-            .current()
-            .map(|t| (t.id.clone(), t.thumb.clone()))
-        else {
+        let Some(track) = self.state.borrow().queue.current().cloned() else {
             return;
         };
+        let (id, url) = (track.id.clone(), track.thumb.clone());
         if !ui.get_full_player() {
             // Closing counts as a use, so reopening soon finds it cached.
             if let Some(url) = &url {
@@ -159,14 +350,47 @@ impl App {
             }
             return;
         }
+        if !force_static && motion_cached.unwrap_or_else(|| self.motion_covers_static(&track)) {
+            if let Some(image) = url
+                .as_deref()
+                .and_then(|u| images::cached(u, images::COVER))
+            {
+                ui.set_np_cover(image);
+            }
+            return;
+        }
+        let matched = self.matched_local_file(&track);
+        let fallback_id = id.clone();
         let wanted = move |app: &Rc<Self>| {
             app.ui().get_full_player() && app.is_current(&id) && !app.art_hidden.get()
         };
-        self.load_image_while(url, images::COVER, wanted.clone(), move |app, image| {
-            if wanted(app) {
-                app.ui().set_np_cover(image);
-            }
-        });
+        let wanted_fb = wanted.clone();
+        self.load_image_or(
+            url,
+            images::COVER,
+            wanted.clone(),
+            move |app, image| {
+                if wanted(app) {
+                    app.ui().set_np_cover(image);
+                }
+            },
+            move |app| {
+                if let Some(local_file) = matched
+                    && wanted_fb(app)
+                {
+                    app.load_matched_offline_cover(
+                        fallback_id,
+                        local_file,
+                        images::COVER,
+                        move |app, image, _| {
+                            if wanted_fb(app) {
+                                app.ui().set_np_cover(image);
+                            }
+                        },
+                    );
+                }
+            },
+        );
     }
 
     pub(super) fn show_track_details(&self, ui: &AppWindow, track: &Track, position: f64) {
@@ -189,19 +413,26 @@ impl App {
         let ui = self.ui();
         ui.set_np_premium(stream.premium);
         ui.set_np_quality(quality_label(stream).into());
-        if let Some(duration) = stream.duration {
+        if let Some(duration) = stream.duration.filter(|&d| d.is_finite() && d > 0.0) {
             let mut state = self.state.borrow_mut();
             if state.playback.duration <= 0.0 {
                 state.playback.duration = duration;
+                let current = state.queue.current().cloned();
                 drop(state);
                 ui.set_np_duration(duration as f32);
+                self.refresh_sponsor_bands();
+                self.refresh_chapter_marks();
+                if let Some(track) = current {
+                    self.show_media_track(&track);
+                }
+                self.update_presence();
             }
         }
         self.state.borrow_mut().playback.current_premium = stream.premium;
     }
 
     pub(super) fn update_media_state(&self) {
-        self.update_media_state_at(self.player.position());
+        self.update_media_state_at(self.position());
     }
 
     fn update_media_state_at(&self, position: f64) {
@@ -216,12 +447,12 @@ impl App {
     }
 
     pub(super) fn update_presence(&self) {
-        self.update_presence_at(self.player.position());
+        self.update_presence_at(self.position());
     }
 
     /// Tells the media overlay and Discord whether and where it is playing.
     pub(super) fn report_playback(&self) {
-        self.report_playback_at(self.player.position());
+        self.report_playback_at(self.position());
     }
 
     /// Reports `position` rather than the player's, which still reports the
@@ -232,19 +463,33 @@ impl App {
     }
 
     fn update_presence_at(&self, position: f64) {
+        let has_track = self.ui().get_has_track();
+        let stopped = self.stopped();
+        let paused = self.player.is_paused();
         let state = self.state.borrow();
         // Discord counts the time left on the clock.
         let speed = f64::from(state.speed());
-        let track = match state.queue.current() {
+        let buffering = !state.playback.started && !paused;
+        let (track, options) = match state.queue.current() {
             // A local file has no YouTube page to show, nor one others can see
-            // an upload's; the last song's goes too.
+            // an upload's; stopped or restored unplayed tracks stay quiet too.
             Some(track)
                 if state.settings.discord
-                    && self.ui().get_has_track()
+                    && has_track
+                    && !stopped
                     && !track.is_local()
                     && !track.upload =>
             {
-                Some(presence::Track {
+                let options = presence::Options {
+                    buffering,
+                    episode: track.is_episode(),
+                    speed,
+                    display: state.settings.discord_display,
+                    show_paused: state.settings.discord_show_paused,
+                    show_button: state.settings.discord_show_button,
+                    hide_episodes: state.settings.discord_hide_episodes,
+                };
+                let presence = presence::Track {
                     video_id: track.id.clone(),
                     title: track.title.clone(),
                     artist: track.artist_names(),
@@ -252,23 +497,30 @@ impl App {
                     artwork_url: track.large_thumb(),
                     duration: state.playback.duration / speed,
                     position: position.min(state.playback.duration.max(0.0)) / speed,
-                    paused: self.player.is_paused() || !state.playback.started,
-                })
+                    paused,
+                };
+                (Some(presence), options)
             }
-            _ => None,
+            _ => (None, presence::Options::default()),
         };
-        self.presence.update(track);
+        drop(state);
+        self.presence.update_with(track, options);
     }
 
     pub(super) fn refresh_queue(self: &Rc<Self>) {
-        let (revision, current) = {
+        let (revision, current, queued_end) = {
             let state = self.state.borrow();
-            (state.queue.revision(), state.queue.current_index())
+            (
+                state.queue.revision(),
+                state.queue.current_index(),
+                state.queue.queued_end(),
+            )
         };
         let current = current.map_or(-1, |i| i as i32);
         let ui = self.ui();
         let previous = ui.get_queue_current();
         ui.set_queue_current(current);
+        ui.set_queue_queued_end(queued_end as i32);
         if self.queue_shown.get() == Some(revision) {
             // Same entries: only the highlight moves.
             for (index, is_current) in [(previous, false), (current, true)] {
