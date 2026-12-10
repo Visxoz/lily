@@ -39,9 +39,13 @@ fn index_path() -> PathBuf {
 
 /// IDs are checked to be YouTube's before anything is saved, so they make
 /// safe file names.
-fn audio_path(id: &str, mime: &str) -> PathBuf {
+fn audio_path_in(base: &Path, id: &str, mime: &str) -> PathBuf {
     let extension = if mime.contains("webm") { "webm" } else { "m4a" };
-    dir().join(format!("{id}.{extension}"))
+    base.join(format!("{id}.{extension}"))
+}
+
+fn audio_path(id: &str, mime: &str) -> PathBuf {
+    audio_path_in(&dir(), id, mime)
 }
 
 /// Whether `id`'s audio is downloaded, in either format. Blocking.
@@ -51,8 +55,12 @@ pub fn holds(id: &str) -> bool {
         .any(|mime| audio_path(id, mime).exists())
 }
 
+fn cover_path_in(base: &Path, id: &str) -> PathBuf {
+    base.join(format!("{id}.jpg"))
+}
+
 fn cover_path(id: &str) -> PathBuf {
-    dir().join(format!("{id}.jpg"))
+    cover_path_in(&dir(), id)
 }
 
 fn lyrics_path(id: &str) -> PathBuf {
@@ -80,6 +88,11 @@ pub fn keep_lyrics(id: &str, json: &[u8]) {
     }
 }
 
+/// Drops saved lyrics for `id`, e.g. after the user reports them wrong. Blocking.
+pub fn remove_lyrics(id: &str) {
+    remove_file(&lyrics_path(id));
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub track: Track,
@@ -92,6 +105,44 @@ pub struct Saved {
 }
 
 impl Saved {
+    /// Adopts a complete audio cache file directly into downloads with zero `/player` or
+    /// audio network fetch; returns `Err` cleanly if moving `src_path` fails so callers fall back.
+    pub fn adopt(track: Track, stream: ResolvedStream, src_path: PathBuf) -> Result<Self, String> {
+        Self::adopt_in(&dir(), track, stream, src_path)
+    }
+
+    fn adopt_in(
+        base: &Path,
+        track: Track,
+        mut stream: ResolvedStream,
+        src_path: PathBuf,
+    ) -> Result<Self, String> {
+        if !crate::api::is_video_id(&track.id) {
+            return Err("not a YouTube song".into());
+        }
+        if !src_path.is_file() {
+            return Err("cached audio file is missing".into());
+        }
+        let saving = |e: std::io::Error| format!("couldn't save it: {e}");
+        std::fs::create_dir_all(base).map_err(saving)?;
+        // Fetch cover before moving audio so a mid-fetch exit leaves the cache intact.
+        let cover = track.large_thumb().and_then(|url| fetch_cover(&url));
+        let audio = audio_path_in(base, &track.id, &stream.mime);
+        move_file_into(&src_path, &audio).map_err(|e| {
+            log::debug!("could not adopt a cached song into downloads: {e}");
+            format!("couldn't adopt cached audio: {e}")
+        })?;
+        // Saved downloads derive their local path from `audio_path` on load.
+        stream.file = None;
+        let cover = save_cover_in(base, &track.id, cover);
+        Ok(Self {
+            track,
+            stream,
+            added: SystemTime::now(),
+            cover,
+        })
+    }
+
     /// Moves `track`'s stream from the audio cache should it hold that very
     /// file, else downloads it, saves its cover, then drops the cache's copy.
     /// Blocking.
@@ -104,12 +155,13 @@ impl Saved {
         if !crate::api::is_video_id(&track.id) {
             return Err("not a YouTube song".into());
         }
+        let base = dir();
         let saving = |e: std::io::Error| format!("couldn't save it: {e}");
-        std::fs::create_dir_all(dir()).map_err(saving)?;
+        std::fs::create_dir_all(&base).map_err(saving)?;
         // First, so the audio lands just before the index can hold it.
         let cover = track.large_thumb().and_then(|url| fetch_cover(&url));
         let cache = AudioCache::default();
-        let audio = audio_path(&track.id, &stream.mime);
+        let audio = audio_path_in(&base, &track.id, &stream.mime);
         let moved = cache.holding(&track.id, &stream).is_some_and(|from| {
             std::fs::rename(from, &audio)
                 .map_err(|e| log::debug!("could not move a song played to the downloads: {e}"))
@@ -123,11 +175,7 @@ impl Saved {
             settings::write_atomic_parts(&audio, write).map_err(saving)?;
         }
         // Without its cover it still plays, with the cover online.
-        let cover = cover.is_some_and(|cover| {
-            settings::write_atomic(&cover_path(&track.id), cover.as_ref())
-                .map_err(|e| log::warn!("could not save a cover: {e}"))
-                .is_ok()
-        });
+        let cover = save_cover_in(&base, &track.id, cover);
         // Not on disk twice.
         cache.remove(&track.id);
         Ok(Self {
@@ -167,6 +215,35 @@ fn remove_file(path: &Path) {
     {
         log::warn!("could not delete a download: {e}");
     }
+}
+
+/// Moves `src` to `dst` via rename, falling back to an atomic copy on failure (e.g. cross-device).
+fn move_file_into(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices || src.is_file() => {
+            copy_file_atomic(src, dst)?;
+            let _ = std::fs::remove_file(src);
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn copy_file_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let mut input = std::fs::File::open(src)?;
+    settings::write_atomic_parts(dst, |output| {
+        std::io::copy(&mut input, output)?;
+        Ok(())
+    })
+}
+
+fn save_cover_in(base: &Path, id: &str, bytes: Option<impl AsRef<[u8]>>) -> bool {
+    bytes.is_some_and(|cover| {
+        settings::write_atomic(&cover_path_in(base, id), cover.as_ref())
+            .map_err(|e| log::warn!("could not save a cover: {e}"))
+            .is_ok()
+    })
 }
 
 fn fetch_cover(url: &str) -> Option<impl AsRef<[u8]> + use<>> {
@@ -242,5 +319,60 @@ impl Downloads {
             saved.remove_files();
         }
         removed.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adopt_moves_cached_audio_and_falls_back_cleanly_on_error() {
+        let root = std::env::temp_dir().join(format!("lily-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let downloads_dir = root.join("downloads");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let src = root.join("cached.webm");
+        std::fs::write(&src, b"opus-audio-bytes").unwrap();
+        let track = Track {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Test".into(),
+            ..Default::default()
+        };
+        let stream = ResolvedStream {
+            mime: "audio/webm".into(),
+            file: Some(src.clone()),
+            ..Default::default()
+        };
+
+        let saved = Saved::adopt_in(&downloads_dir, track.clone(), stream.clone(), src.clone())
+            .expect("adopts cached file");
+        assert!(!src.exists(), "source file moved out of cache");
+        let dest = downloads_dir.join("dQw4w9WgXcQ.webm");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"opus-audio-bytes");
+        assert!(saved.stream.file.is_none());
+
+        // Missing source returns Err cleanly before creating the downloads folder.
+        let untouched = root.join("missing-dest");
+        assert!(Saved::adopt_in(&untouched, track, stream.clone(), src).is_err());
+        assert!(!untouched.exists(), "bailed before touching downloads dir");
+
+        // Atomic copy fallback copies bytes cleanly and fails cleanly if source is missing.
+        let copy_src = root.join("fallback.webm");
+        let copy_dst = downloads_dir.join("fallback.webm");
+        std::fs::write(&copy_src, b"copied-audio").unwrap();
+        copy_file_atomic(&copy_src, &copy_dst).unwrap();
+        assert_eq!(std::fs::read(&copy_dst).unwrap(), b"copied-audio");
+        assert!(copy_file_atomic(&root.join("gone.webm"), &copy_dst).is_err());
+
+        // Non-YouTube ID is rejected before touching disk.
+        let bad = Track {
+            id: "../evil".into(),
+            ..Default::default()
+        };
+        assert!(Saved::adopt_in(&downloads_dir, bad, stream, root.join("x")).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
