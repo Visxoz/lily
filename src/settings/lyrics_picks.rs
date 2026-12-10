@@ -1,6 +1,9 @@
 //! Each song's lyrics source and timing, as set by hand in the lyrics panel.
 
-use std::{collections::VecDeque, path::PathBuf};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +14,7 @@ use crate::api::lyrics::Source;
 pub const MAX_TENTHS: i8 = 50;
 const PICKS_LIMIT: usize = 300;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pick {
     /// `None` takes the lyrics chosen as they are found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -20,20 +23,31 @@ pub struct Pick {
     /// add up exactly.
     #[serde(default)]
     pub tenths: i8,
+    /// Sources reported wrong for the song, skipped by Automatic.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub wrong: HashSet<Source>,
 }
 
 impl Pick {
-    pub fn seconds(self) -> f64 {
+    pub fn is_default(&self) -> bool {
+        self.source.is_none() && self.tenths == 0 && self.wrong.is_empty()
+    }
+
+    pub fn seconds(&self) -> f64 {
         f64::from(self.tenths) / 10.0
     }
 
     /// As it applies to lyrics from `shown`: timing set for a source that
     /// wasn't found doesn't fit those shown instead.
-    pub fn applied_to(self, shown: Source) -> Self {
-        if self.source.is_some_and(|source| source != shown) {
-            Self { tenths: 0, ..self }
+    pub fn applied_to(&self, shown: impl Into<Option<Source>>) -> Self {
+        let shown = shown.into();
+        if self.source.is_some_and(|source| Some(source) != shown) {
+            Self {
+                tenths: 0,
+                ..self.clone()
+            }
         } else {
-            self
+            self.clone()
         }
     }
 }
@@ -80,17 +94,20 @@ impl LyricsPicks {
     pub fn get(&self, id: &str) -> Pick {
         (self.songs.iter())
             .find(|e| e.id == id)
-            .map(|e| e.pick)
+            .map(|e| e.pick.clone())
             .unwrap_or_default()
     }
 
-    /// Puts `id` first, its tenths already within `MAX_TENTHS`; one back to
-    /// as found and on time is dropped. Returns whether anything changed.
-    pub fn set(&mut self, id: &str, pick: Pick) -> bool {
+    /// Puts `id` first, its tenths already within `MAX_TENTHS`; picking a
+    /// source clears it from `wrong`, and a default pick is dropped.
+    pub fn set(&mut self, id: &str, mut pick: Pick) -> bool {
+        if let Some(source) = pick.source {
+            pick.wrong.remove(&source);
+        }
         let at = self.songs.iter().position(|e| e.id == id);
         let unchanged = match at {
             Some(at) => at == 0 && self.songs[0].pick == pick,
-            None => pick == Pick::default(),
+            None => pick.is_default(),
         };
         if unchanged {
             return false;
@@ -98,7 +115,7 @@ impl LyricsPicks {
         if let Some(at) = at {
             self.songs.remove(at);
         }
-        if pick != Pick::default() {
+        if !pick.is_default() {
             self.songs.push_front(Entry {
                 id: id.to_owned(),
                 pick,
@@ -107,6 +124,20 @@ impl LyricsPicks {
         }
         self.revision += 1;
         true
+    }
+
+    /// Marks `source` wrong for `id`, dropping any chosen source and timing.
+    pub fn report_wrong(&mut self, id: &str, source: Source) -> bool {
+        let mut wrong = self.get(id).wrong;
+        wrong.insert(source);
+        self.set(
+            id,
+            Pick {
+                source: None,
+                tenths: 0,
+                wrong,
+            },
+        )
     }
 
     /// A copy to save and the revision it holds, if not yet known to be saved.
@@ -136,7 +167,11 @@ mod tests {
     use super::*;
 
     fn pick(source: Option<Source>, tenths: i8) -> Pick {
-        Pick { source, tenths }
+        Pick {
+            source,
+            tenths,
+            wrong: HashSet::new(),
+        }
     }
 
     #[test]
@@ -182,6 +217,39 @@ mod tests {
         let kugou = pick(Some(Source::KuGou), 3);
         assert_eq!(kugou.applied_to(Source::KuGou), kugou);
         assert_eq!(kugou.applied_to(Source::YouTube).tenths, 0, "not found");
+        assert_eq!(kugou.applied_to(None).tenths, 0, "local file's own");
         assert_eq!(pick(None, 3).applied_to(Source::LrcRed).tenths, 3);
+        assert_eq!(pick(None, 3).applied_to(None).tenths, 3);
+    }
+
+    #[test]
+    fn wrong_reports_persist_and_clear_when_source_is_picked() {
+        let mut picks = LyricsPicks::default();
+        assert!(picks.report_wrong("a", Source::YouTube));
+        assert!(!picks.get("a").is_default());
+        assert_eq!(picks.get("a").wrong, HashSet::from([Source::YouTube]));
+        assert!(picks.report_wrong("a", Source::KuGou));
+        assert_eq!(
+            picks.get("a").wrong,
+            HashSet::from([Source::YouTube, Source::KuGou])
+        );
+
+        let json = serde_json::to_string(&picks.songs).unwrap();
+        let stored: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        let reloaded = LyricsPicks::from_entries(crate::settings::each_read(stored).collect());
+        assert_eq!(reloaded.get("a"), picks.get("a"));
+
+        // Picking YouTube by hand takes its wrong report back while keeping KuGou's.
+        let mut manual = picks.get("a");
+        manual.source = Some(Source::YouTube);
+        assert!(picks.set("a", manual));
+        assert_eq!(picks.get("a").source, Some(Source::YouTube));
+        assert_eq!(picks.get("a").wrong, HashSet::from([Source::KuGou]));
+
+        // Old JSON without `wrong` still loads cleanly.
+        let old = r#"[{"id":"old","source":"kugou","tenths":3}]"#;
+        let stored: Vec<serde_json::Value> = serde_json::from_str(old).unwrap();
+        let loaded = LyricsPicks::from_entries(crate::settings::each_read(stored).collect());
+        assert_eq!(loaded.get("old"), pick(Some(Source::KuGou), 3));
     }
 }
