@@ -1,5 +1,5 @@
-//! The user's own FLAC files by the YouTube song each holds, so the song plays
-//! from its file. Built from the folders' scan, so no name leaves the PC.
+//! Matches the user's own FLAC and `.m4a` files to YouTube songs locally.
+//! Built from the folders' scan so no file name ever leaves this PC.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -7,7 +7,10 @@ use std::{
 };
 
 use super::{Library, Song, tags};
-use crate::api::{Track, lyrics::matching};
+use crate::{
+    api::{Track, lyrics::matching},
+    settings::local_matches::{LocalMatches, MatchOverride},
+};
 
 struct File {
     path: String,
@@ -16,14 +19,17 @@ struct File {
     /// The album's name as `matching::parts` has it, empty for none.
     album: String,
     secs: u32,
+    /// FLAC or ALAC, preferred over lossy AAC when both match a song.
+    lossless: bool,
     /// How much louder than YouTube's reference it is, by YouTube's measure,
     /// from its ReplayGain track gain, which aims 4 dB under that.
     loudness: Option<f32>,
 }
 
-/// Each FLAC by its title's name and versions, as `matching::parts` has them,
-/// so a song looks up only files that may hold it.
+/// Each local file by manual video ID override or by title and version parts,
+/// so a song checks manual overrides first, then only files that may hold it.
 pub struct Matches {
+    manual: HashMap<String, Vec<File>>,
     files: HashMap<(String, u32), Vec<File>>,
     /// Files that didn't answer in time, as on a share gone to sleep since
     /// it was read, passed over until the folders are read again.
@@ -31,46 +37,84 @@ pub struct Matches {
 }
 
 impl Matches {
-    /// The FLAC files `library` lists that have a length, without which one
-    /// recording can't be told from another.
-    pub fn new(library: &Library) -> Self {
+    /// Indexes FLAC and `.m4a` files from `library` alongside manual overrides.
+    pub fn with_overrides(library: &Library, overrides: &LocalMatches) -> Self {
+        let mut manual: HashMap<String, Vec<File>> = HashMap::new();
         let mut files: HashMap<_, Vec<File>> = HashMap::new();
         for (path, (_, song)) in &library.files {
-            if let Some(Song { track, gain, .. }) = song
-                && let Some(secs) = track.duration
-                && tags::is_flac(path)
-                // Those in a folder that is away aren't listed, nor played.
-                && !library.away.iter().any(|dir| path.starts_with(dir))
-            {
-                files
-                    .entry(matching::parts(&track.title))
-                    .or_default()
-                    .push(File {
-                        path: track.id.clone(),
-                        title: track.title.clone(),
-                        artists: track.artist_names(),
-                        album: album(track),
-                        secs,
-                        loudness: gain.map(|db| -(db + 4.0)),
-                    });
+            // Those in a folder that is away aren't listed, nor played.
+            if library.away.iter().any(|dir| path.starts_with(dir)) {
+                continue;
+            }
+            let Some(Song {
+                track,
+                gain,
+                lossless,
+                ..
+            }) = song
+            else {
+                continue;
+            };
+            let is_lossless = *lossless || tags::is_flac(path);
+            let entry = |secs| File {
+                path: track.id.clone(),
+                title: track.title.clone(),
+                artists: track.artist_names(),
+                album: album(track),
+                secs,
+                lossless: is_lossless,
+                loudness: gain.map(|db| -(db + 4.0)),
+            };
+            match overrides.get(&track.id) {
+                Some(MatchOverride::Unmatched) => continue,
+                Some(MatchOverride::Matched(m)) => {
+                    manual
+                        .entry(m.video_id.clone())
+                        .or_default()
+                        .push(entry(track.duration.unwrap_or(0)));
+                }
+                None => {
+                    if let Some(secs) = track.duration
+                        && (tags::is_flac(path) || tags::is_m4a(path))
+                    {
+                        files
+                            .entry(matching::parts(&track.title))
+                            .or_default()
+                            .push(entry(secs));
+                    }
+                }
             }
         }
         Self {
+            manual,
             files,
             stalled: Mutex::default(),
         }
     }
 
-    /// The file of `song`, with its loudness: the same name, version and
-    /// edition, a shared artist and within 3 s, on its album first, then the
-    /// nearest in length.
+    /// Finds a song's local file and loudness, checking manual overrides first.
+    /// Auto-match checks title, artist and ±3 s length, preferring lossless and album match.
     pub fn find(&self, song: &Track) -> Option<(&str, Option<f32>)> {
+        let stalled = self.stalled.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(picked) = self.manual.get(&song.id)
+            && let Some(file) = picked
+                .iter()
+                .filter(|f| !stalled.contains(&f.path))
+                .min_by_key(|f| {
+                    (
+                        !f.lossless,
+                        song.duration.map_or(0, |d| f.secs.abs_diff(d)),
+                        f.path.as_str(),
+                    )
+                })
+        {
+            return Some((file.path.as_str(), file.loudness));
+        }
         // A video's sound is its own.
         if song.video {
             return None;
         }
         let (album, secs) = (album(song), song.duration?);
-        let stalled = self.stalled.lock().unwrap_or_else(PoisonError::into_inner);
         self.files
             .get(&matching::parts(&song.title))?
             .iter()
@@ -78,7 +122,14 @@ impl Matches {
                 !stalled.contains(&f.path)
                     && matching::same_song(song, &f.title, &f.artists, Some(f64::from(f.secs)))
             })
-            .min_by_key(|f| (f.album != album, f.secs.abs_diff(secs)))
+            .min_by_key(|f| {
+                (
+                    !f.lossless,
+                    f.album != album,
+                    f.secs.abs_diff(secs),
+                    f.path.as_str(),
+                )
+            })
             .map(|f| (f.path.as_str(), f.loudness))
     }
 
@@ -130,13 +181,14 @@ mod tests {
                 by: String::new(),
                 disc: 0,
                 cover: false,
+                lossless: track.id.ends_with(".flac"),
                 gain: (track.id == r"C:\M\album.flac").then_some(-7.5),
                 track,
             };
             let path = song.track.id.clone().into();
             library.files.insert(path, (Default::default(), Some(song)));
         }
-        let files = Matches::new(&library);
+        let files = Matches::with_overrides(&library, &LocalMatches::default());
         let song = |title: &str, artist: &str, album: &str, secs| Track {
             id: "dQw4w9WgXcQ".into(),
             ..track("", title, artist, album, secs)
@@ -169,6 +221,142 @@ mod tests {
             find(song("Song", "The Band", "Album", 201)),
             Some((r"C:\M\hits.flac".into(), None)),
             "one that stalled is passed over"
+        );
+    }
+
+    #[test]
+    fn matches_m4a_and_prefers_lossless_over_aac() {
+        let mut library = Library::default();
+        let mut add = |id: &str, title: &str, album_name: &str, secs: u32, lossless: bool| {
+            let song = Song {
+                by: String::new(),
+                disc: 0,
+                cover: false,
+                lossless,
+                gain: None,
+                track: track(id, title, "The Band", album_name, secs),
+            };
+            library
+                .files
+                .insert(id.into(), (Default::default(), Some(song)));
+        };
+        add(r"C:\M\aac-only.m4a", "Only AAC", "Album", 200, false);
+        add(r"C:\M\both-aac.m4a", "Both", "Album", 200, false);
+        add(r"C:\M\both-alac.m4a", "Both", "Hits", 201, true);
+        add(r"C:\M\flac-vs-aac.m4a", "Two", "Album", 200, false);
+        add(r"C:\M\flac-vs-aac.flac", "Two", "Hits", 202, true);
+
+        let files = Matches::with_overrides(&library, &LocalMatches::default());
+        let song = |title: &str, album_name: &str| Track {
+            id: "dQw4w9WgXcQ".into(),
+            ..track("", title, "The Band", album_name, 200)
+        };
+        assert_eq!(
+            files.find(&song("Only AAC", "Album")).map(|(p, _)| p),
+            Some(r"C:\M\aac-only.m4a")
+        );
+        assert_eq!(
+            files.find(&song("Both", "Album")).map(|(p, _)| p),
+            Some(r"C:\M\both-alac.m4a"),
+            "ALAC lossless beats AAC even off-album"
+        );
+        assert_eq!(
+            files.find(&song("Two", "Album")).map(|(p, _)| p),
+            Some(r"C:\M\flac-vs-aac.flac"),
+            "FLAC lossless beats AAC"
+        );
+    }
+
+    #[test]
+    fn manual_overrides_run_before_auto_matching_and_unmatched_stays_clear() {
+        use crate::settings::local_matches::ManualMatch;
+
+        let mut library = Library::default();
+        let mut add = |id: &str, title: &str, secs: u32, lossless: bool| {
+            let song = Song {
+                by: String::new(),
+                disc: 0,
+                cover: false,
+                lossless,
+                gain: Some(-6.0),
+                track: track(id, title, "The Band", "Album", secs),
+            };
+            library
+                .files
+                .insert(id.into(), (Default::default(), Some(song)));
+        };
+        add(r"C:\M\vinyl.flac", "Vinyl Rip", 240, true);
+        add(r"C:\M\auto.flac", "Song", 200, true);
+
+        let mut overrides = LocalMatches::default();
+        // Bind a different-length vinyl rip by hand, and clear the bad auto-match.
+        overrides.set_match(
+            r"C:\M\vinyl.flac",
+            ManualMatch {
+                video_id: "dQw4w9WgXcQ".into(),
+                title: "Song".into(),
+                artist: "The Band".into(),
+            },
+        );
+        overrides.set_unmatched(r"C:\M\auto.flac");
+
+        let files = Matches::with_overrides(&library, &overrides);
+        let target = Track {
+            id: "dQw4w9WgXcQ".into(),
+            ..track("", "Song", "The Band", "Album", 200)
+        };
+        assert_eq!(
+            files.find(&target),
+            Some((r"C:\M\vinyl.flac", Some(2.0))),
+            "manual override wins despite length and title difference"
+        );
+        // Another video ID with the same title must not auto-match the cleared file.
+        let other = Track {
+            id: "abcdefghijk".into(),
+            ..track("", "Song", "The Band", "Album", 200)
+        };
+        assert_eq!(
+            files.find(&other),
+            None,
+            "cleared file is never auto-matched"
+        );
+
+        // Deterministic tie-breaking and no 0-second bias when `song.duration` is `None`.
+        let mut tied_lib = Library::default();
+        for (path, secs) in [(r"C:\M\b.flac", 10), (r"C:\M\a.flac", 240)] {
+            let song = Song {
+                by: String::new(),
+                disc: 0,
+                cover: false,
+                lossless: true,
+                gain: None,
+                track: track(path, "T", "The Band", "Album", secs),
+            };
+            tied_lib
+                .files
+                .insert(path.into(), (Default::default(), Some(song)));
+        }
+        let mut tied_ov = LocalMatches::default();
+        for path in [r"C:\M\b.flac", r"C:\M\a.flac"] {
+            tied_ov.set_match(
+                path,
+                ManualMatch {
+                    video_id: "dQw4w9WgXcQ".into(),
+                    title: "T".into(),
+                    artist: "The Band".into(),
+                },
+            );
+        }
+        let tied = Matches::with_overrides(&tied_lib, &tied_ov);
+        let no_duration = Track {
+            id: "dQw4w9WgXcQ".into(),
+            duration: None,
+            ..Track::default()
+        };
+        assert_eq!(
+            tied.find(&no_duration).map(|(p, _)| p),
+            Some(r"C:\M\a.flac"),
+            "None duration breaks ties deterministically by path, not shortest length"
         );
     }
 }
