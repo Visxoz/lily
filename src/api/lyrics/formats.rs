@@ -431,9 +431,9 @@ fn time(node: Node, name: &str) -> Option<f64> {
     attribute(node, name).and_then(seconds)
 }
 
-/// Line-synced LRC. Enhanced `<mm:ss.xx>` word stamps are dropped, so lines carry no words.
+/// Line-synced LRC, sung word by word where enhanced `<mm:ss.xx>` stamps time a line's words.
 pub(super) fn lrc(text: &str, source: &str) -> Option<Lyrics> {
-    let mut timed: Vec<(f64, String)> = Vec::new();
+    let mut timed: Vec<(f64, String, Vec<Word>)> = Vec::new();
     let mut offset = 0.0;
     let mut starts = Vec::new();
     for line in lines(text) {
@@ -458,29 +458,59 @@ pub(super) fn lrc(text: &str, source: &str) -> Option<Lyrics> {
             }
             continue;
         };
-        let mut shown = unstamped(rest);
+        let (mut shown, mut words) = unstamped(rest, last);
         // A bare stamp is a pause, which YouTube Music shows as a note.
         if shown.is_empty() {
             shown.push('♪');
         }
-        timed.extend(earlier.iter().map(|&start| (start, shown.clone())));
-        timed.push((last, shown));
+        // Word stamps are the song's own times, so they can't fit a line sung at several.
+        if !earlier.is_empty() {
+            words = Vec::new();
+        }
+        timed.extend(
+            earlier
+                .iter()
+                .map(|&start| (start, shown.clone(), Vec::new())),
+        );
+        timed.push((last, shown, words));
     }
     if timed.is_empty() {
         return None;
     }
     // Stable, so lines sharing a start keep the file's order.
     timed.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (starts, lines) = timed
-        .into_iter()
-        .map(|(start, line)| ((start - offset).max(0.0), line))
-        .unzip();
-    Some(Lyrics {
-        lines,
-        starts,
+    let shift = |at: f64| (at - offset).max(0.0);
+    let mut lyrics = Lyrics {
+        lines: Vec::with_capacity(timed.len()),
+        starts: Vec::with_capacity(timed.len()),
+        words: Vec::with_capacity(timed.len()),
         source: source.to_owned(),
         ..Lyrics::default()
-    })
+    };
+    for (start, line, mut words) in timed {
+        for word in &mut words {
+            word.start = shift(f64::from(word.start)) as f32;
+            word.end = shift(f64::from(word.end)) as f32;
+        }
+        lyrics.starts.push(shift(start));
+        lyrics.lines.push(line);
+        lyrics.words.push(words);
+    }
+    // A last word with no closing stamp is sung until its line ends.
+    for i in 0..lyrics.words.len() {
+        let end = lyrics.line_end(i) as f32;
+        if let Some(word) = lyrics.words[i].last_mut()
+            && word.end <= word.start
+        {
+            word.end = end.max(word.start);
+        }
+    }
+    // Too many words loses only the word timing, not the synced lines.
+    if lyrics.words.iter().map(Vec::len).sum::<usize>() > MAX_WORDS {
+        lyrics.words = Vec::new();
+    }
+    lyrics.words = or_empty(lyrics.words, Vec::is_empty);
+    Some(lyrics)
 }
 
 /// `mm:ss`, `mm:ss.xx`, `mm:ss.xxx` or `mm:ss:xx`, as one division of exact integers so `13.13` equals its
@@ -510,16 +540,21 @@ fn digits(part: &str) -> Option<u32> {
     })
 }
 
-fn unstamped(body: &str) -> String {
+/// The line's text less its word stamps, and its words: each runs from its stamp to the next, which
+/// is also when it ends. Stamps running backwards, or timing nothing, leave the line's own timing.
+fn unstamped(body: &str, line_start: f64) -> (String, Vec<Word>) {
     let mut rest = body.trim_start();
     let mut text = String::with_capacity(rest.len());
+    // Where each stamp falls in the text, and its time.
+    let mut stamps: Vec<(usize, f32)> = Vec::new();
     while let Some(open) = rest.find('<') {
         let after = &rest[open + 1..];
         // A stamp is at most 11 characters, so a stray `<` never scans the rest of the line.
         if let Some(close) = after.bytes().take(12).position(|b| b == b'>')
-            && stamp_seconds(&after[..close]).is_some()
+            && let Some(at) = stamp_seconds(&after[..close])
         {
             text.push_str(&rest[..open]);
+            stamps.push((text.len(), at as f32));
             rest = &after[close + 1..];
             // `Alpha <00:01.40> beta` keeps one space between the words.
             if text.chars().next_back().is_none_or(char::is_whitespace) {
@@ -532,7 +567,34 @@ fn unstamped(body: &str) -> String {
     }
     text.push_str(rest);
     text.truncate(text.trim_end().len());
-    text
+    // Text before the first stamp is sung from the line's start.
+    if stamps.first().is_some_and(|&(at, _)| at > 0) {
+        stamps.insert(0, (0, line_start as f32));
+    }
+    let ordered = stamps.windows(2).all(|pair| pair[0].1 <= pair[1].1);
+    if !ordered || u16::try_from(text.len()).is_err() {
+        return (text, Vec::new());
+    }
+    let mut words = Vec::with_capacity(stamps.len());
+    for (i, &(lo, start)) in stamps.iter().enumerate() {
+        let (hi, end) = stamps
+            .get(i + 1)
+            .map_or((text.len(), start), |&(hi, end)| (hi.min(text.len()), end));
+        // An end stamp, or one straight after another, times no text of its own.
+        if lo < hi {
+            words.push(Word {
+                byte_start: lo as u16,
+                byte_end: hi as u16,
+                start,
+                end,
+            });
+        }
+    }
+    // A lone stamp at the start times no word, so the line isn't taken for word-synced.
+    if words.iter().all(|w| w.end <= w.start) {
+        words = Vec::new();
+    }
+    (text, words)
 }
 
 /// `[lineMs,lengthMs]<offsetMs,lengthMs,0>word…`, each word timed from its line's start.
@@ -1071,13 +1133,83 @@ mod tests {
     }
 
     #[test]
-    fn drops_word_stamps() {
+    fn times_words_by_their_stamps() {
         let lyrics = lrc(
             "[00:01.00]<00:01.00>Alpha <00:01.40>beta<00:02.00>\n[00:02.00] <00:02.00> Gamma <00:02.50> delta\n[00:03.00]a <3 b",
             "",
         )
         .unwrap();
         assert_eq!(lyrics.lines, ["Alpha beta", "Gamma delta", "a <3 b"]);
+        assert_eq!(
+            lyrics.words,
+            [
+                word_line(&[("Alpha ", 1.0, 1.4), ("beta", 1.4, 2.0)]),
+                // No end stamp, so the last word runs to the next line.
+                word_line(&[("Gamma ", 2.0, 2.5), ("delta", 2.5, 3.0)]),
+                Vec::new(),
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_lrc_has_no_words() {
+        let lyrics = lrc("[00:01.00]Alpha beta\n[00:02.00]a <3 b", "").unwrap();
+        assert!(lyrics.words.is_empty());
+    }
+
+    #[test]
+    fn words_keep_the_text_before_them_and_the_offset() {
+        let lyrics = lrc(
+            "[offset:500]\n[00:02.00]Oh, <00:02.50>yeah<00:03.00><00:03.50> now<00:04.00>",
+            "",
+        )
+        .unwrap();
+        assert_eq!(lyrics.lines, ["Oh, yeah now"]);
+        assert_eq!(lyrics.starts, [1.5]);
+        assert_eq!(
+            lyrics.words,
+            [word_line(&[
+                ("Oh, ", 1.5, 2.0),
+                ("yeah", 2.0, 2.5),
+                (" now", 3.0, 3.5)
+            ])]
+        );
+    }
+
+    #[test]
+    fn too_many_word_stamps_keep_the_lines() {
+        let stamp = |at: u32| format!("{:02}:{:02}.{:02}", at / 6000, at / 100 % 60, at % 100);
+        let text: String = (0..1000u32)
+            .map(|i| {
+                let words: String = (0..11)
+                    .map(|j| format!("<{}>w ", stamp(i * 100 + j * 8)))
+                    .collect();
+                format!("[{}]{words}\n", stamp(i * 100))
+            })
+            .collect();
+        let lyrics = lrc(&text, "").unwrap();
+        assert_eq!(lyrics.lines.len(), 1000);
+        assert!(lyrics.words.is_empty() && lyrics.within_limits());
+    }
+
+    #[test]
+    fn malformed_word_stamps_fall_back_to_the_line() {
+        let lyrics = lrc(
+            "[00:01.00]<00:02.00>Back <00:01.00>wards\n[00:03.00][00:09.00]<00:03.00>Twice <00:03.50>sung\n[00:05.00]<00:05.00>Fine <0x:05.50>still\n[00:06.00]Too <00:05.50>soon",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            lyrics.lines,
+            [
+                "Back wards",
+                "Twice sung",
+                "Fine <0x:05.50>still",
+                "Too soon",
+                "Twice sung"
+            ]
+        );
+        // A bad stamp is text, leaving one stamp that times nothing; a word before its line is backwards.
         assert!(lyrics.words.is_empty());
     }
 

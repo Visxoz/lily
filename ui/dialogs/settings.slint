@@ -1,4 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
+import { LyricsExtras } from "../panel/lyrics.slint";
 import { Icons, Theme } from "../theme.slint";
 import { AccentChoice, Api } from "../types.slint";
 import { IconButton, PillButton, PillGroup } from "../widgets/buttons.slint";
@@ -29,6 +30,8 @@ export global SettingsExtras {
     /// 0 Grid, 1 Compact, 2 List.
     in property <int> library-layout;
     in property <bool> hides-podcasts;
+    /// Tenths of a second every song's lyrics move later, earlier below zero.
+    in property <int> lyrics-offset;
     /// 0 Off, 1 Skip, 2 Hide.
     in property <int> explicit-filter;
     /// 0 Equal power, 1 Linear, 2 Smooth.
@@ -46,6 +49,8 @@ export global SettingsExtras {
     callback open-locale-picker(region: bool);
     callback set-library-layout(index: int);
     callback set-hides-podcasts(value: bool);
+    /// From 0, the earliest, to 1, the latest; `done` once let go.
+    callback set-lyrics-offset(value: float, done: bool);
     callback set-explicit-filter(index: int);
     callback set-crossfade-curve(index: int);
     callback unblock-song(index: int);
@@ -1031,8 +1036,7 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
-        // Its one row needs an account.
-        if Api.signed-in: SectionHeading {
+        SectionHeading {
             title: @tr("Player");
         }
 
@@ -1041,6 +1045,23 @@ export component SettingsDialog inherits Dialog {
             detail: @tr("Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.");
             checked: root.rating-buttons;
             toggled(v) => { root.set-rating-buttons(v); }
+        }
+
+        SettingRow {
+            label: @tr("Lyrics timing");
+            detail: SettingsExtras.lyrics-offset == 0 ? @tr("Moves every song's lyrics earlier or later, as wireless headphones play a moment behind.")
+                : @tr("{} s for every song, on top of its own timing.", LyricsExtras.seconds(SettingsExtras.lyrics-offset));
+            Slider {
+                y: (parent.height - self.height) / 2;
+                width: 160px;
+                // Two seconds either way, as `MAX_LYRICS_OFFSET`.
+                value: (SettingsExtras.lyrics-offset / 20 + 1) / 2;
+                accessible-role: slider;
+                accessible-label: @tr("Lyrics timing");
+                accessible-value: parent.detail;
+                changed(v) => { SettingsExtras.set-lyrics-offset(v, false); }
+                seek(v) => { SettingsExtras.set-lyrics-offset(v, true); }
+            }
         }
 
         SectionHeading {

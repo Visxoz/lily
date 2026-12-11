@@ -248,6 +248,8 @@ impl Accent {
 
 /// The crossfade lengths Settings offers, in seconds.
 pub const CROSSFADE_SECS: [f32; 9] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0];
+/// Two seconds either way, in tenths, for every song's lyrics.
+pub const MAX_LYRICS_OFFSET: i8 = 20;
 
 /// The audio cache's sizes Settings offers, in MB of a million bytes.
 pub const AUDIO_CACHE_MB: [u32; 7] = [20, 40, 100, 250, 500, 1000, 2000];
@@ -716,6 +718,9 @@ pub struct Settings {
     pub lyrics_translation: LyricsTranslation,
     /// Likewise their romanisation.
     pub lyrics_romanisation: bool,
+    /// Tenths of a second every song's lyrics move later, on top of its own
+    /// timing; earlier below zero.
+    pub lyrics_offset: i8,
     /// Trims leading and trailing silence from tracks.
     pub skip_silence: bool,
     /// SponsorBlock categories skipped in music videos and podcast episodes.
@@ -1055,6 +1060,7 @@ impl Default for Settings {
             lyrics_translations: false,
             lyrics_translation: LyricsTranslation::Off,
             lyrics_romanisation: false,
+            lyrics_offset: 0,
             skip_silence: false,
             sponsor_block: crate::sponsorblock::SegmentCategory::defaults(),
             window: None,
@@ -1168,6 +1174,9 @@ impl Settings {
         settings.crossfade_secs = settings
             .crossfade_secs
             .clamp(CROSSFADE_SECS[0], CROSSFADE_SECS[CROSSFADE_SECS.len() - 1]);
+        settings.lyrics_offset = settings
+            .lyrics_offset
+            .clamp(-MAX_LYRICS_OFFSET, MAX_LYRICS_OFFSET);
         settings
     }
 
@@ -1953,6 +1962,15 @@ mod tests {
     }
 
     #[test]
+    fn clamps_the_lyrics_offset() {
+        let offset = |json: &[u8]| Settings::parse(json).lyrics_offset;
+        assert_eq!(offset(b"{}"), 0);
+        assert_eq!(offset(br#"{"lyrics_offset": -13}"#), -13);
+        assert_eq!(offset(br#"{"lyrics_offset": 90}"#), MAX_LYRICS_OFFSET);
+        assert_eq!(offset(br#"{"lyrics_offset": -90}"#), -MAX_LYRICS_OFFSET);
+    }
+
+    #[test]
     fn reads_lyrics_translation_from_booleans_and_modes() {
         assert_eq!(
             Settings::parse(b"{}").lyrics_translation,
@@ -2081,6 +2099,7 @@ mod tests {
             explicit_filter: ExplicitFilter::Skip,
             lyrics_translations: true,
             lyrics_translation: LyricsTranslation::Only,
+            lyrics_offset: -7,
             skip_silence: true,
             sponsor_block: HashSet::from([SegmentCategory::Sponsor, SegmentCategory::Intro]),
             ..Default::default()

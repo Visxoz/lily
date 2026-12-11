@@ -13,7 +13,7 @@ use crate::{
     audio_cache::AudioCache,
     platform::network,
     scrobbling::Service,
-    settings::{Accent, Look, Quality},
+    settings::{Accent, Look, MAX_LYRICS_OFFSET, Quality},
     sponsorblock::SegmentCategory,
 };
 
@@ -108,8 +108,9 @@ impl App {
         on!(on_queue_drawer_changed, |app| app.sync_eq());
         on!(on_lyric_clicked, |app, index| {
             let start = {
-                let lyrics = &app.state.borrow().lyrics;
-                (lyrics.shown.starts.get(index as usize)).map(|start| start + lyrics.offset)
+                let state = app.state.borrow();
+                let shift = state.lyrics.shift(state.settings.lyrics_offset);
+                (state.lyrics.shown.starts.get(index as usize)).map(|start| start + shift)
             };
             if let Some(start) = start {
                 app.seek_to(start);
@@ -373,6 +374,15 @@ impl App {
             .set_library_layout(index));
         on!(prefs.on_set_hides_podcasts, |app, on| app
             .set_hides_podcasts(on));
+        on!(prefs.on_set_lyrics_offset, |app, value, done| {
+            // Whole tenths, saved once the slider is let go.
+            let max = f32::from(MAX_LYRICS_OFFSET);
+            let tenths = ((value * 2.0 - 1.0) * max).round() as i8;
+            if done || app.state.borrow().settings.lyrics_offset != tenths {
+                app.change_settings(done, |s| s.lyrics_offset = tenths);
+                app.show_lyric_line(f64::from(app.ui().get_np_position()));
+            }
+        });
         on!(prefs.on_set_explicit_filter, |app, index| app
             .set_explicit_filter(index));
         on!(prefs.on_set_crossfade_curve, |app, index| app

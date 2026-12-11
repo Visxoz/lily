@@ -714,7 +714,12 @@ impl App {
         // The words stop where the sound did, and the next tick starts them again.
         if !playing {
             let clock = ui.global::<crate::LyricsClock>();
-            let at = self.state.borrow().lyrics.time(self.position());
+            let at = {
+                let state = self.state.borrow();
+                state
+                    .lyrics
+                    .time(self.position(), state.settings.lyrics_offset)
+            };
             clock.set_at(at as f32);
             clock.set_rate(0.0);
         }

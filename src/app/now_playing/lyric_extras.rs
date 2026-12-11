@@ -1,5 +1,5 @@
 //! Translation and romanisation for lyrics without their own: asked of the
-//! translation services, and made on the PC, once the user turns them on.
+//! translation services, and made on the PC where it can, once turned on.
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
@@ -24,6 +24,10 @@ pub(in crate::app) struct Made {
     romanisation: Kind,
     /// Better Lyrics' readings a translation brought, for romanisation made later.
     readings: HashMap<String, String>,
+    /// Each line's reading shown, once romanisation is made.
+    read: Vec<String>,
+    /// Google was asked for the readings the PC couldn't make.
+    online: bool,
 }
 
 impl Made {
@@ -32,6 +36,8 @@ impl Made {
         self.translation.reset();
         self.romanisation.reset();
         self.readings = HashMap::new();
+        self.read = Vec::new();
+        self.online = false;
     }
 }
 
@@ -106,6 +112,10 @@ impl App {
         // Turned off while asking, so no more lines are sent.
         if !translate_on && made.translation.task.is_some() {
             made.translation.reset();
+            drop(guard);
+            // Google's readings were waiting on that translation.
+            self.romanise_online();
+            return self.make_lyrics_extras();
         }
         // The lyrics shown are the last song's until the next song's show.
         if self.ui().get_lyrics_loading() {
@@ -147,23 +157,30 @@ impl App {
     /// Fills in the translations, and Better Lyrics' readings where
     /// romanisation was made, keeping them for it otherwise.
     fn lyrics_translated(self: &Rc<Self>, generation: u64, found: api::Result<Translated>) {
-        let (translations, readings) = {
+        let filled = {
             let mut state = self.state.borrow_mut();
             let panel = &mut state.lyrics;
             let made = &mut panel.made;
             if !made.translation.landed(generation) {
                 return;
             }
-            let Ok(found) = found else { return };
-            let lines = &panel.shown.lines;
-            let readings = (made.romanisation.made).then(|| per_line(lines, &found.romanised));
-            made.readings.extend(found.romanised);
-            (per_line(lines, &found.lines), readings)
+            found.ok().map(|found| {
+                let lines = &panel.shown.lines;
+                let readings = (made.romanisation.made).then(|| per_line(lines, &found.romanised));
+                if let Some(readings) = &readings {
+                    overlay(&mut made.read, readings);
+                }
+                made.readings.extend(found.romanised);
+                (per_line(lines, &found.lines), readings)
+            })
         };
-        self.fill_lyric_rows(Some(&translations), readings.as_deref());
-        if translations.iter().any(|t| !t.is_empty()) {
-            (self.ui().global::<LyricsExtras>()).set_machine_translated(true);
+        if let Some((translations, readings)) = filled {
+            self.fill_lyric_rows(Some(&translations), readings.as_deref());
+            if translations.iter().any(|t| !t.is_empty()) {
+                (self.ui().global::<LyricsExtras>()).set_machine_translated(true);
+            }
         }
+        self.romanise_online();
     }
 
     /// Fills in the readings, Better Lyrics' where a translation brought one.
@@ -181,9 +198,41 @@ impl App {
                     theirs.clone_into(read);
                 }
             }
+            made.read.clone_from(&read);
             read
         };
         self.fill_lyric_rows(None, Some(&read));
+        self.romanise_online();
+    }
+
+    /// Asks Google for the readings the PC couldn't make, once its own and any
+    /// translation's are in, so a translation's answer isn't asked again.
+    fn romanise_online(self: &Rc<Self>) {
+        let mut guard = self.state.borrow_mut();
+        let panel = &mut guard.lyrics;
+        let id = panel.shown_song().map(str::to_owned);
+        let (made, shown) = (&mut panel.made, &panel.shown);
+        let waiting = made.translation.task.is_some() || made.romanisation.task.is_some();
+        let wanted = (made.read.iter().zip(&shown.lines))
+            .any(|(read, line)| read.is_empty() && romanise::online(line));
+        let Some(id) = id.filter(|_| made.romanisation.made && !waiting && !made.online && wanted)
+        else {
+            return;
+        };
+        made.online = true;
+        let (generation, source, lines, mut read) = (
+            made.romanisation.generation,
+            shown.source.clone(),
+            shown.lines.clone(),
+            made.read.clone(),
+        );
+        let work = async move {
+            translate::romanise_online(&id, &source, &lines, &mut read).await;
+            Ok::<_, String>(read)
+        };
+        made.romanisation.task = Some(self.spawn(work, move |app, read| {
+            app.lyrics_romanised(generation, read);
+        }));
     }
 
     /// Sets each row's translation and reading given, `""` leaving it be.
@@ -213,6 +262,15 @@ impl App {
     }
 }
 
+/// Puts each of `over`'s non-empty lines in place of `under`'s.
+fn overlay(under: &mut [String], over: &[String]) {
+    for (under, over) in under.iter_mut().zip(over) {
+        if !over.is_empty() {
+            over.clone_into(under);
+        }
+    }
+}
+
 /// Each line's entry in `by_line`, `""` where none.
 fn per_line(lines: &[String], by_line: &HashMap<String, String>) -> Vec<String> {
     (lines.iter())
@@ -234,5 +292,15 @@ mod tests {
         assert!(kind.idle());
         assert!(kind.landed(kind.generation));
         assert!(!kind.idle(), "made");
+    }
+
+    #[test]
+    fn overlay_keeps_what_the_new_readings_lack() {
+        let mut read = vec!["mir".to_owned(), String::new(), String::new()];
+        overlay(
+            &mut read,
+            &[String::new(), "shalom".to_owned(), String::new()],
+        );
+        assert_eq!(read, ["mir", "shalom", ""]);
     }
 }

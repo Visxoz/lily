@@ -36,6 +36,15 @@ const TRANSLITERABLE: [(u32, u32); 7] = [
     (0x3130, 0x318F),
     (0xAC00, 0xD7AF),
 ];
+/// Abjads and Indic to Khmer scripts, which ICU reads badly, so Google does.
+/// Skips FE00-FE6F, as emoji carry its variation selectors.
+const ONLINE: [(u32, u32); 5] = [
+    (0x0590, 0x08FF),
+    (0x0900, 0x109F),
+    (0x1780, 0x17FF),
+    (0xFB1D, 0xFDFF),
+    (0xFE70, 0xFEFC),
+];
 
 fn within(ranges: &[(u32, u32)], c: char) -> bool {
     ranges
@@ -62,7 +71,12 @@ fn has_kana(text: &str) -> bool {
 pub fn wanted(lines: &[String]) -> bool {
     lines
         .iter()
-        .any(|line| has_kana(line) || line.chars().any(transliterable))
+        .any(|line| has_kana(line) || line.chars().any(transliterable) || online(line))
+}
+
+/// Whether `line` is in a script only Google reads, for when `romanised` left it unread.
+pub fn online(line: &str) -> bool {
+    line.chars().any(|c| within(&ONLINE, c))
 }
 
 /// Each line in Latin letters, `""` where already or unreadable; blocks.
@@ -297,7 +311,26 @@ mod tests {
         assert!(wants(&["山上的风"]));
         assert!(wants(&["そらへ"]));
         assert!(!wants(&["Walking home tonight", "♪"]));
-        assert!(!wants(&["على الطريق"]), "written without most vowels");
+        assert!(wants(&["على الطريق"]), "read online");
+        assert!(!wants(&["Hi ❤️"]), "an emoji's variation selector");
+    }
+
+    #[test]
+    fn leaves_abjads_and_indic_scripts_to_google() {
+        for line in [
+            "على الطريق",
+            "שלום",
+            "नमस्ते",
+            "வணக்கம்",
+            "สวัสดี",
+            "សួស្តី",
+            "မင်္ဂလာပါ",
+        ] {
+            assert!(online(line), "{line}");
+        }
+        for line in ["Walking home", "мир", "そら", "山", "Hi ❤️"] {
+            assert!(!online(line), "{line}");
+        }
     }
 
     #[test]

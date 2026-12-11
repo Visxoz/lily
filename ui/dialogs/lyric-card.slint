@@ -51,10 +51,11 @@ export component Sung inherits VerticalLayout {
             font-size: root.size;
             font-weight: 700;
             font-family: Theme.display-font;
-            // A hard stop where the singing has got to.
+            // A soft edge 6% wide where the singing has got to, run from just off
+            // the word's start to its end so it neither jumps in nor out.
             color: self.sung <= 0 ? self.dim
                 : self.sung >= 1 ? root.shown
-                : @linear-gradient(90deg, root.shown 0%, root.shown self.sung * 100%, self.dim self.sung * 100%, self.dim 100%);
+                : @linear-gradient(90deg, root.shown 0%, root.shown max(0, self.sung * 1.06 - 0.06) * 100%, self.dim min(1, self.sung * 1.06) * 100%, self.dim 100%);
         }
     }
 }

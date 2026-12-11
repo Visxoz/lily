@@ -114,10 +114,16 @@ impl Lyrics {
         Some(sung_as_picked(&self.cache.peek(id)?.0, self.picks.get(id)))
     }
 
+    /// Seconds the shown lyrics are moved later: the song's own timing plus
+    /// `every_song`'s, in tenths.
+    pub(in crate::app) fn shift(&self, every_song: i8) -> f64 {
+        self.offset + f64::from(every_song) / 10.0
+    }
+
     /// The song's `position` in the shown lyrics' time; a millisecond over,
     /// as a line's start moved by the offset and back can round under it.
-    pub(in crate::app) fn time(&self, position: f64) -> f64 {
-        position - self.offset + 0.001
+    pub(in crate::app) fn time(&self, position: f64, every_song: i8) -> f64 {
+        position - self.shift(every_song) + 0.001
     }
 
     pub(in crate::app) fn is_shown_for(&self, id: &str) -> bool {
@@ -967,7 +973,7 @@ impl App {
             if !lyrics.is_synced() {
                 return;
             }
-            let position = state.lyrics.time(position);
+            let position = state.lyrics.time(position, state.settings.lyrics_offset);
             let speed = f64::from(state.speed());
             let line = lyrics.starts.partition_point(|&start| start <= position);
             let words = line.checked_sub(1).map(|i| {

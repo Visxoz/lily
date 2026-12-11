@@ -113,6 +113,7 @@ impl App {
 
         let prefs = ui.global::<SettingsExtras>();
         prefs.set_skip_silence(settings.skip_silence);
+        prefs.set_lyrics_offset(settings.lyrics_offset.into());
         prefs.set_sponsor_music_offtopic(
             settings
                 .sponsor_block

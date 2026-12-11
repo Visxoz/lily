@@ -46,6 +46,11 @@ export global LyricsExtras {
     callback pick-source(index: int);
     callback set-offset(tenths: int);
     callback report-wrong();
+
+    /// `tenths` as signed seconds, as "+0.3".
+    public pure function seconds(tenths: int) -> string {
+        return (tenths < 0 ? "-" : tenths > 0 ? "+" : "") + (abs(tenths) / 10).to-fixed(1);
+    }
 }
 
 /// Moves the lyrics `by` tenths of a second; held, it repeats after a moment,
@@ -82,7 +87,6 @@ export component LyricsToggles inherits VerticalLayout {
     property <bool> has-sources: LyricsExtras.sources.length > 1;
     property <bool> has-options: self.has-sources || root.synced || LyricsExtras.can-report-wrong;
     property <bool> shown: LyricsExtras.has-translation || LyricsExtras.has-romanisation || self.has-options || LyricShare.available;
-    property <int> tenths: abs(LyricsExtras.offset);
     // Set anew for each song shown, which closes the picker.
     property <[string]> sources: LyricsExtras.sources;
     changed sources => {
@@ -129,7 +133,7 @@ export component LyricsToggles inherits VerticalLayout {
         }
         // Resets the timing.
         if LyricsExtras.options && root.synced: Pill {
-            label: @tr("{} s", (LyricsExtras.offset < 0 ? "-" : LyricsExtras.offset > 0 ? "+" : "") + (root.tenths / 10).to-fixed(1));
+            label: @tr("{} s", LyricsExtras.seconds(LyricsExtras.offset));
             active: LyricsExtras.offset != 0;
             accessible-label: @tr("Reset timing");
             clicked => { LyricsExtras.set-offset(0); }
