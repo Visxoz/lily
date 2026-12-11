@@ -65,10 +65,7 @@ impl App {
         on!(on_skip_by, |app, secs| app.skip_by(f64::from(secs)));
         on!(on_chapter_clicked, |app, index| app
             .seek_to_chapter(index as usize));
-        on!(on_seek, |app, fraction| {
-            let duration = app.state.borrow().playback.duration;
-            app.seek_to(fraction as f64 * duration);
-        });
+        on!(on_seek, |app, fraction| app.seek_fraction(fraction));
         on!(on_set_volume, |app, volume| app.set_volume(volume));
         on!(on_toggle_mute, |app| app.toggle_mute());
         on!(on_toggle_shuffle, |app| app.toggle_shuffle());

@@ -14,9 +14,10 @@ use slint::{
         },
     },
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
 
 use crate::app::App;
-use crate::{Api as ApiGlobal, MiniPlayer, Theme};
+use crate::{Api as ApiGlobal, MiniPlayer, Theme, api::Rating};
 
 thread_local! {
     /// Set while the mini player's window is made, as `main`'s attributes
@@ -70,17 +71,33 @@ impl App {
                 }
             }
         };
+        let with_value = |act: fn(&Rc<Self>, f32)| {
+            let weak = Rc::downgrade(self);
+            move |value| {
+                if let Some(app) = weak.upgrade() {
+                    act(&app, value);
+                }
+            }
+        };
         mini.on_toggle_play(action(|app| app.toggle_play()));
         mini.on_next(action(|app| app.skip()));
         mini.on_previous(action(|app| app.previous()));
-        {
-            let weak = Rc::downgrade(self);
-            mini.on_skip_by(move |secs| {
-                if let Some(app) = weak.upgrade() {
-                    app.skip_by(f64::from(secs));
-                }
-            });
-        }
+        mini.on_skip_by(with_value(|app, secs| app.skip_by(f64::from(secs))));
+        // Synced at once, so quick wheel turns build on the new value.
+        mini.on_seek(with_value(|app, fraction| {
+            app.seek_fraction(fraction);
+            app.sync_mini();
+        }));
+        mini.on_set_volume(with_value(|app, volume| {
+            app.set_volume(volume);
+            app.sync_mini();
+        }));
+        mini.on_like(action(|app| {
+            if let Some(id) = app.playing_id() {
+                app.rate(id, Rating::Like);
+                app.sync_mini();
+            }
+        }));
         mini.on_dismiss(action(|app| app.toggle_mini_player()));
         mini.on_expand(action(|app| {
             app.show_window();
@@ -96,19 +113,39 @@ impl App {
         });
         // Saved once a move settles, as quitting may never come.
         let weak = Rc::downgrade(self);
+        let weak_mini = mini.as_weak();
         let settle = slint::Timer::default();
-        mini.window().on_winit_window_event(move |_, event| {
-            if let WindowEvent::Moved(at) = *event {
-                let weak = weak.clone();
-                settle.start(
-                    TimerMode::SingleShot,
-                    Duration::from_millis(500),
-                    move || {
-                        if let Some(app) = weak.upgrade() {
-                            app.save_mini_position(at.x, at.y);
+        mini.window().on_winit_window_event(move |window, event| {
+            match *event {
+                WindowEvent::Moved(at) => {
+                    let weak = weak.clone();
+                    settle.start(
+                        TimerMode::SingleShot,
+                        Duration::from_millis(500),
+                        move || {
+                            if let Some(app) = weak.upgrade() {
+                                app.save_mini_position(at.x, at.y);
+                            }
+                        },
+                    );
+                }
+                // Show desktop (Win+D) minimises it too; bring it back unfocused,
+                // a loop turn later so winit isn't re-entered mid-resize.
+                WindowEvent::Resized(_)
+                    if window.with_winit_window(|w| w.is_minimized()).flatten() == Some(true) =>
+                {
+                    let weak_mini = weak_mini.clone();
+                    slint::Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(hwnd) = weak_mini
+                            .upgrade()
+                            .and_then(|mini| crate::hwnd(&mini.window().window_handle()))
+                        {
+                            // SAFETY: `hwnd` is the live mini player's, read just now on its thread.
+                            unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
                         }
-                    },
-                );
+                    });
+                }
+                _ => {}
             }
             EventResult::Propagate
         });
@@ -181,11 +218,19 @@ impl App {
             return;
         };
         let ui = self.ui();
+        let api = ui.global::<ApiGlobal>();
         mini.set_has_track(ui.get_has_track());
         mini.set_song(ui.get_np_title());
         mini.set_artists(ui.get_np_artists());
         mini.set_art(ui.get_np_art());
-        mini.set_playing(ui.global::<ApiGlobal>().get_is_playing());
+        mini.set_playing(api.get_is_playing());
+        mini.set_volume(ui.get_volume());
+        mini.set_muted(ui.get_muted());
+        mini.set_rating(api.get_playing_rating());
+        // As the player bar shows its rating buttons.
+        mini.set_can_rate(
+            ui.get_rating_buttons() && api.get_signed_in() && !api.get_playing_local(),
+        );
         mini.set_loading(ui.get_np_loading());
         mini.set_podcast(ui.get_np_podcast());
         let duration = ui.get_np_duration();

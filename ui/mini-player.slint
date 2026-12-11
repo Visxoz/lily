@@ -1,6 +1,7 @@
 import { Icons, Theme } from "theme.slint";
 import { Art } from "widgets/art.slint";
-import { IconButton, PlayButton } from "widgets/buttons.slint";
+import { Icon, IconButton, PlayButton } from "widgets/buttons.slint";
+import { Slider } from "widgets/slider.slint";
 import { Spinner } from "widgets/spinner.slint";
 
 /// Its globals are its own, so Rust sets its `Theme` too.
@@ -23,17 +24,29 @@ export component MiniPlayer inherits Window {
     in property <bool> podcast;
     /// 0 to 1.
     in property <float> progress;
+    in property <float> volume;
+    in property <bool> muted;
+    /// The playing song's: 1 liked.
+    in property <int> rating;
+    in property <bool> can-rate;
     callback toggle-play();
     callback next();
     callback previous();
     callback skip-by(secs: float);
+    callback seek(fraction: float);
+    callback set-volume(value: float);
+    callback like();
     /// Back to the main window.
     callback expand();
     callback dismiss();
     /// Starts moving the window with the pointer.
     callback drag();
 
-    TouchArea {
+    property <float> shown-volume: root.muted ? 0 : root.volume;
+    // Over the cover, where the wheel sets the volume.
+    property <bool> over-art: touch.has-hover && touch.mouse-x >= cover.x && touch.mouse-x < cover.x + cover.width && touch.mouse-y >= cover.y && touch.mouse-y < cover.y + cover.height;
+
+    touch := TouchArea {
         property <bool> dragged;
         // Slint counts a click after a drag as its double-click too.
         property <bool> was-dragged;
@@ -55,6 +68,13 @@ export component MiniPlayer inherits Window {
                 root.expand();
             }
         }
+        scroll-event(ev) => {
+            if !root.over-art || ev.delta-y == 0 {
+                return reject;
+            }
+            root.set-volume(clamp(root.shown-volume + (ev.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+            accept
+        }
     }
 
     body := HorizontalLayout {
@@ -62,11 +82,34 @@ export component MiniPlayer inherits Window {
         // Clear of the progress bar.
         padding-bottom: 15px;
         spacing: 12px;
-        Art {
+        cover := Art {
             y: (parent.height - self.height) / 2;
             width: 64px;
             height: 64px;
             source: root.art;
+            if root.over-art: Rectangle {
+                background: Theme.elevated.with-alpha(0.75);
+                Icon {
+                    y: 14px;
+                    path: root.shown-volume == 0 ? Icons.volume-off : root.shown-volume < 0.5 ? Icons.volume-low : Icons.volume;
+                    size: 22px;
+                }
+
+                Rectangle {
+                    x: 10px;
+                    y: parent.height - 18px;
+                    width: parent.width - 20px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.ink.with-alpha(0.19);
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.shown-volume, 0, 1);
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+            }
         }
 
         VerticalLayout {
@@ -132,6 +175,13 @@ export component MiniPlayer inherits Window {
                         }
                     }
                 }
+
+                if root.has-track && root.can-rate: IconButton {
+                    icon: root.rating == 1 ? Icons.thumb-up-filled : Icons.thumb-up;
+                    icon-size: 20px;
+                    color: root.rating == 1 ? Theme.text : Theme.text-secondary;
+                    clicked => { root.like(); }
+                }
             }
         }
     }
@@ -156,14 +206,14 @@ export component MiniPlayer inherits Window {
         }
     }
 
-    Rectangle {
+    // Squeezed into the bottom padding, so the window keeps its height.
+    Slider {
+        x: 12px;
         y: parent.height - self.height;
-        height: 3px;
-        background: Theme.ink.with-alpha(0.1);
-        Rectangle {
-            x: 0;
-            width: parent.width * clamp(root.progress, 0, 1);
-            background: Theme.accent;
-        }
+        width: parent.width - 24px;
+        height: 15px;
+        enabled: root.has-track;
+        value: root.progress;
+        seek(f) => { root.seek(f); }
     }
 }

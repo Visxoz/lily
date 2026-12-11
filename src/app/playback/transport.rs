@@ -257,6 +257,12 @@ impl App {
         self.seek_to(self.position() + delta);
     }
 
+    /// Seeks to `fraction` of the song, as the seek bars give it.
+    pub(in crate::app) fn seek_fraction(self: &Rc<Self>, fraction: f32) {
+        let duration = self.state.borrow().playback.duration;
+        self.seek_to(f64::from(fraction) * duration);
+    }
+
     /// User-driven seek, pruning SponsorBlock's passed segments before `secs`.
     pub(in crate::app) fn seek_to(self: &Rc<Self>, secs: f64) {
         let secs = self.clamp_position(secs);
