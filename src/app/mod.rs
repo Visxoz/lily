@@ -356,6 +356,7 @@ impl App {
         player.set_mono(settings.mono);
         player.set_balance(settings.balance);
         player.set_reverb(settings.reverb);
+        player.set_reverb_mix(settings.reverb_mix);
         player.set_speed(settings.speed);
         player.set_skip_silence(settings.skip_silence);
         player.set_pause_on_unplug(settings.pause_on_unplug);

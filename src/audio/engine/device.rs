@@ -9,10 +9,14 @@ use std::{
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::Engine;
-use crate::audio::{Command, PlayerEvent, output::fill};
+use crate::audio::{
+    Command, PlayerEvent,
+    output::{PAUSE_FADE, fill},
+};
 
-/// Long enough for the device to play out its buffer as silence.
-const PAUSE_AFTER: Duration = Duration::from_millis(250);
+/// Long enough for the pause to fade out and the device to play out its
+/// buffer as silence.
+const PAUSE_AFTER: Duration = PAUSE_FADE.saturating_add(Duration::from_millis(250));
 // Drop the WASAPI stream after 30 s of pause so idle playback holds no audio client.
 const PAUSE_CLOSE_AFTER: Duration = Duration::from_secs(30);
 /// How often to look for the chosen device while the default stands in.
@@ -171,6 +175,7 @@ impl Engine {
                 .unwrap_or_else(PoisonError::into_inner);
             let prev = (output.rate, output.channels, output.gain);
             output.reverb.prepare(rate, channels);
+            output.limiter.prepare(rate, channels);
             output.rate = rate;
             output.channels = channels;
             // A fresh stream fades in from silence.

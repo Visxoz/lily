@@ -36,6 +36,11 @@ impl App {
         if !matches!(sleep, Some(Sleep::At(_))) {
             self.sleep_timer.stop();
         }
+        // The audio side fades over the last minute itself, so no timer ticks for it.
+        self.player.set_sleep_fade(match sleep {
+            Some(Sleep::At(at)) => Some(at),
+            _ => None,
+        });
         match sleep {
             // Let the song end rather than run on.
             Some(Sleep::EndOfSong) => self.unqueue_next(),
@@ -61,13 +66,14 @@ impl App {
             });
             return;
         }
-        self.set_sleep(0);
         // A song stopped offline stays stopped.
         self.forget_carry_on();
         if !self.player.is_paused() && !self.stopped() {
             self.set_paused(true);
             self.toast(paused());
         }
+        // After the pause, as clearing the timer lifts its fade.
+        self.set_sleep(0);
     }
 
     /// Counts a finished or skipped song against a song-count sleep timer.

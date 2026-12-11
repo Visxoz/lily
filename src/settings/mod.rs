@@ -602,7 +602,7 @@ impl<'de> Deserialize<'de> for PlaylistFolder {
 pub struct Settings {
     pub volume: f32,
     pub muted: bool,
-    #[serde(deserialize_with = "normalise_level")]
+    #[serde(deserialize_with = "level_or_bool")]
     pub normalise: crate::audio::Normalise,
     pub discord: bool,
     pub discord_display: DiscordDisplay,
@@ -669,11 +669,14 @@ pub struct Settings {
     /// AutoEq's corrections by output device, oldest first; this PC's own.
     #[serde(deserialize_with = "headphones")]
     pub headphones: Vec<Headphones>,
-    pub crossfeed: bool,
+    #[serde(deserialize_with = "level_or_bool")]
+    pub crossfeed: crate::audio::Crossfeed,
     pub mono: bool,
     /// From -1, the left side alone, to 1, the right.
     pub balance: f32,
     pub reverb: crate::audio::Reverb,
+    /// How much of the reverb's space is heard, 0 to 1, with 0.5 its own level.
+    pub reverb_mix: f32,
     pub look: Look,
     pub accent: Accent,
     /// A language of `i18n::CODES` or "en", or empty to follow Windows; read
@@ -709,7 +712,7 @@ pub struct Settings {
     /// this bool; kept in sync on load and on change.
     pub lyrics_translations: bool,
     /// How translated lyrics show: off, under each line, or replacing it.
-    #[serde(deserialize_with = "lyrics_translation_mode")]
+    #[serde(deserialize_with = "level_or_bool")]
     pub lyrics_translation: LyricsTranslation,
     /// Likewise their romanisation.
     pub lyrics_romanisation: bool,
@@ -743,38 +746,40 @@ pub struct Settings {
     pub explicit_filter: ExplicitFilter,
 }
 
-/// Older versions kept `normalise` as on or off, which is Normal or Off.
-fn normalise_level<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<crate::audio::Normalise, D::Error> {
+/// Older versions kept some levels as on or off; `From<bool>` says what each meant.
+fn level_or_bool<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + From<bool>,
+{
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Stored {
+    enum Stored<T> {
         Old(bool),
-        Level(crate::audio::Normalise),
+        Level(T),
     }
     Ok(match Stored::deserialize(d)? {
-        Stored::Old(true) => crate::audio::Normalise::Normal,
-        Stored::Old(false) => crate::audio::Normalise::Off,
+        Stored::Old(on) => on.into(),
         Stored::Level(level) => level,
     })
 }
 
-/// Legacy booleans map `true` -> `Under` and `false` -> `Off`.
-fn lyrics_translation_mode<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<LyricsTranslation, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Stored {
-        Old(bool),
-        Mode(LyricsTranslation),
+impl From<bool> for crate::audio::Normalise {
+    fn from(on: bool) -> Self {
+        if on { Self::Normal } else { Self::Off }
     }
-    Ok(match Stored::deserialize(d)? {
-        Stored::Old(true) => LyricsTranslation::Under,
-        Stored::Old(false) => LyricsTranslation::Off,
-        Stored::Mode(mode) => mode,
-    })
+}
+
+impl From<bool> for crate::audio::Crossfeed {
+    fn from(on: bool) -> Self {
+        if on { Self::Medium } else { Self::Off }
+    }
+}
+
+impl From<bool> for LyricsTranslation {
+    fn from(on: bool) -> Self {
+        if on { Self::Under } else { Self::Off }
+    }
 }
 
 fn content_language_code<'de, D: serde::Deserializer<'de>>(
@@ -1028,10 +1033,11 @@ impl Default for Settings {
             equaliser_gains: Default::default(),
             equaliser_presets: Vec::new(),
             headphones: Vec::new(),
-            crossfeed: false,
+            crossfeed: crate::audio::Crossfeed::Off,
             mono: false,
             balance: 0.0,
             reverb: crate::audio::Reverb::Off,
+            reverb_mix: 0.5,
             look: Look::Black,
             accent: Accent::Lily,
             language: String::new(),
@@ -1149,6 +1155,7 @@ impl Settings {
             .speed
             .clamp(crate::audio::MIN_SPEED, crate::audio::MAX_SPEED);
         settings.balance = settings.balance.clamp(-1.0, 1.0);
+        settings.reverb_mix = settings.reverb_mix.clamp(0.0, 1.0);
         let max_db = crate::audio::eq::MAX_DB;
         let clamp = |gains: &mut crate::audio::eq::Gains| {
             *gains = gains.map(|db| db.clamp(-max_db, max_db));
@@ -1680,6 +1687,21 @@ mod tests {
         };
         let json = serde_json::to_string(&quiet).unwrap();
         assert_eq!(level(&json), Normalise::Quiet, "and its own");
+    }
+
+    #[test]
+    fn reads_crossfeed_from_older_versions() {
+        use crate::audio::Crossfeed;
+        let level = |json: &str| Settings::parse(json.as_bytes()).crossfeed;
+        assert_eq!(level(r#"{"crossfeed":false}"#), Crossfeed::Off);
+        assert_eq!(level(r#"{"crossfeed":true}"#), Crossfeed::Medium);
+        let strong = Settings {
+            crossfeed: Crossfeed::Strong,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&strong).unwrap();
+        assert_eq!(level(&json), Crossfeed::Strong, "and its own");
+        assert_eq!(Settings::parse(br#"{"reverb_mix":3}"#).reverb_mix, 1.0);
     }
 
     #[test]

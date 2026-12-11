@@ -57,9 +57,10 @@ impl Reverb {
 }
 
 /// The reverb as the device callback runs it.
-#[derive(Default)]
 pub(super) struct Stage {
     reverb: Reverb,
+    /// How much of the space is heard, 0 to 1, with 0.5 its own level.
+    pub(super) mix: f32,
     /// The wet level, moving towards the reverb's a step a frame.
     wet: f32,
     /// Feedback and damping, kept from the last reverb on as Off rings out.
@@ -73,6 +74,22 @@ pub(super) struct Stage {
     lines: Vec<Line>,
     /// Frames in a row with nothing coming in.
     quiet: usize,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            reverb: Reverb::Off,
+            mix: 0.5,
+            wet: 0.0,
+            tuning: (0.0, 0.0),
+            closing: false,
+            rate: 0,
+            channels: 0,
+            lines: Vec::new(),
+            quiet: 0,
+        }
+    }
 }
 
 impl Stage {
@@ -155,6 +172,7 @@ impl Stage {
             && (paused
                 || self.closing
                 || self.reverb == Reverb::Off
+                || self.mix == 0.0
                 || self.lines.is_empty()
                 || (!playing && self.rung_out()))
     }
@@ -171,7 +189,7 @@ impl Stage {
             return;
         }
         let target = match self.reverb.tuning() {
-            Some((.., wet)) if !paused && !self.closing && !self.rung_out() => wet,
+            Some((.., wet)) if !paused && !self.closing && !self.rung_out() => wet * self.mix * 2.0,
             _ => 0.0,
         };
         let step = 1.0 / (RAMP_SECS * rate as f32);
@@ -383,6 +401,27 @@ mod tests {
             let db = 20.0 * (rms(&wet[second..]) / rms(&music[second..])).log10();
             assert!((-9.0..-5.0).contains(&db), "{reverb:?}: {db} dB");
         }
+    }
+
+    #[test]
+    fn the_mix_scales_the_space_and_rests_at_none() {
+        let wet_db = |mix: f32| {
+            let mut stage = stage(Reverb::Hall, 2);
+            stage.mix = mix;
+            let music = noise(RATE as usize * 2, 2);
+            let mut samples = music.clone();
+            stage.process(&mut samples, RATE, 2, false);
+            let wet: Vec<f32> = samples.iter().zip(&music).map(|(s, m)| s - m).collect();
+            let second = RATE as usize * 2;
+            20.0 * (rms(&wet[second..]) / rms(&music[second..])).log10()
+        };
+        let (half, full) = (wet_db(0.5), wet_db(1.0));
+        assert!((full - half - 6.02).abs() < 0.01, "{half} {full}");
+        assert!((wet_db(0.25) - half + 6.02).abs() < 0.01);
+
+        let mut none = stage(Reverb::Hall, 2);
+        none.mix = 0.0;
+        assert!(none.rests(false, true), "nothing to run");
     }
 
     #[test]

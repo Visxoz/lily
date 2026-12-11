@@ -102,10 +102,11 @@ impl App {
         for (band, &db) in settings.equaliser_gains.iter().enumerate() {
             self.eq_gains.set_row_data(band, db);
         }
-        ui.set_crossfeed(settings.crossfeed);
+        ui.set_crossfeed(settings.crossfeed.index());
         ui.set_mono(settings.mono);
         ui.set_balance(settings.balance);
         ui.set_reverb(settings.reverb.index());
+        ui.set_reverb_mix(settings.reverb_mix);
         ui.set_accent_choice(settings.accent.index());
         ui.set_look_choice(settings.look.index());
         ui.set_language_choice(crate::i18n::choice(&settings.language) as i32);
@@ -724,6 +725,7 @@ impl App {
         player.set_mono(new.mono);
         player.set_balance(new.balance);
         player.set_reverb(new.reverb);
+        player.set_reverb_mix(new.reverb_mix);
         player.set_skip_silence(new.skip_silence);
         player.set_pause_on_unplug(new.pause_on_unplug);
         if new.sponsor_block != old.sponsor_block {

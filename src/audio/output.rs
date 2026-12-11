@@ -3,9 +3,15 @@
 use std::{
     collections::VecDeque,
     sync::{PoisonError, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
-use super::{Shared, engine::Stretch, eq::Equaliser, reverb, stereo::Stereo};
+use super::{Shared, engine::Stretch, eq::Equaliser, limiter::Limiter, reverb, stereo::Stereo};
+
+/// How long a pause fades out and a resume fades back in.
+pub(super) const PAUSE_FADE: Duration = Duration::from_millis(200);
+/// The sleep timer's fade, before it pauses.
+const SLEEP_FADE_SECS: f32 = 60.0;
 
 /// State shared with the device callback.
 #[derive(Default)]
@@ -34,10 +40,14 @@ pub(super) struct Output {
     pub(super) stereo: Stereo,
     pub(super) reverb: reverb::Stage,
     /// The gain the last callback ended on, which the next ramps from, so a
-    /// pause, resume, volume change or fresh start never steps and clicks.
+    /// volume change, seek or fresh start never steps and clicks.
     pub(super) gain: f32,
-    /// How far the limiter has the gain down from 1, at 0 while idle.
-    pub(super) limiting: f32,
+    /// 0 to 1, easing out over `PAUSE_FADE` on a pause and back in on play,
+    /// and down over the sleep timer's last minute.
+    pub(super) fade: f32,
+    /// When the sleep timer pauses, for the fade before it.
+    pub(super) sleep_at: Option<Instant>,
+    pub(super) limiter: Limiter,
     /// Current track's stretched frames, keeping reported position in song time.
     pub(super) warp: Option<Warp>,
     /// Incoming track's stretch curve, installed when playback crosses `switch_at`.
@@ -59,34 +69,6 @@ impl Warp {
         // Never panics, unlike a clamp, as this runs in the device callback.
         let warped = played.min(self.until).saturating_sub(self.from);
         (played - warped) as f64 + self.curve.song_frames(warped as f64)
-    }
-}
-
-/// How long the limiter takes to let go of a full reduction, in seconds;
-/// smaller ones go in proportion, so a 3 dB dip comes back in about 0.3 s.
-const RELEASE_SECS: f32 = 1.0;
-
-/// Keeps peaks within full scale: each frame's gain drops at once to what
-/// keeps its loudest channel at 1, then rises back linearly, so it lands
-/// exactly on idle and leaves samples already within full scale untouched.
-fn limit(samples: &mut [f32], limiting: &mut f32, rate: u32, channels: usize) {
-    // Idle and within full scale: nothing to change.
-    if *limiting == 0.0 && !samples.iter().any(|s| s.abs() > 1.0) {
-        return;
-    }
-    let step = 1.0 / (RELEASE_SECS * rate.max(1) as f32);
-    for frame in samples.chunks_exact_mut(channels) {
-        let peak = frame.iter().fold(0f32, |m, s| m.max(s.abs()));
-        *limiting = (*limiting - step).max(0.0);
-        if peak * (1.0 - *limiting) > 1.0 {
-            *limiting = 1.0 - 1.0 / peak;
-        }
-        if *limiting > 0.0 {
-            for sample in frame {
-                // Clamped too, as `1 - (1 - 1 / peak)` can round past it.
-                *sample = (*sample * (1.0 - *limiting)).clamp(-1.0, 1.0);
-            }
-        }
     }
 }
 
@@ -115,7 +97,7 @@ impl Output {
         self.next_warp = None;
         // What follows a seek or load fades in, from no limiting.
         self.gain = 0.0;
-        self.limiting = 0.0;
+        self.limiter.reset();
         self.stereo.reset();
         // Whether or not the format change it ramped out for came.
         self.reverb.closing = false;
@@ -163,8 +145,13 @@ pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
     // Blocks rather than try_lock: other holders take microseconds, and a skipped
     // callback would be an audible gap. A poisoned lock still plays.
     let mut output = shared.output.lock().unwrap_or_else(PoisonError::into_inner);
-    // Faded out while paused, nothing is drained, though a reverb rings out.
-    let silenced = paused && output.gain == 0.0;
+    // Faded out, or cut by a seek, load or new stream, while paused: nothing
+    // is drained, though a reverb rings out.
+    let silenced = paused && (output.fade == 0.0 || output.gain == 0.0);
+    if silenced {
+        // So play fades back in from nothing.
+        output.fade = 0.0;
+    }
     let channels = output.channels.max(1);
     let n = if silenced {
         0
@@ -172,12 +159,21 @@ pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
         data.len().min(output.samples.len())
     };
     let n = n - n % channels;
-    let rests = output.reverb.rests(paused, n > 0);
-    if silenced && rests {
+    let rests = output.reverb.rests(silenced, n > 0);
+    if silenced && rests && output.limiter.drained() {
         data.fill(0.0);
         return;
     }
-    let target = if paused { 0.0 } else { shared.gain() };
+    let target = shared.gain();
+    let fade_to = match output.sleep_at {
+        _ if paused => 0.0,
+        Some(at) => {
+            let left = at.saturating_duration_since(Instant::now()).as_secs_f32();
+            (left / SLEEP_FADE_SECS).min(1.0)
+        }
+        None => 1.0,
+    };
+    let fade_step = 1.0 / (PAUSE_FADE.as_secs_f32() * device_rate.max(1) as f32);
     let frames = n / channels;
     // Frames from the queued track's first take its loudness at once, as a
     // crossfade's tail was scaled for it.
@@ -185,34 +181,45 @@ pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
         at.saturating_sub(output.frames_played).min(frames as u64) as usize
     });
     let next = shared.correction(output.next_loudness) / shared.loudness();
-    let from = output.gain;
+    let (from, mut fade) = (output.gain, output.fade);
     let step = (target - from) / frames.max(1) as f32;
-    for (i, (out, sample)) in data.iter_mut().zip(output.samples.drain(..n)).enumerate() {
-        let frame = i / channels;
-        let gain = from + step * (frame + 1) as f32;
-        *out = sample * if frame < split { gain } else { gain * next };
+    let mut drained = output.samples.drain(..n);
+    for (frame, out) in data[..n].chunks_exact_mut(channels).enumerate() {
+        fade = if fade < fade_to {
+            (fade + fade_step).min(fade_to)
+        } else {
+            (fade - fade_step).max(fade_to)
+        };
+        // Squared, as the volume is, so the fade sounds even.
+        let gain = (from + step * (frame + 1) as f32) * fade * fade;
+        let gain = if frame < split { gain } else { gain * next };
+        for (out, sample) in out.iter_mut().zip(&mut drained) {
+            *out = sample * gain;
+        }
     }
+    drop(drained);
+    output.fade = fade;
     data[n..].fill(0.0);
     output.eq.process(&mut data[..n], device_rate, channels);
+    let whole = data.len() - data.len() % channels;
     // Past the music too, so its tail rings on into the silence after.
     let wet = if rests {
         n
     } else {
-        let wet = data.len() - data.len() % channels;
-        (output.reverb).process(&mut data[..wet], device_rate, channels, paused);
-        wet
+        (output.reverb).process(&mut data[..whole], device_rate, channels, silenced);
+        whole
     };
     // After the reverb, so balance, mono and crossfeed shape its tail too.
     output
         .stereo
         .process(&mut data[..wet], device_rate, channels);
-    // Last, after the boost, the equaliser, a crossfade's sum and the reverb.
-    limit(
-        &mut data[..wet],
-        &mut output.limiting,
-        device_rate,
-        channels,
-    );
+    // Last, over the whole buffer so what it holds back plays out; skipped
+    // when there's nothing to play and nothing held.
+    if wet > 0 || !output.limiter.drained() {
+        output
+            .limiter
+            .process(&mut data[..whole], device_rate, channels);
+    }
     let crossed = output.played(frames as u64);
     if let Some(loudness) = crossed {
         shared.set_loudness(loudness);
@@ -239,6 +246,7 @@ mod tests {
             base_secs: 30.0,
             next_loudness: 0.5,
             speed: 1.0,
+            fade: 1.0,
             ..Default::default()
         }
     }
@@ -317,104 +325,125 @@ mod tests {
         assert_eq!(data[6..], [0.125; 6], "cut, as it starts");
 
         let loud = self::shared(1.25);
+        {
+            let mut out = loud.output.lock().unwrap();
+            out.limiter.prepare(48_000, 2);
+            out.samples = vec![1.0; 960].into();
+        }
+        let mut data = [0.0; 960];
         fill(&loud, &mut data, 48_000);
-        assert_eq!(data, [1.0; 12], "full scale boosted, limited to it");
+        assert_eq!(data[..190], [0.0; 190], "2 ms held back");
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        let near = |s: &f32| (s - ceiling).abs() < 1e-5;
+        assert!(data[190..].iter().all(near), "boosted, limited to -1 dB");
     }
 
     #[test]
-    fn the_limiter_holds_peaks_and_leaves_the_rest() {
-        let mut limiting = 0.0;
-        let quiet: Vec<f32> = (0..96).map(|i| (i as f32 * 0.3).sin() * 0.9).collect();
-        let mut samples = quiet.clone();
-        limit(&mut samples, &mut limiting, 48_000, 3);
-        assert_eq!(samples, quiet, "within full scale, untouched");
-
-        let mut loud: Vec<f32> = (0..9_600).map(|i| (i as f32 * 0.3).sin() * 4.0).collect();
-        limit(&mut loud, &mut limiting, 48_000, 2);
-        assert!(loud.iter().all(|s| s.abs() <= 1.0));
-        assert!(loud.iter().any(|s| s.abs() > 0.99), "reaching full scale");
-        assert!(limiting > 0.7, "holding it down");
-
-        // A second of quiet lets go entirely, back to leaving it alone.
-        let mut rest = vec![0.5; 96_000];
-        limit(&mut rest, &mut limiting, 48_000, 2);
-        assert_eq!(limiting, 0.0);
-        assert_eq!(rest[95_998..], [0.5, 0.5]);
-    }
-
-    #[test]
-    fn the_limiter_rests_only_while_idle_and_within_full_scale() {
-        let mut limiting = 0.0;
-        let full = [1.0, -1.0, 0.25, -0.5];
-        let mut samples = full;
-        limit(&mut samples, &mut limiting, 48_000, 2);
-        assert_eq!(samples.map(f32::to_bits), full.map(f32::to_bits));
-        assert_eq!(limiting, 0.0);
-
-        // One peak in the last frame is still caught.
-        let mut samples = [0.5, 0.5, 2.0, -0.5];
-        limit(&mut samples, &mut limiting, 48_000, 2);
-        assert_eq!(samples, [0.5, 0.5, 1.0, -0.25]);
-        assert_eq!(limiting, 0.5);
-
-        // A release under way still lowers samples within full scale.
-        let mut samples = [0.5; 4];
-        limit(&mut samples, &mut limiting, 48_000, 2);
-        assert!(samples.iter().all(|&s| s < 0.5 && s > 0.25));
-        assert!(limiting < 0.5 && limiting > 0.0);
-    }
-
-    #[test]
-    fn pausing_and_starting_ramp_rather_than_step() {
+    fn pausing_and_playing_fade_over_a_moment() {
+        // A rate whose fade steps are exact in binary.
+        const RATE: u32 = 40_960;
         let shared = shared(1.0);
+        shared.output.lock().unwrap().samples = vec![1.0; 48_000].into();
         shared.paused.store(true, Ordering::Relaxed);
-        let mut data = [0.0; 8];
-        fill(&shared, &mut data, 48_000);
-        assert_eq!(data, [0.75, 0.75, 0.5, 0.5, 0.25, 0.25, 0.0, 0.0]);
-        fill(&shared, &mut data, 48_000);
-        assert_eq!(data, [0.0; 8], "silent once faded");
-        assert_eq!(
-            shared.output.lock().unwrap().samples.len(),
-            40,
-            "not drained"
-        );
+        // Half the fade a callback.
+        let mut data = vec![0.0; 8_192];
+        fill(&shared, &mut data, RATE);
+        assert!(data[0] < 1.0 && data[0] > 0.999, "{}", data[0]);
+        assert_eq!(data[8_190], 0.25, "half way, squared");
+        fill(&shared, &mut data, RATE);
+        assert_eq!(data[8_190..], [0.0; 2], "out");
+        fill(&shared, &mut data, RATE);
+        assert!(data.iter().all(|&s| s == 0.0), "then silent");
+        let left = shared.output.lock().unwrap().samples.len();
+        assert_eq!(left, 48_000 - 2 * 8_192, "drained only while fading");
 
-        shared.output.lock().unwrap().reset(0.0);
-        shared.output.lock().unwrap().samples = vec![1.0; 8].into();
         shared.paused.store(false, Ordering::Relaxed);
+        fill(&shared, &mut data, RATE);
+        assert!(data[0] > 0.0 && data[0] < 1e-6, "from nothing");
+        assert_eq!(data[8_190], 0.25, "fading in");
+        fill(&shared, &mut data, RATE);
+        assert_eq!(data[8_190..], [1.0; 2], "all the way");
+    }
+
+    #[test]
+    fn a_seek_or_load_while_fading_out_stays_silent() {
+        let shared = shared(1.0);
+        shared.output.lock().unwrap().samples = vec![1.0; 48_000].into();
+        shared.paused.store(true, Ordering::Relaxed);
+        let mut data = vec![0.0; 960];
         fill(&shared, &mut data, 48_000);
-        assert_eq!(
-            data,
-            [0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0],
-            "fades in"
-        );
+        {
+            let mut out = shared.output.lock().unwrap();
+            out.reset(5.0);
+            out.samples = vec![1.0; 96].into();
+        }
+        fill(&shared, &mut data, 48_000);
+        assert!(data.iter().all(|&s| s == 0.0));
+        assert_eq!(shared.output.lock().unwrap().samples.len(), 96);
+
+        shared.paused.store(false, Ordering::Relaxed);
+        fill(&shared, &mut data[..8], 48_000);
+        assert!(data[0] > 0.0 && data[0] < 1e-4, "fades in from nothing");
+    }
+
+    #[test]
+    fn the_sleep_timer_fades_over_its_last_minute() {
+        let shared = shared(1.0);
+        // 250 ms a callback, past the fade's slew each time.
+        let mut data = vec![0.0; 24_000];
+        let mut play = |at: Option<Instant>| {
+            let mut out = shared.output.lock().unwrap();
+            out.sleep_at = at;
+            out.samples = vec![1.0; 24_000].into();
+            drop(out);
+            fill(&shared, &mut data, 48_000);
+            data[23_999]
+        };
+        let soon = Instant::now() + Duration::from_secs(30);
+        let later = Instant::now() + Duration::from_secs(300);
+        assert!((play(Some(soon)) - 0.25).abs() < 0.01, "half way down");
+        assert_eq!(play(Some(later)), 1.0, "not yet");
+        assert_eq!(play(Some(Instant::now())), 0.0, "due");
+        assert_eq!(play(None), 1.0);
+        assert_eq!(f32::from_bits(shared.volume.load(Ordering::Relaxed)), 1.0);
     }
 
     #[test]
     fn a_reverb_rings_on_past_the_music_and_out_over_a_pause() {
+        // A rate whose pause fade steps are exact in binary.
+        const RATE: u32 = 40_960;
         let shared = shared(1.0);
         {
             let mut out = shared.output.lock().unwrap();
-            out.reverb.prepare(48_000, 2);
-            let built = reverb::lines(48_000, 2);
+            out.reverb.prepare(RATE, 2);
+            let built = reverb::lines(RATE, 2);
             assert!(out.reverb.set(crate::audio::Reverb::Room, built).is_empty());
-            out.samples = vec![0.5; 4_800].into();
+            out.samples = vec![0.5; 4_096].into();
         }
-        let mut data = vec![0.0; 9_600];
-        fill(&shared, &mut data, 48_000);
+        let mut data = vec![0.0; 8_192];
+        fill(&shared, &mut data, RATE);
         assert!(
-            data[4_800..].iter().any(|&s| s != 0.0),
+            data[4_096..].iter().any(|&s| s != 0.0),
             "rings past the music"
         );
 
-        shared.output.lock().unwrap().samples = vec![0.5; 96].into();
+        shared.output.lock().unwrap().samples = vec![0.5; 40_960].into();
+        fill(&shared, &mut data, RATE);
         shared.paused.store(true, Ordering::Relaxed);
-        fill(&shared, &mut data, 48_000);
-        assert!(data[0] != 0.0 && data[9_598..] == [0.0; 2], "ramped out");
-        fill(&shared, &mut data, 48_000);
-        assert_eq!(data, [0.0; 9_600], "then silent");
+        // The music fades out over two, ringing on, then the reverb ramps out.
+        fill(&shared, &mut data, RATE);
+        fill(&shared, &mut data, RATE);
+        assert!(data[8_190] != 0.0, "rings on past the fade");
+        fill(&shared, &mut data, RATE);
+        assert!(data[0] != 0.0 && data[8_190..] == [0.0; 2], "ramped out");
+        fill(&shared, &mut data, RATE);
+        assert!(data.iter().all(|&s| s == 0.0), "then silent");
         let out = shared.output.lock().unwrap();
-        assert_eq!(out.samples.len(), 96, "none of the music drained");
+        assert_eq!(
+            out.samples.len(),
+            40_960 - 3 * 8_192,
+            "drained only while fading"
+        );
         assert!(out.reverb.rests(true, false));
     }
 

@@ -300,11 +300,14 @@ export component AppWindow inherits Window {
     in-out property <bool> hp-on;
     in property <string> hp-note;
     in property <[string]> hp-results;
-    in property <bool> crossfeed;
+    /// Off, Light, Medium or Strong, by index.
+    in property <int> crossfeed;
     in property <bool> mono;
     in property <float> balance;
     /// Off, Room, Hall or Cathedral, by index.
     in property <int> reverb;
+    /// From 0 to 1, with 0.5 the space's own level.
+    in property <float> reverb-mix;
     in-out property <bool> picker-open;
     in property <bool> picker-loading;
     in property <[PlaylistChoice]> playlist-choices;
@@ -452,11 +455,13 @@ export component AppWindow inherits Window {
     callback hp-set-on(on: bool);
     /// A band's slider, from 0 to 1, moved; `done` once it is let go.
     callback set-eq-band(band: int, value: float, done: bool);
-    callback set-crossfeed(on: bool);
+    callback set-crossfeed(index: int);
     callback set-mono(on: bool);
     /// The balance slider, from 0 to 1, moved; `done` once it is let go.
     callback set-balance(value: float, done: bool);
     callback set-reverb(index: int);
+    /// The reverb's mix slider, from 0 to 1, moved; `done` once it is let go.
+    callback set-reverb-mix(value: float, done: bool);
     // Delivered from background threads through the event loop.
     callback player-event(kind: string, message: string);
     callback media-action(action: string, value: float);
@@ -1031,10 +1036,12 @@ export component AppWindow inherits Window {
             mono: root.mono;
             balance: root.balance;
             reverb: root.reverb;
-            set-crossfeed(v) => { root.set-crossfeed(v); }
+            reverb-mix: root.reverb-mix;
+            set-crossfeed(i) => { root.set-crossfeed(i); }
             set-mono(v) => { root.set-mono(v); }
             set-balance(v, done) => { root.set-balance(v, done); }
             set-reverb(i) => { root.set-reverb(i); }
+            set-reverb-mix(v, done) => { root.set-reverb-mix(v, done); }
             autoplay: root.autoplay;
             discord: root.discord;
             discord-display: root.discord-display;

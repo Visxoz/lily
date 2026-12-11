@@ -244,9 +244,10 @@ impl App {
                 });
             }
         });
-        on!(on_set_crossfeed, |app, on| {
-            app.update_settings(|s| s.crossfeed = on);
-            app.player.set_crossfeed(on);
+        on!(on_set_crossfeed, |app, index| {
+            let crossfeed = crate::audio::Crossfeed::from_index(index);
+            app.update_settings(|s| s.crossfeed = crossfeed);
+            app.player.set_crossfeed(crossfeed);
         });
         on!(on_set_mono, |app, on| {
             app.update_settings(|s| s.mono = on);
@@ -265,6 +266,14 @@ impl App {
             if done || app.state.borrow().settings.balance != balance {
                 app.player.set_balance(balance);
                 app.change_settings(done, |s| s.balance = balance);
+            }
+        });
+        on!(on_set_reverb_mix, |app, value, done| {
+            // Whole percents, saved once the slider is let go.
+            let mix = (value * 100.0).round() / 100.0;
+            if done || app.state.borrow().settings.reverb_mix != mix {
+                app.player.set_reverb_mix(mix);
+                app.change_settings(done, |s| s.reverb_mix = mix);
             }
         });
         on!(on_set_look, |app, index| {

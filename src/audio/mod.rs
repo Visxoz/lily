@@ -6,6 +6,7 @@
 mod decode;
 mod engine;
 pub mod eq;
+mod limiter;
 mod opus;
 mod output;
 mod reverb;
@@ -24,6 +25,7 @@ use std::{
         mpsc::{self, Sender},
     },
     thread,
+    time::Instant,
 };
 
 #[cfg(test)]
@@ -39,6 +41,7 @@ use source::Download;
 #[cfg(test)]
 pub(crate) use source::InUse;
 pub use source::{Refresh, Source, in_use};
+pub use stereo::Crossfeed;
 
 pub const MIN_SPEED: f32 = 0.5;
 pub const MAX_SPEED: f32 = 2.0;
@@ -267,9 +270,9 @@ fn loudness_gain(loudness_db: Option<f32>) -> f32 {
     loudness_db.map_or(1.0, |db| 10f32.powf(-db / 20.0))
 }
 
-/// The most a quiet track is turned up, +3 dB, as its peaks are unknown and
-/// quiet tracks are often the dynamic ones; the limiter catches the rest.
-const MAX_BOOST: f32 = 1.412_537_5;
+/// The most a quiet track is turned up, +6 dB, as its peaks are unknown and
+/// quiet tracks are often the dynamic ones; the lookahead limiter catches the rest.
+const MAX_BOOST: f32 = 1.995_262_3;
 
 /// How tracks are evened out: Normal to YouTube's reference loudness, Quiet
 /// 6 dB under it, as Spotify's Quiet sits under its Normal.
@@ -335,6 +338,7 @@ impl Default for Shared {
                 channels: 2,
                 next_loudness: 1.0,
                 speed: 1.0,
+                fade: 1.0,
                 ..Default::default()
             }),
             paused: AtomicBool::new(false),
@@ -562,10 +566,16 @@ impl Player {
         self.shared.output.lock().unwrap().eq.set(gains);
     }
 
+    /// Fades the sound out over the minute before `at`, the sleep timer's
+    /// pause, or back in should it be off or moved on.
+    pub fn set_sleep_fade(&self, at: Option<Instant>) {
+        self.shared.output.lock().unwrap().sleep_at = at;
+    }
+
     /// For headphones: each side's lows fed a little into the other, as
     /// from speakers.
-    pub fn set_crossfeed(&self, on: bool) {
-        self.shared.output.lock().unwrap().stereo.crossfeed = on;
+    pub fn set_crossfeed(&self, crossfeed: Crossfeed) {
+        self.shared.output.lock().unwrap().stereo.crossfeed = crossfeed;
     }
 
     pub fn set_mono(&self, on: bool) {
@@ -606,6 +616,11 @@ impl Player {
             drop(output);
             wanted = now;
         }
+    }
+
+    /// How much of the space is heard, from 0 to 1; 0.5 is its own level.
+    pub fn set_reverb_mix(&self, mix: f32) {
+        self.shared.output.lock().unwrap().reverb.mix = mix.clamp(0.0, 1.0);
     }
 
     /// Plays through the device with this cpal ID, or the default.
@@ -702,6 +717,7 @@ mod tests {
         assert_eq!(normal(None), 1.0, "unmeasured, taken as at the reference");
         assert!(near(normal(Some(6.0)), 0.501), "loud tracks turned down");
         assert!(near(normal(Some(-3.0)), 1.413), "quiet ones turned up");
+        assert!(near(normal(Some(-5.0)), 1.778), "by up to 6 dB");
         assert_eq!(normal(Some(-20.0)), MAX_BOOST, "but only so far");
         assert_eq!(quiet(None), 0.5);
         assert!(near(quiet(Some(6.0)), 0.251), "6 dB under Normal");

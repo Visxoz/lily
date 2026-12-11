@@ -383,14 +383,16 @@ export component SettingsDialog inherits Dialog {
     in property <string> hp-model;
     in property <bool> hp-on;
     property <string> correction: root.hp-on ? root.hp-model : "";
-    in property <bool> crossfeed;
+    in property <int> crossfeed;
     in property <bool> mono;
     in property <float> balance;
     in property <int> reverb;
-    callback set-crossfeed(value: bool);
+    in property <float> reverb-mix;
+    callback set-crossfeed(index: int);
     callback set-mono(value: bool);
     callback set-balance(value: float, done: bool);
     callback set-reverb(index: int);
+    callback set-reverb-mix(value: float, done: bool);
     in property <bool> autoplay;
     in property <[string]> radio-lengths;
     in property <int> radio-length;
@@ -859,6 +861,21 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
+        if root.reverb != 0: SettingRow {
+            label: @tr("Reverb mix");
+            detail: @tr("{}%", round(root.reverb-mix * 100));
+            Slider {
+                y: (parent.height - self.height) / 2;
+                width: 160px;
+                value: root.reverb-mix;
+                accessible-role: slider;
+                accessible-label: @tr("Reverb mix");
+                accessible-value: parent.detail;
+                changed(v) => { root.set-reverb-mix(v, false); }
+                seek(v) => { root.set-reverb-mix(v, true); }
+            }
+        }
+
         SectionHeading {
             title: @tr("Stereo");
         }
@@ -880,11 +897,16 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
-        ToggleRow {
+        SettingRow {
             label: @tr("Crossfeed");
             detail: @tr("For headphones: blends a little of each side into the other, as speakers do.");
-            checked: root.crossfeed;
-            toggled(v) => { root.set-crossfeed(v); }
+            ChoiceButton {
+                text: self.choices[self.current];
+                choices: [@tr("Off"), @tr("Light"), @tr("Medium"), @tr("Strong")];
+                current: root.crossfeed;
+                menu-width: 140px;
+                picked(i) => { root.set-crossfeed(i); }
+            }
         }
 
         ToggleRow {
