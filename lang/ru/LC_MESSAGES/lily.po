@@ -376,6 +376,39 @@ msgstr "Зал"
 msgid "Cathedral"
 msgstr "Собор"
 
+msgid "Reverb mix"
+msgstr "Уровень реверберации"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Medium"
+msgstr "Средний"
+
+msgid "Strong"
+msgstr "Сильный"
+
+msgid "Crossfade curve"
+msgstr "Кривая плавного перехода"
+
+msgid "How one song's volume gives way to the next's."
+msgstr "Как громкость одной песни уступает место громкости следующей."
+
+msgid "Equal power"
+msgstr "Равная мощность"
+
+msgid "Linear"
+msgstr "Линейная"
+
+msgid "Smooth"
+msgstr "Плавная"
+
+msgid "All caches"
+msgstr "Все кэши"
+
+msgid "Clear all"
+msgstr "Очистить все"
+
 msgid "Audio cache"
 msgstr "Аудиокэш"
 
@@ -438,6 +471,60 @@ msgstr "Сворачивать в область уведомлений"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "После закрытия окна музыка продолжает играть, а значок Lily в области уведомлений позволяет вернуть окно или выйти."
+
+msgid "Open at sign-in"
+msgstr "Открывать при входе в систему"
+
+msgid "Starts Lily as you sign in to Windows."
+msgstr "Запускает Lily при входе в Windows."
+
+msgid "Open normally"
+msgstr "Открывать как обычно"
+
+msgid "Start in the tray"
+msgstr "Запускать в области уведомлений"
+
+msgid "Song notifications"
+msgstr "Уведомления о песнях"
+
+msgid "A silent notification names each new song while Lily is out of sight."
+msgstr "Пока Lily не на виду, беззвучное уведомление сообщает о каждой новой песне."
+
+msgid "Resume on open"
+msgstr "Продолжать при запуске"
+
+msgid "Opening Lily plays the last song from where it stopped."
+msgstr "При запуске Lily последняя песня продолжится с того места, где остановилась."
+
+msgid "Skip disliked songs"
+msgstr "Пропускать песни с отметкой «Не нравится»"
+
+msgid "Songs you've disliked are skipped when they come up, unless you play one yourself."
+msgstr "Песни с отметкой «Не нравится» пропускаются, когда до них доходит очередь, если только вы не включили их сами."
+
+msgid "Lyrics timing"
+msgstr "Сдвиг текста"
+
+msgid "Moves every song's lyrics earlier or later, as wireless headphones play a moment behind."
+msgstr "Сдвигает текст каждой песни раньше или позже, ведь беспроводные наушники звучат с небольшой задержкой."
+
+msgid "{} s for every song, on top of its own timing."
+msgstr "{} с для каждой песни, в дополнение к ее собственному сдвигу."
+
+msgid "Global shortcuts"
+msgstr "Глобальные сочетания клавиш"
+
+msgid "Works even while Lily isn't in front."
+msgstr "Работают, даже когда Lily не на переднем плане."
+
+msgid "Press the keys, or Esc to cancel."
+msgstr "Нажмите клавиши или Esc для отмены."
+
+msgid "Set keys"
+msgstr "Назначить клавиши"
+
+msgid "Keys for {}"
+msgstr "Клавиши для действия «{}»"
 
 msgid "Animated artwork"
 msgstr "Анимированные обложки"
@@ -543,6 +630,18 @@ msgstr "Обновления"
 
 msgid "Update to {}"
 msgstr "Обновить до {}"
+
+msgid "What's new"
+msgstr "Что нового"
+
+msgid "What's new in Lily {}"
+msgstr "Что нового в Lily {}"
+
+msgid "Download updates automatically"
+msgstr "Загружать обновления автоматически"
+
+msgid "Gets a new version in the background and installs it when you quit Lily. Not on a metered connection or in Battery Saver."
+msgstr "Загружает новую версию в фоне и устанавливает ее при выходе из Lily. Не работает при лимитном подключении и в режиме экономии заряда."
 
 msgid "Settings backup"
 msgstr "Резервная копия настроек"
@@ -776,6 +875,45 @@ msgstr "Выключить (осталось {} мин)"
 
 msgid "End of song"
 msgstr "В конце песни"
+
+msgid "Set loop start"
+msgstr "Задать начало цикла"
+
+msgid "Set loop end"
+msgstr "Задать конец цикла"
+
+msgid "Clear loop"
+msgstr "Убрать цикл"
+
+msgid "Back 15 seconds"
+msgstr "Назад на 15 секунд"
+
+msgid "Forward 30 seconds"
+msgstr "Вперед на 30 секунд"
+
+msgid "Repeat"
+msgstr "Повтор"
+
+msgid "Sleep timer"
+msgstr "Таймер сна"
+
+msgid "Turn off sleep timer"
+msgstr "Выключить таймер сна"
+
+msgid "Full player"
+msgstr "Полноэкранный плеер"
+
+msgid "Mute"
+msgstr "Выключить звук"
+
+msgid "Unmute"
+msgstr "Включить звук"
+
+msgid "Play or pause"
+msgstr "Воспроизведение или пауза"
+
+msgid "Forward"
+msgstr "Вперед"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
@@ -1053,8 +1191,26 @@ msgstr "Подключение идет через этот прокси."
 msgid "Connects through this proxy from Lily's next start."
 msgstr "Подключение через этот прокси начнется со следующего запуска Lily."
 
-msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr "Используется прокси, заданный в Windows. Чтобы использовать другой, введите адрес http:// или socks5://."
+msgid "Follows the proxy set in Windows."
+msgstr "Используется прокси, заданный в Windows."
+
+msgid "Connects directly, without any proxy."
+msgstr "Подключение идет напрямую, без прокси."
+
+msgid "Connects directly from Lily's next start."
+msgstr "Прямое подключение начнется со следующего запуска Lily."
+
+msgid "Windows"
+msgstr "Windows"
+
+msgid "Artwork"
+msgstr "Обложки"
+
+msgid "Lyrics translations"
+msgstr "Переводы текстов"
+
+msgid "Saved pages"
+msgstr "Сохраненные страницы"
 
 msgid "Follows the proxy set in Windows from Lily's next start."
 msgstr "Со следующего запуска Lily будет использоваться прокси, заданный в Windows."
@@ -1094,6 +1250,18 @@ msgstr "Перезапуск для завершения обновления…
 
 msgid "The update failed: {}"
 msgstr "Не удалось обновить: {}"
+
+msgid "Lily {} is ready and installs when you quit."
+msgstr "Версия Lily {} готова и установится при выходе."
+
+msgid "Lily is up to date."
+msgstr "Установлена последняя версия Lily."
+
+msgid "Couldn't check for updates."
+msgstr "Не удалось проверить обновления."
+
+msgid "Check for updates"
+msgstr "Проверить обновления"
 
 msgid "Nothing is queued"
 msgstr "Очередь пуста"
@@ -1254,6 +1422,108 @@ msgstr "Чтение «{}»…"
 msgid "Couldn't import from Spotify: {}"
 msgstr "Не удалось импортировать из Spotify: {}"
 
+msgid "Export as CSV"
+msgstr "Экспортировать в CSV"
+
+msgid "Export as JSON"
+msgstr "Экспортировать в JSON"
+
+msgid "Exported {n} song"
+msgid_plural "Exported {n} songs"
+msgstr[0] "Экспортирована {n} песня"
+msgstr[1] "Экспортированы {n} песни"
+msgstr[2] "Экспортировано {n} песен"
+
+msgid "Couldn't export the playlist: {}"
+msgstr "Не удалось экспортировать плейлист: {}"
+
+msgid "Edit playlist"
+msgstr "Изменить плейлист"
+
+msgid "Description"
+msgstr "Описание"
+
+msgid "Couldn't change the playlist's description: {}"
+msgstr "Не удалось изменить описание плейлиста: {}"
+
+msgid "Find in songs"
+msgstr "Найти в песнях"
+
+msgid "Default"
+msgstr "По умолчанию"
+
+msgid "Duration"
+msgstr "Длительность"
+
+msgid "Reverse order"
+msgstr "Обратный порядок"
+
+msgid "{} (reversed)"
+msgstr "{} (в обратном порядке)"
+
+msgid "Downloading {} of {}"
+msgstr "Загрузка: {} из {}"
+
+msgid "Couldn't remove it from your YouTube search history: {}"
+msgstr "Не удалось удалить из истории поиска YouTube: {}"
+
+msgid "Removed {n} song from the queue"
+msgid_plural "Removed {n} songs from the queue"
+msgstr[0] "Из очереди удалена {n} песня"
+msgstr[1] "Из очереди удалены {n} песни"
+msgstr[2] "Из очереди удалено {n} песен"
+
+msgid "Queue cleared"
+msgstr "Очередь очищена"
+
+msgid "The queue has changed, so that can't be undone"
+msgstr "Очередь изменилась, поэтому это нельзя отменить"
+
+msgid "Related"
+msgstr "Похожее"
+
+msgid "Nothing related to show"
+msgstr "Нет похожего"
+
+msgid "Go to a page or playlist, or run an action"
+msgstr "Перейдите на страницу или в плейлист либо выполните действие"
+
+msgid "Search YouTube Music for “{}”"
+msgstr "Искать «{}» в YouTube Music"
+
+msgid "Volume up"
+msgstr "Громче"
+
+msgid "Volume down"
+msgstr "Тише"
+
+msgid "Show or hide Lily"
+msgstr "Показать или скрыть Lily"
+
+msgid "Key {}"
+msgstr "Клавиша {}"
+
+msgid "Add Ctrl, Alt, Shift or Win. Only F13 to F24 work alone."
+msgstr "Добавьте Ctrl, Alt, Shift или Win. Отдельно работают только клавиши F13–F24."
+
+msgid "Already used for {}."
+msgstr "Уже используется для действия «{}»."
+
+msgid "Windows refused {}, as another app already uses it."
+msgstr "Windows отклонила {}: это сочетание уже использует другое приложение."
+
+msgid "Windows doesn't allow {} as a shortcut."
+msgstr "Windows не позволяет использовать {} как сочетание клавиш."
+
+msgid "Lily couldn't open its window."
+msgstr "Lily не удалось открыть окно."
+
+msgid "Lily couldn't start its background work."
+msgstr "Lily не удалось запустить фоновые задачи."
+
+msgid "The details are in {}"
+msgstr "Подробности в файле {}"
+
 msgid "Found no songs in “{}”"
 msgstr "В файле «{}» не найдено песен"
 
@@ -1400,9 +1670,6 @@ msgstr "Плейлист «{}» удален"
 
 msgid "Can't remove the song"
 msgstr "Нельзя удалить песню"
-
-msgid "Couldn't remove “{}”: {}"
-msgstr "Не удалось удалить «{}» из плейлиста: {}"
 
 msgid "Can't move the song there"
 msgstr "Нельзя переместить песню сюда"

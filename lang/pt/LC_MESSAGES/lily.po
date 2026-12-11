@@ -374,6 +374,39 @@ msgstr "Salão"
 msgid "Cathedral"
 msgstr "Catedral"
 
+msgid "Reverb mix"
+msgstr "Mistura da Reverberação"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Medium"
+msgstr "Médio"
+
+msgid "Strong"
+msgstr "Forte"
+
+msgid "Crossfade curve"
+msgstr "Curva da Transição"
+
+msgid "How one song's volume gives way to the next's."
+msgstr "Como o volume de uma música dá lugar ao da próxima."
+
+msgid "Equal power"
+msgstr "Potência Constante"
+
+msgid "Linear"
+msgstr "Linear"
+
+msgid "Smooth"
+msgstr "Suave"
+
+msgid "All caches"
+msgstr "Todos os Caches"
+
+msgid "Clear all"
+msgstr "Limpar Tudo"
+
 msgid "Audio cache"
 msgstr "Cache de Áudio"
 
@@ -436,6 +469,60 @@ msgstr "Fechar na Bandeja do Sistema"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "Fechar a janela mantém a música tocando, com o ícone do Lily na bandeja do sistema para reabri-lo ou sair."
+
+msgid "Open at sign-in"
+msgstr "Abrir ao Iniciar Sessão"
+
+msgid "Starts Lily as you sign in to Windows."
+msgstr "Abre o Lily quando você inicia sessão no Windows."
+
+msgid "Open normally"
+msgstr "Abrir Normalmente"
+
+msgid "Start in the tray"
+msgstr "Iniciar na Bandeja do Sistema"
+
+msgid "Song notifications"
+msgstr "Notificações de Músicas"
+
+msgid "A silent notification names each new song while Lily is out of sight."
+msgstr "Enquanto o Lily não está à vista, uma notificação silenciosa mostra cada nova música."
+
+msgid "Resume on open"
+msgstr "Retomar ao Abrir"
+
+msgid "Opening Lily plays the last song from where it stopped."
+msgstr "Ao abrir o Lily, a última música continua de onde parou."
+
+msgid "Skip disliked songs"
+msgstr "Pular Músicas com “Não Gostei”"
+
+msgid "Songs you've disliked are skipped when they come up, unless you play one yourself."
+msgstr "Músicas marcadas com “Não gostei” são puladas quando chega a vez delas, a menos que você mesmo toque uma."
+
+msgid "Lyrics timing"
+msgstr "Sincronia da Letra"
+
+msgid "Moves every song's lyrics earlier or later, as wireless headphones play a moment behind."
+msgstr "Adianta ou atrasa a letra de todas as músicas, já que fones sem fio tocam com um pequeno atraso."
+
+msgid "{} s for every song, on top of its own timing."
+msgstr "{} s em todas as músicas, além da sincronia própria de cada uma."
+
+msgid "Global shortcuts"
+msgstr "Atalhos Globais"
+
+msgid "Works even while Lily isn't in front."
+msgstr "Funcionam mesmo quando o Lily não está em primeiro plano."
+
+msgid "Press the keys, or Esc to cancel."
+msgstr "Pressione as teclas ou Esc para cancelar."
+
+msgid "Set keys"
+msgstr "Definir Teclas"
+
+msgid "Keys for {}"
+msgstr "Teclas para {}"
 
 msgid "Animated artwork"
 msgstr "Capa Animada"
@@ -541,6 +628,18 @@ msgstr "Atualizações"
 
 msgid "Update to {}"
 msgstr "Atualizar para {}"
+
+msgid "What's new"
+msgstr "Novidades"
+
+msgid "What's new in Lily {}"
+msgstr "Novidades do Lily {}"
+
+msgid "Download updates automatically"
+msgstr "Baixar Atualizações Automaticamente"
+
+msgid "Gets a new version in the background and installs it when you quit Lily. Not on a metered connection or in Battery Saver."
+msgstr "Baixa uma nova versão em segundo plano e a instala quando você sai do Lily. Não baixa em conexões limitadas nem com a Economia de bateria ativada."
 
 msgid "Settings backup"
 msgstr "Backup dos Ajustes"
@@ -771,6 +870,45 @@ msgstr "Desativar (faltam {} min)"
 
 msgid "End of song"
 msgstr "Fim da Música"
+
+msgid "Set loop start"
+msgstr "Definir Início do Loop"
+
+msgid "Set loop end"
+msgstr "Definir Fim do Loop"
+
+msgid "Clear loop"
+msgstr "Remover Loop"
+
+msgid "Back 15 seconds"
+msgstr "Voltar 15 Segundos"
+
+msgid "Forward 30 seconds"
+msgstr "Avançar 30 Segundos"
+
+msgid "Repeat"
+msgstr "Repetir"
+
+msgid "Sleep timer"
+msgstr "Timer de Desligamento"
+
+msgid "Turn off sleep timer"
+msgstr "Desativar Timer de Desligamento"
+
+msgid "Full player"
+msgstr "Player Completo"
+
+msgid "Mute"
+msgstr "Silenciar"
+
+msgid "Unmute"
+msgstr "Ativar Som"
+
+msgid "Play or pause"
+msgstr "Reproduzir ou Pausar"
+
+msgid "Forward"
+msgstr "Avançar"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
@@ -1043,8 +1181,26 @@ msgstr "Conecta por este proxy."
 msgid "Connects through this proxy from Lily's next start."
 msgstr "Conecta por este proxy a partir da próxima abertura do Lily."
 
-msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr "Segue o proxy definido no Windows. Digite um endereço http:// ou socks5:// para usar outro."
+msgid "Follows the proxy set in Windows."
+msgstr "Segue o proxy definido no Windows."
+
+msgid "Connects directly, without any proxy."
+msgstr "Conecta diretamente, sem proxy."
+
+msgid "Connects directly from Lily's next start."
+msgstr "Conecta diretamente a partir da próxima abertura do Lily."
+
+msgid "Windows"
+msgstr "Windows"
+
+msgid "Artwork"
+msgstr "Capas"
+
+msgid "Lyrics translations"
+msgstr "Traduções de Letras"
+
+msgid "Saved pages"
+msgstr "Páginas Salvas"
 
 msgid "Follows the proxy set in Windows from Lily's next start."
 msgstr "Segue o proxy definido no Windows a partir da próxima abertura do Lily."
@@ -1084,6 +1240,18 @@ msgstr "Reiniciando para concluir a atualização…"
 
 msgid "The update failed: {}"
 msgstr "A atualização falhou: {}"
+
+msgid "Lily {} is ready and installs when you quit."
+msgstr "O Lily {} está pronto e será instalado quando você sair."
+
+msgid "Lily is up to date."
+msgstr "O Lily está atualizado."
+
+msgid "Couldn't check for updates."
+msgstr "Não foi possível procurar atualizações."
+
+msgid "Check for updates"
+msgstr "Procurar Atualizações"
 
 msgid "Nothing is queued"
 msgstr "Nada na fila"
@@ -1240,6 +1408,106 @@ msgstr "Lendo “{}”…"
 msgid "Couldn't import from Spotify: {}"
 msgstr "Não foi possível importar do Spotify: {}"
 
+msgid "Export as CSV"
+msgstr "Exportar como CSV"
+
+msgid "Export as JSON"
+msgstr "Exportar como JSON"
+
+msgid "Exported {n} song"
+msgid_plural "Exported {n} songs"
+msgstr[0] "{n} música exportada"
+msgstr[1] "{n} músicas exportadas"
+
+msgid "Couldn't export the playlist: {}"
+msgstr "Não foi possível exportar a playlist: {}"
+
+msgid "Edit playlist"
+msgstr "Editar Playlist"
+
+msgid "Description"
+msgstr "Descrição"
+
+msgid "Couldn't change the playlist's description: {}"
+msgstr "Não foi possível alterar a descrição da playlist: {}"
+
+msgid "Find in songs"
+msgstr "Buscar nas Músicas"
+
+msgid "Default"
+msgstr "Padrão"
+
+msgid "Duration"
+msgstr "Duração"
+
+msgid "Reverse order"
+msgstr "Inverter Ordem"
+
+msgid "{} (reversed)"
+msgstr "{} (invertido)"
+
+msgid "Downloading {} of {}"
+msgstr "Baixando {} de {}"
+
+msgid "Couldn't remove it from your YouTube search history: {}"
+msgstr "Não foi possível remover do histórico de pesquisa do YouTube: {}"
+
+msgid "Removed {n} song from the queue"
+msgid_plural "Removed {n} songs from the queue"
+msgstr[0] "{n} música removida da fila"
+msgstr[1] "{n} músicas removidas da fila"
+
+msgid "Queue cleared"
+msgstr "Fila limpa"
+
+msgid "The queue has changed, so that can't be undone"
+msgstr "A fila mudou, então não é possível desfazer"
+
+msgid "Related"
+msgstr "Relacionados"
+
+msgid "Nothing related to show"
+msgstr "Nada relacionado para mostrar"
+
+msgid "Go to a page or playlist, or run an action"
+msgstr "Vá para uma página ou playlist, ou execute uma ação"
+
+msgid "Search YouTube Music for “{}”"
+msgstr "Buscar “{}” no YouTube Music"
+
+msgid "Volume up"
+msgstr "Aumentar Volume"
+
+msgid "Volume down"
+msgstr "Diminuir Volume"
+
+msgid "Show or hide Lily"
+msgstr "Mostrar ou Ocultar o Lily"
+
+msgid "Key {}"
+msgstr "Tecla {}"
+
+msgid "Add Ctrl, Alt, Shift or Win. Only F13 to F24 work alone."
+msgstr "Adicione Ctrl, Alt, Shift ou Win. Só as teclas F13 a F24 funcionam sozinhas."
+
+msgid "Already used for {}."
+msgstr "Já usado para “{}”."
+
+msgid "Windows refused {}, as another app already uses it."
+msgstr "O Windows recusou {}, pois outro app já o usa."
+
+msgid "Windows doesn't allow {} as a shortcut."
+msgstr "O Windows não permite {} como atalho."
+
+msgid "Lily couldn't open its window."
+msgstr "O Lily não conseguiu abrir sua janela."
+
+msgid "Lily couldn't start its background work."
+msgstr "O Lily não conseguiu iniciar as tarefas em segundo plano."
+
+msgid "The details are in {}"
+msgstr "Os detalhes estão em {}"
+
 msgid "Found no songs in “{}”"
 msgstr "Nenhuma música encontrada em “{}”"
 
@@ -1383,9 +1651,6 @@ msgstr "Playlist “{}” apagada"
 
 msgid "Can't remove the song"
 msgstr "Não é possível remover a música"
-
-msgid "Couldn't remove “{}”: {}"
-msgstr "Não foi possível remover “{}”: {}"
 
 msgid "Can't move the song there"
 msgstr "Não é possível mover a música para lá"

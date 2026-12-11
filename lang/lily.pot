@@ -279,15 +279,15 @@ msgctxt "December"
 msgid "D"
 msgstr ""
 
-#: ui/dialogs/settings.slint
+#: ui/dialogs/settings.slint src/app/palette.rs
 msgid "Settings"
 msgstr ""
 
-#: ui/dialogs/settings.slint
+#: ui/dialogs/settings.slint src/app/palette.rs
 msgid "Playback"
 msgstr ""
 
-#: ui/dialogs/settings.slint
+#: ui/dialogs/settings.slint src/app/palette.rs
 msgid "Sound"
 msgstr ""
 
@@ -295,11 +295,11 @@ msgstr ""
 msgid "Library"
 msgstr ""
 
-#: ui/dialogs/settings.slint
+#: ui/dialogs/settings.slint src/app/palette.rs
 msgid "Appearance"
 msgstr ""
 
-#: ui/dialogs/settings.slint
+#: ui/dialogs/settings.slint src/app/palette.rs
 msgid "Account"
 msgstr ""
 
@@ -496,6 +496,50 @@ msgid "Cathedral"
 msgstr ""
 
 #: ui/dialogs/settings.slint
+msgid "Reverb mix"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "{}%"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Medium"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Strong"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Crossfade curve"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "How one song's volume gives way to the next's."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Equal power"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Linear"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Smooth"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "All caches"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Clear all"
+msgstr ""
+
+#: ui/dialogs/settings.slint
 msgid "Audio cache"
 msgstr ""
 
@@ -580,6 +624,78 @@ msgid "Closing the window keeps the music playing, with Lily's icon in the syste
 msgstr ""
 
 #: ui/dialogs/settings.slint
+msgid "Open at sign-in"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Starts Lily as you sign in to Windows."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Open normally"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Start in the tray"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Song notifications"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "A silent notification names each new song while Lily is out of sight."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Resume on open"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Opening Lily plays the last song from where it stopped."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Skip disliked songs"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Songs you've disliked are skipped when they come up, unless you play one yourself."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Lyrics timing"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Moves every song's lyrics earlier or later, as wireless headphones play a moment behind."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "{} s for every song, on top of its own timing."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Global shortcuts"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Works even while Lily isn't in front."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Press the keys, or Esc to cancel."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Set keys"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Keys for {}"
+msgstr ""
+
+#: ui/dialogs/settings.slint src/app/preferences.rs
 msgid "Animated artwork"
 msgstr ""
 
@@ -722,6 +838,22 @@ msgid "Update to {}"
 msgstr ""
 
 #: ui/dialogs/settings.slint
+msgid "What's new"
+msgstr ""
+
+#: ui/dialogs/whats-new.slint
+msgid "What's new in Lily {}"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Download updates automatically"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Gets a new version in the background and installs it when you quit Lily. Not on a metered connection or in Battery Saver."
+msgstr ""
+
+#: ui/dialogs/settings.slint
 msgid "Settings backup"
 msgstr ""
 
@@ -808,7 +940,7 @@ msgstr ""
 msgid "Copy link"
 msgstr ""
 
-#: ui/page/header.slint
+#: ui/page/header.slint ui/shell/player-bar.slint src/app/palette.rs
 msgid "Shuffle"
 msgstr ""
 
@@ -947,7 +1079,8 @@ msgstr ""
 msgid "Up next"
 msgstr ""
 
-#: ui/panel/side-panel.slint
+#: ui/panel/side-panel.slint ui/shell/player-bar.slint src/app/palette.rs
+#: src/app/preferences.rs
 msgid "Lyrics"
 msgstr ""
 
@@ -1025,8 +1158,60 @@ msgstr[1] ""
 msgid "Turn off ({} min left)"
 msgstr ""
 
-#: ui/shell/player-bar.slint
+#: ui/shell/player-bar.slint src/app/palette.rs
 msgid "End of song"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "Set loop start"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "Set loop end"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "Clear loop"
+msgstr ""
+
+#: ui/mini-player.slint ui/shell/player-bar.slint
+msgid "Back 15 seconds"
+msgstr ""
+
+#: ui/mini-player.slint ui/shell/player-bar.slint
+msgid "Forward 30 seconds"
+msgstr ""
+
+#: ui/shell/player-bar.slint src/app/palette.rs
+msgid "Repeat"
+msgstr ""
+
+#: ui/shell/player-bar.slint src/app/palette.rs
+msgid "Sleep timer"
+msgstr ""
+
+#: src/app/palette.rs
+msgid "Turn off sleep timer"
+msgstr ""
+
+#: ui/shell/player-bar.slint src/app/palette.rs
+msgid "Full player"
+msgstr ""
+
+#: ui/mini-player.slint ui/shell/player-bar.slint
+msgid "Mute"
+msgstr ""
+
+#: ui/mini-player.slint ui/shell/player-bar.slint
+msgid "Unmute"
+msgstr ""
+
+#: src/app/palette.rs src/platform/hotkeys.rs
+msgid "Play or pause"
+msgstr ""
+
+#: ui/shell/top-bar.slint
+msgid "Forward"
 msgstr ""
 
 #: ui/shell/player-bar.slint
@@ -1043,11 +1228,11 @@ msgstr ""
 msgid "Your Library"
 msgstr ""
 
-#: ui/shell/sidebar.slint
+#: ui/shell/sidebar.slint ui/shell/top-bar.slint src/app/palette.rs
 msgid "Home"
 msgstr ""
 
-#: ui/shell/sidebar.slint
+#: ui/shell/sidebar.slint src/app/palette.rs
 msgid "Explore"
 msgstr ""
 
@@ -1079,11 +1264,11 @@ msgstr ""
 msgid "Later"
 msgstr ""
 
-#: ui/widgets/menu.slint
+#: ui/widgets/menu.slint ui/shell/player-bar.slint src/app/palette.rs
 msgid "Remove from liked songs"
 msgstr ""
 
-#: ui/widgets/menu.slint
+#: ui/widgets/menu.slint ui/shell/player-bar.slint src/app/palette.rs
 msgid "Like"
 msgstr ""
 
@@ -1438,7 +1623,31 @@ msgid "Connects through this proxy from Lily's next start."
 msgstr ""
 
 #: src/app/preferences.rs
-msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
+msgid "Follows the proxy set in Windows."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Connects directly, without any proxy."
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Connects directly from Lily's next start."
+msgstr ""
+
+#: ui/dialogs/settings.slint src/settings/mod.rs
+msgid "Windows"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Artwork"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Lyrics translations"
+msgstr ""
+
+#: src/app/preferences.rs
+msgid "Saved pages"
 msgstr ""
 
 #: src/app/preferences.rs
@@ -1491,6 +1700,22 @@ msgstr ""
 
 #: src/app/updates.rs
 msgid "The update failed: {}"
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Lily {} is ready and installs when you quit."
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Lily is up to date."
+msgstr ""
+
+#: src/app/updates.rs
+msgid "Couldn't check for updates."
+msgstr ""
+
+#: src/app/palette.rs
+msgid "Check for updates"
 msgstr ""
 
 #: src/app/window.rs
@@ -1697,6 +1922,138 @@ msgstr ""
 msgid "Couldn't import from Spotify: {}"
 msgstr ""
 
+#: ui/page/header.slint
+msgid "Export as CSV"
+msgstr ""
+
+#: ui/page/header.slint
+msgid "Export as JSON"
+msgstr ""
+
+#: src/app/library/import.rs
+msgid "Exported {n} song"
+msgid_plural "Exported {n} songs"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/library/import.rs
+msgid "Couldn't export the playlist: {}"
+msgstr ""
+
+#: ui/dialogs/playlist-edit.slint ui/page/header.slint
+msgid "Edit playlist"
+msgstr ""
+
+#: ui/dialogs/playlist-edit.slint
+msgid "Description"
+msgstr ""
+
+#: src/app/library/playlist_edit.rs
+msgid "Couldn't change the playlist's description: {}"
+msgstr ""
+
+#: ui/page/header.slint ui/shell/page-view.slint
+msgid "Find in songs"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Default"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Duration"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "Reverse order"
+msgstr ""
+
+#: src/app/browse/page.rs
+msgid "{} (reversed)"
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Downloading {} of {}"
+msgstr ""
+
+#: src/app/browse/navigation.rs
+msgid "Couldn't remove it from your YouTube search history: {}"
+msgstr ""
+
+#: src/app/now_playing/queue_panel.rs
+msgid "Removed {n} song from the queue"
+msgid_plural "Removed {n} songs from the queue"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/app/now_playing/queue_panel.rs
+msgid "Queue cleared"
+msgstr ""
+
+#: src/app/now_playing/queue_panel.rs
+msgid "The queue has changed, so that can't be undone"
+msgstr ""
+
+#: ui/panel/side-panel.slint
+msgid "Related"
+msgstr ""
+
+#: ui/panel/related.slint
+msgid "Nothing related to show"
+msgstr ""
+
+#: ui/dialogs/palette.slint
+msgid "Go to a page or playlist, or run an action"
+msgstr ""
+
+#: ui/dialogs/palette.slint
+msgid "Search YouTube Music for “{}”"
+msgstr ""
+
+#: src/platform/hotkeys.rs
+msgid "Volume up"
+msgstr ""
+
+#: src/platform/hotkeys.rs
+msgid "Volume down"
+msgstr ""
+
+#: src/platform/hotkeys.rs
+msgid "Show or hide Lily"
+msgstr ""
+
+#: src/platform/hotkeys.rs
+msgid "Key {}"
+msgstr ""
+
+#: src/app/hotkeys.rs
+msgid "Add Ctrl, Alt, Shift or Win. Only F13 to F24 work alone."
+msgstr ""
+
+#: src/app/hotkeys.rs
+msgid "Already used for {}."
+msgstr ""
+
+#: src/app/hotkeys.rs
+msgid "Windows refused {}, as another app already uses it."
+msgstr ""
+
+#: src/app/hotkeys.rs
+msgid "Windows doesn't allow {} as a shortcut."
+msgstr ""
+
+#: src/main.rs
+msgid "Lily couldn't open its window."
+msgstr ""
+
+#: src/main.rs
+msgid "Lily couldn't start its background work."
+msgstr ""
+
+#: src/main.rs
+msgid "The details are in {}"
+msgstr ""
+
 #: src/app/library/import.rs
 msgid "Found no songs in “{}”"
 msgstr ""
@@ -1885,10 +2242,6 @@ msgstr ""
 
 #: src/app/library/playlist_edit.rs
 msgid "Can't remove the song"
-msgstr ""
-
-#: src/app/library/playlist_edit.rs
-msgid "Couldn't remove “{}”: {}"
 msgstr ""
 
 #: src/app/library/playlist_edit.rs
@@ -3375,7 +3728,7 @@ msgstr ""
 msgid "Playlist name"
 msgstr ""
 
-#: ui/shell/page-view.slint
+#: ui/shell/page-view.slint ui/shell/player-bar.slint src/app/palette.rs
 msgid "Queue"
 msgstr ""
 

@@ -372,6 +372,39 @@ msgstr "大厅"
 msgid "Cathedral"
 msgstr "大教堂"
 
+msgid "Reverb mix"
+msgstr "混响比例"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Medium"
+msgstr "中"
+
+msgid "Strong"
+msgstr "强"
+
+msgid "Crossfade curve"
+msgstr "交叉渐变曲线"
+
+msgid "How one song's volume gives way to the next's."
+msgstr "一首歌曲的音量如何过渡到下一首。"
+
+msgid "Equal power"
+msgstr "等功率"
+
+msgid "Linear"
+msgstr "线性"
+
+msgid "Smooth"
+msgstr "平滑"
+
+msgid "All caches"
+msgstr "所有缓存"
+
+msgid "Clear all"
+msgstr "全部清除"
+
 msgid "Audio cache"
 msgstr "音频缓存"
 
@@ -434,6 +467,60 @@ msgstr "关闭时最小化到系统托盘"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "关闭窗口后音乐会继续播放，可通过系统托盘中的 Lily 图标重新打开或退出。"
+
+msgid "Open at sign-in"
+msgstr "登录时打开"
+
+msgid "Starts Lily as you sign in to Windows."
+msgstr "登录 Windows 时启动 Lily。"
+
+msgid "Open normally"
+msgstr "正常打开"
+
+msgid "Start in the tray"
+msgstr "启动到系统托盘"
+
+msgid "Song notifications"
+msgstr "歌曲通知"
+
+msgid "A silent notification names each new song while Lily is out of sight."
+msgstr "Lily 不在视线内时，每首新歌曲都会以静默通知显示。"
+
+msgid "Resume on open"
+msgstr "打开时继续播放"
+
+msgid "Opening Lily plays the last song from where it stopped."
+msgstr "打开 Lily 时，从上次停止的位置继续播放最后一首歌曲。"
+
+msgid "Skip disliked songs"
+msgstr "跳过不喜欢的歌曲"
+
+msgid "Songs you've disliked are skipped when they come up, unless you play one yourself."
+msgstr "你标记为不喜欢的歌曲轮到时会被跳过，除非是你亲自播放的。"
+
+msgid "Lyrics timing"
+msgstr "歌词时间偏移"
+
+msgid "Moves every song's lyrics earlier or later, as wireless headphones play a moment behind."
+msgstr "将每首歌曲的歌词提前或延后，因为无线耳机的声音会稍有延迟。"
+
+msgid "{} s for every song, on top of its own timing."
+msgstr "每首歌曲 {} 秒，叠加在其自身的时间偏移上。"
+
+msgid "Global shortcuts"
+msgstr "全局快捷键"
+
+msgid "Works even while Lily isn't in front."
+msgstr "即使 Lily 不在前台也有效。"
+
+msgid "Press the keys, or Esc to cancel."
+msgstr "请按下按键，或按 Esc 取消。"
+
+msgid "Set keys"
+msgstr "设置按键"
+
+msgid "Keys for {}"
+msgstr "{}的按键"
 
 msgid "Animated artwork"
 msgstr "动态插图"
@@ -539,6 +626,18 @@ msgstr "更新"
 
 msgid "Update to {}"
 msgstr "更新到 {}"
+
+msgid "What's new"
+msgstr "新功能"
+
+msgid "What's new in Lily {}"
+msgstr "Lily {} 新功能"
+
+msgid "Download updates automatically"
+msgstr "自动下载更新"
+
+msgid "Gets a new version in the background and installs it when you quit Lily. Not on a metered connection or in Battery Saver."
+msgstr "在后台获取新版本，并在你退出 Lily 时安装。使用按流量计费的连接或开启节电模式时不会下载。"
 
 msgid "Settings backup"
 msgstr "设置备份"
@@ -766,6 +865,45 @@ msgstr "关闭（剩余 {} 分钟）"
 
 msgid "End of song"
 msgstr "当前歌曲结束时"
+
+msgid "Set loop start"
+msgstr "设置循环起点"
+
+msgid "Set loop end"
+msgstr "设置循环终点"
+
+msgid "Clear loop"
+msgstr "清除循环"
+
+msgid "Back 15 seconds"
+msgstr "后退 15 秒"
+
+msgid "Forward 30 seconds"
+msgstr "前进 30 秒"
+
+msgid "Repeat"
+msgstr "重复播放"
+
+msgid "Sleep timer"
+msgstr "睡眠定时器"
+
+msgid "Turn off sleep timer"
+msgstr "关闭睡眠定时器"
+
+msgid "Full player"
+msgstr "完整播放器"
+
+msgid "Mute"
+msgstr "静音"
+
+msgid "Unmute"
+msgstr "取消静音"
+
+msgid "Play or pause"
+msgstr "播放或暂停"
+
+msgid "Forward"
+msgstr "前进"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
@@ -1033,8 +1171,26 @@ msgstr "通过此代理连接。"
 msgid "Connects through this proxy from Lily's next start."
 msgstr "Lily 下次启动时将通过此代理连接。"
 
-msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr "跟随 Windows 中设置的代理。要使用其他代理，请输入 http:// 或 socks5:// 地址。"
+msgid "Follows the proxy set in Windows."
+msgstr "跟随 Windows 中设置的代理。"
+
+msgid "Connects directly, without any proxy."
+msgstr "不使用代理，直接连接。"
+
+msgid "Connects directly from Lily's next start."
+msgstr "Lily 下次启动时将直接连接。"
+
+msgid "Windows"
+msgstr "Windows"
+
+msgid "Artwork"
+msgstr "插图"
+
+msgid "Lyrics translations"
+msgstr "歌词翻译"
+
+msgid "Saved pages"
+msgstr "已保存的页面"
 
 msgid "Follows the proxy set in Windows from Lily's next start."
 msgstr "Lily 下次启动时将跟随 Windows 中设置的代理。"
@@ -1074,6 +1230,18 @@ msgstr "正在重新启动以完成更新…"
 
 msgid "The update failed: {}"
 msgstr "更新失败：{}"
+
+msgid "Lily {} is ready and installs when you quit."
+msgstr "Lily {} 已就绪，将在你退出时安装。"
+
+msgid "Lily is up to date."
+msgstr "Lily 已是最新版本。"
+
+msgid "Couldn't check for updates."
+msgstr "无法检查更新。"
+
+msgid "Check for updates"
+msgstr "检查更新"
 
 msgid "Nothing is queued"
 msgstr "队列中没有内容"
@@ -1226,6 +1394,104 @@ msgstr "正在读取“{}”…"
 msgid "Couldn't import from Spotify: {}"
 msgstr "无法从 Spotify 导入：{}"
 
+msgid "Export as CSV"
+msgstr "导出为 CSV"
+
+msgid "Export as JSON"
+msgstr "导出为 JSON"
+
+msgid "Exported {n} song"
+msgid_plural "Exported {n} songs"
+msgstr[0] "已导出 {n} 首歌曲"
+
+msgid "Couldn't export the playlist: {}"
+msgstr "无法导出播放列表：{}"
+
+msgid "Edit playlist"
+msgstr "编辑播放列表"
+
+msgid "Description"
+msgstr "简介"
+
+msgid "Couldn't change the playlist's description: {}"
+msgstr "无法更改播放列表简介：{}"
+
+msgid "Find in songs"
+msgstr "在歌曲中查找"
+
+msgid "Default"
+msgstr "默认"
+
+msgid "Duration"
+msgstr "时长"
+
+msgid "Reverse order"
+msgstr "倒序"
+
+msgid "{} (reversed)"
+msgstr "{}（倒序）"
+
+msgid "Downloading {} of {}"
+msgstr "正在下载 {} / {}"
+
+msgid "Couldn't remove it from your YouTube search history: {}"
+msgstr "无法从 YouTube 搜索记录中移除：{}"
+
+msgid "Removed {n} song from the queue"
+msgid_plural "Removed {n} songs from the queue"
+msgstr[0] "已从队列中移除 {n} 首歌曲"
+
+msgid "Queue cleared"
+msgstr "已清空队列"
+
+msgid "The queue has changed, so that can't be undone"
+msgstr "队列已更改，因此无法撤销"
+
+msgid "Related"
+msgstr "相关内容"
+
+msgid "Nothing related to show"
+msgstr "没有可显示的相关内容"
+
+msgid "Go to a page or playlist, or run an action"
+msgstr "前往页面或播放列表，或执行操作"
+
+msgid "Search YouTube Music for “{}”"
+msgstr "在 YouTube Music 中搜索“{}”"
+
+msgid "Volume up"
+msgstr "调高音量"
+
+msgid "Volume down"
+msgstr "调低音量"
+
+msgid "Show or hide Lily"
+msgstr "显示或隐藏 Lily"
+
+msgid "Key {}"
+msgstr "按键 {}"
+
+msgid "Add Ctrl, Alt, Shift or Win. Only F13 to F24 work alone."
+msgstr "请加上 Ctrl、Alt、Shift 或 Win。只有 F13 到 F24 可以单独使用。"
+
+msgid "Already used for {}."
+msgstr "已用于“{}”。"
+
+msgid "Windows refused {}, as another app already uses it."
+msgstr "Windows 拒绝了 {}，因为其他应用已在使用它。"
+
+msgid "Windows doesn't allow {} as a shortcut."
+msgstr "Windows 不允许将 {} 用作快捷键。"
+
+msgid "Lily couldn't open its window."
+msgstr "Lily 无法打开窗口。"
+
+msgid "Lily couldn't start its background work."
+msgstr "Lily 无法启动后台任务。"
+
+msgid "The details are in {}"
+msgstr "详细信息位于 {}"
+
 msgid "Found no songs in “{}”"
 msgstr "“{}”中未找到歌曲"
 
@@ -1366,9 +1632,6 @@ msgstr "已删除“{}”"
 
 msgid "Can't remove the song"
 msgstr "无法移除歌曲"
-
-msgid "Couldn't remove “{}”: {}"
-msgstr "无法移除“{}”：{}"
 
 msgid "Can't move the song there"
 msgstr "无法将歌曲移到该位置"

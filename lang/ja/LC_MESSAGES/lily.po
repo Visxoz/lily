@@ -372,6 +372,39 @@ msgstr "ホール"
 msgid "Cathedral"
 msgstr "大聖堂"
 
+msgid "Reverb mix"
+msgstr "リバーブの量"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Medium"
+msgstr "中"
+
+msgid "Strong"
+msgstr "強"
+
+msgid "Crossfade curve"
+msgstr "クロスフェードのカーブ"
+
+msgid "How one song's volume gives way to the next's."
+msgstr "曲の音量が次の曲の音量へ移り変わる方法です。"
+
+msgid "Equal power"
+msgstr "等パワー"
+
+msgid "Linear"
+msgstr "リニア"
+
+msgid "Smooth"
+msgstr "スムーズ"
+
+msgid "All caches"
+msgstr "すべてのキャッシュ"
+
+msgid "Clear all"
+msgstr "すべて消去"
+
 msgid "Audio cache"
 msgstr "オーディオキャッシュ"
 
@@ -434,6 +467,60 @@ msgstr "閉じるとシステム トレイに格納"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "ウィンドウを閉じても音楽は再生を続けます。システム トレイのLilyのアイコンから、ウィンドウを戻したり終了したりできます。"
+
+msgid "Open at sign-in"
+msgstr "サインイン時に開く"
+
+msgid "Starts Lily as you sign in to Windows."
+msgstr "Windowsへのサインイン時にLilyを起動します。"
+
+msgid "Open normally"
+msgstr "通常どおり開く"
+
+msgid "Start in the tray"
+msgstr "システム トレイで起動"
+
+msgid "Song notifications"
+msgstr "曲の通知"
+
+msgid "A silent notification names each new song while Lily is out of sight."
+msgstr "Lilyが見えていないときは、新しい曲が始まるたびに音の鳴らない通知で曲名を知らせます。"
+
+msgid "Resume on open"
+msgstr "起動時に再開"
+
+msgid "Opening Lily plays the last song from where it stopped."
+msgstr "Lilyを開くと、最後の曲を停止した位置から再生します。"
+
+msgid "Skip disliked songs"
+msgstr "低く評価した曲をスキップ"
+
+msgid "Songs you've disliked are skipped when they come up, unless you play one yourself."
+msgstr "低く評価した曲は、順番が来るとスキップされます。自分で再生した場合は再生されます。"
+
+msgid "Lyrics timing"
+msgstr "歌詞のタイミング"
+
+msgid "Moves every song's lyrics earlier or later, as wireless headphones play a moment behind."
+msgstr "ワイヤレスヘッドフォンでは音が少し遅れるため、すべての曲の歌詞を前後にずらします。"
+
+msgid "{} s for every song, on top of its own timing."
+msgstr "すべての曲で{}秒。各曲のタイミングに加算されます。"
+
+msgid "Global shortcuts"
+msgstr "グローバルショートカット"
+
+msgid "Works even while Lily isn't in front."
+msgstr "Lilyが前面にないときも使えます。"
+
+msgid "Press the keys, or Esc to cancel."
+msgstr "キーを押してください。Escでキャンセルします。"
+
+msgid "Set keys"
+msgstr "キーを設定"
+
+msgid "Keys for {}"
+msgstr "{}のキー"
 
 msgid "Animated artwork"
 msgstr "アニメーションアートワーク"
@@ -539,6 +626,18 @@ msgstr "アップデート"
 
 msgid "Update to {}"
 msgstr "{}にアップデート"
+
+msgid "What's new"
+msgstr "新機能"
+
+msgid "What's new in Lily {}"
+msgstr "Lily {}の新機能"
+
+msgid "Download updates automatically"
+msgstr "アップデートを自動でダウンロード"
+
+msgid "Gets a new version in the background and installs it when you quit Lily. Not on a metered connection or in Battery Saver."
+msgstr "新しいバージョンをバックグラウンドで取得し、Lilyの終了時にインストールします。従量制課金接続やバッテリー節約機能の使用中は行いません。"
 
 msgid "Settings backup"
 msgstr "設定のバックアップ"
@@ -766,6 +865,45 @@ msgstr "オフにする（残り{}分）"
 
 msgid "End of song"
 msgstr "曲の終了時"
+
+msgid "Set loop start"
+msgstr "ループの開始点を設定"
+
+msgid "Set loop end"
+msgstr "ループの終了点を設定"
+
+msgid "Clear loop"
+msgstr "ループを解除"
+
+msgid "Back 15 seconds"
+msgstr "15秒戻る"
+
+msgid "Forward 30 seconds"
+msgstr "30秒進む"
+
+msgid "Repeat"
+msgstr "リピート"
+
+msgid "Sleep timer"
+msgstr "スリープタイマー"
+
+msgid "Turn off sleep timer"
+msgstr "スリープタイマーをオフにする"
+
+msgid "Full player"
+msgstr "フルプレーヤー"
+
+msgid "Mute"
+msgstr "ミュート"
+
+msgid "Unmute"
+msgstr "ミュート解除"
+
+msgid "Play or pause"
+msgstr "再生/一時停止"
+
+msgid "Forward"
+msgstr "進む"
 
 msgid "After {n} song"
 msgid_plural "After {n} songs"
@@ -1033,8 +1171,26 @@ msgstr "このプロキシ経由で接続します。"
 msgid "Connects through this proxy from Lily's next start."
 msgstr "次回Lilyを起動したときから、このプロキシ経由で接続します。"
 
-msgid "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-msgstr "Windowsで設定されたプロキシに従います。別のプロキシを使うには、http://またはsocks5://のアドレスを入力してください。"
+msgid "Follows the proxy set in Windows."
+msgstr "Windowsで設定されたプロキシに従います。"
+
+msgid "Connects directly, without any proxy."
+msgstr "プロキシを使わずに直接接続します。"
+
+msgid "Connects directly from Lily's next start."
+msgstr "次回Lilyを起動したときから、直接接続します。"
+
+msgid "Windows"
+msgstr "Windows"
+
+msgid "Artwork"
+msgstr "アートワーク"
+
+msgid "Lyrics translations"
+msgstr "歌詞の翻訳"
+
+msgid "Saved pages"
+msgstr "保存したページ"
 
 msgid "Follows the proxy set in Windows from Lily's next start."
 msgstr "次回Lilyを起動したときから、Windowsで設定されたプロキシに従います。"
@@ -1074,6 +1230,18 @@ msgstr "アップデートを完了するために再起動しています…"
 
 msgid "The update failed: {}"
 msgstr "アップデートに失敗しました:{}"
+
+msgid "Lily {} is ready and installs when you quit."
+msgstr "Lily {}の準備ができました。終了時にインストールされます。"
+
+msgid "Lily is up to date."
+msgstr "Lilyは最新です。"
+
+msgid "Couldn't check for updates."
+msgstr "アップデートを確認できませんでした。"
+
+msgid "Check for updates"
+msgstr "アップデートを確認"
 
 msgid "Nothing is queued"
 msgstr "キューに何もありません"
@@ -1226,6 +1394,104 @@ msgstr "「{}」を読み込み中…"
 msgid "Couldn't import from Spotify: {}"
 msgstr "Spotifyから読み込めませんでした:{}"
 
+msgid "Export as CSV"
+msgstr "CSVとして書き出す"
+
+msgid "Export as JSON"
+msgstr "JSONとして書き出す"
+
+msgid "Exported {n} song"
+msgid_plural "Exported {n} songs"
+msgstr[0] "{n}曲を書き出しました"
+
+msgid "Couldn't export the playlist: {}"
+msgstr "プレイリストを書き出せませんでした:{}"
+
+msgid "Edit playlist"
+msgstr "プレイリストを編集"
+
+msgid "Description"
+msgstr "説明"
+
+msgid "Couldn't change the playlist's description: {}"
+msgstr "プレイリストの説明を変更できませんでした:{}"
+
+msgid "Find in songs"
+msgstr "曲の中から検索"
+
+msgid "Default"
+msgstr "デフォルト"
+
+msgid "Duration"
+msgstr "長さ"
+
+msgid "Reverse order"
+msgstr "逆順にする"
+
+msgid "{} (reversed)"
+msgstr "{}(逆順)"
+
+msgid "Downloading {} of {}"
+msgstr "{1}曲中{0}曲目をダウンロード中"
+
+msgid "Couldn't remove it from your YouTube search history: {}"
+msgstr "YouTubeの検索履歴から削除できませんでした:{}"
+
+msgid "Removed {n} song from the queue"
+msgid_plural "Removed {n} songs from the queue"
+msgstr[0] "キューから{n}曲を削除しました"
+
+msgid "Queue cleared"
+msgstr "キューを消去しました"
+
+msgid "The queue has changed, so that can't be undone"
+msgstr "キューが変更されたため、元に戻せません"
+
+msgid "Related"
+msgstr "関連"
+
+msgid "Nothing related to show"
+msgstr "関連する項目はありません"
+
+msgid "Go to a page or playlist, or run an action"
+msgstr "ページやプレイリストに移動、または操作を実行"
+
+msgid "Search YouTube Music for “{}”"
+msgstr "YouTube Musicで「{}」を検索"
+
+msgid "Volume up"
+msgstr "音量を上げる"
+
+msgid "Volume down"
+msgstr "音量を下げる"
+
+msgid "Show or hide Lily"
+msgstr "Lilyを表示/非表示"
+
+msgid "Key {}"
+msgstr "キー {}"
+
+msgid "Add Ctrl, Alt, Shift or Win. Only F13 to F24 work alone."
+msgstr "Ctrl、Alt、Shift、Winのいずれかを加えてください。単独で使えるのはF13～F24だけです。"
+
+msgid "Already used for {}."
+msgstr "すでに「{}」に使われています。"
+
+msgid "Windows refused {}, as another app already uses it."
+msgstr "{}は別のアプリが使用しているため、Windowsに拒否されました。"
+
+msgid "Windows doesn't allow {} as a shortcut."
+msgstr "Windowsでは{}をショートカットに使用できません。"
+
+msgid "Lily couldn't open its window."
+msgstr "Lilyのウィンドウを開けませんでした。"
+
+msgid "Lily couldn't start its background work."
+msgstr "Lilyのバックグラウンド処理を開始できませんでした。"
+
+msgid "The details are in {}"
+msgstr "詳細は{}にあります"
+
 msgid "Found no songs in “{}”"
 msgstr "「{}」に曲が見つかりませんでした"
 
@@ -1366,9 +1632,6 @@ msgstr "「{}」を削除しました"
 
 msgid "Can't remove the song"
 msgstr "曲を削除できません"
-
-msgid "Couldn't remove “{}”: {}"
-msgstr "「{}」をプレイリストから削除できませんでした:{}"
 
 msgid "Can't move the song there"
 msgstr "曲をそこへ移動できません"
