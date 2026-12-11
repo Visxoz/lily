@@ -232,6 +232,18 @@ export component PageHeader {
             activated => { Api.header-action("copy-link"); }
         }
 
+        if PageHeaderState.can-export: MenuEntry {
+            text: @tr("Export as CSV");
+            icon: Icons.download;
+            activated => { Api.header-action("export-csv"); }
+        }
+
+        if PageHeaderState.can-export: MenuEntry {
+            text: @tr("Export as JSON");
+            icon: Icons.download;
+            activated => { Api.header-action("export-json"); }
+        }
+
         if root.block-label != "": MenuEntry {
             text: root.block-label;
             icon: Icons.block;
@@ -245,7 +257,7 @@ export component PageHeader {
         }
 
         if Api.own-playlist: MenuEntry {
-            text: @tr("Rename");
+            text: @tr("Edit playlist");
             icon: Icons.edit;
             activated => { Api.header-action("rename"); }
         }

@@ -74,8 +74,23 @@ export component MenuDivider {
     }
 }
 
-/// A song menu's YouTube entries: rating the song, saving it to a playlist
-/// and pinning it to Library.
+/// Saves a song to the library or takes it out, shown once YouTube has said
+/// which way it is.
+export component LibraryEntry inherits VerticalLayout {
+    in property <string> song;
+    property <int> state: Api.library-state-of(root.song);
+
+    if root.state != 0: MenuEntry {
+        text: root.state == 2 ? @tr("Remove from library") : @tr("Save to library");
+        icon: root.state == 2 ? Icons.in-library : Icons.library;
+        active: root.state == 2;
+        activated => { Api.toggle-song-library(root.song); }
+    }
+}
+
+/// A song menu's YouTube entries: rating the song, saving it to the library
+/// or a playlist, and pinning it to Library. Its menu asks
+/// `Api.ask-song-library` as it opens.
 export component SongAccountEntries inherits VerticalLayout {
     in property <string> song;
     /// Off for the song playing.
@@ -103,6 +118,10 @@ export component SongAccountEntries inherits VerticalLayout {
         text: @tr("Remove rating");
         icon: Icons.close;
         activated => { Api.rate(root.song, 0); }
+    }
+
+    LibraryEntry {
+        song: root.song;
     }
 
     MenuEntry {

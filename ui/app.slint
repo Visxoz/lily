@@ -330,6 +330,9 @@ export component AppWindow inherits Window {
     /// upload the upload one is, and its name as it was when that opened.
     in property <string> edit-playlist;
     in property <string> edit-title;
+    /// A YouTube playlist's description, which only its rename dialog edits.
+    in property <bool> edit-describes;
+    in property <string> edit-description;
     in-out property <bool> rename-open;
     in-out property <bool> delete-open;
     in-out property <bool> delete-upload-open;
@@ -422,7 +425,7 @@ export component AppWindow inherits Window {
     /// Through a file the user picks.
     callback back-up-settings();
     callback restore-settings();
-    callback rename-playlist(id: string, name: string);
+    callback rename-playlist(id: string, name: string, description: string);
     callback delete-playlist(id: string);
     callback delete-upload(entity: string);
     callback clear-replay();
@@ -1302,7 +1305,9 @@ export component AppWindow inherits Window {
         if rename-linger.shown: RenameDialog {
             rename-open <=> root.rename-open;
             name: root.edit-title;
-            rename(name) => { root.rename-playlist(root.edit-playlist, name); }
+            describes: root.edit-describes;
+            description: root.edit-description;
+            rename(name, description) => { root.rename-playlist(root.edit-playlist, name, description); }
         }
 
         if delete-linger.shown: DeleteDialog {

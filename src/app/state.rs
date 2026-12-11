@@ -337,6 +337,12 @@ pub(super) struct State {
     pub(super) rating_generation: u64,
     /// The song being saved to a playlist, and the playlists offered.
     pub(super) saving: Option<(String, Vec<api::PlaylistOption>)>,
+    /// Bumped by each song menu asking whether its song is in the library,
+    /// so an answer for one asked before is dropped.
+    pub(super) song_library_generation: u64,
+    /// What the last answer said: by account, the song, its library state
+    /// and when it was heard.
+    pub(super) song_library: Option<(u64, String, api::SongLibrary, Instant)>,
     pub(super) artwork_accent: Option<slint::Color>,
     pub(super) scrobbler: account::scrobble::Scrobbler,
     pub(super) downloads: Downloads,

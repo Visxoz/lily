@@ -668,14 +668,16 @@ impl App {
                 Route::Search(query, Some(SearchKind::Podcasts | SearchKind::Episodes)) => {
                     self.navigate(Route::Search(query, None), false);
                 }
-                Route::Search(..) => {
-                    let filters: Vec<SharedString> = SearchKind::filter_labels()
-                        .take(6)
+                Route::Search(_, kind) => {
+                    let signed_in = self.state.borrow().signed_in;
+                    let filters: Vec<SharedString> = SearchKind::filter_labels(true, signed_in)
                         .map(Into::into)
                         .collect();
-                    self.ui()
-                        .global::<ApiGlobal>()
-                        .set_page_filters(ModelRc::new(VecModel::from(filters)));
+                    let ui = self.ui();
+                    let global = ui.global::<ApiGlobal>();
+                    global.set_page_filters(ModelRc::new(VecModel::from(filters)));
+                    // The account's own filters sit past the podcasts, so move up.
+                    global.set_page_filter(SearchKind::filter(kind, true, signed_in));
                     self.reshow_page();
                 }
                 Route::Home | Route::HomeMood(_) | Route::Library => self.reshow_page(),

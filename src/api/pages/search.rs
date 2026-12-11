@@ -40,6 +40,8 @@ fn params(kind: SearchKind) -> &'static str {
         // With their own suffix, as the others' drops these filters.
         SearchKind::Podcasts => "EgWKAQJQAWoMEA4QChADEAQQCRAF",
         SearchKind::Episodes => "EgWKAQJIAWoMEA4QChADEAQQCRAF",
+        SearchKind::Library => "agIYBA%3D%3D",
+        SearchKind::Uploads => "agIYAw%3D%3D",
     }
 }
 
@@ -225,14 +227,50 @@ pub(super) async fn search_kind(
     let locale = q.resolved_locale();
     let lang = locale.hl();
     let gl = locale.gl().unwrap_or_default();
+    // The account's own matches change with its library, so only the app's
+    // page cache keeps them, where a library edit can drop them.
+    if kind.scoped() {
+        let mine = crate::api::signed_in(&q)?;
+        return scoped_page(&ask(&mine, query, Some(kind)).await?, query, lang);
+    }
     if let Some(cached) = cache.search_shelf(query, kind, lang, gl) {
         return Ok(cached);
     }
     let generation = cache.generation();
-    let shelf = first_page(&q, query, kind).await?;
-    let page = kind_page(&shelf, query, kind, lang)?;
+    let page = kind_page(&first_page(&q, query, kind).await?, query, kind, lang)?;
     cache.store_search_shelf(query, kind, lang, gl, page.clone(), generation);
     Ok(page)
+}
+
+/// The account's own matches, a section per shelf. Each holds its first
+/// page alone, as YouTube's few shelves here rarely go on.
+fn scoped_page(json: &str, query: &str, language: &str) -> Result<Page> {
+    let response: Response = serde_json::from_str(json).map_err(err)?;
+    let shelves = response.contents.tabbed_search_results_renderer.sections();
+    let sections: Vec<Section> = (shelves.into_iter())
+        .flat_map(|s| each::<SectionItem>(&s.contents))
+        .filter_map(|s| s.music_shelf_renderer)
+        .filter_map(|list| {
+            let tracks: Vec<Track> = tracks_in(&list, language).take(PLAYLIST_LIMIT).collect();
+            if tracks.is_empty() {
+                let cards = cards_in(&list, language).take(SEARCH_CARDS).collect();
+                return card_section(&list.title(), cards, CardLayout::Carousel);
+            }
+            Some(Section::Tracks {
+                title: list.title(),
+                tracks,
+                mode: QueueMode::Radio,
+                numbered: false,
+            })
+        })
+        .collect();
+    if sections.is_empty() {
+        return Err(no_results(query));
+    }
+    Ok(Page {
+        sections,
+        ..Default::default()
+    })
 }
 
 /// Adds the page `token` leads to; see `add_to_in`.
@@ -839,5 +877,54 @@ mod tests {
             [Section::Tracks { tracks, .. }] if tracks.len() == 1 && tracks[0].id == "song1"
         ));
         assert!(matches!(hit.more, Some(More::Search(ref tok)) if tok == "NEXT"));
+    }
+
+    #[test]
+    fn reads_the_selected_scope_shelf_by_shelf() {
+        let titled = |title: &str, rows: &[String]| {
+            shelf_of(rows, "[]").replacen(
+                r#"{"musicShelfRenderer":{"#,
+                &format!(r#"{{"musicShelfRenderer":{{"title":{{"runs":[{{"text":"{title}"}}]}},"#),
+                1,
+            )
+        };
+        let songs = titled("Songs", &[row("song1", &format!("[{ARTIST}]"), SONG, "")]);
+        let year = format!(r#"[{{"text":"Album"}},{DOT_RUN},{{"text":"1998"}}]"#);
+        let albums = titled("Albums", &[card_row("MPREb_a", "ALBUM", &year)]);
+        let tab = |selected: bool, sections: &[String]| {
+            format!(
+                r#"{{"tabRenderer":{{"selected":{selected},"content":{{"sectionListRenderer":{{"contents":[{}]}}}}}}}}"#,
+                sections.join(",")
+            )
+        };
+        let other = titled("Elsewhere", &[row("other", "[]", SONG, "")]);
+        let json = format!(
+            r#"{{"contents":{{"tabbedSearchResultsRenderer":{{"tabs":[{},{}]}}}}}}"#,
+            tab(false, &[other]),
+            tab(true, &[songs, albums]),
+        );
+        let page = scoped_page(&json, "q", "en").unwrap();
+        let [
+            Section::Tracks { title, tracks, .. },
+            Section::Cards {
+                title: cards_title,
+                cards,
+                ..
+            },
+        ] = page.sections.as_slice()
+        else {
+            panic!("a song shelf then a card shelf");
+        };
+        assert_eq!((title.as_str(), tracks[0].id.as_str()), ("Songs", "song1"));
+        assert_eq!(
+            (cards_title.as_str(), cards[0].id.as_str()),
+            ("Albums", "MPREb_a")
+        );
+        assert!(page.more.is_none());
+        let empty = format!(
+            r#"{{"contents":{{"tabbedSearchResultsRenderer":{{"tabs":[{}]}}}}}}"#,
+            tab(true, &[])
+        );
+        assert!(scoped_page(&empty, "q", "en").is_err());
     }
 }

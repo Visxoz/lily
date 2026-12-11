@@ -622,6 +622,9 @@ impl App {
         if action == "upload" {
             return self.pick_and_upload_songs();
         }
+        if let "export-csv" | "export-json" = action {
+            return self.export_playlist(action == "export-csv");
+        }
         if action == "new-playlist" {
             return self.open_new_playlist_dialog();
         }
@@ -787,7 +790,7 @@ impl App {
             .playlist(id)
             .map(|p| p.title.clone());
         if let Some(title) = title {
-            self.open_playlist_edit_dialog(id, &title, rename);
+            self.open_playlist_edit_dialog(id, &title, None, rename);
         }
     }
 

@@ -653,11 +653,14 @@ pub enum SearchKind {
     Playlists,
     Podcasts,
     Episodes,
+    /// The account's own matches, grouped as YouTube shelves them.
+    Library,
+    Uploads,
 }
 
 impl SearchKind {
-    /// Each kind in its declared order, as `filter` numbers them, by its label.
-    const ALL: [(Self, &'static str); 7] = [
+    /// Each kind in its declared order, by its label.
+    const ALL: [(Self, &'static str); 9] = [
         (Self::Songs, tr_noop!("Songs")),
         (Self::Videos, tr_noop!("Videos")),
         (Self::Artists, tr_noop!("Artists")),
@@ -665,28 +668,60 @@ impl SearchKind {
         (Self::Playlists, tr_noop!("Playlists")),
         (Self::Podcasts, tr_noop!("Podcasts")),
         (Self::Episodes, tr_noop!("Episodes")),
+        (Self::Library, tr_noop!("Library")),
+        (Self::Uploads, tr_noop!("Uploads")),
     ];
 
-    /// The search page's filters: All, then each kind.
-    pub fn filter_labels() -> impl Iterator<Item = &'static str> {
-        let all = std::iter::once(crate::i18n::tr!("All"));
-        all.chain(Self::ALL.iter().map(|&(_, label)| crate::i18n::text(label)))
+    /// Podcasts unless hidden, and the account's own only signed in.
+    pub fn offered(self, hides_podcasts: bool, signed_in: bool) -> bool {
+        match self {
+            Self::Podcasts | Self::Episodes => !hides_podcasts,
+            Self::Library | Self::Uploads => signed_in,
+            _ => true,
+        }
     }
 
-    /// The kind the filter at `index` shows, none for All at 0.
-    pub fn from_filter(index: i32) -> Option<Self> {
-        let i = usize::try_from(index.checked_sub(1)?).ok()?;
-        Self::ALL.get(i).map(|&(kind, _)| kind)
+    /// The search page's filters as offered: All, then each kind.
+    fn filters(
+        hides_podcasts: bool,
+        signed_in: bool,
+    ) -> impl Iterator<Item = (Option<Self>, &'static str)> {
+        let all = std::iter::once((None, tr_noop!("All")));
+        let kinds = (Self::ALL.into_iter())
+            .filter(move |(kind, _)| kind.offered(hides_podcasts, signed_in))
+            .map(|(kind, label)| (Some(kind), label));
+        all.chain(kinds)
     }
 
-    /// The filter showing `kind`.
-    pub fn filter(kind: Option<Self>) -> i32 {
-        kind.map_or(0, |k| k as i32 + 1)
+    pub fn filter_labels(
+        hides_podcasts: bool,
+        signed_in: bool,
+    ) -> impl Iterator<Item = &'static str> {
+        Self::filters(hides_podcasts, signed_in).map(|(_, label)| crate::i18n::text(label))
+    }
+
+    /// What the filter at `index` shows, `Some(None)` being All; none past the end.
+    pub fn from_filter(index: i32, hides_podcasts: bool, signed_in: bool) -> Option<Option<Self>> {
+        let i = usize::try_from(index).ok()?;
+        Self::filters(hides_podcasts, signed_in)
+            .nth(i)
+            .map(|(kind, _)| kind)
+    }
+
+    /// The filter showing `kind`, All should it not be offered.
+    pub fn filter(kind: Option<Self>, hides_podcasts: bool, signed_in: bool) -> i32 {
+        (Self::filters(hides_podcasts, signed_in).position(|(k, _)| k == kind))
+            .map_or(0, |i| i as i32)
     }
 
     /// Songs, videos and episodes list as songs; the rest as cards.
     pub fn songs(self) -> bool {
         matches!(self, Self::Songs | Self::Videos | Self::Episodes)
+    }
+
+    /// The account's own, mixing songs and cards in shelves.
+    pub fn scoped(self) -> bool {
+        matches!(self, Self::Library | Self::Uploads)
     }
 }
 
@@ -923,15 +958,32 @@ mod tests {
 
     #[test]
     fn search_filters_map_to_kinds_and_back() {
-        assert_eq!(SearchKind::from_filter(0), None);
-        assert_eq!(SearchKind::filter(None), 0);
-        for (i, (kind, _)) in SearchKind::ALL.into_iter().enumerate() {
-            let index = i as i32 + 1;
-            assert_eq!(SearchKind::from_filter(index), Some(kind));
-            assert_eq!(SearchKind::filter(Some(kind)), index);
+        for (hides, signed_in, count) in [(false, true, 10), (false, false, 8), (true, true, 8)] {
+            assert_eq!(SearchKind::from_filter(0, hides, signed_in), Some(None));
+            assert_eq!(SearchKind::filter(None, hides, signed_in), 0);
+            assert_eq!(SearchKind::filter_labels(hides, signed_in).count(), count);
+            for i in 1..count as i32 {
+                let kind = SearchKind::from_filter(i, hides, signed_in).unwrap();
+                assert!(kind.is_some_and(|k| k.offered(hides, signed_in)));
+                assert_eq!(SearchKind::filter(kind, hides, signed_in), i);
+            }
+            assert_eq!(
+                SearchKind::from_filter(count as i32, hides, signed_in),
+                None
+            );
+            assert_eq!(SearchKind::from_filter(-1, hides, signed_in), None);
         }
-        assert_eq!(SearchKind::from_filter(8), None);
-        assert_eq!(SearchKind::from_filter(-1), None);
+        let library = Some(SearchKind::Library);
+        assert_eq!(
+            SearchKind::filter(library, true, true),
+            6,
+            "past the hidden podcasts"
+        );
+        assert_eq!(
+            SearchKind::filter(library, false, false),
+            0,
+            "signed out, All"
+        );
     }
 
     #[test]

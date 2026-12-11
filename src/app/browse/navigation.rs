@@ -30,10 +30,6 @@ pub(super) fn explore_artists_loading() -> bool {
     EXPLORE_ARTISTS_ACTIVE.with(Cell::get)
 }
 
-fn search_filter_count(hides_podcasts: bool) -> usize {
-    if hides_podcasts { 6 } else { 8 }
-}
-
 /// Whether an expired copy shows while it reloads: any page loaded whole,
 /// including scroll-paged lists that finished, so stale continuations never show.
 fn shows_expired(page: &Page) -> bool {
@@ -181,13 +177,10 @@ impl App {
         let (generation, from_search, hides_podcasts) = {
             let mut state = self.state.borrow_mut();
             let hides_podcasts = state.settings.hides_podcasts;
-            if hides_podcasts
-                && let Route::Search(
-                    query,
-                    Some(api::SearchKind::Podcasts | api::SearchKind::Episodes),
-                ) = route
+            if let Route::Search(query, Some(kind)) = &mut route
+                && !kind.offered(hides_podcasts, state.signed_in)
             {
-                route = Route::Search(query, None);
+                route = Route::Search(std::mem::take(query), None);
             }
             // Mood feeds are the account's, so Back or a reload signed out lands on Home.
             if !state.signed_in && matches!(route, Route::HomeMood(_)) {
@@ -262,6 +255,7 @@ impl App {
                 | Route::ReleaseRadar
                 | Route::Uploads(_) => "grid",
                 Route::Search(_, None) => "search",
+                Route::Search(_, Some(kind)) if kind.scoped() => "search",
                 Route::Search(_, Some(kind)) if kind.songs() => "songs",
                 Route::Search(..) => "cards",
             }
@@ -281,16 +275,13 @@ impl App {
         match &route {
             Route::Search(query, kind) => {
                 ui.set_search_text(query.into());
-                let expected = search_filter_count(hides_podcasts);
-                // Kept from the search before unless podcast visibility changed.
-                if !from_search || global.get_page_filters().row_count() != expected {
-                    let filters: Vec<SharedString> = api::SearchKind::filter_labels()
-                        .take(expected)
-                        .map(Into::into)
-                        .collect();
+                let labels = || api::SearchKind::filter_labels(hides_podcasts, signed_in);
+                // Kept from the search before unless podcasts or the sign-in changed.
+                if !from_search || global.get_page_filters().row_count() != labels().count() {
+                    let filters: Vec<SharedString> = labels().map(Into::into).collect();
                     global.set_page_filters(ModelRc::new(VecModel::from(filters)));
                 }
-                global.set_page_filter(api::SearchKind::filter(*kind));
+                global.set_page_filter(api::SearchKind::filter(*kind, hides_podcasts, signed_in));
             }
             Route::Replay(period) => {
                 ui.set_search_text(SharedString::new());
@@ -1434,12 +1425,12 @@ impl App {
             let state = self.state.borrow();
             match &state.route {
                 Route::Search(query, shown) => {
-                    if index < 0
-                        || index as usize >= search_filter_count(state.settings.hides_podcasts)
-                    {
+                    let hides_podcasts = state.settings.hides_podcasts;
+                    let Some(kind) =
+                        api::SearchKind::from_filter(index, hides_podcasts, state.signed_in)
+                    else {
                         return;
-                    }
-                    let kind = api::SearchKind::from_filter(index);
+                    };
                     if *shown == kind {
                         return;
                     }
@@ -1466,11 +1457,37 @@ impl App {
         self.navigate(route, false);
     }
 
-    pub(in crate::app) fn forget_search(&self, query: &str) {
-        let removed = self.state.borrow_mut().searches.remove(query);
-        if removed {
-            self.recent_searches_changed();
+    /// Drops a recent search here and, signed in, from the account's
+    /// YouTube search history too.
+    pub(in crate::app) fn forget_search(self: &Rc<Self>, query: &str) {
+        let (removed, account) = {
+            let mut state = self.state.borrow_mut();
+            let removed = state.searches.remove(query);
+            (removed, state.signed_in.then_some(state.account))
+        };
+        if !removed {
+            return;
         }
+        self.recent_searches_changed();
+        let Some(account) = account else {
+            return;
+        };
+        let api = self.api.clone();
+        let query = query.to_owned();
+        self.spawn(
+            async move { api.forget_search(&query).await },
+            move |app, result| {
+                // Signed in or out meanwhile, it was another account's.
+                if let Err(e) = result
+                    && app.state.borrow().account == account
+                {
+                    app.toast(tr!(
+                        "Couldn't remove it from your YouTube search history: {}",
+                        e
+                    ));
+                }
+            },
+        );
     }
 
     /// Saves the recent searches at once rather than through

@@ -333,13 +333,19 @@ impl Api {
         self.edit_playlist(playlist_id, &[action]).await
     }
 
-    pub async fn rename_playlist(&self, playlist_id: &str, title: &str) -> Result<()> {
-        let title = title.trim();
-        if title.is_empty() {
-            return Err("a playlist needs a name".into());
+    /// Renames one of the account's playlists and sets its description in
+    /// one call; `None` leaves either as it is.
+    pub async fn edit_playlist_details(
+        &self,
+        playlist_id: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<()> {
+        let actions = details_actions(title, description)?;
+        if actions.is_empty() {
+            return Ok(());
         }
-        let action = json!({ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title });
-        self.edit_playlist(playlist_id, &[action]).await
+        self.edit_playlist(playlist_id, &actions).await
     }
 
     pub async fn set_playlist_privacy(
@@ -405,9 +411,9 @@ impl Api {
         }
     }
 
-    /// Takes a play out of the account's YouTube history by its History
-    /// row's token, which YouTube can't undo.
-    pub async fn remove_from_history(&self, token: &str) -> Result<()> {
+    /// Sends a menu's feedback token, failing with `kept` should YouTube say
+    /// it did nothing.
+    async fn feedback(&self, token: &str, kept: &str) -> Result<()> {
         let reply = self
             .edit(
                 "feedback",
@@ -415,16 +421,150 @@ impl Api {
                 masks::FEEDBACK_RESPONSE,
             )
             .await?;
-        if history_kept(&reply) {
-            Err("YouTube kept the song in your history".into())
+        if refused(&reply) {
+            Err(kept.into())
         } else {
             Ok(())
         }
     }
+
+    /// Takes a play out of the account's YouTube history by its History
+    /// row's token, which YouTube can't undo.
+    pub async fn remove_from_history(&self, token: &str) -> Result<()> {
+        self.feedback(token, "YouTube kept the song in your history")
+            .await
+    }
+
+    /// Whether a song is in the library, read off the menu YouTube's queue
+    /// gives it.
+    pub async fn song_library(&self, video_id: &str) -> Result<SongLibrary> {
+        let body = json!({ "videoIds": [super::video_id(video_id)?] });
+        let json = self
+            .edit("music/get_queue", body, masks::SONG_LIBRARY)
+            .await?;
+        parse_song_library(&json).ok_or_else(|| "YouTube can't keep this song".into())
+    }
+
+    /// Saves a song to the library or takes it out, by one of `SongLibrary`'s tokens.
+    pub async fn set_song_library(&self, token: &str) -> Result<()> {
+        self.feedback(token, "YouTube didn't make the change").await
+    }
+
+    /// Takes `query` out of the account's YouTube search history, should it
+    /// be there.
+    pub async fn forget_search(&self, query: &str) -> Result<()> {
+        let body = json!({ "input": query });
+        let json = self
+            .edit("music/get_search_suggestions", body, masks::SEARCH_HISTORY)
+            .await?;
+        match history_token(&json, query) {
+            Some(token) => {
+                self.feedback(&token, "YouTube kept the search in your history")
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+/// A song's place in the library, with the tokens its menu carries to
+/// change that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SongLibrary {
+    pub saved: bool,
+    pub add: String,
+    pub remove: String,
+}
+
+impl SongLibrary {
+    /// The token that flips it.
+    pub fn toggle(&self) -> &str {
+        if self.saved { &self.remove } else { &self.add }
+    }
+}
+
+/// The queued song's library toggle; its default icon says which way it is.
+fn parse_song_library(json: &str) -> Option<SongLibrary> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let content = v.pointer("/queueDatas/0/content")?;
+    let song = (content.get("playlistPanelVideoRenderer")).or_else(|| {
+        content.pointer(
+            "/playlistPanelVideoWrapperRenderer/primaryRenderer/playlistPanelVideoRenderer",
+        )
+    })?;
+    let items = song.pointer("/menu/menuRenderer/items")?.as_array()?;
+    items.iter().find_map(|item| {
+        let toggle = item.get("toggleMenuServiceItemRenderer")?;
+        let saved = match toggle.pointer("/defaultIcon/iconType")?.as_str()? {
+            "LIBRARY_ADD" => false,
+            "LIBRARY_SAVED" => true,
+            _ => return None,
+        };
+        let token = |endpoint: &str| {
+            let token = toggle
+                .get(endpoint)?
+                .pointer("/feedbackEndpoint/feedbackToken")?;
+            token.as_str().map(str::to_owned)
+        };
+        let (shown, other) = (
+            token("defaultServiceEndpoint")?,
+            token("toggledServiceEndpoint")?,
+        );
+        let (add, remove) = if saved {
+            (other, shown)
+        } else {
+            (shown, other)
+        };
+        Some(SongLibrary { saved, add, remove })
+    })
+}
+
+/// The removal token of the account's past search for `query`, whatever its capitals.
+fn history_token(json: &str, query: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let query = query.trim();
+    (v["contents"].as_array()?.iter())
+        .filter_map(|s| {
+            s.pointer("/searchSuggestionsSectionRenderer/contents")?
+                .as_array()
+        })
+        .flatten()
+        .filter_map(|item| item.get("historySuggestionRenderer"))
+        .find(|past| {
+            let text = &past["suggestion"];
+            let said: String = match text["simpleText"].as_str() {
+                Some(simple) => simple.to_owned(),
+                None => (text["runs"].as_array().into_iter().flatten())
+                    .filter_map(|run| run["text"].as_str())
+                    .collect(),
+            };
+            super::model::folded(said.trim()).eq(super::model::folded(query))
+        })?
+        .pointer("/serviceEndpoint/feedbackEndpoint/feedbackToken")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The edits setting a playlist's name and description, a blank name refused.
+fn details_actions(title: Option<&str>, description: Option<&str>) -> Result<Vec<Value>> {
+    let mut actions = Vec::with_capacity(2);
+    if let Some(title) = title.map(str::trim) {
+        if title.is_empty() {
+            return Err("a playlist needs a name".into());
+        }
+        actions.push(json!({ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title }));
+    }
+    if let Some(description) = description {
+        actions.push(json!({
+            "action": "ACTION_SET_PLAYLIST_DESCRIPTION",
+            "playlistDescription": description.trim(),
+        }));
+    }
+    Ok(actions)
 }
 
 /// Only an answer saying so is a refusal, as YouTube's carries little else.
-fn history_kept(reply: &str) -> bool {
+fn refused(reply: &str) -> bool {
     serde_json::from_str::<Value>(reply).is_ok_and(|v| {
         (v["feedbackResponses"].as_array())
             .is_some_and(|r| r.iter().any(|r| r["isProcessed"] == false))
@@ -524,9 +664,76 @@ pub(super) mod tests {
     fn only_an_answer_saying_so_keeps_a_play() {
         let answer =
             |processed| format!(r#"{{"feedbackResponses":[{{"isProcessed":{processed}}}]}}"#);
-        assert!(!history_kept(&answer(true)));
-        assert!(!history_kept("{}"));
-        assert!(history_kept(&answer(false)));
+        assert!(!refused(&answer(true)));
+        assert!(!refused("{}"));
+        assert!(refused(&answer(false)));
+    }
+
+    fn queued(icon: &str, wrapped: bool) -> String {
+        let toggle = format!(
+            r#"{{"menu":{{"menuRenderer":{{"items":[
+              {{"toggleMenuServiceItemRenderer":{{"defaultIcon":{{"iconType":"KEEP"}},
+                "defaultServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"pin"}}}},
+                "toggledServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"unpin"}}}}}}}},
+              {{"toggleMenuServiceItemRenderer":{{"defaultIcon":{{"iconType":"{icon}"}},
+                "defaultServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"first"}}}},
+                "toggledServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"second"}}}}}}}}]}}}}}}"#
+        );
+        let song = format!(r#"{{"playlistPanelVideoRenderer":{toggle}}}"#);
+        let content = if wrapped {
+            format!(r#"{{"playlistPanelVideoWrapperRenderer":{{"primaryRenderer":{song}}}}}"#)
+        } else {
+            song
+        };
+        format!(r#"{{"queueDatas":[{{"content":{content}}}]}}"#)
+    }
+
+    #[test]
+    fn reads_whether_a_song_is_in_the_library() {
+        let out = parse_song_library(&queued("LIBRARY_ADD", false)).unwrap();
+        assert_eq!(
+            out,
+            SongLibrary {
+                saved: false,
+                add: "first".into(),
+                remove: "second".into()
+            }
+        );
+        assert_eq!(out.toggle(), "first");
+        let saved = parse_song_library(&queued("LIBRARY_SAVED", true)).unwrap();
+        assert!(saved.saved, "found inside a wrapper too");
+        assert_eq!(
+            (saved.add.as_str(), saved.remove.as_str()),
+            ("second", "first")
+        );
+        assert_eq!(saved.toggle(), "first");
+        assert_eq!(parse_song_library(&queued("KEEP_OFF", false)), None);
+        assert_eq!(parse_song_library("{}"), None);
+    }
+
+    #[test]
+    fn finds_a_past_search_by_any_capitals() {
+        let json = r#"{"contents":[{"searchSuggestionsSectionRenderer":{"contents":[
+            {"historySuggestionRenderer":{"suggestion":{"runs":[{"text":"aesp","bold":true},{"text":"a"}]},
+              "serviceEndpoint":{"feedbackEndpoint":{"feedbackToken":"T1"}}}},
+            {"historySuggestionRenderer":{"suggestion":{"simpleText":"Aespa Drama"},
+              "serviceEndpoint":{"feedbackEndpoint":{"feedbackToken":"T2"}}}}]}}]}"#;
+        assert_eq!(history_token(json, " AESPA ").as_deref(), Some("T1"));
+        assert_eq!(history_token(json, "aespa drama").as_deref(), Some("T2"));
+        assert_eq!(history_token(json, "aesp"), None, "only the whole search");
+        assert_eq!(history_token("{}", "aespa"), None);
+    }
+
+    #[test]
+    fn sets_a_playlists_name_and_description() {
+        assert!(details_actions(None, None).unwrap().is_empty());
+        assert!(details_actions(Some("  "), Some("x")).is_err());
+        let both = details_actions(Some(" Road trip "), Some(" Long drives\n")).unwrap();
+        assert_eq!(both[0]["playlistName"], "Road trip");
+        assert_eq!(both[1]["action"], "ACTION_SET_PLAYLIST_DESCRIPTION");
+        assert_eq!(both[1]["playlistDescription"], "Long drives");
+        let cleared = details_actions(None, Some("")).unwrap();
+        assert_eq!(cleared.len(), 1, "an empty description clears it");
     }
 
     #[test]
@@ -865,8 +1072,11 @@ pub(super) mod tests {
             .expect("removed");
         eprintln!("removed {}", first[1]);
         let renamed = format!("{title} renamed");
-        api.rename_playlist(&id, &renamed).await.expect("renamed");
-        eprintln!("renamed it {renamed:?}");
+        let described = "Made by a test";
+        api.edit_playlist_details(&id, Some(&renamed), Some(described))
+            .await
+            .expect("renamed and described");
+        eprintln!("renamed it {renamed:?} and described it");
         let privacy = match api
             .set_playlist_privacy(&id, PlaylistPrivacy::Unlisted)
             .await
@@ -886,6 +1096,7 @@ pub(super) mod tests {
         let header = page.header.as_ref().expect("a header");
         assert_eq!(ids(&page), [first[2], first[0]]);
         assert_eq!(header.title, renamed);
+        assert_eq!(header.description.as_deref(), Some(described));
         assert_eq!(header.privacy, Some(privacy));
         eprintln!("the reloaded page has the edits");
     }

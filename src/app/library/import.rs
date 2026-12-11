@@ -1,6 +1,6 @@
 //! A playlist imported from a CSV file or Spotify: each song matched to
 //! YouTube Music's by a search, a few at a time, then saved as a private
-//! playlist.
+//! playlist. Also a playlist exported to a CSV or JSON file.
 
 use std::{collections::HashSet, rc::Rc};
 
@@ -10,13 +10,14 @@ use tokio::task::AbortHandle;
 use crate::{
     ImportItem, PlaylistImport,
     api::{
-        self, Track,
+        self, Route, Track,
         import::{self, ImportRow, MAX_ROWS},
     },
     app::App,
     i18n::{self, tr, trn},
     motion::SpotifyPlaylist,
-    platform::file_dialog::Pick,
+    platform::file_dialog::{self, Pick},
+    settings,
 };
 
 /// Searches asked at once, so YouTube isn't sent a burst.
@@ -338,6 +339,58 @@ impl App {
             |app, (name, read)| match read {
                 Ok((rows, cut)) => app.start_import(name, rows, cut),
                 Err(e) => app.toast(e),
+            },
+        );
+    }
+
+    /// Writes the playlist shown to a CSV or JSON file picked first, loading
+    /// the songs the page doesn't hold yet.
+    pub(in crate::app) fn export_playlist(self: &Rc<Self>, csv: bool) {
+        let (id, title, shown) = {
+            let state = self.state.borrow();
+            let (Route::Playlist(id), Some(header)) = (&state.route, &state.page.header) else {
+                return;
+            };
+            let tracks = state.page.header_tracks();
+            // Under the cap and whole, the page has every song already.
+            let whole = state.page.more.is_none() && tracks.len() < api::PLAYLIST_LIMIT;
+            (
+                id.clone(),
+                header.title.clone(),
+                whole.then(|| tracks.to_vec()),
+            )
+        };
+        let name = format!(
+            "{}.{}",
+            file_dialog::file_stem(&title),
+            if csv { "csv" } else { "json" }
+        );
+        self.pick(
+            Pick::Save(name),
+            |path| path,
+            move |app, path| {
+                let api = app.api.clone();
+                app.spawn(
+                    async move {
+                        let tracks = match shown {
+                            Some(tracks) => tracks,
+                            None => api.whole_playlist(&id).await?,
+                        };
+                        let bytes = if csv {
+                            api::export::csv(&tracks)
+                        } else {
+                            api::export::json(&tracks)
+                        };
+                        settings::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+                        Ok(tracks.len())
+                    },
+                    |app, written: api::Result<usize>| match written {
+                        Ok(n) => {
+                            app.toast(trn!("Exported {n} song", "Exported {n} songs", n as u64))
+                        }
+                        Err(e) => app.toast(tr!("Couldn't export the playlist: {}", e)),
+                    },
+                );
             },
         );
     }

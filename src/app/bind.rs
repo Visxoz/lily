@@ -594,10 +594,14 @@ impl App {
             ));
         on!(api.on_rate, |app, id, rating| app
             .rate(id.to_string(), Rating::from_index(rating)));
+        on!(api.on_ask_song_library, |app, id| app
+            .ask_song_library(id.to_string()));
+        on!(api.on_toggle_song_library, |app, id| app
+            .toggle_song_library(id.to_string()));
         on!(api.on_save_to_playlist, |app, id| app
             .open_playlist_picker(id.to_string()));
-        on!(on_rename_playlist, |app, id, name| app
-            .rename_playlist(id.to_string(), &name));
+        on!(on_rename_playlist, |app, id, name, description| app
+            .rename_playlist(id.to_string(), &name, &description));
         on!(on_delete_playlist, |app, id| app
             .delete_playlist(id.to_string()));
         on!(on_delete_upload, |app, entity| app

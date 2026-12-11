@@ -196,6 +196,9 @@ export component QueueRow inherits Rectangle {
                 root.song-block-label = Api.song-block-label(root.item.id);
                 root.song-listened-label = Api.song-listened-label(root.item.id);
                 root.pin-label = Api.pin-label("song", root.item.id);
+                if root.youtube {
+                    Api.ask-song-library(root.item.id);
+                }
                 menu.show();
             }
             // Sent with no button, as the grab is lost.

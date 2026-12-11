@@ -107,6 +107,9 @@ export component TrackRow inherits Rectangle {
         root.song-block-label = Api.track-song-block-label(root.section, root.index);
         root.listened-label = Api.track-listened-label(root.section, root.index);
         root.pin-label = Api.pin-label("song", root.track.id);
+        if root.youtube {
+            Api.ask-song-library(root.track.id);
+        }
         menu.show();
     }
 

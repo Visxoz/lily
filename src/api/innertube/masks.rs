@@ -452,6 +452,9 @@ macro_rules! mask {
     (panel_length) => {
         concat!("playlistPanelVideoRenderer(videoId,lengthText", mask!(text_plain), ")")
     };
+    (library_toggle) => {
+        "playlistPanelVideoRenderer.menu.menuRenderer.items.toggleMenuServiceItemRenderer(defaultIcon.iconType,defaultServiceEndpoint.feedbackEndpoint.feedbackToken,toggledServiceEndpoint.feedbackEndpoint.feedbackToken)"
+    };
     (watch_next_tab) => {
         "contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.tabRenderer"
     };
@@ -961,7 +964,7 @@ pub const SEARCH_TOP_RESULT: &str = concat!(
 /// Filtered search shelf for one `SearchKind`.
 pub const SEARCH_FILTERED: &str = concat!(
     mask!(ctx_anon),
-    ",contents.tabbedSearchResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents.musicShelfRenderer(title",
+    ",contents.tabbedSearchResultsRenderer.tabs.tabRenderer(selected,content.sectionListRenderer.contents.musicShelfRenderer(title",
     mask!(text_plain),
     ",",
     mask!(cont_data),
@@ -969,7 +972,7 @@ pub const SEARCH_FILTERED: &str = concat!(
     mask!(list_item),
     ",",
     mask!(multi_row),
-    "))"
+    ")))"
 );
 
 /// Continuation batch for `/search` (`SearchResponse` has no `onResponseReceivedActions`).
@@ -988,6 +991,14 @@ pub const SEARCH_CONTINUATION: &str = concat!(
 pub const SEARCH_SUGGESTIONS: &str = concat!(
     "contents.searchSuggestionsSectionRenderer.contents.searchSuggestionRenderer.suggestion",
     mask!(text_plain)
+);
+
+/// The account's past searches among the suggestions, each with its removal token.
+pub const SEARCH_HISTORY: &str = concat!(
+    "responseContext.serviceTrackingParams,",
+    "contents.searchSuggestionsSectionRenderer.contents.historySuggestionRenderer(suggestion",
+    mask!(text_plain),
+    ",serviceEndpoint.feedbackEndpoint.feedbackToken)"
 );
 
 // Library, History & Uploads
@@ -1201,6 +1212,15 @@ pub const EDIT_PLAYLIST_RESPONSE: &str = "responseContext.serviceTrackingParams,
 pub const FEEDBACK_RESPONSE: &str =
     "responseContext.serviceTrackingParams,feedbackResponses.isProcessed";
 
+/// A song's library button from `music/get_queue`: its state and both tokens.
+pub const SONG_LIBRARY: &str = concat!(
+    "responseContext.serviceTrackingParams,queueDatas.content(",
+    mask!(library_toggle),
+    ",playlistPanelVideoWrapperRenderer.primaryRenderer.",
+    mask!(library_toggle),
+    ")"
+);
+
 // Account, Replays & Player
 
 /// Current profile picture from `WEB /guide`.
@@ -1272,6 +1292,7 @@ mod tests {
             ("SEARCH_FILTERED", SEARCH_FILTERED),
             ("SEARCH_CONTINUATION", SEARCH_CONTINUATION),
             ("SEARCH_SUGGESTIONS", SEARCH_SUGGESTIONS),
+            ("SEARCH_HISTORY", SEARCH_HISTORY),
             ("LIBRARY_SHELF", LIBRARY_SHELF),
             ("LIKED_MUSIC_CARD", LIKED_MUSIC_CARD),
             ("HISTORY", HISTORY),
@@ -1292,6 +1313,7 @@ mod tests {
             ("EDIT_RESPONSE", EDIT_RESPONSE),
             ("EDIT_PLAYLIST_RESPONSE", EDIT_PLAYLIST_RESPONSE),
             ("FEEDBACK_RESPONSE", FEEDBACK_RESPONSE),
+            ("SONG_LIBRARY", SONG_LIBRARY),
             ("GUIDE_PHOTO", GUIDE_PHOTO),
             ("ACCOUNT_MENU", ACCOUNT_MENU),
             ("SESSION_CHECK", SESSION_CHECK),

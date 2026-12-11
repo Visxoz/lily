@@ -738,11 +738,20 @@ impl App {
         );
     }
 
-    /// Opens the shared rename or delete confirmation dialog for a playlist.
-    pub(in crate::app) fn open_playlist_edit_dialog(&self, id: &str, title: &str, rename: bool) {
+    /// Opens the shared rename or delete confirmation dialog for a playlist;
+    /// a YouTube one's rename edits its `description` too.
+    pub(in crate::app) fn open_playlist_edit_dialog(
+        &self,
+        id: &str,
+        title: &str,
+        description: Option<&str>,
+        rename: bool,
+    ) {
         let ui = self.ui();
         ui.set_edit_playlist(s(id));
         ui.set_edit_title(s(title));
+        ui.set_edit_describes(description.is_some());
+        ui.set_edit_description(s(description.unwrap_or_default()));
         if rename {
             ui.set_rename_open(true);
         } else {
@@ -764,7 +773,7 @@ impl App {
                 }
             };
             if let Some((id, title)) = local {
-                self.open_playlist_edit_dialog(&id, &title, action == "rename");
+                self.open_playlist_edit_dialog(&id, &title, None, action == "rename");
                 return;
             }
         }
@@ -776,15 +785,20 @@ impl App {
             "unlisted" => PlaylistPrivacy::Unlisted,
             "private" => PlaylistPrivacy::Private,
             "rename" | "delete" => {
-                let title = self
-                    .state
-                    .borrow()
-                    .page
-                    .header
-                    .as_ref()
-                    .map(|h| h.title.clone())
-                    .unwrap_or_default();
-                self.open_playlist_edit_dialog(&target.id, &title, action == "rename");
+                let (title, description) = {
+                    let state = self.state.borrow();
+                    let header = state.page.header.as_ref();
+                    (
+                        header.map(|h| h.title.clone()).unwrap_or_default(),
+                        header.and_then(|h| h.description.clone()),
+                    )
+                };
+                self.open_playlist_edit_dialog(
+                    &target.id,
+                    &title,
+                    Some(description.as_deref().unwrap_or_default()),
+                    action == "rename",
+                );
                 return;
             }
             _ => return,
@@ -829,13 +843,28 @@ impl App {
         );
     }
 
-    pub(in crate::app) fn rename_playlist(self: &Rc<Self>, id: String, name: &str) {
-        let name = name.trim().to_owned();
-        if name.is_empty() || name == self.ui().get_edit_title().as_str() {
+    /// Renames a playlist and, for a YouTube one, sets its description;
+    /// only what changed is sent.
+    pub(in crate::app) fn rename_playlist(
+        self: &Rc<Self>,
+        id: String,
+        name: &str,
+        description: &str,
+    ) {
+        let ui = self.ui();
+        let name = name.trim();
+        let description = description.trim();
+        let renamed = (name != ui.get_edit_title().as_str()).then(|| name.to_owned());
+        let described = (ui.get_edit_describes()
+            && description != ui.get_edit_description().trim())
+        .then(|| description.to_owned());
+        if name.is_empty() || (renamed.is_none() && described.is_none()) {
             return;
         }
         if self.state.borrow().local_library.playlist(&id).is_some() {
-            self.rename_local_playlist(id, name);
+            if let Some(name) = renamed {
+                self.rename_local_playlist(id, name);
+            }
             return;
         }
         let target = Target {
@@ -843,19 +872,30 @@ impl App {
             account: self.state.borrow().account,
         };
         let api = self.api.clone();
-        let (id, title) = (target.id.clone(), name.clone());
+        let (id, title, about) = (target.id.clone(), renamed.clone(), described.clone());
         self.spawn(
-            async move { api.rename_playlist(&id, &title).await },
+            async move {
+                api.edit_playlist_details(&id, title.as_deref(), about.as_deref())
+                    .await
+            },
             move |app, result| match result {
                 Ok(()) => {
                     let shown = app.edit_page(&target, |page| {
                         if let Some(header) = &mut page.header {
-                            header.title.clone_from(&name);
+                            if let Some(name) = &renamed {
+                                header.title.clone_from(name);
+                            }
+                            if let Some(about) = &described {
+                                header.description = (!about.is_empty()).then(|| about.clone());
+                            }
                         }
                     });
                     if shown.is_some() {
                         app.header_changed();
                     }
+                    let Some(name) = renamed else {
+                        return;
+                    };
                     if app.state.borrow().account != target.account {
                         return;
                     }
@@ -879,7 +919,10 @@ impl App {
                     });
                     app.refresh_library_view();
                 }
-                Err(e) => app.toast(tr!("Couldn't rename the playlist: {}", e)),
+                Err(e) if renamed.is_some() => {
+                    app.toast(tr!("Couldn't rename the playlist: {}", e));
+                }
+                Err(e) => app.toast(tr!("Couldn't change the playlist's description: {}", e)),
             },
         );
     }

@@ -12,7 +12,12 @@ mod radar;
 pub(super) mod replay;
 mod uploads;
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -26,6 +31,9 @@ use crate::{
     i18n::{self, tr, trn},
 };
 use local_library::created_playlist_card;
+
+/// How long a song's library state is trusted before its menu asks again.
+const SONG_LIBRARY_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct PickerSession {
@@ -332,6 +340,125 @@ impl App {
                         global.set_playing_rating(before.index());
                     }
                     app.toast(tr!("Couldn't rate the song: {}", e));
+                }
+            },
+        );
+    }
+
+    /// The menu's library entry for `id`: 0 hides it, 1 offers saving, 2 removing.
+    fn show_song_library(&self, id: &str, saved: Option<bool>) {
+        let ui = self.ui();
+        let global = ui.global::<ApiGlobal>();
+        global.set_library_song(id.into());
+        global.set_library_song_state(saved.map_or(0, |saved| 1 + i32::from(saved)));
+    }
+
+    /// Asks, as a song menu opens, whether its song is in the library, so the
+    /// menu can offer to save or remove it.
+    pub(super) fn ask_song_library(self: &Rc<Self>, id: String) {
+        let (generation, account) = {
+            let mut state = self.state.borrow_mut();
+            let account = state.account;
+            // Known from a moment ago, or still being changed.
+            let known = state.library_edits.contains(&id)
+                || (state.song_library.as_ref()).is_some_and(|(of, song, _, at)| {
+                    *of == account && *song == id && at.elapsed() < SONG_LIBRARY_TTL
+                });
+            if !state.signed_in || known || !api::is_video_id(&id) {
+                return;
+            }
+            state.song_library_generation += 1;
+            state.song_library = None;
+            (state.song_library_generation, account)
+        };
+        self.show_song_library(&id, None);
+        let api = self.api.clone();
+        let asked = id.clone();
+        self.spawn(
+            async move { api.song_library(&asked).await },
+            move |app, found| {
+                {
+                    let state = app.state.borrow();
+                    if state.song_library_generation != generation || state.account != account {
+                        return;
+                    }
+                }
+                match found {
+                    Ok(library) => {
+                        app.show_song_library(&id, Some(library.saved));
+                        app.state.borrow_mut().song_library =
+                            Some((account, id, library, Instant::now()));
+                    }
+                    Err(e) => log::debug!("could not tell whether the song is saved: {e}"),
+                }
+            },
+        );
+    }
+
+    /// Saves the menu's song to the library or takes it out: shown at once,
+    /// and put back should YouTube refuse.
+    pub(super) fn toggle_song_library(self: &Rc<Self>, id: String) {
+        let (token, saved, account) = {
+            let mut state = self.state.borrow_mut();
+            let account = state.account;
+            let Some((_, _, library, _)) = (state.song_library.as_ref())
+                .filter(|(of, song, ..)| *of == account && *song == id)
+            else {
+                return;
+            };
+            let (token, saved) = (library.toggle().to_owned(), library.saved);
+            if !state.library_edits.insert(id.clone()) {
+                return;
+            }
+            (token, saved, account)
+        };
+        self.show_song_library(&id, Some(!saved));
+        let api = self.api.clone();
+        self.spawn(
+            async move { api.set_song_library(&token).await },
+            move |app, result| {
+                let mut state = app.state.borrow_mut();
+                state.library_edits.remove(&id);
+                if state.account != account {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if let Some((_, song, library, at)) = &mut state.song_library
+                            && *song == id
+                        {
+                            library.saved = !saved;
+                            *at = Instant::now();
+                        }
+                        state.songs_revision += 1;
+                        // Library-scoped searches hold the old membership.
+                        let stale: Vec<Route> = (state.page_cache.keys())
+                            .filter(|r| matches!(r, Route::Search(_, Some(k)) if k.scoped()))
+                            .cloned()
+                            .collect();
+                        drop(state);
+                        for route in stale.iter().chain([&Route::LibrarySongs]) {
+                            app.forget_page(route);
+                        }
+                        app.toast(if saved {
+                            tr!("Removed from your library")
+                        } else {
+                            tr!("Saved to your library")
+                        });
+                    }
+                    Err(e) => {
+                        drop(state);
+                        // Put back, unless the menu has moved on to another song.
+                        let ui = app.ui();
+                        if ui.global::<ApiGlobal>().get_library_song() == id.as_str() {
+                            app.show_song_library(&id, Some(saved));
+                        }
+                        app.toast(if saved {
+                            tr!("Couldn't remove it from your library: {}", e)
+                        } else {
+                            tr!("Couldn't save it to your library: {}", e)
+                        });
+                    }
                 }
             },
         );

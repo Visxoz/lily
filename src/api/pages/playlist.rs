@@ -427,7 +427,8 @@ fn next_rows(body: &str, language: &str) -> Result<(Vec<Track>, Option<String>)>
 }
 
 /// The pages after `token` until `limit` songs, counting repeats so a list
-/// answered from its start again still ends; and whether every page came.
+/// answered from its start again still ends (sooner when entries show it);
+/// and whether every page came.
 async fn later(
     q: &Query,
     mut token: Option<String>,
@@ -448,7 +449,12 @@ async fn later(
                 if !batch.is_empty() || after.as_ref().is_some_and(|a| *a != next) =>
             {
                 fetched += batch.len().max(1);
+                let (rows, before) = (batch.len(), tracks.len());
                 tracks.extend(unseen(seen, batch));
+                // Nothing new on a full page means the tokens went round in a loop.
+                if rows > 0 && tracks.len() == before {
+                    break;
+                }
                 token = after;
             }
             Ok(_) => break,
@@ -481,6 +487,15 @@ async fn fetch_tracks(q: &Query, id: &str, limit: usize) -> Result<(Vec<Track>, 
 /// At least `limit` songs; a later page failing keeps what came.
 pub(super) async fn all_tracks(q: &Query, id: &str, limit: usize) -> Result<Vec<Track>> {
     Ok(fetch_tracks(q, id, limit).await?.0)
+}
+
+/// Every song as the account sees the playlist, or an error rather than part
+/// of it. Liked music can outgrow YouTube's 5000-song cap, so this goes past it.
+pub(super) async fn whole_playlist(q: &Query, id: &str) -> Result<Vec<Track>> {
+    match fetch_tracks(&q.clone().signed_in(), id, 50_000).await? {
+        (tracks, true) => Ok(tracks),
+        _ => Err(tr!("Could not load the whole playlist").to_owned()),
+    }
 }
 
 fn playlist_page(body: &str, id: &str, language: &str) -> Result<(Page, Option<MoreTracks>)> {

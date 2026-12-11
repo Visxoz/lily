@@ -560,9 +560,14 @@ impl App {
             }
             app.show_signed_out();
             app.toast(tr!("YouTube signed you out"));
+            // A search drops the account's own filters.
             let reload = matches!(
                 app.state.borrow().route,
-                Route::Home | Route::HomeMood(_) | Route::Library | Route::History
+                Route::Home
+                    | Route::HomeMood(_)
+                    | Route::Library
+                    | Route::History
+                    | Route::Search(..)
             );
             if reload {
                 app.reload();

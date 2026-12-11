@@ -2,7 +2,7 @@ import { Icons, Theme } from "../theme.slint";
 import { Api } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { IconButton, PlayButton } from "../widgets/buttons.slint";
-import { MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
+import { LibraryEntry, MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
 import { Slider } from "../widgets/slider.slint";
 import { Spinner } from "../widgets/spinner.slint";
 
@@ -113,6 +113,9 @@ export component PlayerBar inherits Rectangle {
             root.song-block-label = Api.song-block-label(Api.playing-id);
             root.song-listened-label = Api.song-listened-label(Api.playing-id);
             root.pin-label = Api.playing-local ? "" : Api.pin-label("song", Api.playing-id);
+            if Api.signed-in && !Api.playing-local {
+                Api.ask-song-library(Api.playing-id);
+            }
             menu.show();
         }
     }
@@ -136,6 +139,10 @@ export component PlayerBar inherits Rectangle {
             text: @tr("Save to playlist");
             icon: Icons.save-to-playlist;
             activated => { Api.save-to-playlist(Api.playing-id); }
+        }
+
+        if Api.signed-in && !Api.playing-local: LibraryEntry {
+            song: Api.playing-id;
         }
 
         if root.pin-label != "": MenuEntry {

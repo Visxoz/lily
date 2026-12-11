@@ -825,6 +825,7 @@ struct HeaderData {
     subscribed: bool,
     description: SharedString,
     can_dedup: bool,
+    can_export: bool,
     can_upload: bool,
     can_create_playlist: bool,
     can_save_to_youtube: bool,
@@ -864,6 +865,7 @@ fn apply_header_data(ui: &AppWindow, data: HeaderData) {
     hdr.set_subscribed(data.subscribed);
     hdr.set_description(data.description);
     hdr.set_can_dedup(data.can_dedup);
+    hdr.set_can_export(data.can_export);
     hdr.set_can_upload(data.can_upload);
     hdr.set_can_create_playlist(data.can_create_playlist);
     hdr.set_can_save_to_youtube(data.can_save_to_youtube);
@@ -1680,6 +1682,7 @@ impl App {
                         && matches!(route, Route::Playlist(_))
                         && header.editable
                         && page.more.is_none(),
+                    can_export: has_tracks && matches!(route, Route::Playlist(_)),
                     can_upload: matches!(route, Route::Uploads(_)),
                     can_create_playlist: route == Route::LibraryPlaylists,
                     can_save_to_youtube: matches!(route, Route::LocalPlaylist(_))

@@ -174,6 +174,13 @@ export global Api {
     /// 0 removes either.
     callback rate(id: string, rating: int);
     callback save-to-playlist(id: string);
+    /// A song menu opening asks whether its song is in the library; the
+    /// answer lands in `library-song` and `library-song-state`.
+    callback ask-song-library(id: string);
+    callback toggle-song-library(id: string);
+    /// The song last asked about, and 0 while not known, 1 not saved, 2 saved.
+    in property <string> library-song;
+    in property <int> library-song-state;
     /// Moves song `from` of the page's own playlist, the song `id`, to `to`.
     callback move-track(from: int, to: int, id: string);
     in property <bool> signed-in;
@@ -237,6 +244,10 @@ export global Api {
     /// The rating known for `id`: only the playing song's is.
     public pure function rating-of(id: string) -> int {
         id == root.playing-id ? root.playing-rating : 0
+    }
+
+    public pure function library-state-of(id: string) -> int {
+        id == root.library-song ? root.library-song-state : 0
     }
 }
 

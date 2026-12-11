@@ -31,8 +31,20 @@ pub enum Pick {
     JsonFiles,
     /// One or more audio files to upload.
     AudioFiles,
-    /// A file to write, named this at first: PNG or MP4 by extension, else JSON.
+    /// A file to write, named this at first: PNG, MP4 or CSV by extension,
+    /// else JSON.
     Save(String),
+}
+
+/// `title` as a file's name, without what Windows won't take; "Lily" with
+/// nothing left.
+pub fn file_stem(title: &str) -> String {
+    let name: String = (title.chars())
+        .filter(|&c| !c.is_control() && !r#"\/:*?"<>|"#.contains(c))
+        .collect();
+    // Windows drops a name's trailing dots and spaces.
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    if name.is_empty() { "Lily" } else { name }.to_owned()
 }
 
 /// On a thread of its own, as the dialog runs its own message loop; owned by
@@ -57,6 +69,7 @@ fn filter_for(kind: &Pick) -> (&'static str, PCWSTR, PCWSTR) {
     match kind {
         Pick::Save(file) if file.ends_with(".png") => (tr!("PNG picture"), w!("*.png"), w!("png")),
         Pick::Save(file) if file.ends_with(".mp4") => (tr!("MP4 video"), w!("*.mp4"), w!("mp4")),
+        Pick::Save(file) if file.ends_with(".csv") => ("CSV", w!("*.csv"), w!("csv")),
         Pick::Csv => ("CSV", w!("*.csv"), w!("csv")),
         Pick::AudioFiles => (
             tr!("Audio files"),

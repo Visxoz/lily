@@ -1,6 +1,7 @@
 mod account;
 mod cache;
 mod convert;
+pub mod export;
 mod format;
 mod history;
 mod home_feed;
@@ -27,7 +28,7 @@ pub use history::{Watched, Watchtime, forget_tracking, keep_tracking};
 pub use home_feed::{add_recent, arrange as arrange_home, shelf_title};
 pub(crate) use innertube::{CREATOR, Client, REMIX};
 pub use innertube::{ContentLocale, prune_cookies};
-pub use library::{PlaylistOption, Rating};
+pub use library::{PlaylistOption, Rating, SongLibrary};
 pub use lyrics::Lyrics;
 pub use lyrics::with_known_duration;
 pub use model::*;
@@ -36,7 +37,7 @@ pub use parse::locale::AlbumType;
 pub(crate) use upload_file::{check_upload_size, check_upload_type};
 
 /// Longest playlist loaded in one go.
-const PLAYLIST_LIMIT: usize = 500;
+pub const PLAYLIST_LIMIT: usize = 500;
 /// Most songs in a Home song shelf: five columns.
 const SHELF_SONGS: usize = 20;
 const VIDEO_ID_LEN: usize = 11;

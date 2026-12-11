@@ -28,7 +28,7 @@ use crate::{
     api::Lyrics,
     i18n::{self, tr},
     images,
-    platform::file_dialog::Pick,
+    platform::file_dialog::{self, Pick},
     settings,
 };
 
@@ -805,14 +805,8 @@ fn draw(card: &impl ComponentHandle, size: PhysicalSize) -> Result<Picture, Stri
 
 /// The song's title as a file's name, without what Windows won't take.
 fn file_name(title: &str, video: bool) -> String {
-    let name: String = (title.chars())
-        .filter(|&c| !c.is_control() && !r#"\/:*?"<>|"#.contains(c))
-        .collect();
-    // Windows drops a name's trailing dots and spaces.
-    let name = name.trim().trim_end_matches(['.', ' ']);
-    let name = if name.is_empty() { "Lily" } else { name };
     let ext = if video { "mp4" } else { "png" };
-    format!("{}.{ext}", tr!("{} lyrics", name))
+    format!("{}.{ext}", tr!("{} lyrics", file_dialog::file_stem(title)))
 }
 
 fn png(picture: &Picture, out: impl Write) -> io::Result<()> {

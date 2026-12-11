@@ -435,6 +435,8 @@ impl App {
                 smart: playback::smart_shuffle::Smart::default(),
                 rating_generation: 0,
                 saving: None,
+                song_library_generation: 0,
+                song_library: None,
                 artwork_accent: None,
                 scrobbler: account::scrobble::Scrobbler::load(),
                 downloads: Downloads::load(),
