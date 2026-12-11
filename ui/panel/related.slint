@@ -1,0 +1,132 @@
+import { Icons, Theme } from "../theme.slint";
+import { Api, RelatedItem } from "../types.slint";
+import { Art } from "../widgets/art.slint";
+import { Icon } from "../widgets/buttons.slint";
+import { ListView } from "../widgets/list.slint";
+import { ListPlaceholder } from "../widgets/skeleton.slint";
+
+component RelatedRow inherits Rectangle {
+    in property <RelatedItem> item;
+    in property <int> index;
+    // True while the side panel is open; unmounts with the panel once closed.
+    in property <bool> shown;
+    // As `QueueRow`'s.
+    property <string> art-key: root.shown && root.item.art.width == 0 ? "\{root.index}/\{root.item.id}" : "";
+    property <length> head-height: root.item.header != "" ? Theme.queue-header + 8px : 0px;
+    height: Theme.queue-row + self.head-height;
+
+    function ask-art() {
+        if root.art-key != "" {
+            Api.related-art(root.index);
+        }
+    }
+    init => { root.ask-art(); }
+    changed art-key => { root.ask-art(); }
+
+    function open() {
+        if root.item.kind == "song" {
+            Api.related-song(root.index);
+        } else {
+            Api.navigate(root.item.kind, root.item.id);
+        }
+    }
+
+    if root.head-height > 0px: Text {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: root.head-height - 8px;
+        text: root.item.header;
+        overflow: elide;
+        vertical-alignment: center;
+        font-size: 12px;
+        font-weight: 700;
+        color: Theme.text-secondary;
+    }
+
+    touch := TouchArea {
+        y: root.head-height;
+        height: Theme.queue-row;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.item.title;
+        accessible-action-default => { root.open(); }
+        clicked => { root.open(); }
+    }
+
+    Rectangle {
+        y: root.head-height;
+        height: Theme.queue-row;
+        border-radius: 6px;
+        background: touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.fast; }
+
+        Art {
+            x: 8px;
+            width: 44px;
+            height: 44px;
+            source: root.item.art;
+            round: root.item.round;
+        }
+
+        VerticalLayout {
+            x: 64px;
+            width: parent.width - 72px;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.item.title;
+                overflow: elide;
+                font-size: 14px;
+                font-weight: 500;
+                color: Theme.text;
+            }
+
+            if root.item.subtitle != "": Text {
+                text: root.item.subtitle;
+                overflow: elide;
+                font-size: 13px;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+}
+
+/// The side panel's Related tab: songs, playlists and artists like the one playing.
+export component RelatedList inherits Rectangle {
+    in property <bool> shown;
+    vertical-stretch: 1;
+
+    if Api.related-loading: ListPlaceholder {
+        y: 8px;
+        width: parent.width;
+    }
+
+    if !Api.related-loading && Api.related.length > 0: list := ListView {
+        for item[i] in Api.related: RelatedRow {
+            x: 8px;
+            width: list.visible-width - 16px;
+            item: item;
+            index: i;
+            shown: root.shown;
+        }
+    }
+
+    if !Api.related-loading && Api.related.length == 0: VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding: 24px;
+        Icon {
+            x: (parent.width - self.width) / 2;
+            path: Icons.sparkle;
+            size: 40px;
+            color: Theme.text-dim;
+        }
+        Text {
+            text: @tr("Nothing related to show");
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: Theme.text-secondary;
+        }
+    }
+}

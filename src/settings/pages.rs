@@ -77,6 +77,7 @@ pub fn page_ttl(route: &Route) -> Duration {
         Route::Artist(_) | Route::Genre(_) => Duration::from_secs(12 * 60 * 60),
         Route::Explore => Duration::from_secs(2 * 60 * 60),
         Route::Home
+        | Route::HomeMood(_)
         | Route::Library
         | Route::LibraryPlaylists
         | Route::LibraryAlbums

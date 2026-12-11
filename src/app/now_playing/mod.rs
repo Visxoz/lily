@@ -8,6 +8,7 @@ pub(super) mod lyrics;
 pub(super) mod mini;
 pub(super) mod motion;
 pub(super) mod queue_panel;
+pub(super) mod related;
 pub(super) mod replays;
 
 use std::{path::PathBuf, rc::Rc};
@@ -126,6 +127,7 @@ impl App {
         if new_song {
             self.set_loop(-1.0, -1.0);
             self.leave_lyrics();
+            self.leave_related();
             self.forget_replays();
             if defer {
                 self.reset_rating();
@@ -167,6 +169,7 @@ impl App {
         } else {
             self.load_replays();
             self.load_lyrics();
+            self.load_related();
             self.load_sponsorblock();
         }
         // The same song again keeps its lyrics and chapters; light what it starts at.

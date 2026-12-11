@@ -909,7 +909,12 @@ fn transform_page(state: &State, mut page: Rc<Page>) -> Transformed {
         api::add_recent(&mut Rc::make_mut(&mut page).sections, recent);
     }
 
-    if hides_podcasts && matches!(route, Route::Home | Route::Library | Route::Search(..)) {
+    if hides_podcasts
+        && matches!(
+            route,
+            Route::Home | Route::HomeMood(_) | Route::Library | Route::Search(..)
+        )
+    {
         let page_mut = Rc::make_mut(&mut page);
         for section in &mut page_mut.sections {
             match section {
@@ -1175,7 +1180,7 @@ fn title_meta_for(
     section_index: usize,
     section: &Section,
 ) -> TitleMeta {
-    let translate = matches!(route, Route::Home | Route::Genre(_));
+    let translate = route.is_home() || matches!(route, Route::Genre(_));
     let mut meta = TitleMeta {
         title: if translate {
             api::shelf_title(section.title()).to_owned()
@@ -1287,7 +1292,7 @@ struct Built {
 impl Built {
     fn new(route: &Route) -> Self {
         Self {
-            shelves: *route == Route::Home,
+            shelves: route.is_home(),
             ..Default::default()
         }
     }
@@ -1585,7 +1590,7 @@ impl App {
         };
         let mut built = Built::new(&route);
 
-        if route == Route::Home {
+        if route.is_home() {
             let (date, greeting) = greeting();
             built.rows.push(RowItem {
                 kind: RowKind::Greeting,
@@ -1800,7 +1805,7 @@ impl App {
 
         self.load_header_art(header_thumb, header_edge, generation);
         self.load_art(card_art, generation);
-        let is_home = route == Route::Home;
+        let is_home = route.is_home();
         self.follow_more(route, generation, more, true);
         if is_home {
             self.preload_home_shelves(generation, 0);
@@ -2570,7 +2575,7 @@ impl App {
         };
         slint::Timer::single_shot(delay, move || {
             let Some(app) = weak.upgrade() else { return };
-            if !on_page(generation)(&app) || app.state.borrow().route != Route::Home {
+            if !on_page(generation)(&app) || !app.state.borrow().route.is_home() {
                 return;
             }
             let ui = app.ui();
@@ -2799,15 +2804,14 @@ impl App {
             let Some((cached, _)) = state.page_cache.get_mut(&Route::Home) else {
                 return;
             };
-            let cached = Rc::make_mut(cached);
-            cached
-                .sections
+            let home = Rc::make_mut(cached);
+            home.sections
                 .extend(page.sections.iter().skip(shown).cloned());
-            cached.more.clone_from(&page.more);
-            cached.more.is_none().then(|| cached.sections.clone())
+            home.more.clone_from(&page.more);
+            home.more.is_none().then(|| Rc::clone(cached))
         };
         if let Some(saved) = saved {
-            self.save_home(saved);
+            self.save_home(&saved);
         }
     }
 
@@ -2937,7 +2941,7 @@ impl App {
             self.load_art(card_art, generation);
         }
 
-        let is_home = route == Route::Home;
+        let is_home = route.is_home();
         let more_sections = page.sections.len() > shown_sections;
         let more = page.more.is_some();
         self.state.borrow_mut().page = page;
@@ -3082,6 +3086,7 @@ pub(super) fn route_tint(route: &Route) -> slint::Color {
     let rgb = match route {
         // Transparent, for the page to follow the theme's accent.
         Route::Home
+        | Route::HomeMood(_)
         | Route::Explore
         | Route::Search(..)
         | Route::History

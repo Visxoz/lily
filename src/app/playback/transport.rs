@@ -216,6 +216,7 @@ impl App {
             if load_open_lyrics {
                 self.load_lyrics();
             }
+            self.load_related();
             self.prefetch_timer.stop();
             self.sponsor_timer.stop();
             // Tick listening first so the last 0-250 ms isn't lost on pause.

@@ -148,6 +148,7 @@ impl App {
                             state.account += 1;
                             state.page_cache.clear();
                             state.page_cache.shrink_to_fit();
+                            state.home_chips = Vec::new();
                         }
                         // Cancel any upload started under the previous account.
                         app.cancel_upload();
@@ -561,7 +562,7 @@ impl App {
             app.toast(tr!("YouTube signed you out"));
             let reload = matches!(
                 app.state.borrow().route,
-                Route::Home | Route::Library | Route::History
+                Route::Home | Route::HomeMood(_) | Route::Library | Route::History
             );
             if reload {
                 app.reload();
@@ -578,6 +579,7 @@ impl App {
             state.account += 1;
             state.page_cache.clear();
             state.page_cache.shrink_to_fit();
+            state.home_chips = Vec::new();
             state.page_edits.clear();
             state.page_edits.shrink_to_fit();
             state.playback.prefetched.clear();

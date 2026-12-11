@@ -5,6 +5,7 @@ import { ListView } from "../widgets/list.slint";
 import { ListPlaceholder, LyricsPlaceholder } from "../widgets/skeleton.slint";
 import { LyricLine, Lyrics, LyricsToggles } from "lyrics.slint";
 import { Drag, PanelAction, QueueRow } from "queue.slint";
+import { RelatedList } from "related.slint";
 
 /// Scrollable chapter list shared by the side panel and the full player.
 export component ChapterList inherits Rectangle {
@@ -113,8 +114,8 @@ export component ChapterList inherits Rectangle {
     }
 }
 
-/// The queue and lyrics/chapters panel; over the full player, whose lyrics or
-/// chapters are always shown, a drawer of the queue alone.
+/// The queue, lyrics/chapters and Related panel; over the full player, whose
+/// lyrics or chapters are always shown, a drawer of the queue alone.
 export component SidePanel inherits Rectangle {
     in property <bool> shown;
     in-out property <int> panel-tab;
@@ -185,8 +186,8 @@ export component SidePanel inherits Rectangle {
                 PillGroup {
                     spacing: 8px;
                     labels: root.full-player ? [@tr("Up next")]
-                        : root.show-chapters ? [@tr("Up next"), @tr("Chapters")]
-                        : [@tr("Up next"), @tr("Lyrics")];
+                        : root.show-chapters ? [@tr("Up next"), @tr("Chapters"), @tr("Related")]
+                        : [@tr("Up next"), @tr("Lyrics"), @tr("Related")];
                     current: root.tab;
                     picked(tab) => {
                         if !root.full-player {
@@ -399,6 +400,9 @@ export component SidePanel inherits Rectangle {
                         line-clicked(i) => { root.lyric-clicked(i); }
                     }
                 }
+            }
+            if root.tab == 2: RelatedList {
+                shown: root.shown;
             }
         }
     }

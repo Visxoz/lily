@@ -88,6 +88,20 @@ export struct QueueItem {
     downloaded: bool,
 }
 
+/// A song, playlist or artist on the side panel's Related tab; a shelf's first
+/// row carries the shelf's title.
+export struct RelatedItem {
+    id: string,
+    /// "song", or the card kind `Api.navigate` opens.
+    kind: string,
+    header: string,
+    title: string,
+    subtitle: string,
+    art: image,
+    /// An artist, whose art is round.
+    round: bool,
+}
+
 export struct AccentChoice {
     name: string,
     colour: color,
@@ -125,6 +139,9 @@ export global Api {
     /// A page or queue row without its artwork has come on screen.
     callback row-art(row: int);
     callback queue-art(row: int);
+    callback related-art(row: int);
+    /// A song on the side panel's Related tab clicked, to play with its radio.
+    callback related-song(row: int);
     // Reports the visible item range `first..end` for lazy page rows, or `-1` for sidebar rows.
     callback grid-lines(row: int, first: int, end: int);
     callback track-action(action: string, section: int, index: int);
@@ -199,6 +216,9 @@ export global Api {
     /// Podcast chapters tab loading and error states.
     in property <bool> chapters-loading;
     in property <string> chapters-error;
+    /// The side panel's Related tab for the song playing, and whether it is on its way.
+    in property <[RelatedItem]> related;
+    in property <bool> related-loading;
 
     callback track-select(section: int, index: int, shift: bool);
     callback section-sort(target: string, index: int);

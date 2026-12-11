@@ -375,6 +375,8 @@ impl App {
                 .is_some_and(|t| t.id == deferred.track_id);
         if !still_current {
             self.clear_deferred_lyrics(&deferred);
+            // Ends the open tab's wait, or asks for the song now playing.
+            self.load_related();
             return;
         }
         if deferred.cover {
@@ -383,6 +385,8 @@ impl App {
         if deferred.rating {
             self.load_rating(deferred.track_id.clone());
         }
+        // After the rating, so it can usually read its tab from that `/next`.
+        self.load_related();
         if deferred.replays {
             self.load_replays();
         }

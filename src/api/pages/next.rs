@@ -5,8 +5,8 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 
 use crate::api::{
-    Result, Track,
-    convert::ROW_THUMB,
+    CardLayout, QueueMode, Result, Section, Track,
+    convert::{ROW_THUMB, card_section, track_section},
     err,
     innertube::{Query, masks},
     parse::{
@@ -66,16 +66,6 @@ pub(super) async fn track_radio(
     Ok((tracks, lyrics_id))
 }
 
-/// Lyrics tab browse ID alone from `/next` (`None` = confirmed unavailable).
-pub(super) async fn lyrics_browse_id(q: &Query, id: &str) -> Result<Option<String>> {
-    let id = video_id(id)?;
-    let q = q.clone().field_mask(masks::LYRICS_NEXT);
-    ask(&q, json!({ "videoId": id }))
-        .await?
-        .lyrics_browse_id()
-        .ok_or_else(|| "YouTube sent no song details".into())
-}
-
 /// Lyrics tab browse ID plus track duration from `/next`.
 pub(super) async fn lyrics_and_length(q: &Query, id: &str) -> Result<Details> {
     let id = video_id(id)?;
@@ -83,9 +73,29 @@ pub(super) async fn lyrics_and_length(q: &Query, id: &str) -> Result<Details> {
     ask(&q, json!({ "videoId": id })).await?.details(id)
 }
 
-/// Harvests the Lyrics tab browse ID from any `/next` reply (`None` if tabs are absent).
-pub(in crate::api) fn extract_lyrics_browse_id(json: &str) -> Option<Option<String>> {
-    serde_json::from_str::<Next>(json).ok()?.lyrics_browse_id()
+/// The Lyrics and Related tabs' browse IDs, each `None` when greyed out or missing.
+pub(in crate::api) type TabIds = (Option<String>, Option<String>);
+
+/// Harvests the tabs' browse IDs from any `/next` reply (`None` if tabs are absent).
+pub(in crate::api) fn extract_tab_ids(json: &str) -> Option<TabIds> {
+    serde_json::from_str::<Next>(json).ok()?.tab_ids()
+}
+
+/// The tabs' browse IDs alone from `/next`.
+pub(super) async fn tab_ids(q: &Query, id: &str) -> Result<TabIds> {
+    let id = video_id(id)?;
+    let q = q.clone().field_mask(masks::LYRICS_NEXT);
+    ask(&q, json!({ "videoId": id }))
+        .await?
+        .tab_ids()
+        .ok_or_else(|| "YouTube sent no song details".into())
+}
+
+/// The Related tab's shelves: songs, playlists and artists like the song.
+pub(super) async fn related(q: &Query, related_id: &str) -> Result<Vec<Section>> {
+    let q = q.clone().field_mask(masks::RELATED);
+    let lang = q.hl();
+    related_shelves(&q.browse(related_id, None).await.map_err(err)?, &lang)
 }
 
 /// Plain lyrics' body and source line; none when YouTube has none.
@@ -221,14 +231,26 @@ impl Next {
     /// `None` when tabs are absent; `Some(None)` when the Lyrics tab is greyed out or missing.
     fn lyrics_browse_id(&self) -> Option<Option<String>> {
         self.tabs().next()?;
-        let id = self
-            .tabs()
+        Some(self.tab_id("MUSIC_PAGE_TYPE_TRACK_LYRICS"))
+    }
+
+    /// The Lyrics and Related tabs' browse IDs, or `None` when tabs are absent.
+    fn tab_ids(&self) -> Option<TabIds> {
+        self.tabs().next()?;
+        Some((
+            self.tab_id("MUSIC_PAGE_TYPE_TRACK_LYRICS"),
+            self.tab_id("MUSIC_PAGE_TYPE_TRACK_RELATED"),
+        ))
+    }
+
+    /// The browse ID of the tab opening `page_type`, unless greyed out.
+    fn tab_id(&self, page_type: &str) -> Option<String> {
+        self.tabs()
             .filter(|t| !t.unselectable)
             .filter_map(|t| t.endpoint.browse_endpoint.as_ref())
-            .find(|b| b.page_type() == "MUSIC_PAGE_TYPE_TRACK_LYRICS")
+            .find(|b| b.page_type() == page_type)
             .map(|b| b.browse_id.clone())
-            .filter(|id| !id.is_empty());
-        Some(id)
+            .filter(|id| !id.is_empty())
     }
 
     fn details(&self, id: &str) -> Result<Details> {
@@ -277,15 +299,16 @@ impl PanelVideo {
     }
 }
 
+/// A browse answer with its sections at the root, as the Lyrics and Related tabs' are.
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct LyricsAnswer {
-    contents: LyricsContents,
+struct RootAnswer {
+    contents: RootContents,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct LyricsContents {
+struct RootContents {
     /// "Lyrics not available".
     message_renderer: Option<IgnoredAny>,
     section_list_renderer: Sections,
@@ -305,7 +328,7 @@ struct LyricsShelf {
 }
 
 fn plain_lyrics(json: &str) -> Result<Option<(String, String)>> {
-    let answer: LyricsAnswer = serde_json::from_str(json).map_err(err)?;
+    let answer: RootAnswer = serde_json::from_str(json).map_err(err)?;
     if answer.contents.message_renderer.is_some() {
         return Ok(None);
     }
@@ -314,6 +337,29 @@ fn plain_lyrics(json: &str) -> Result<Option<(String, String)>> {
         .ok_or("YouTube's lyrics came in an unknown shape")?;
     let body = shelf.description.text();
     Ok((!body.is_empty()).then(|| (body, shelf.footer.text())))
+}
+
+/// Each shelf as songs or cards; the artist's About shelf is left out.
+fn related_shelves(json: &str, language: &str) -> Result<Vec<Section>> {
+    let answer: RootAnswer = serde_json::from_str(json).map_err(err)?;
+    let shelves = answer
+        .contents
+        .section_list_renderer
+        .lists()
+        .filter_map(|list| {
+            let title = list.title();
+            let (mut tracks, mut cards) = (Vec::new(), Vec::new());
+            for item in list.items() {
+                if item.music_responsive_list_item_renderer.is_some() {
+                    tracks.extend(item.track_in(language));
+                } else {
+                    cards.extend(item.card_in(language));
+                }
+            }
+            track_section(&title, tracks, QueueMode::Radio)
+                .or_else(|| card_section(&title, cards, CardLayout::Carousel))
+        });
+    Ok(shelves.collect())
 }
 
 #[derive(Deserialize, Default)]
@@ -479,12 +525,44 @@ mod tests {
             {"tabRenderer":{"unselectable":false,"endpoint":{"browseEndpoint":{"browseId":"MPLYt_ok","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_TRACK_LYRICS"}}}}}}
         ]}}}}}"#;
         assert_eq!(
-            extract_lyrics_browse_id(tabs_only),
-            Some(Some("MPLYt_ok".into()))
+            extract_tab_ids(tabs_only),
+            Some((Some("MPLYt_ok".into()), None))
         );
         let unselectable = tabs_only.replace("\"unselectable\":false", "\"unselectable\":true");
-        assert_eq!(extract_lyrics_browse_id(&unselectable), Some(None));
-        assert_eq!(extract_lyrics_browse_id("{}"), None);
+        assert_eq!(extract_tab_ids(&unselectable), Some((None, None)));
+        assert_eq!(extract_tab_ids("{}"), None);
+        assert_eq!(
+            extract_tab_ids(&next(&[])),
+            Some((Some("MPLYt_1".into()), Some("MPTRt_1".into()))),
+            "the Related tab's too"
+        );
+    }
+
+    #[test]
+    fn reads_related_shelves() {
+        let json = r#"{"contents":{"sectionListRenderer":{"contents":[
+            {"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"You might also like"}]}}},
+              "contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"TjsfgUkT0eg"},
+                "flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Plug Walk"}]}}},
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Rich The Kid","navigationEndpoint":{"browseEndpoint":{"browseId":"UCr"}}}]}}}]}},
+                {"musicResponsiveListItemRenderer":{}}]}},
+            {"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Similar artists"}]}}},
+              "contents":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Lil Uzi Vert"}]},
+                "navigationEndpoint":{"browseEndpoint":{"browseId":"UCu","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}}]}},
+            {"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Empty"}]}}},"contents":[]}},
+            {"musicDescriptionShelfRenderer":{"header":{"runs":[{"text":"About the artist"}]}}}]}}}"#;
+        let shelves = related_shelves(json, "en").unwrap();
+        let titles: Vec<&str> = shelves.iter().map(Section::title).collect();
+        assert_eq!(titles, ["You might also like", "Similar artists"]);
+        let Section::Tracks { tracks, mode, .. } = &shelves[0] else {
+            panic!("expected songs")
+        };
+        assert_eq!(tracks.len(), 1, "the odd row is skipped");
+        assert_eq!(tracks[0].id, "TjsfgUkT0eg");
+        assert_eq!(*mode, QueueMode::Radio);
+        assert_eq!(shelves[1].cards()[0].kind, crate::api::CardKind::Artist);
+        assert!(related_shelves("not json", "en").is_err());
     }
 
     #[test]

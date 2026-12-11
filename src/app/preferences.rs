@@ -678,7 +678,7 @@ impl App {
                         .set_page_filters(ModelRc::new(VecModel::from(filters)));
                     self.reshow_page();
                 }
-                Route::Home | Route::Library => self.reshow_page(),
+                Route::Home | Route::HomeMood(_) | Route::Library => self.reshow_page(),
                 _ => {}
             }
             return;
@@ -695,7 +695,7 @@ impl App {
         };
         match route {
             Route::Library | Route::Search(..) => self.reload(),
-            Route::Home => self.reshow_page(),
+            Route::Home | Route::HomeMood(_) => self.reshow_page(),
             _ => {}
         }
     }

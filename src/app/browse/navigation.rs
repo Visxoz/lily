@@ -11,8 +11,8 @@ use crate::app::{App, HistoryEntry, HomeAheadOutcome, library, s, state::PageSta
 use crate::{
     Api as ApiGlobal, AppWindow,
     api::{
-        self, Card, CardKind, CardLayout, Header, LibraryList, LibrarySort, Page, QueueMode,
-        ReplayPeriod, Route, Section, UploadList,
+        self, Card, CardKind, CardLayout, Header, HomeChip, LibraryList, LibrarySort, Page,
+        QueueMode, ReplayPeriod, Route, Section, UploadList,
     },
     i18n::{self, tr, trn},
     settings,
@@ -189,6 +189,10 @@ impl App {
             {
                 route = Route::Search(query, None);
             }
+            // Mood feeds are the account's, so Back or a reload signed out lands on Home.
+            if !state.signed_in && matches!(route, Route::HomeMood(_)) {
+                route = Route::Home;
+            }
             if push {
                 if state.route == route && state.page_generation > 0 {
                     return;
@@ -247,6 +251,7 @@ impl App {
                 Route::Genre(_) => "genre",
                 Route::Home if signed_in => "home",
                 Route::Home => "trending",
+                Route::HomeMood(_) => "home",
                 Route::Explore => "chips",
                 Route::Library
                 | Route::LibraryPlaylists
@@ -291,6 +296,11 @@ impl App {
                 ui.set_search_text(SharedString::new());
                 // Kept while the period picked loads.
                 self.show_replay_periods(*period);
+            }
+            Route::Home | Route::HomeMood(_) => {
+                ui.set_search_text(SharedString::new());
+                // Kept while the chip picked loads.
+                self.show_home_chips();
             }
             _ => {
                 ui.set_search_text(SharedString::new());
@@ -937,6 +947,8 @@ impl App {
         cached_version: u64,
     ) {
         let home = route == Route::Home && signed_in;
+        // A mood feed shuffles like Home's, so neither swaps in under the user.
+        let stays = home || matches!(route, Route::HomeMood(_));
         if home {
             // Checked at most once per 24 h unless forced on sign-in.
             self.load_account_photo(false);
@@ -1011,7 +1023,7 @@ impl App {
                     }
                     // Home's shelves differ on every load and Home never moves
                     // what is shown, so its fresh feed waits for the next visit.
-                    let (swap, adopt) = if current && !home {
+                    let (swap, adopt) = if current && !stays {
                         let same = cached.header == page.header && cached.sections == page.sections;
                         // The disk's copy of an own playlist lacks its entry IDs,
                         // which no row shows, so it takes them without redrawing.
@@ -1028,7 +1040,7 @@ impl App {
                     (ours, current, swap, adopt)
                 };
                 if ours && home && page.more.is_none() {
-                    app.save_home(page.sections.clone());
+                    app.save_home(&page);
                 }
                 log::debug!(
                     "refreshed an expired page: {}",
@@ -1081,7 +1093,14 @@ impl App {
         enum PersonalHome {
             FreshDisk(Page, u64),
             Fetched(Page),
-            Fallback(Vec<Section>),
+            Fallback(Page),
+        }
+        fn saved((sections, chips): settings::SavedFeed) -> Page {
+            Page {
+                sections: api::arrange_home(sections),
+                chips,
+                ..Page::default()
+            }
         }
 
         // Checked at most once per 24 h unless forced on sign-in.
@@ -1100,19 +1119,13 @@ impl App {
                     }
                 };
                 match outcome {
-                    HomeAheadOutcome::FreshDisk(sections, fetched_at) => {
-                        Some(PersonalHome::FreshDisk(
-                            Page {
-                                sections: api::arrange_home(sections),
-                                ..Page::default()
-                            },
-                            fetched_at,
-                        ))
+                    HomeAheadOutcome::FreshDisk(feed, fetched_at) => {
+                        Some(PersonalHome::FreshDisk(saved(feed), fetched_at))
                     }
                     HomeAheadOutcome::Fetched(Ok(page)) => Some(PersonalHome::Fetched(*page)),
                     HomeAheadOutcome::Fetched(Err(e)) => {
                         log::warn!("could not load the personal home feed: {e}");
-                        tokio::task::spawn_blocking(|| settings::load_home().map(api::arrange_home))
+                        tokio::task::spawn_blocking(|| settings::load_home().map(saved))
                             .await
                             .ok()
                             .flatten()
@@ -1139,17 +1152,11 @@ impl App {
                         && page.more.is_none()
                         && app.state.borrow().page_generation == generation
                     {
-                        app.save_home(page.sections.clone());
+                        app.save_home(&page);
                     }
                     app.page_loaded(generation, Ok(page), same_account.then_some(Route::Home));
                 }
-                Some(PersonalHome::Fallback(sections)) => {
-                    let page = Page {
-                        sections,
-                        ..Default::default()
-                    };
-                    app.page_loaded(generation, Ok(page), None);
-                }
+                Some(PersonalHome::Fallback(page)) => app.page_loaded(generation, Ok(page), None),
                 None => {
                     if app.state.borrow().page_generation == generation {
                         app.show_public_home(generation);
@@ -1168,7 +1175,7 @@ impl App {
         );
     }
 
-    pub(in crate::app) fn save_home(self: &Rc<Self>, sections: Vec<api::Section>) {
+    pub(in crate::app) fn save_home(self: &Rc<Self>, page: &Page) {
         let (signed_in, language, region) = {
             let state = self.state.borrow();
             (
@@ -1180,8 +1187,9 @@ impl App {
         if !signed_in {
             return;
         }
+        let feed = (page.sections.clone(), page.chips.clone());
         let save = self.rt.spawn_blocking(move || {
-            settings::save_home_for(&sections, language.as_deref(), region.as_deref());
+            settings::save_home_for(feed, language.as_deref(), region.as_deref());
         });
         self.spawn(save, |_, _| {});
     }
@@ -1279,6 +1287,17 @@ impl App {
         }
         if home {
             self.prefetch_home_art(&page);
+            let changed = {
+                let mut state = self.state.borrow_mut();
+                let changed = !page.chips.is_empty() && state.home_chips != page.chips;
+                if changed {
+                    state.home_chips.clone_from(&page.chips);
+                }
+                changed
+            };
+            if changed {
+                self.show_home_chips();
+            }
         }
         self.show_or_empty_rc(
             (!none).then_some(page),
@@ -1387,9 +1406,29 @@ impl App {
         }
     }
 
+    /// Home's mood chips as pills after All, the one shown picked; none signed
+    /// out or before Home first lists them.
+    pub(in crate::app) fn show_home_chips(&self) {
+        let ui = self.ui();
+        let global = ui.global::<ApiGlobal>();
+        let state = self.state.borrow();
+        let chips = &state.home_chips;
+        if !state.signed_in || chips.is_empty() {
+            global.set_page_filter(-1);
+            return;
+        }
+        let picked = picked_chip(&state.route, chips);
+        let labels: Vec<SharedString> = std::iter::once(tr!("All"))
+            .chain(chips.iter().map(|c| c.title.as_str()))
+            .map(Into::into)
+            .collect();
+        global.set_page_filters(ModelRc::new(VecModel::from(labels)));
+        global.set_page_filter(picked);
+    }
+
     /// Shows the search through its filter at `index`, or Replay for its
-    /// period there, in place of the page shown, so Back leaves the page
-    /// rather than stepping through its filters.
+    /// period there, or Home through a mood chip, in place of the page shown,
+    /// so Back leaves the page rather than stepping through its filters.
     pub(in crate::app) fn pick_filter(self: &Rc<Self>, index: i32) {
         let route = {
             let state = self.state.borrow();
@@ -1411,6 +1450,12 @@ impl App {
                     match picked.and_then(|i| state.replay_periods.get(i)) {
                         Some(&period) if period != *shown => Route::Replay(period),
                         _ => return,
+                    }
+                }
+                shown @ (Route::Home | Route::HomeMood(_)) => {
+                    match chip_route(shown, &state.home_chips, index) {
+                        Some(route) => route,
+                        None => return,
                     }
                 }
                 _ => return,
@@ -1477,9 +1522,55 @@ impl App {
     }
 }
 
+/// The Home pill picked: a shown chip's, else All, so a chip Home no longer
+/// lists still leaves the pills there to go back with.
+fn picked_chip(shown: &Route, chips: &[HomeChip]) -> i32 {
+    let Route::HomeMood(params) = shown else {
+        return 0;
+    };
+    chips
+        .iter()
+        .position(|c| c.params == *params)
+        .map_or(0, |i| i as i32 + 1)
+}
+
+/// Where Home's pill `index` leads from `shown`: All first, then each chip,
+/// and a chip picked again goes back to Home. `None` stays put.
+fn chip_route(shown: &Route, chips: &[HomeChip], index: i32) -> Option<Route> {
+    let chip = match usize::try_from(index).ok()? {
+        0 => None,
+        i => Some(&chips.get(i - 1)?.params),
+    }
+    .filter(|&params| !matches!(shown, Route::HomeMood(p) if p == params));
+    match chip {
+        Some(params) => Some(Route::HomeMood(params.clone())),
+        None => (*shown != Route::Home).then_some(Route::Home),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_pills_pick_and_lead_to_the_right_feed() {
+        let chips = ["a", "b"].map(|p| HomeChip {
+            title: p.to_uppercase(),
+            params: p.to_owned(),
+        });
+        let mood = |p: &str| Route::HomeMood(p.to_owned());
+        assert_eq!(picked_chip(&Route::Home, &chips), 0);
+        assert_eq!(picked_chip(&mood("b"), &chips), 2);
+        assert_eq!(picked_chip(&mood("gone"), &chips), 0, "All, not hidden");
+
+        assert_eq!(chip_route(&Route::Home, &chips, 1), Some(mood("a")));
+        assert_eq!(chip_route(&mood("a"), &chips, 2), Some(mood("b")));
+        assert_eq!(chip_route(&mood("a"), &chips, 1), Some(Route::Home));
+        assert_eq!(chip_route(&mood("gone"), &chips, 0), Some(Route::Home));
+        assert_eq!(chip_route(&Route::Home, &chips, 0), None);
+        assert_eq!(chip_route(&Route::Home, &chips, 3), None);
+        assert_eq!(chip_route(&Route::Home, &chips, -1), None);
+    }
 
     #[test]
     fn access_lru_evicts_least_recently_touched_and_spares_current_route() {

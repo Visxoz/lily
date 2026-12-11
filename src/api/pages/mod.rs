@@ -16,7 +16,7 @@ use std::{
 
 pub use credits::Credit;
 pub(super) use explore::{Genre, MoodsCache};
-pub(super) use next::extract_lyrics_browse_id;
+pub(super) use next::{TabIds, extract_tab_ids};
 pub(super) use playlist::playlist_video_ids;
 pub use replays::{Chapter, Markers, Replays, chapter_at};
 
@@ -96,6 +96,7 @@ impl Api {
         let q = &self.query();
         match route {
             Route::Home => self.home(signed_in).await,
+            Route::HomeMood(params) => self.personal_home(Some(params)).await,
             Route::Explore => self.explore().await,
             Route::Library => self.library().await,
             Route::LibraryPlaylists => {
@@ -187,17 +188,18 @@ impl Api {
     /// else the charts.
     async fn home(&self, signed_in: bool) -> Result<Page> {
         if signed_in {
-            return self.personal_home().await;
+            return self.personal_home(None).await;
         }
         self.public_home(&self.query()).await
     }
 
-    async fn personal_home(&self) -> Result<Page> {
+    /// The personal feed, or one mood chip's by its `params`.
+    async fn personal_home(&self, params: Option<&str>) -> Result<Page> {
         let q = self.user_query().pinned();
-        let (mut feed, mut sections) =
-            home_feed::Feed::first(&q, Some(&self.home_prefetch)).await?;
+        let prefetch = Some(&*self.home_prefetch);
+        let (mut feed, mut sections, chips) = home_feed::Feed::first(&q, params, prefetch).await?;
         while sections.is_empty() && !feed.done() {
-            sections = feed.next_step(&q, Some(&self.home_prefetch), true).await?;
+            sections = feed.next_step(&q, prefetch, true).await?;
         }
         if sections.is_empty() {
             return Err("the personal home feed was empty".into());
@@ -206,6 +208,7 @@ impl Api {
             header: None,
             sections,
             more: (!feed.done()).then_some(More::Shelves(feed)),
+            chips,
             ..Default::default()
         })
     }
@@ -419,6 +422,7 @@ impl Api {
             sections: Vec::from_iter(card_section("", cards, CardLayout::Grid)),
             more,
             albums_cut_short: cut_short,
+            ..Default::default()
         })
     }
 
@@ -653,12 +657,38 @@ impl Api {
         if let Some(cached) = self.cache.lyrics_browse_id(video_id) {
             return Ok(cached);
         }
-        if let Some(from_rating) = self.cache.join_rating_lyrics_id(video_id).await {
-            return Ok(from_rating);
+        if let Some((lyrics_id, _)) = self.cache.join_rating_tab_ids(video_id).await {
+            return Ok(lyrics_id);
         }
+        Ok(self.tab_ids(q, video_id).await?.0)
+    }
+
+    /// Both tabs' IDs from one `/next`, shared by Lyrics and Related.
+    async fn tab_ids(&self, q: &Query, video_id: &str) -> Result<TabIds> {
         self.cache
-            .coalesce_lyrics_browse_id(video_id, || next::lyrics_browse_id(q, video_id))
+            .coalesce_tab_ids(video_id, || next::tab_ids(q, video_id))
             .await
+    }
+
+    /// The song's Related tab: songs, playlists and artists like it; none when it has no tab.
+    pub async fn related(&self, video_id: &str) -> Result<Vec<Section>> {
+        let id = super::video_id(video_id)?;
+        let q = &self.query();
+        match self.resolve_related_browse_id(q, id).await? {
+            Some(related_id) => next::related(q, &related_id).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Usually harvested by the rating's `/next`, so only asked for on its own when missed.
+    async fn resolve_related_browse_id(&self, q: &Query, id: &str) -> Result<Option<String>> {
+        if let Some(cached) = self.cache.related_browse_id(id) {
+            return Ok(cached);
+        }
+        if let Some((_, related_id)) = self.cache.join_rating_tab_ids(id).await {
+            return Ok(related_id);
+        }
+        Ok(self.tab_ids(q, id).await?.1)
     }
 
     async fn fetch_android_lyrics(&self, browse_id: &str) -> Result<lyrics::AndroidLyricsOutcome> {

@@ -392,7 +392,7 @@ impl App {
     }
 
     /// Alone for a local file, upload or episode, which have no radio.
-    fn play_with_radio(self: &Rc<Self>, track: Track) {
+    pub(in crate::app) fn play_with_radio(self: &Rc<Self>, track: Track) {
         if !track.seeds_radio() {
             return self.play_queue(vec![track], Some(0));
         }

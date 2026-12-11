@@ -368,6 +368,8 @@ pub(super) struct State {
     pub(super) replay: settings::Plays,
     /// Replay's periods as last read, which its pills offer.
     pub(super) replay_periods: Vec<api::ReplayPeriod>,
+    /// Home's mood chips as the plain feed last listed them, which its pills offer.
+    pub(super) home_chips: Vec<api::HomeChip>,
     /// The year Replay last showed, which its story tells.
     pub(super) replay_story: Option<library::replay::Story>,
     /// Hand-picked song versions keyed by original video ID.

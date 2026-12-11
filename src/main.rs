@@ -331,9 +331,7 @@ fn main() {
             .ok()
             .flatten();
             match disk {
-                Some((sections, fetched_at)) => {
-                    app::HomeAheadOutcome::FreshDisk(sections, fetched_at)
-                }
+                Some((feed, fetched_at)) => app::HomeAheadOutcome::FreshDisk(feed, fetched_at),
                 None => app::HomeAheadOutcome::Fetched(
                     api.page(&api::Route::Home, true).await.map(Box::new),
                 ),

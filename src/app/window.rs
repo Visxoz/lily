@@ -211,6 +211,7 @@ impl App {
         self.hide_art(false);
         self.resume_motion();
         self.restore_lyrics();
+        self.load_related();
         self.load_replays();
         self.sync_lyric_preview();
         self.arm_idle_trim();

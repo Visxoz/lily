@@ -13,10 +13,14 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::{Credit, Lyrics, Page, Rating, Result, SearchKind, lyrics::AndroidLyricsOutcome};
+use super::{
+    Credit, Lyrics, Page, Rating, Result, SearchKind, lyrics::AndroidLyricsOutcome, pages::TabIds,
+};
 use crate::lru::LruCache;
 
 const LYRICS_BROWSE_LIMIT: usize = 256;
+/// Related only opens for the song playing, so few are worth keeping.
+const RELATED_BROWSE_LIMIT: usize = 64;
 const TIMED_LYRICS_LIMIT: usize = 8;
 const TIMED_LYRICS_IDLE_KEEP: usize = 2;
 const CREDITS_LIMIT: usize = 64;
@@ -129,19 +133,30 @@ where
     }
 }
 
-/// Rating plus optional lyrics tab result (`Some(None)` = confirmed no lyrics, `None` = no tabs).
-pub(super) type RatingResult = (Rating, Option<Option<String>>);
+/// Rating plus the tabs' browse IDs (`None` = no tabs).
+pub(super) type RatingResult = (Rating, Option<TabIds>);
+
+fn cached_id(
+    ids: &Mutex<LruCache<String, Option<String>>>,
+    video_id: &str,
+) -> Option<Option<String>> {
+    ids.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(video_id)
+        .cloned()
+}
 
 pub(super) struct ApiCache {
     /// Bumped on `clear()` so in-flight work from an older account or locale never pollutes caches.
     generation: AtomicU64,
     lyrics_browse_ids: Mutex<LruCache<String, Option<String>>>,
+    related_browse_ids: Mutex<LruCache<String, Option<String>>>,
     timed_lyrics: Mutex<LruCache<String, Option<Lyrics>>>,
     credits: Mutex<LruCache<(String, String), Vec<Credit>>>,
     suggestions: Mutex<LruCache<(String, String, String), Vec<String>>>,
     search_shelves: Mutex<LruCache<SearchShelfKey, (Page, Instant)>>,
     rating_inflight: Coalescer<(u64, String), Result<RatingResult>>,
-    lyrics_browse_inflight: Coalescer<(u64, String), Result<Option<String>>>,
+    tab_ids_inflight: Coalescer<(u64, String), Result<TabIds>>,
     android_lyrics_inflight: Coalescer<(u64, String), Result<AndroidLyricsOutcome>>,
 }
 
@@ -150,12 +165,13 @@ impl ApiCache {
         Self {
             generation: AtomicU64::new(0),
             lyrics_browse_ids: Mutex::new(LruCache::new(LYRICS_BROWSE_LIMIT)),
+            related_browse_ids: Mutex::new(LruCache::new(RELATED_BROWSE_LIMIT)),
             timed_lyrics: Mutex::new(LruCache::new(TIMED_LYRICS_LIMIT)),
             credits: Mutex::new(LruCache::new(CREDITS_LIMIT)),
             suggestions: Mutex::new(LruCache::new(SUGGESTIONS_LIMIT)),
             search_shelves: Mutex::new(LruCache::new(SEARCH_SHELVES_LIMIT)),
             rating_inflight: Coalescer::new(),
-            lyrics_browse_inflight: Coalescer::new(),
+            tab_ids_inflight: Coalescer::new(),
             android_lyrics_inflight: Coalescer::new(),
         }
     }
@@ -168,6 +184,10 @@ impl ApiCache {
     pub fn clear(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.lyrics_browse_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.related_browse_ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
@@ -224,11 +244,7 @@ impl ApiCache {
 
     /// Cached Lyrics tab browse ID: `None` = uncached, `Some(None)` = confirmed unavailable.
     pub fn lyrics_browse_id(&self, video_id: &str) -> Option<Option<String>> {
-        self.lyrics_browse_ids
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(video_id)
-            .cloned()
+        cached_id(&self.lyrics_browse_ids, video_id)
     }
 
     pub fn store_lyrics_browse_id(
@@ -237,11 +253,30 @@ impl ApiCache {
         browse_id: Option<String>,
         expected_gen: u64,
     ) {
+        self.store_id(&self.lyrics_browse_ids, video_id, browse_id, expected_gen);
+    }
+
+    /// Cached Related tab browse ID, as `lyrics_browse_id`.
+    pub fn related_browse_id(&self, video_id: &str) -> Option<Option<String>> {
+        cached_id(&self.related_browse_ids, video_id)
+    }
+
+    fn store_tab_ids(&self, video_id: &str, (lyrics, related): TabIds, expected_gen: u64) {
+        self.store_lyrics_browse_id(video_id, lyrics, expected_gen);
+        self.store_id(&self.related_browse_ids, video_id, related, expected_gen);
+    }
+
+    fn store_id(
+        &self,
+        ids: &Mutex<LruCache<String, Option<String>>>,
+        video_id: &str,
+        browse_id: Option<String>,
+        expected_gen: u64,
+    ) {
         if self.generation() != expected_gen {
             return;
         }
-        self.lyrics_browse_ids
-            .lock()
+        ids.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .set(video_id.to_owned(), browse_id);
     }
@@ -390,56 +425,52 @@ impl ApiCache {
         cache.set(key, (page, now));
     }
 
-    /// Coalesces `/next` (`RATING` mask) and warms `lyrics_browse_ids` from the reply.
+    /// Coalesces `/next` (`RATING` mask) and warms the tab browse IDs from the reply.
     pub async fn coalesce_rating<F, Fut>(&self, video_id: &str, fetch: F) -> Result<Rating>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<RatingResult>>,
     {
         let generation = self.generation();
-        let result = self
+        let (rating, tabs) = self
             .rating_inflight
             .run((generation, video_id.to_owned()), fetch)
             .await?;
-        if let Some(lyrics_id) = result.1 {
-            self.store_lyrics_browse_id(video_id, lyrics_id, generation);
+        if let Some(tabs) = tabs {
+            self.store_tab_ids(video_id, tabs, generation);
         }
-        Ok(result.0)
+        Ok(rating)
     }
 
-    /// Waits on an already-running `rating` request to reuse its harvested lyrics browse ID.
-    pub async fn join_rating_lyrics_id(&self, video_id: &str) -> Option<Option<String>> {
+    /// Waits on an already-running `rating` request to reuse its harvested tab browse IDs.
+    pub async fn join_rating_tab_ids(&self, video_id: &str) -> Option<TabIds> {
         let generation = self.generation();
         match self
             .rating_inflight
             .join_existing(&(generation, video_id.to_owned()))
             .await
         {
-            Some(Ok((_, Some(lyrics_id)))) => {
-                self.store_lyrics_browse_id(video_id, lyrics_id.clone(), generation);
-                Some(lyrics_id)
+            Some(Ok((_, Some(tabs)))) => {
+                self.store_tab_ids(video_id, tabs.clone(), generation);
+                Some(tabs)
             }
             _ => None,
         }
     }
 
     /// Coalesces `/next` (`LYRICS_NEXT` mask) for the same video ID and caches confirmed answers.
-    pub async fn coalesce_lyrics_browse_id<F, Fut>(
-        &self,
-        video_id: &str,
-        fetch: F,
-    ) -> Result<Option<String>>
+    pub async fn coalesce_tab_ids<F, Fut>(&self, video_id: &str, fetch: F) -> Result<TabIds>
     where
         F: FnMut() -> Fut,
-        Fut: Future<Output = Result<Option<String>>>,
+        Fut: Future<Output = Result<TabIds>>,
     {
         let generation = self.generation();
-        let browse_id = self
-            .lyrics_browse_inflight
+        let tabs = self
+            .tab_ids_inflight
             .run((generation, video_id.to_owned()), fetch)
             .await?;
-        self.store_lyrics_browse_id(video_id, browse_id.clone(), generation);
-        Ok(browse_id)
+        self.store_tab_ids(video_id, tabs.clone(), generation);
+        Ok(tabs)
     }
 
     /// Coalesces `ANDROID_MUSIC /browse` across the lyrics panel and Automix `sung()`.
@@ -668,7 +699,10 @@ mod tests {
                 async move {
                     n.fetch_add(1, Ordering::SeqCst);
                     b.notified().await;
-                    Ok((Rating::Like, Some(Some("MPLYt_warm".into()))))
+                    Ok((
+                        Rating::Like,
+                        Some((Some("MPLYt_warm".into()), Some("MPTRt_warm".into()))),
+                    ))
                 }
             })
             .await
@@ -690,8 +724,7 @@ mod tests {
         });
 
         let c3 = Arc::clone(&cache);
-        let joined_lyrics =
-            tokio::spawn(async move { c3.join_rating_lyrics_id("vid12345678").await });
+        let joined = tokio::spawn(async move { c3.join_rating_tab_ids("vid12345678").await });
 
         tokio::task::yield_now().await;
         barrier.notify_waiters();
@@ -699,13 +732,17 @@ mod tests {
         assert_eq!(first.await.unwrap().unwrap(), Rating::Like);
         assert_eq!(second.await.unwrap().unwrap(), Rating::Like);
         assert_eq!(
-            joined_lyrics.await.unwrap(),
-            Some(Some("MPLYt_warm".into()))
+            joined.await.unwrap(),
+            Some((Some("MPLYt_warm".into()), Some("MPTRt_warm".into())))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1, "shared one /next call");
         assert_eq!(
             cache.lyrics_browse_id("vid12345678"),
             Some(Some("MPLYt_warm".into()))
+        );
+        assert_eq!(
+            cache.related_browse_id("vid12345678"),
+            Some(Some("MPTRt_warm".into()))
         );
     }
 

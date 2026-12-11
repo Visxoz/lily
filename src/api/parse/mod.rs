@@ -967,6 +967,33 @@ pub struct TabContent {
 pub struct Sections {
     pub contents: Vec<Box<RawValue>>,
     pub continuations: Vec<Continuation>,
+    /// Home's mood chips.
+    pub header: SectionsHeader,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SectionsHeader {
+    pub chip_cloud_renderer: ChipCloud,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ChipCloud {
+    pub chips: Vec<Box<RawValue>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Chip {
+    pub chip_cloud_chip_renderer: Option<ChipRenderer>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChipRenderer {
+    pub text: Runs,
+    pub navigation_endpoint: Navigation,
 }
 
 impl Sections {

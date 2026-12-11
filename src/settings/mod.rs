@@ -35,7 +35,7 @@ mod song_versions;
 mod versions;
 
 pub use account::{
-    account_check_due, fresh_saved_home, load_client_version, load_home, load_library,
+    SavedFeed, account_check_due, fresh_saved_home, load_client_version, load_home, load_library,
     load_visitor, remove_account_data, remove_visitor, renewal_due, save_account_checked,
     save_client_version, save_home_for, save_library, save_renewal, save_visitor, time_left,
 };

@@ -204,6 +204,7 @@ export component AppWindow inherits Window {
         : root.repeat-mode != 0 && root.queue.length > 0 ? 0 : -1;
     out property <bool> queue-shown: root.full-player ? root.queue-drawer : root.panel-open && root.panel-tab == 0;
     out property <bool> lyrics-shown: !(root.np-podcast || root.chapters.length > 0) && (root.full-player || (root.panel-open && root.panel-tab == 1));
+    out property <bool> related-shown: !root.full-player && root.panel-open && root.panel-tab == 2;
 
     in-out property <bool> sidebar-collapsed;
     in property <[CardItem]> library;

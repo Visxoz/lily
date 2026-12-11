@@ -38,7 +38,7 @@ use tokio::{runtime::Handle, task::AbortHandle};
 
 use crate::{
     AccentChoice, Api as ApiGlobal, AppWindow, CardItem, ChapterItem, MiniPlayer, QueueItem,
-    RowItem, SettingsExtras,
+    RelatedItem, RowItem, SettingsExtras,
     api::{self, Api, Page, Route},
     audio::{AutomixAnalyses, AutomixStore, Player, PlayerEvent, eq},
     beat_model,
@@ -145,6 +145,10 @@ pub struct App {
     /// The page's and the queue's row artwork.
     row_art: RowArt,
     queue_art: RowArt,
+    /// The side panel's Related tab, its rows and their artwork.
+    related: RefCell<now_playing::related::Related>,
+    related_model: Rc<VecModel<RelatedItem>>,
+    related_art: RowArt,
     /// Each lazy grid's cards near the screen, by page row, as it last said.
     grid_lines: RefCell<HashMap<usize, (usize, usize)>>,
     /// The page's and the queue's artwork is let go while the window is hidden.
@@ -307,7 +311,7 @@ pub struct App {
 
 /// Startup Home prefetch outcome: a fresh disk snapshot or a live YouTube fetch.
 pub enum HomeAheadOutcome {
-    FreshDisk(Vec<api::Section>, u64),
+    FreshDisk(settings::SavedFeed, u64),
     Fetched(api::Result<Box<Page>>),
 }
 
@@ -448,6 +452,7 @@ impl App {
                 radar_reading: false,
                 replay: Default::default(),
                 replay_periods: Vec::new(),
+                home_chips: Vec::new(),
                 replay_story: None,
                 versions: settings::Versions::load(),
                 versions_dirty: false,
@@ -482,6 +487,9 @@ impl App {
             selection: Cell::new(now_playing::queue_panel::Selection::default()),
             row_art: RowArt::default(),
             queue_art: RowArt::default(),
+            related: RefCell::default(),
+            related_model: Rc::new(VecModel::default()),
+            related_art: RowArt::default(),
             grid_lines: RefCell::default(),
             art_hidden: Cell::new(false),
             hidden_paused: Cell::new(false),
@@ -605,6 +613,8 @@ impl App {
         ui.set_rows(ModelRc::from(app.rows()));
         ui.set_library(ModelRc::from(Rc::clone(&app.library)));
         ui.set_queue(ModelRc::from(Rc::clone(&app.queue_model)));
+        ui.global::<ApiGlobal>()
+            .set_related(ModelRc::from(Rc::clone(&app.related_model)));
         ui.set_chapters(ModelRc::from(Rc::clone(&app.chapters_model)));
         ui.set_eq_gains(ModelRc::from(Rc::clone(&app.eq_gains)));
         ui.set_eq_max_db(eq::MAX_DB);

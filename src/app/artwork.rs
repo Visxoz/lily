@@ -312,6 +312,10 @@ impl App {
                     self.queue_model.set_row_data(i, item);
                 }
             }
+            self.related_art.reset();
+            for i in 0..self.related_model.row_count() {
+                self.drop_related_art(i);
+            }
             for i in 0..self.library.row_count() {
                 if let Some(mut item) = self.library.row_data(i).filter(|c| has(&c.art)) {
                     item.art = Image::default();
@@ -343,6 +347,9 @@ impl App {
             }
             for row in self.queue_art.held.take() {
                 self.load_queue_art(row);
+            }
+            for row in self.related_art.held.take() {
+                self.load_related_art(row);
             }
             self.load_page_art();
             self.restore_sidebar_art();

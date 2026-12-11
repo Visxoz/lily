@@ -169,7 +169,7 @@ impl Api {
                             .await
                             .map_err(err)?,
                     )?;
-                    Ok((parse_rating(&json), pages::extract_lyrics_browse_id(&json)))
+                    Ok((parse_rating(&json), pages::extract_tab_ids(&json)))
                 }
             })
             .await

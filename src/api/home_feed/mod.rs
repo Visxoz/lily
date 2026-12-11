@@ -13,7 +13,7 @@ use std::{
 use tokio::task::JoinHandle;
 
 use super::{
-    Card, CardLayout, QueueMode, Section, Track,
+    Card, CardLayout, HomeChip, QueueMode, Section, Track,
     innertube::{ContentLocale, Error, Query, masks},
     parse::proto::{field, unbase64},
 };
@@ -129,14 +129,28 @@ fn refused(e: &Error) -> bool {
     matches!(e, Error::Status(400, _))
 }
 
-/// The feed's first page, or the one `token` names, asked again while refused.
-async fn browse_feed(q: &Query, token: Option<&str>, attempts: u32) -> Result<String, PageError> {
-    let q = q.clone().field_mask(masks::browse(true));
+/// Which page of the feed to ask for.
+#[derive(Clone, Copy)]
+enum FeedPage<'a> {
+    /// The first, through the mood chip with these `params` if any.
+    First(Option<&'a str>),
+    /// The one this continuation token names.
+    After(&'a str),
+}
+
+/// A page of the feed, asked again while refused.
+async fn browse_feed(q: &Query, page: FeedPage<'_>, attempts: u32) -> Result<String, PageError> {
+    // Only plain Home lists the chips; a mood feed's copy would go unread.
+    let mask = match page {
+        FeedPage::First(None) => masks::HOME_FEED,
+        _ => masks::browse(true),
+    };
+    let q = q.clone().field_mask(mask);
     let mut attempt = 1;
     loop {
-        let answer = match token {
-            Some(token) => q.continuation("browse", token).await,
-            None => q.browse("FEmusic_home", None).await,
+        let answer = match page {
+            FeedPage::First(params) => q.browse("FEmusic_home", params).await,
+            FeedPage::After(token) => q.continuation("browse", token).await,
         };
         match answer {
             Ok(json) => return Ok(json),
@@ -156,7 +170,7 @@ async fn fetch_continuation_page(
     language: String,
     attempts: u32,
 ) -> Result<RawPage, PageError> {
-    let body = browse_feed(&q, Some(&token), attempts).await?;
+    let body = browse_feed(&q, FeedPage::After(&token), attempts).await?;
     next_page(&body, &language).map_err(PageError::parse)
 }
 
@@ -407,34 +421,44 @@ pub struct Feed {
     next: usize,
     /// Locale page 1 asked for, kept for continuations and prefetch.
     locale: ContentLocale,
+    /// A mood chip's feed, whose shelves are its own, so each shows as it comes.
+    mood: bool,
 }
 
 impl Feed {
-    /// The first page; starts the 2-page continuation batch in `prefetch` when more follows.
+    /// The first page, through the mood chip with `params` if any, and plain Home's chips;
+    /// starts the 2-page continuation batch in `prefetch` when more follows.
     pub async fn first(
         q: &Query,
+        params: Option<&str>,
         prefetch: Option<&HomePrefetch>,
-    ) -> Result<(Self, Vec<Section>), String> {
+    ) -> Result<(Self, Vec<Section>, Vec<HomeChip>), String> {
         let q = q.pinned();
         let locale = q.resolved_locale();
-        let body = browse_feed(&q, None, ATTEMPTS)
+        let body = browse_feed(&q, FeedPage::First(params), ATTEMPTS)
             .await
             .map_err(|e| e.message)?;
-        let (held, token) = first_page(&body, locale.hl())?;
+        let (held, token, chips) = first_page(&body, locale.hl())?;
         let mut feed = Self {
             held,
             token,
             pages_left: CONTINUATIONS,
             next: 0,
             locale,
+            mood: params.is_some(),
         };
         let sections = feed.release();
         feed.prefetch_first(&q, prefetch);
-        Ok((feed, sections))
+        Ok((feed, sections, chips))
+    }
+
+    /// Only the plain feed uses the prefetch, so a mood's batches never evict its.
+    fn prefetch<'a>(&self, prefetch: Option<&'a HomePrefetch>) -> Option<&'a HomePrefetch> {
+        prefetch.filter(|_| !self.mood)
     }
 
     fn prefetch_first(&self, q: &Query, prefetch: Option<&HomePrefetch>) {
-        let (Some(cache), Some(tok)) = (prefetch, self.token.as_deref()) else {
+        let (Some(cache), Some(tok)) = (self.prefetch(prefetch), self.token.as_deref()) else {
             return;
         };
         let Some(tokens) = later_tokens(tok) else {
@@ -463,6 +487,7 @@ impl Feed {
         let Some(token) = self.token.take() else {
             return Ok(self.release());
         };
+        let prefetch = self.prefetch(prefetch);
         let q = q.clone().locale(self.locale.clone());
         let mut batch = prefetch.and_then(|p| p.take(&token, &self.locale));
         if batch.is_none()
@@ -534,7 +559,7 @@ impl Feed {
     pub fn release(&mut self) -> Vec<Section> {
         let done = self.done();
         let wanted = |s: &Section| slot(s.title()).is_some();
-        let mut out = if done && self.next == 0 && !self.held.iter().any(wanted) {
+        let mut out = if self.mood || done && self.next == 0 && !self.held.iter().any(wanted) {
             std::mem::take(&mut self.held)
         } else {
             let mut out = Vec::new();
@@ -592,6 +617,7 @@ pub fn arrange(sections: Vec<Section>) -> Vec<Section> {
         pages_left: 0,
         next: 0,
         locale: ContentLocale::ENGLISH,
+        mood: false,
     };
     feed.release()
 }
@@ -727,7 +753,21 @@ mod tests {
             pages_left: 3,
             next: 0,
             locale: ContentLocale::ENGLISH,
+            mood: false,
         }
+    }
+
+    #[test]
+    fn a_mood_feed_shows_each_shelf_as_it_comes() {
+        let mut mood = Feed {
+            mood: true,
+            ..feed(vec![shelf("Relaxing pop", &["a"]), shelf("Calm", &["b"])])
+        };
+        assert_eq!(titles(&mood.release()), ["Relaxing pop", "Calm"]);
+        assert!(!mood.done(), "its next page still comes");
+        mood.add((vec![shelf("Listen again", &["c"])], None));
+        assert_eq!(titles(&mood.release()), ["Listen again"]);
+        assert!(mood.done());
     }
 
     #[tokio::test]

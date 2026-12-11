@@ -11,6 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{data_dir, read_json, save_json, write_atomic};
+use crate::api::{HomeChip, Section};
 
 fn home_path() -> PathBuf {
     data_dir().join("home.json")
@@ -24,7 +25,9 @@ fn unix_now() -> u64 {
 
 #[derive(Serialize, Deserialize)]
 struct SavedHome {
-    sections: Vec<crate::api::Section>,
+    sections: Vec<Section>,
+    #[serde(default)]
+    chips: Vec<HomeChip>,
     #[serde(default)]
     fetched_at: u64,
     #[serde(default)]
@@ -33,15 +36,19 @@ struct SavedHome {
     region: Option<String>,
 }
 
+/// The saved feed's shelves and mood chips.
+pub type SavedFeed = (Vec<Section>, Vec<HomeChip>);
+
 fn load_saved_home_from(path: &Path) -> Option<SavedHome> {
     let bytes = std::fs::read(path).ok()?;
     if let Ok(saved) = serde_json::from_slice::<SavedHome>(&bytes) {
         return (!saved.sections.is_empty()).then_some(saved);
     }
     // Legacy home.json stored a bare section list with no timestamp or locale.
-    let sections = serde_json::from_slice::<Vec<crate::api::Section>>(&bytes).ok()?;
+    let sections = serde_json::from_slice::<Vec<Section>>(&bytes).ok()?;
     (!sections.is_empty()).then_some(SavedHome {
         sections,
+        chips: Vec::new(),
         fetched_at: 0,
         language: None,
         region: None,
@@ -51,8 +58,8 @@ fn load_saved_home_from(path: &Path) -> Option<SavedHome> {
 /// The signed-in home feed as it last loaded in full. YouTube refuses some
 /// requests for the feed while the rest of the account works, so Home shows
 /// this when a fresh copy cannot be had.
-pub fn load_home() -> Option<Vec<crate::api::Section>> {
-    load_saved_home_from(&home_path()).map(|saved| saved.sections)
+pub fn load_home() -> Option<SavedFeed> {
+    load_saved_home_from(&home_path()).map(|saved| (saved.sections, saved.chips))
 }
 
 /// Returns the saved signed-in Home if it matches the active content locale and is within `ttl`.
@@ -60,7 +67,7 @@ pub fn fresh_saved_home(
     language: Option<&str>,
     region: Option<&str>,
     ttl: Duration,
-) -> Option<(Vec<crate::api::Section>, u64)> {
+) -> Option<(SavedFeed, u64)> {
     fresh_saved_home_at(&home_path(), language, region, ttl, unix_now())
 }
 
@@ -70,23 +77,20 @@ fn fresh_saved_home_at(
     region: Option<&str>,
     ttl: Duration,
     now: u64,
-) -> Option<(Vec<crate::api::Section>, u64)> {
+) -> Option<(SavedFeed, u64)> {
     let saved = load_saved_home_from(path)?;
     let same_locale = saved.language.as_deref() == language && saved.region.as_deref() == region;
     let fresh = !ttl.is_zero()
         && saved.fetched_at > 0
         && now >= saved.fetched_at
         && now - saved.fetched_at < ttl.as_secs();
-    (same_locale && fresh).then_some((saved.sections, saved.fetched_at))
+    (same_locale && fresh).then_some(((saved.sections, saved.chips), saved.fetched_at))
 }
 
-pub fn save_home_for(
-    sections: &[crate::api::Section],
-    language: Option<&str>,
-    region: Option<&str>,
-) {
+pub fn save_home_for((sections, chips): SavedFeed, language: Option<&str>, region: Option<&str>) {
     let saved = SavedHome {
-        sections: sections.to_vec(),
+        sections,
+        chips,
         fetched_at: unix_now(),
         language: language.map(str::to_owned),
         region: region.map(str::to_owned),
@@ -322,14 +326,20 @@ mod tests {
         }];
         let now = 1_750_000_000;
         let ttl = Duration::from_secs(30 * 60);
+        let chip = HomeChip {
+            title: "Relax".into(),
+            params: "ggMRelax".into(),
+        };
         let saved = SavedHome {
             sections: sections.clone(),
+            chips: vec![chip.clone()],
             fetched_at: now - 60,
             language: Some("en".into()),
             region: Some("GB".into()),
         };
         save_json(&file, &saved, "test home");
-        assert!(fresh_saved_home_at(&file, Some("en"), Some("GB"), ttl, now).is_some());
+        let ((_, chips), _) = fresh_saved_home_at(&file, Some("en"), Some("GB"), ttl, now).unwrap();
+        assert_eq!(chips, [chip], "the mood chips come back with the feed");
         assert!(fresh_saved_home_at(&file, Some("ja"), Some("GB"), ttl, now).is_none());
         assert!(fresh_saved_home_at(&file, Some("en"), Some("GB"), ttl, now + 30 * 60).is_none());
 

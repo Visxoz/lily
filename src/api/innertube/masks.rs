@@ -720,6 +720,25 @@ const BROWSE_ANON: &str = concat!(
     mask!(section_list, list_item)
 );
 
+/// Signed-in Home's first page with the mood chips over it.
+pub const HOME_FEED: &str = concat!(
+    mask!(ctx_auth),
+    ",contents.singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer(",
+    "header.chipCloudRenderer.chips.chipCloudChipRenderer(text",
+    mask!(text_plain),
+    ",navigationEndpoint.browseEndpoint(browseId,params)),",
+    mask!(cont_data),
+    ",contents(",
+    mask!(section_list_shelves, home_list_item),
+    "))"
+);
+
+/// A song's Related tab: its shelves at the answer's root.
+pub const RELATED: &str = concat!(
+    "contents.sectionListRenderer",
+    mask!(section_list, list_item)
+);
+
 /// Single-column section-list browse pages and continuations.
 pub fn browse(authenticated: bool) -> &'static str {
     if authenticated {
@@ -1225,6 +1244,8 @@ mod tests {
         vec![
             ("browse(auth)", browse(true)),
             ("browse(anon)", browse(false)),
+            ("HOME_FEED", HOME_FEED),
+            ("RELATED", RELATED),
             ("MOODS_AND_GENRES", MOODS_AND_GENRES),
             ("GENRE_PAGE", GENRE_PAGE),
             ("NEXT_BATCH", NEXT_BATCH),
@@ -1405,6 +1426,7 @@ mod tests {
             LYRICS_NEXT_WITH_LENGTH,
             TIMED_LYRICS,
             PLAIN_LYRICS,
+            RELATED,
             CREDITS,
             GUIDE_PHOTO,
             replays_markers(false),

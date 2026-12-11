@@ -87,10 +87,10 @@ impl App {
         on!(on_queue_clear_selection, |app| app.clear_selection());
         on!(on_queue_clear, |app| app.queue_clear());
         on!(on_queue_save, |app| app.save_queue_as_playlist());
-        on!(on_panel_tab_changed, |app, tab| {
-            if tab == 1 {
-                app.load_lyrics();
-            }
+        on!(on_panel_tab_changed, |app, tab| match tab {
+            1 => app.load_lyrics(),
+            2 => app.load_related(),
+            _ => {}
         });
         on!(on_toggle_mini_player, |app| app.toggle_mini_player());
         on!(on_full_player_changed, |app| {
@@ -102,6 +102,8 @@ impl App {
                 app.load_lyrics();
                 // The lit line stood still while the lyrics were hidden.
                 app.show_lyric_line(f64::from(ui.get_np_position()));
+            } else {
+                app.load_related();
             }
         });
         on!(on_queue_drawer_changed, |app| app.sync_eq());
@@ -552,6 +554,10 @@ impl App {
             .on_row_art(App::load_row_art, row));
         on!(api.on_queue_art, |app, row| app
             .on_row_art(App::load_queue_art, row));
+        on!(api.on_related_art, |app, row| app
+            .on_row_art(App::load_related_art, row));
+        on!(api.on_related_song, |app, row| app
+            .play_related(row as usize));
         on!(api.on_grid_lines, |app, row, first, end| app
             .on_grid_lines(row, first, end));
         on!(api.on_play_track, |app, section, index| app

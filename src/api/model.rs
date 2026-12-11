@@ -393,6 +393,15 @@ pub struct Page {
     /// Library's albums are only part of the list (the rest still coming or
     /// failed), so ordering them would mislead.
     pub albums_cut_short: bool,
+    /// Signed-in Home's mood chips; empty on every other page.
+    pub chips: Vec<HomeChip>,
+}
+
+/// A Home mood chip: its label and the `params` its feed is browsed with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HomeChip {
+    pub title: String,
+    pub params: String,
 }
 
 impl Page {
@@ -440,6 +449,8 @@ pub struct MoreTracks {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
+    /// Signed-in Home through one mood chip, by the chip's `params`.
+    HomeMood(String),
     Explore,
     Library,
     LibraryPlaylists,
@@ -736,9 +747,14 @@ impl Route {
         )
     }
 
+    /// Home itself or one of its mood chips.
+    pub fn is_home(&self) -> bool {
+        matches!(self, Route::Home | Route::HomeMood(_))
+    }
+
     pub fn nav_name(&self) -> &'static str {
         match self {
-            Route::Home => "home",
+            Route::Home | Route::HomeMood(_) => "home",
             Route::Explore => "explore",
             Route::Library => "library",
             Route::History => "history",
