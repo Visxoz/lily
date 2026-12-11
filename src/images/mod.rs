@@ -21,8 +21,8 @@ mod disk;
 use colour::{Decoded, Pixels, downscale, look_for_edge};
 pub use colour::{accent_from_rgba, frost_from_rgba, frost_scrim, look_from_rgba, readable, vivid};
 pub(crate) use colour::{decode, valid_image_dimensions};
-pub use disk::prune_disk;
-use disk::{disk_dir, disk_name, read as read_disk, save};
+pub use disk::{disk_dir, prune_disk};
+use disk::{disk_name, read as read_disk, save};
 
 // Logical sizes artwork is drawn at.
 pub const ROW: u32 = 48;

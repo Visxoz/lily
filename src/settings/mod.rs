@@ -47,7 +47,7 @@ pub use files::{
     LOCAL_LIBRARY_SAVES, LOCAL_MATCHES_SAVES, LYRICS_PICKS_SAVES, ReadJsonError, SCROBBLES_SAVES,
     SEGMENTS_SAVES, SESSION_SAVES, SONG_VERSIONS_SAVES, Saves, VERSIONS_SAVES, data_dir,
     etag_is_valid, move_data_dir, partial, prune, prune_count, read_etag, remove_old_cookie,
-    set_data_dir, touch, try_read_json_within, write_atomic, write_atomic_parts, write_etag,
+    set_data_dir, size, touch, try_read_json_within, write_atomic, write_atomic_parts, write_etag,
     write_json_pretty,
 };
 pub(crate) use files::{SaveHold, read_json, read_json_within, read_or_set_aside, save_json};
@@ -56,8 +56,8 @@ pub use library_artists::LibraryArtistsDisk;
 pub use local_library::{LocalLibrary, LocalPlaylist};
 pub use lyrics_picks::{LyricsPicks, MAX_TENTHS, Pick};
 pub use pages::{
-    keeps_page, kept_alike, load_page_with_age, page_is_fresh, page_ticket, page_ttl, remove_pages,
-    save_page, sweep_pages, worth_saving,
+    keeps_page, kept_alike, load_page_with_age, page_is_fresh, page_ticket, page_ttl, pages_dir,
+    remove_pages, save_page, sweep_pages, worth_saving,
 };
 pub use pins::Pins;
 pub use radar::Radar;
@@ -192,11 +192,12 @@ pub enum Accent {
     Purple,
     Pink,
     Artwork,
+    Windows,
 }
 
 impl Accent {
     /// In the order the Settings dialog offers them, which is their index.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Accent::Lily,
         Accent::Red,
         Accent::Orange,
@@ -206,6 +207,7 @@ impl Accent {
         Accent::Purple,
         Accent::Pink,
         Accent::Artwork,
+        Accent::Windows,
     ];
 
     pub fn name(self) -> &'static str {
@@ -219,11 +221,12 @@ impl Accent {
             Accent::Purple => tr!("Purple"),
             Accent::Pink => tr!("Pink"),
             Accent::Artwork => tr!("From the artwork"),
+            Accent::Windows => tr!("Windows"),
         }
     }
 
     /// The colour as `0xRRGGBB`, or `None` for the artwork's, which changes
-    /// with the song.
+    /// with the song. Windows' is read afresh each time, so it follows changes.
     pub fn rgb(self) -> Option<u32> {
         match self {
             Accent::Lily => Some(LILY),
@@ -235,6 +238,7 @@ impl Accent {
             Accent::Purple => Some(0x9b5cff),
             Accent::Pink => Some(0xf0458f),
             Accent::Artwork => None,
+            Accent::Windows => Some(crate::platform::accent_colour().unwrap_or(LILY)),
         }
     }
 
@@ -657,6 +661,8 @@ pub struct Settings {
     /// Pauses as the device playing is unplugged, rather than carrying on
     /// through the default.
     pub pause_on_unplug: bool,
+    /// Plays the last session's track from where it was as Lily opens.
+    pub resume_on_open: bool,
     /// Playback speed, keeping the pitch.
     pub speed: f32,
     /// How much of the songs played lately is kept to play again offline.
@@ -1067,6 +1073,7 @@ impl Default for Settings {
             automix: false,
             fade_on_skip: false,
             pause_on_unplug: true,
+            resume_on_open: false,
             speed: 1.0,
             audio_cache_mb: DEFAULT_AUDIO_CACHE_MB,
             close_to_tray: true,

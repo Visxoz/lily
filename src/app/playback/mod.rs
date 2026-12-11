@@ -217,7 +217,7 @@ impl App {
             } else if recorded {
                 playback.play_recorded = Some(playback.generation);
             }
-            state.resume_episode();
+            state.resume_place();
             (state.playback.generation, fades)
         };
         // A whole download played again is kept; any other is cancelled now,
@@ -684,7 +684,7 @@ impl App {
             }
             "ended" => {
                 self.state.borrow_mut().playback.failures = 0;
-                self.mark_episode_ended();
+                self.mark_ended();
                 if !self.sleep_at_end() {
                     self.next(false);
                 }

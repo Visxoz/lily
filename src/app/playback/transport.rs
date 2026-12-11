@@ -224,7 +224,7 @@ impl App {
             }
             self.forget_carry_on();
             self.report_watchtime(Flush::Now);
-            if self.keep_episode_place() {
+            if self.keep_place() {
                 self.persist_soon();
             }
             // Helpers stay warm: their idle timers and the hidden trim drop them.

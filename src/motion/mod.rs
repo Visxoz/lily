@@ -203,7 +203,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Motion {
     pub fn new() -> Self {
-        let dir = crate::settings::data_dir().join("motion");
+        let dir = dir();
         let storefront = apple::storefront();
         Self {
             tidal: tidal::Tidal::new(storefront.to_ascii_uppercase()),
@@ -620,8 +620,17 @@ fn prune(dir: &Path, kept: &Path, budget: u64) {
         budget,
         None,
         |path| path != kept && std::fs::remove_file(path).is_ok(),
-        |path| path.extension().is_some_and(|x| x == "mp4" || x == "part"),
+        is_clip,
     );
+}
+
+/// A clip or one still downloading, never the tokens and misses kept beside them.
+pub fn is_clip(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x == "mp4" || x == "part")
+}
+
+pub fn dir() -> PathBuf {
+    crate::settings::data_dir().join("motion")
 }
 
 fn range_header(byte_end: Option<u64>) -> Option<String> {

@@ -25,6 +25,12 @@ export struct HotkeyRow {
     note: string,
 }
 
+/// One cache under Settings > Library > Storage, and what it takes.
+export struct CacheItem {
+    name: string,
+    size: string,
+}
+
 /// Settings fields and callbacks added alongside the base `AppWindow` properties.
 export global SettingsExtras {
     in property <string> beat-model-size;
@@ -55,6 +61,11 @@ export global SettingsExtras {
     in property <bool> auto-download-updates;
     /// The found update has release notes to show.
     in property <bool> update-notes;
+    in property <bool> resume-on-open;
+    /// Every cache but the audio one, measured as Storage shows.
+    in property <[CacheItem]> caches;
+    /// What every cache takes together, the audio one too.
+    in property <string> caches-total;
 
     callback install-beat-model();
     callback cancel-beat-model-install();
@@ -77,6 +88,10 @@ export global SettingsExtras {
     callback set-hotkey(index: int, on: bool);
     callback set-auto-download-updates(value: bool);
     callback show-update-notes();
+    callback set-resume-on-open(value: bool);
+    callback show-storage();
+    /// Index into `caches`, or -1 for every cache.
+    callback clear-cache(index: int);
 }
 
 component Swatch inherits Rectangle {
@@ -531,6 +546,15 @@ export component SettingsDialog inherits Dialog {
         root.release-focus();
         if SettingsExtras.hotkey-capturing >= 0 {
             SettingsExtras.capture-hotkey(-1);
+        }
+        if root.tab == 2 {
+            SettingsExtras.show-storage();
+        }
+    }
+    // The tab outlives a close, so Storage may be what opens.
+    opened => {
+        if root.tab == 2 {
+            SettingsExtras.show-storage();
         }
     }
 
@@ -1001,6 +1025,28 @@ export component SettingsDialog inherits Dialog {
                 clicked => { root.clear-audio-cache(); }
             }
         }
+
+        for cache[i] in SettingsExtras.caches: SettingRow {
+            label: cache.name;
+            detail: cache.size;
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Clear");
+                small: true;
+                clicked => { SettingsExtras.clear-cache(i); }
+            }
+        }
+
+        if SettingsExtras.caches.length > 0: SettingRow {
+            label: @tr("All caches");
+            detail: SettingsExtras.caches-total;
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Clear all");
+                small: true;
+                clicked => { SettingsExtras.clear-cache(-1); }
+            }
+        }
     }
 
     if root.tab == 3: Tab {
@@ -1168,6 +1214,13 @@ export component SettingsDialog inherits Dialog {
             detail: @tr("Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.");
             checked: root.close-to-tray;
             toggled(v) => { root.set-close-to-tray(v); }
+        }
+
+        ToggleRow {
+            label: @tr("Resume on open");
+            detail: @tr("Opening Lily plays the last song from where it stopped.");
+            checked: SettingsExtras.resume-on-open;
+            toggled(v) => { SettingsExtras.set-resume-on-open(v); }
         }
 
         if SettingsExtras.hotkeys.length > 0: SectionHeading {

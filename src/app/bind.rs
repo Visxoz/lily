@@ -398,6 +398,10 @@ impl App {
             .capture_hotkey(index));
         on!(prefs.on_set_hotkey, |app, index, on| app
             .set_hotkey_on(index, on));
+        on!(prefs.on_set_resume_on_open, |app, on| app
+            .update_settings(|s| s.resume_on_open = on));
+        on!(prefs.on_show_storage, |app| app.show_storage(|| ()));
+        on!(prefs.on_clear_cache, |app, index| app.clear_cache(index));
         let locale = ui.global::<LocalePicker>();
         on!(locale.on_search, |app, query| app.search_locale(&query));
         on!(locale.on_pick, |app, code| app.pick_locale(&code));
@@ -427,8 +431,7 @@ impl App {
             .set_check_updates(value));
         on!(on_install_update, |app| app.install_update());
         on!(on_list_output_devices, |app| app.list_output_devices());
-        on!(on_show_audio_cache, |app| {
-            app.show_audio_cache(|_| ());
+        on!(on_settings_opened, |app| {
             app.show_blocked();
             // Settings opened, whose Premium status the tick keeps.
             app.wake_tick();
@@ -436,7 +439,7 @@ impl App {
         on!(on_set_audio_cache, |app, index| app
             .set_audio_cache(index as usize));
         on!(on_clear_audio_cache, |app| app
-            .show_audio_cache(AudioCache::clear));
+            .show_storage(|| AudioCache::default().clear()));
         on!(on_set_output_device, |app, index| app
             .choose_output_device(index as usize));
         on!(on_remove_folder, |app, index| app

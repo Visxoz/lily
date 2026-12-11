@@ -1,11 +1,15 @@
-//! Where podcast episodes were left, which ones are finished, and each show's speed.
+//! Where podcast episodes and long tracks were left, which episodes are
+//! finished, and each show's speed.
 
 use std::{collections::VecDeque, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{EPISODES_SAVES, data_dir, deserialize_each_vec, read_json_within};
-use crate::audio::{MAX_SPEED, MIN_SPEED};
+use crate::{
+    api::Track,
+    audio::{MAX_SPEED, MIN_SPEED},
+};
 
 const PLACES_LIMIT: usize = 200;
 const SPEEDS_LIMIT: usize = 100;
@@ -15,6 +19,8 @@ const LISTENED_LIMIT: usize = 2000;
 /// episode starts over.
 const START_SECS: f64 = 10.0;
 const END_SECS: f64 = 30.0;
+/// Tracks this long keep their place as episodes do.
+const LONG_SECS: f64 = 20.0 * 60.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Kept<T> {
@@ -171,6 +177,11 @@ impl Episodes {
         episodes
     }
 
+    /// Whether `track`, `length` seconds long as far as the player knows, keeps its place.
+    pub fn keeps(track: &Track, length: f64) -> bool {
+        track.is_episode() || length.max(track.seconds()) >= LONG_SECS
+    }
+
     pub fn place(&self, id: &str) -> Option<f64> {
         (self.places.iter()).find(|k| k.id == id).map(|k| k.value)
     }
@@ -216,11 +227,11 @@ impl Episodes {
         changed
     }
 
-    /// Keeps where episode `id` got to; reaching within `END_SECS` of a known
-    /// `length > END_SECS` forgets its place and marks it listened.
-    pub fn leave(&mut self, id: &str, position: f64, length: f64) -> bool {
+    /// Keeps where `id` got to; reaching within `END_SECS` of a known
+    /// `length > END_SECS` forgets its place and, for an episode, marks it listened.
+    pub fn leave(&mut self, id: &str, position: f64, length: f64, episode: bool) -> bool {
         let ended = length > END_SECS && position >= START_SECS && position > length - END_SECS;
-        let marked = if ended && !self.is_listened(id) {
+        let marked = if episode && ended && !self.is_listened(id) {
             set_listened_entry(&mut self.listened, id, true)
         } else {
             false
@@ -269,20 +280,20 @@ mod tests {
     #[test]
     fn keeps_places_only_between_the_start_and_the_end() {
         let mut episodes = Episodes::default();
-        episodes.leave("a", 95.0, 600.0);
+        episodes.leave("a", 95.0, 600.0, true);
         assert_eq!(episodes.place("a"), Some(95.0));
         assert_eq!(episodes.length("a"), Some(600.0));
         assert!((episodes.progress("a").unwrap() - 95.0 / 600.0).abs() < 1e-6);
 
-        episodes.leave("a", 4.0, 600.0);
+        episodes.leave("a", 4.0, 600.0, true);
         assert_eq!(episodes.place("a"), None, "barely begun");
         assert!(!episodes.is_listened("a"));
 
-        episodes.leave("a", 580.0, 600.0);
+        episodes.leave("a", 580.0, 600.0, true);
         assert_eq!(episodes.place("a"), None, "all but over");
         assert!(episodes.is_listened("a"), "reaching the end marks listened");
 
-        episodes.leave("a", 580.0, 0.0);
+        episodes.leave("a", 580.0, 0.0, true);
         assert_eq!(episodes.place("a"), Some(580.0), "its length unknown");
         assert_eq!(episodes.progress("a"), None);
         assert!(
@@ -291,7 +302,10 @@ mod tests {
         );
 
         let revision = episodes.revision;
-        assert!(!episodes.leave("a", 580.0, 0.0), "the same place again");
+        assert!(
+            !episodes.leave("a", 580.0, 0.0, true),
+            "the same place again"
+        );
         assert_eq!(episodes.revision, revision);
         assert!(episodes.unsaved().is_some());
         episodes.saved_up_to(revision);
@@ -301,35 +315,54 @@ mod tests {
     #[test]
     fn short_trailer_is_not_marked_listened_on_first_tick() {
         let mut episodes = Episodes::default();
-        assert!(!episodes.leave("trailer", 0.5, 20.0));
+        assert!(!episodes.leave("trailer", 0.5, 20.0, true));
         assert!(!episodes.is_listened("trailer"));
         assert_eq!(episodes.place("trailer"), None);
 
-        assert!(episodes.leave("trailer", 15.0, 20.0));
+        assert!(episodes.leave("trailer", 15.0, 20.0, true));
         assert!(!episodes.is_listened("trailer"));
         assert_eq!(episodes.place("trailer"), Some(15.0));
 
         // Past `length - END_SECS` but still under `START_SECS`.
-        assert!(!episodes.leave("short", 6.0, 35.0));
+        assert!(!episodes.leave("short", 6.0, 35.0, true));
         assert!(!episodes.is_listened("short"));
 
         // A full-length episode near its end still marks listened.
-        assert!(episodes.leave("full", 580.0, 600.0));
+        assert!(episodes.leave("full", 580.0, 600.0, true));
         assert!(episodes.is_listened("full"));
         assert_eq!(episodes.place("full"), None);
     }
 
     #[test]
+    fn long_tracks_keep_their_place_but_are_never_marked_listened() {
+        let song = |secs| Track {
+            duration: Some(secs),
+            ..Default::default()
+        };
+        assert!(!Episodes::keeps(&song(1199), 0.0));
+        assert!(Episodes::keeps(&song(1200), 0.0));
+        assert!(Episodes::keeps(&song(0), 1500.0), "the player's length");
+        assert!(!Episodes::keeps(&song(0), 0.0));
+
+        let mut places = Episodes::default();
+        assert!(places.leave("mix", 900.0, 3600.0, false));
+        assert_eq!(places.place("mix"), Some(900.0));
+        assert!(places.leave("mix", 3590.0, 3600.0, false));
+        assert_eq!(places.place("mix"), None, "all but over");
+        assert!(!places.is_listened("mix"), "only episodes are");
+    }
+
+    #[test]
     fn set_listened_clears_place_and_tracks_revision() {
         let mut episodes = Episodes::default();
-        episodes.leave("ep", 900.0, 1800.0);
+        episodes.leave("ep", 900.0, 1800.0, true);
         assert_eq!(episodes.progress("ep"), Some(0.5));
         assert!(episodes.set_listened("ep", true));
         assert!(episodes.is_listened("ep"));
         assert_eq!(episodes.place("ep"), None, "marking listened clears place");
         assert!(!episodes.set_listened("ep", true), "already listened first");
 
-        episodes.leave("ep", 300.0, 1800.0);
+        episodes.leave("ep", 300.0, 1800.0, true);
         assert!(episodes.set_listened("ep", false));
         assert!(!episodes.is_listened("ep"));
         assert_eq!(episodes.place("ep"), None, "unmarking also resets place");
@@ -340,7 +373,7 @@ mod tests {
     fn keeps_the_newest_within_their_limits() {
         let mut episodes = Episodes::default();
         for n in 0..=PLACES_LIMIT {
-            episodes.leave(&format!("e{n}"), 60.0, 0.0);
+            episodes.leave(&format!("e{n}"), 60.0, 0.0, true);
         }
         assert_eq!(episodes.place("e0"), None, "the oldest went");
         assert_eq!(episodes.place("e1"), Some(60.0));
@@ -366,8 +399,8 @@ mod tests {
     #[test]
     fn reads_back_what_it_saved_and_migrates_legacy_bare_f64_entries() {
         let mut episodes = Episodes::default();
-        episodes.leave("old", 30.0, 0.0);
-        episodes.leave("new", 40.0, 400.0);
+        episodes.leave("old", 30.0, 0.0, true);
+        episodes.leave("new", 40.0, 400.0, true);
         episodes.set_speed("PLshow", Some(1.3));
         episodes.set_listened("done", true);
         let json = serde_json::to_value(&episodes).unwrap();

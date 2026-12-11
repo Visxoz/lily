@@ -302,6 +302,11 @@ pub fn prune_count(dir: &Path, max: usize, counts: impl Fn(&Path) -> bool) {
     }
 }
 
+/// The bytes the files in `dir` that `counts` takes hold. Blocking.
+pub fn size(dir: &Path, counts: impl Fn(&Path) -> bool) -> u64 {
+    scan(dir, counts).iter().map(|(_, size, _)| size).sum()
+}
+
 fn scan(dir: &Path, counts: impl Fn(&Path) -> bool) -> Vec<(SystemTime, u64, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();

@@ -167,7 +167,7 @@ async fn unison(asked: &[&str], target: &str, found: &mut Translated) {
     }
 }
 
-fn data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     settings::data_dir().join("translations")
 }
 

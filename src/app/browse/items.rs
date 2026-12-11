@@ -160,7 +160,7 @@ mod tests {
     fn track_item_with_fills_explicit_episode_and_selection_fields() {
         let downloads = Downloads::default();
         let mut episodes = Episodes::default();
-        episodes.leave("ep1", 300.0, 600.0);
+        episodes.leave("ep1", 300.0, 600.0, true);
         episodes.set_listened("ep2", true);
         let selected = HashSet::from(["entry-ep1".to_owned()]);
 

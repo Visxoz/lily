@@ -415,8 +415,9 @@ impl State {
         self.account_history() && !self.settings.history_paused
     }
 
-    /// Starts the current episode where it was left, unless told where to start.
-    pub(super) fn resume_episode(&mut self) {
+    /// Starts the current episode or long track where it was left, unless
+    /// told where to start.
+    pub(super) fn resume_place(&mut self) {
         let Some(track) = self.queue.current() else {
             return;
         };

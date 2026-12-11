@@ -376,7 +376,7 @@ impl App {
             Some(SkipAction::EndOfTrack { category }) => {
                 self.toast(skipped_message(category));
                 self.state.borrow_mut().playback.failures = 0;
-                self.mark_episode_ended();
+                self.mark_ended();
                 if !self.sleep_at_end() {
                     self.next(false);
                 }

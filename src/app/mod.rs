@@ -261,8 +261,8 @@ pub struct App {
     headphones_search: Cell<Option<AbortHandle>>,
     /// Bumped by each pick and Remove, so only the last pick's correction lands.
     headphones_pick: Cell<u64>,
-    /// Bumped as the audio cache is measured, so only the last shows.
-    audio_cache_asks: Cell<u64>,
+    /// The latest Storage measurement shown, so an older one never replaces it.
+    storage_shown: Cell<u64>,
     import: RefCell<library::import::Import>,
     tray: OnceCell<crate::platform::tray::Tray>,
     /// Whether Windows' Battery Saver is on, to keep motion and read-ahead quiet.
@@ -547,7 +547,7 @@ impl App {
             headphones_found: RefCell::default(),
             headphones_search: Cell::new(None),
             headphones_pick: Cell::new(0),
-            audio_cache_asks: Cell::new(0),
+            storage_shown: Cell::new(0),
             import: RefCell::default(),
             tray: OnceCell::new(),
             saving_power: Cell::new(crate::platform::battery_saver()),
@@ -656,7 +656,7 @@ impl App {
             .map(|&mb| preferences::size_text(settings::mb_bytes(mb)).into())
             .collect();
         ui.set_audio_cache_sizes(ModelRc::new(VecModel::from(sizes)));
-        // Until measured as Settings opens.
+        // Until measured as Storage shows.
         ui.set_audio_cache_detail(
             tr!("Songs played lately, kept so they play again without the network.").into(),
         );

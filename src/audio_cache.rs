@@ -160,6 +160,10 @@ impl Default for AudioCache {
     }
 }
 
+fn is_song(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x == "audio")
+}
+
 /// Free accounts get the same Opus stream for High and Normal, so collapse them into one tier.
 fn effective_quality(quality: Quality, premium_path: bool) -> Quality {
     if !premium_path && quality == Quality::High {
@@ -397,8 +401,7 @@ impl AudioCache {
             let id = song.file_stem().and_then(|id| id.to_str());
             !audio::in_use(song) && id.is_some_and(|id| self.remove(id))
         };
-        let songs = |path: &Path| path.extension().is_some_and(|x| x == "audio");
-        settings::prune(&self.dir, budget, None, remove, songs);
+        settings::prune(&self.dir, budget, None, remove, is_song);
     }
 
     /// Every song but those playing or queued, and any still being written.
@@ -460,16 +463,7 @@ impl AudioCache {
     /// The bytes its songs take. Blocking.
     pub fn size(&self) -> u64 {
         let _tidying = tidying();
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return 0;
-        };
-        entries
-            .filter_map(|e| {
-                let e = e.ok()?;
-                let audio = e.path().extension().is_some_and(|x| x == "audio");
-                audio.then(|| e.metadata().ok().map(|m| m.len())).flatten()
-            })
-            .sum()
+        settings::size(&self.dir, is_song)
     }
 
     /// Whether `path` is one of its songs.

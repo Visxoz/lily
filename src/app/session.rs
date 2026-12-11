@@ -7,7 +7,7 @@ use super::{App, State, TICK, library::playlist_edit::songs};
 use crate::{
     api::{Page, Track, Watched, Watchtime},
     i18n::tr,
-    settings,
+    settings::{self, Episodes},
 };
 
 /// How long after the last change the session and history are written.
@@ -261,7 +261,7 @@ impl App {
             self.save_replay_soon();
         }
         // Saved each minute heard, so a crash loses a minute at most.
-        if self.keep_episode_place() && minute {
+        if self.keep_place() && minute {
             self.persist_soon();
         }
         self.scrobble_heard(heard, length);
@@ -551,7 +551,7 @@ impl App {
     /// The UI thread only takes copies, so a scroll never waits on the disk.
     fn persist_in_background(self: &Rc<Self>) {
         let session = self.session();
-        self.keep_episode_place();
+        self.keep_place();
         let (history, picks, episodes, versions) = {
             let mut state = self.state.borrow_mut();
             let picks = state.lyrics.picks.unsaved();
@@ -613,7 +613,7 @@ impl App {
     pub(super) fn persist(&self) {
         self.persist_timer.stop();
         let session = self.session();
-        self.keep_episode_place();
+        self.keep_place();
         self.player.stop();
         if let Some(session) = session {
             session.save(settings::SESSION_SAVES.ticket());
@@ -647,16 +647,19 @@ impl App {
         self.api.save_session();
     }
 
-    /// Marks the playing episode finished when playback reaches its natural end.
-    pub(super) fn mark_episode_ended(self: &Rc<Self>) {
+    /// Marks the playing episode finished, or forgets a long track's place,
+    /// when playback reaches its natural end.
+    pub(super) fn mark_ended(self: &Rc<Self>) {
         let changed = {
             let state = &mut *self.state.borrow_mut();
-            let Some(track) = state.queue.current().filter(|t| t.is_episode()) else {
+            let duration = state.playback.duration;
+            let Some(track) = (state.queue.current()).filter(|t| Episodes::keeps(t, duration))
+            else {
                 return;
             };
-            let length = state.playback.duration.max(track.seconds());
+            let length = duration.max(track.seconds());
             if length > 0.0 {
-                state.episodes.leave(&track.id, length, length)
+                (state.episodes).leave(&track.id, length, length, track.is_episode())
             } else {
                 state.episodes.set_listened(&track.id, true)
             }
@@ -674,23 +677,25 @@ impl App {
         }
     }
 
-    /// Keeps where the episode shown got to, once it has sounded or knows
-    /// where to start, as one stopped was kept as it stopped. Returns
-    /// whether that moved. Each tick moves it in memory, so a skip keeps it
-    /// and an ending clears it, and any save then writes it.
-    pub(super) fn keep_episode_place(&self) -> bool {
+    /// Keeps where the episode or long track shown got to, once it has
+    /// sounded or knows where to start, as one stopped was kept as it
+    /// stopped. Returns whether that moved. Each tick moves it in memory, so
+    /// a skip keeps it and an ending clears it, and any save then writes it.
+    pub(super) fn keep_place(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
-        let Some(track) = state.queue.current().filter(|t| t.is_episode()) else {
+        let playback = &state.playback;
+        let Some(track) = (state.queue.current()).filter(|t| Episodes::keeps(t, playback.duration))
+        else {
             return false;
         };
-        // As `position` reads it, only once known to be an episode.
-        let playback = &state.playback;
+        // As `position` reads it, only once known to keep a place.
         let position = match &playback.resume {
             _ if playback.started => self.player.position(),
             Some((id, position)) if *id == track.id => *position,
             _ => return false,
         };
-        (state.episodes).leave(&track.id, position, playback.duration)
+        let length = playback.duration;
+        (state.episodes).leave(&track.id, position, length, track.is_episode())
     }
 
     pub(super) fn resume_position(&self) -> f64 {
@@ -751,8 +756,8 @@ impl App {
         let track = session.queue[session.index].clone();
         let position = {
             let mut state = self.state.borrow_mut();
-            // An episode's place may have been kept since, as by a pause.
-            let position = if track.is_episode() {
+            // An episode's or long track's place may have been kept since, as by a pause.
+            let position = if Episodes::keeps(&track, session.duration) {
                 state.episodes.place(&track.id).unwrap_or(0.0)
             } else {
                 session.position
@@ -769,6 +774,13 @@ impl App {
         self.show_playing(false);
         self.load_player_art(&track);
         self.refresh_queue();
+    }
+
+    /// Plays the restored track from where it was, should Settings ask.
+    pub fn resume_on_open(self: &Rc<Self>) {
+        if self.state.borrow().settings.resume_on_open && self.stopped() {
+            self.toggle_play();
+        }
     }
 }
 

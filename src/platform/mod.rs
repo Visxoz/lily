@@ -22,6 +22,7 @@ use std::{
 
 use windows_sys::{
     Win32::{
+        Graphics::Dwm::DwmGetColorizationColor,
         System::{
             Com::{
                 COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -101,6 +102,15 @@ pub fn apps_light() -> bool {
         .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
         .and_then(|key| key.get_u32("AppsUseLightTheme"))
         != Ok(0)
+}
+
+/// Windows' accent colour as `0xRRGGBB`, or none should DWM not say.
+pub fn accent_colour() -> Option<u32> {
+    let (mut colour, mut opaque) = (0u32, 0);
+    // SAFETY: both point at locals that outlive the call.
+    let hr = unsafe { DwmGetColorizationColor(&mut colour, &mut opaque) };
+    // DWM hands back 0xAARRGGBB; the alpha is only its glass blend.
+    (hr >= 0).then_some(colour & 0xff_ffff)
 }
 
 /// Whether Windows' Battery Saver is currently on.

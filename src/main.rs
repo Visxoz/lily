@@ -391,6 +391,10 @@ fn main() {
     let command = launch::Command::parse(&arguments);
     slint::Timer::single_shot(Duration::ZERO, move || {
         start_app.start();
+        // --play picks what plays itself.
+        if !matches!(command, Some(launch::Command::Play(_))) {
+            start_app.resume_on_open();
+        }
         if let Some(command) = command {
             start_app.launch(command);
         }

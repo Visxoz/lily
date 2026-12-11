@@ -376,10 +376,6 @@ impl App {
             // Opening takes clock time; what is held is in song time.
             let lead =
                 GAPLESS_LEAD_SECS * f64::from(state.speed()) + transition.hold_secs_for(modelling);
-            // Only resolved ahead, never queued, as `start_current` gives an
-            // episode its place and its show's speed.
-            let episode = next.is_some_and(Track::is_episode)
-                || state.queue.current().is_some_and(Track::is_episode);
             let next_id = next.map(|t| t.id.as_str());
             let stale = playback
                 .queued
@@ -398,6 +394,12 @@ impl App {
                         && !playback.prefetching.contains(&t.id)
                 })
                 .cloned();
+            // Only resolved ahead, never queued, as `start_current` gives an
+            // episode or a long track its place and a show its speed.
+            let episode = due
+                .as_ref()
+                .is_some_and(|t| t.is_episode() || state.episodes.place(&t.id).is_some())
+                || state.queue.current().is_some_and(Track::is_episode);
             (stale, due, playback.generation, episode)
         };
         if stale {
@@ -463,6 +465,8 @@ impl App {
         let Some((id, stream, resolved_at)) = self.state.borrow_mut().playback.queued.take() else {
             return;
         };
+        // A trimmed tail can advance before the last 30 s, so this ending counts too.
+        self.mark_ended();
         let current = self.state.borrow_mut().queue.advance(false).cloned();
         if current.is_some() {
             self.sleep_song_finished();

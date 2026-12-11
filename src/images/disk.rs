@@ -19,7 +19,7 @@ const DISK_MAX_AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// Pruned again after this much is written, as the app can run for days.
 const PRUNE_EVERY: u64 = DISK_BUDGET / 8;
 
-pub(super) fn disk_dir() -> &'static Path {
+pub fn disk_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| crate::settings::data_dir().join("artwork"))
 }

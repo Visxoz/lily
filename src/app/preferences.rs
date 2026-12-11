@@ -1,7 +1,11 @@
 //! Settings as the window shows and changes them: the theme and accent, the
 //! music folders, the output device, the proxy and backups.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Mutex, PoisonError},
+};
 
 use slint::{
     ComponentHandle, Model, ModelRc, SharedString, VecModel,
@@ -10,7 +14,8 @@ use slint::{
 
 use super::{App, SPEEDS, opaque, s, updates::up_to_date_status};
 use crate::{
-    Api as ApiGlobal, AppWindow, LocaleOption, LocalePicker, LyricsExtras, SettingsExtras, Theme,
+    Api as ApiGlobal, AppWindow, CacheItem, LocaleOption, LocalePicker, LyricsExtras,
+    SettingsExtras, Theme,
     api::{ContentLocale, Route, SearchKind},
     audio_cache::AudioCache,
     http::ProxyChoice,
@@ -116,6 +121,7 @@ impl App {
         prefs.set_skip_silence(settings.skip_silence);
         prefs.set_lyrics_offset(settings.lyrics_offset.into());
         prefs.set_auto_download_updates(settings.auto_download_updates);
+        prefs.set_resume_on_open(settings.resume_on_open);
         prefs.set_sponsor_music_offtopic(
             settings
                 .sponsor_block
@@ -186,12 +192,28 @@ impl App {
     }
 
     /// Run as Windows' settings change, which they do in bursts and for many
-    /// reasons, so the window restyles only when System's look moved.
+    /// reasons, so the window restyles only when System's look or Windows'
+    /// accent moved.
     pub(super) fn follow_system_look(&self) {
         let ui = self.ui();
-        let look = self.state.borrow().settings.look;
+        let (look, accent) = {
+            let settings = &self.state.borrow().settings;
+            (settings.look, settings.accent)
+        };
         if look == Look::System && look.shown().index() != ui.global::<Theme>().get_look() {
             self.apply_theme(&ui);
+        }
+        // The Windows swatch holds the last colour seen, so a burst recolours once.
+        let accents = ui.get_accents();
+        let at = Accent::Windows.index() as usize;
+        if let (Some(rgb), Some(mut choice)) = (Accent::Windows.rgb(), accents.row_data(at))
+            && choice.colour != opaque(rgb)
+        {
+            choice.colour = opaque(rgb);
+            accents.set_row_data(at, choice);
+            if accent == Accent::Windows {
+                self.apply_accent(&ui);
+            }
         }
     }
 
@@ -327,31 +349,57 @@ impl App {
         ui.set_output_detail(detail.into());
     }
 
-    /// Measures the audio cache for its Settings row off the UI thread, once
-    /// `tidy` (a prune or a clear) has run there.
-    pub(super) fn show_audio_cache(
-        self: &Rc<Self>,
-        tidy: impl FnOnce(&AudioCache) + Send + 'static,
-    ) {
-        let asked = self.audio_cache_asks.get() + 1;
-        self.audio_cache_asks.set(asked);
-        let measure = self.rt.spawn_blocking(move || {
-            let cache = AudioCache::default();
-            tidy(&cache);
-            cache.size()
+    /// Measures Storage's caches off the UI thread, once `tidy` (a prune or
+    /// a clear) has run there.
+    pub(super) fn show_storage(self: &Rc<Self>, tidy: impl FnOnce() + Send + 'static) {
+        // One at a time, numbered, so a look never measures halfway through a clear.
+        static RUNS: Mutex<u64> = Mutex::new(0);
+        let measure = self.rt.spawn_blocking(|| {
+            let mut run = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+            tidy();
+            *run += 1;
+            (
+                *run,
+                AudioCache::default().size(),
+                Cache::ALL.map(Cache::size),
+            )
         });
-        self.spawn(measure, move |app, size| {
-            // The last asked for, as a clear can land after a later look.
-            if let Ok(size) = size
-                && app.audio_cache_asks.get() == asked
-            {
-                let detail = tr!(
-                    "{} of songs played lately, kept so they play again without the network.",
-                    size_text(size)
-                );
-                app.ui().set_audio_cache_detail(detail.into());
+        self.spawn(measure, |app, sizes| {
+            let Ok((run, audio, sizes)) = sizes else {
+                return;
+            };
+            if run <= app.storage_shown.get() {
+                return;
             }
+            app.storage_shown.set(run);
+            let ui = app.ui();
+            let detail = tr!(
+                "{} of songs played lately, kept so they play again without the network.",
+                size_text(audio)
+            );
+            ui.set_audio_cache_detail(detail.into());
+            let rows: Vec<CacheItem> = (Cache::ALL.iter().zip(sizes))
+                .map(|(cache, size)| CacheItem {
+                    name: cache.name().into(),
+                    size: size_text(size).into(),
+                })
+                .collect();
+            let prefs = ui.global::<SettingsExtras>();
+            prefs.set_caches(ModelRc::new(VecModel::from(rows)));
+            prefs.set_caches_total(size_text(audio + sizes.iter().sum::<u64>()).into());
         });
+    }
+
+    /// Clears the cache Storage lists at `index`, or every one for -1.
+    pub(super) fn clear_cache(self: &Rc<Self>, index: i32) {
+        if index == -1 {
+            self.show_storage(|| {
+                AudioCache::default().clear();
+                Cache::ALL.into_iter().for_each(Cache::clear);
+            });
+        } else if let Some(&cache) = usize::try_from(index).ok().and_then(|i| Cache::ALL.get(i)) {
+            self.show_storage(move || cache.clear());
+        }
     }
 
     /// Keeps as much as Settings lists at `index`, pruning to it at once.
@@ -365,7 +413,7 @@ impl App {
 
     fn audio_cache_changed(self: &Rc<Self>, mb: u32) {
         crate::audio_cache::set_budget(settings::mb_bytes(mb));
-        self.show_audio_cache(AudioCache::prune);
+        self.show_storage(|| AudioCache::default().prune());
     }
 
     pub(super) fn set_discord_display(&self, index: i32) {
@@ -953,6 +1001,66 @@ pub(super) fn proxy_mode(off: bool, saved: bool) -> i32 {
     if off { 1 } else { 2 * i32::from(saved) }
 }
 
+/// The caches Storage lists under the audio one, each in a folder of its own.
+#[derive(Clone, Copy)]
+enum Cache {
+    Artwork,
+    Lyrics,
+    Translations,
+    Motion,
+    Pages,
+}
+
+impl Cache {
+    const ALL: [Self; 5] = [
+        Cache::Artwork,
+        Cache::Lyrics,
+        Cache::Translations,
+        Cache::Motion,
+        Cache::Pages,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Cache::Artwork => tr!("Artwork"),
+            Cache::Lyrics => tr!("Lyrics"),
+            Cache::Translations => tr!("Lyrics translations"),
+            Cache::Motion => tr!("Animated artwork"),
+            Cache::Pages => tr!("Saved pages"),
+        }
+    }
+
+    fn dir(self) -> PathBuf {
+        match self {
+            Cache::Artwork => images::disk_dir().to_owned(),
+            Cache::Lyrics => crate::lyrics_cache::dir(),
+            Cache::Translations => crate::api::lyrics::translate::data_dir(),
+            Cache::Motion => crate::motion::dir(),
+            Cache::Pages => settings::pages_dir(),
+        }
+    }
+
+    /// Every file in the others is cache; motion keeps its sign-in tokens beside the clips.
+    fn counts(self, path: &Path) -> bool {
+        !matches!(self, Cache::Motion) || crate::motion::is_clip(path)
+    }
+
+    /// Blocking.
+    fn size(self) -> u64 {
+        settings::size(&self.dir(), |path| self.counts(path))
+    }
+
+    /// Blocking; files in use stay, as Windows won't delete them.
+    fn clear(self) {
+        let remove = |path: &Path| std::fs::remove_file(path).is_ok();
+        match self {
+            // Its own way, so a save in flight can't bring a page back.
+            Cache::Pages => settings::remove_pages(),
+            _ => settings::prune(&self.dir(), 0, None, remove, |path| self.counts(path)),
+        }
+    }
+}
+
 /// What the proxy row says of the choice saved, which is `pending` until the
 /// next start, as the clients took theirs at startup.
 pub(super) fn proxy_detail(off: bool, saved: bool, pending: bool) -> &'static str {
@@ -978,6 +1086,16 @@ mod tests {
         assert_eq!(size_text(999_500_000), "1 GB", "never 1000 MB");
         assert_eq!(size_text(1_000_000_000), "1 GB");
         assert_eq!(size_text(1_460_000_000), "1.5 GB");
+    }
+
+    #[test]
+    fn counts_only_motion_clips_never_its_tokens() {
+        for kept in ["apple-token.txt", "spotify.json", "misses.json"] {
+            assert!(!Cache::Motion.counts(Path::new(kept)), "{kept}");
+        }
+        assert!(Cache::Motion.counts(Path::new("x-canvas.mp4")));
+        assert!(Cache::Motion.counts(Path::new("x-canvas.0.part")));
+        assert!(Cache::Lyrics.counts(Path::new("dQw4w9WgXcQ.json")));
     }
 
     #[test]

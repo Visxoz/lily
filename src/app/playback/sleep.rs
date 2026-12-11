@@ -117,7 +117,7 @@ impl App {
             {
                 let mut state = self.state.borrow_mut();
                 state.playback.duration = track.seconds();
-                state.resume_episode();
+                state.resume_place();
             }
             let position = self.resume_position();
             self.apply_speed();

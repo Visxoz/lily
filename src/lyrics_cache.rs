@@ -39,7 +39,7 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn dir() -> PathBuf {
+pub fn dir() -> PathBuf {
     settings::data_dir().join("lyrics")
 }
 

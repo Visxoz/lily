@@ -13,7 +13,7 @@ import { ImportDialog, ImportItem, PlaylistImport } from "dialogs/playlist-impor
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
 import { ReplayCardWindow, ReplayStory, ReplayStoryDialog, StoryRow } from "dialogs/replay-story.slint";
 import { SelfTest, SelfTestDialog, SelfTestRow } from "dialogs/self-test.slint";
-import { AnimatedArtDialog, BlockAiDialog, BlockedSongItem, HotkeyRow, RemoveBeatModelDialog, SettingsDialog, SettingsExtras } from "dialogs/settings.slint";
+import { AnimatedArtDialog, BlockAiDialog, BlockedSongItem, CacheItem, HotkeyRow, RemoveBeatModelDialog, SettingsDialog, SettingsExtras } from "dialogs/settings.slint";
 import { SignInDialog } from "dialogs/sign-in.slint";
 import { VersionsDialog } from "dialogs/versions.slint";
 import { NoteSection, WhatsNew, WhatsNewDialog } from "dialogs/whats-new.slint";
@@ -44,6 +44,7 @@ export {
     AboutTextState,
     Api,
     BlockedSongItem,
+    CacheItem,
     ChapterItem,
     CommandPalette,
     ConfirmDedupState,
@@ -448,8 +449,7 @@ export component AppWindow inherits Window {
     callback set-output-device(index: int);
     callback set-speed(index: int);
     callback set-show-speed(index: int);
-    /// Measures the audio cache for its Settings row.
-    callback show-audio-cache();
+    callback settings-opened();
     callback set-audio-cache(index: int);
     callback clear-audio-cache();
     callback set-look(index: int);
@@ -488,7 +488,7 @@ export component AppWindow inherits Window {
     changed settings-open => {
         if root.settings-open {
             root.list-output-devices();
-            root.show-audio-cache();
+            root.settings-opened();
         } else {
             keys.focus();
             // Here, as the dialog itself may already be gone.
