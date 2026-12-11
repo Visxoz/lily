@@ -431,9 +431,47 @@ export component CardListRow inherits Rectangle {
     }
 }
 
+// Watches a lazy row's visible item range and reports any change to Rust.
+export component LazyArtRange inherits Rectangle {
+    in property <int> page-row;
+    in property <int> count;
+    in property <int> first;
+    in property <int> end;
+    width: 0;
+    height: 0;
+    init => { Api.grid-lines(root.page-row, root.first, root.end); }
+    changed page-row => { Api.grid-lines(root.page-row, root.first, root.end); }
+    changed count => { Api.grid-lines(root.page-row, root.first, root.end); }
+    changed first => { Api.grid-lines(root.page-row, root.first, root.end); }
+    changed end => { Api.grid-lines(root.page-row, root.first, root.end); }
+}
+
+// Tracks vertical viewport range with a quarter-screen buffer for lazy lists and grids.
+component VerticalLazyRange inherits LazyArtRange {
+    in property <length> view-top;
+    in property <length> view-height;
+    in property <length> line-height;
+    in property <int> columns: 1;
+    first: root.view-height > 0px
+        ? max(0, floor((root.view-top - root.view-height * 0.25) / root.line-height)) * root.columns : 0;
+    end: root.view-height > 0px
+        ? min(root.count, max(0, floor((root.view-top + root.view-height * 1.25) / root.line-height) + 1) * root.columns) : 0;
+}
+
 export component CardList {
     in property <[CardItem]> cards;
+    in property <int> page-row;
+    in property <bool> lazy;
+    in property <length> view-top;
+    in property <length> view-height;
     height: root.cards.length * Layout.card-list-height;
+    if root.lazy: VerticalLazyRange {
+        page-row: root.page-row;
+        count: root.cards.length;
+        view-top: root.view-top;
+        view-height: root.view-height;
+        line-height: Layout.card-list-height;
+    }
     for card[i] in root.cards: CardListRow {
         y: i * Layout.card-list-height;
         width: root.width;
@@ -508,15 +546,14 @@ export component CardGrid {
     out property <int> columns: root.compact ? Layout.compact-card-columns(root.width) : Layout.card-columns(root.width);
     property <length> cell: root.compact ? Layout.compact-card-cell(root.width) : Layout.card-cell(root.width);
     property <length> line: (root.compact ? Layout.compact-card-height(root.cell) : Layout.card-height(root.cell)) + Layout.card-gap;
-    // Half a screen either side, so art is in by the time it shows.
-    if root.lazy: Rectangle {
-        width: 0;
-        height: 0;
-        property <int> first: max(0, floor((root.view-top - root.view-height / 2) / root.line)) * root.columns;
-        property <int> end: max(0, floor((root.view-top + root.view-height * 1.5) / root.line) + 1) * root.columns;
-        init => { Api.grid-lines(root.page-row, self.first, self.end); }
-        changed first => { Api.grid-lines(root.page-row, self.first, self.end); }
-        changed end => { Api.grid-lines(root.page-row, self.first, self.end); }
+    // Keep a quarter-screen buffer either side so covers are ready on scroll.
+    if root.lazy: VerticalLazyRange {
+        page-row: root.page-row;
+        count: root.cards.length;
+        view-top: root.view-top;
+        view-height: root.view-height;
+        line-height: root.line;
+        columns: root.columns;
     }
     for card[i] in root.cards: Card {
         x: -root.pad + mod(i, root.columns) * (root.cell + Layout.card-gap);

@@ -36,6 +36,7 @@ use crate::{
 const SCALE: f32 = 3.0;
 const CARD_SIZE: PhysicalSize = PhysicalSize::new(1080, 1350);
 const STORY_SIZE: PhysicalSize = PhysicalSize::new(1080, 1920);
+const FOOTER_COVER_MIN_PX: u32 = 132;
 const PREVIEW_FRAME: Duration = Duration::from_millis(33);
 const EXPORT_STEP: Duration = Duration::from_millis(1);
 const FALLBACK_SURFACE: Color = Color::from_rgb_u8(0x12, 0x12, 0x12);
@@ -54,7 +55,7 @@ pub(in crate::app) struct ShareState {
 }
 
 struct VideoExport {
-    card: LyricCardWindow,
+    card: Option<LyricCardWindow>,
     clip_start: f64,
     next_frame: u32,
     total_frames: u32,
@@ -177,11 +178,12 @@ impl App {
                     if !synced {
                         return ModelRc::default();
                     }
+                    let line = &panel.shown.lines[i];
                     let timed = panel.shown.timed_words(i);
                     ModelRc::new(VecModel::from_iter(timed.into_iter().map(|w| LyricWord {
-                        text: w.text.into(),
-                        start: w.start as f32,
-                        end: w.end as f32,
+                        text: w.text(line).into(),
+                        start: w.start,
+                        end: w.end,
                     })))
                 })
                 .collect();
@@ -196,20 +198,22 @@ impl App {
         share.set_picked(ModelRc::new(VecModel::from(lines)));
         share.set_picked_words(ModelRc::new(VecModel::from(words)));
 
-        // Prefer already-loaded cover, falling back to player art while higher-res art loads.
+        // Reuse full cover or 192 px card art, showing tiny player art while upgrading if needed.
         let np_cover = ui.get_np_cover();
         let np_art = ui.get_np_art();
-        let cached_header = thumb
+        let cached_card = thumb
             .as_deref()
-            .and_then(|url| images::cached(url, images::HEADER));
-        let has_hi_res = np_cover.size().width > 0 || cached_header.is_some();
+            .and_then(|url| images::cached(url, images::COMPACT_CARD));
         let cover = if np_cover.size().width > 0 {
             np_cover
-        } else if let Some(header) = cached_header {
-            header
-        } else {
+        } else if let Some(card) = cached_card {
+            card
+        } else if np_art.size().width > 0 {
             np_art.clone()
+        } else {
+            Image::default()
         };
+        let cover_sharp = cover.size().width >= FOOTER_COVER_MIN_PX;
         share.set_cover(cover.clone());
 
         // Populate Glow, Frost and Solid from cached artwork colours or decoded pixels.
@@ -237,22 +241,27 @@ impl App {
         share.set_open(true);
         self.sync_lyric_preview();
 
-        if has_hi_res || thumb.is_none() {
+        if cover_sharp || thumb.is_none() {
             return;
         }
         let fallback_id = id.clone();
         let wanted =
             move |app: &Rc<Self>| app.ui().global::<LyricShare>().get_open() && app.is_current(&id);
-        self.load_image_while(thumb, images::HEADER, wanted.clone(), move |app, image| {
-            if wanted(app) {
-                let ui = app.ui();
-                let share = ui.global::<LyricShare>();
-                share.set_cover(image.clone());
-                if !share.get_has_look() {
-                    app.apply_look(fallback_id, None, &Image::default(), &image);
+        self.load_image_while(
+            thumb,
+            images::COMPACT_CARD,
+            wanted.clone(),
+            move |app, image| {
+                if wanted(app) {
+                    let ui = app.ui();
+                    let share = ui.global::<LyricShare>();
+                    share.set_cover(image.clone());
+                    if !share.get_has_look() {
+                        app.apply_look(fallback_id, None, &Image::default(), &image);
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     pub(in crate::app) fn set_lyric_share_format(self: &Rc<Self>, format: i32) {
@@ -365,8 +374,7 @@ impl App {
         self.lyric_share
             .look_generation
             .set(self.lyric_share.look_generation.get().wrapping_add(1));
-        self.lyric_share.preview_timer.stop();
-        self.lyric_share.preview_started.set(None);
+        self.stop_lyric_preview();
         self.lyric_share.export_timer.stop();
         if let Some(export) = self.lyric_share.export.borrow_mut().take() {
             export.cancel.store(true, Ordering::Release);
@@ -393,18 +401,24 @@ impl App {
         share.set_has_clip(false);
     }
 
+    /// Stops the 30 fps lyric preview timer while the window is hidden or minimised.
+    pub(in crate::app) fn stop_lyric_preview(&self) {
+        self.lyric_share.preview_timer.stop();
+        self.lyric_share.preview_started.set(None);
+    }
+
     /// Runs or pauses the 30 fps looping preview timer based on dialog state.
-    fn sync_lyric_preview(self: &Rc<Self>) {
+    pub(in crate::app) fn sync_lyric_preview(self: &Rc<Self>) {
         let ui = self.ui();
         let share = ui.global::<LyricShare>();
         let running = share.get_open()
             && share.get_has_clip()
             && share.get_format() == 0
-            && !share.get_saving();
+            && !share.get_saving()
+            && window::is_shown(&ui);
         let clip = self.lyric_share.clip.borrow().clone();
         let Some(clip) = clip.filter(|_| running) else {
-            self.lyric_share.preview_timer.stop();
-            self.lyric_share.preview_started.set(None);
+            self.stop_lyric_preview();
             return;
         };
         self.lyric_share.preview_started.set(Some(Instant::now()));
@@ -427,6 +441,7 @@ impl App {
             return;
         }
         if !window::is_shown(&ui) {
+            self.stop_lyric_preview();
             return;
         }
         let Some(started) = self.lyric_share.preview_started.get() else {
@@ -483,7 +498,7 @@ impl App {
         share.set_saving(true);
         self.sync_lyric_preview();
         *self.lyric_share.export.borrow_mut() = Some(VideoExport {
-            card,
+            card: Some(card),
             clip_start: clip.start,
             next_frame: 0,
             total_frames,
@@ -549,6 +564,7 @@ impl App {
         // Flush any frame held back when the encoder channel was full.
         if let Some(frame) = export.pending.take() {
             let Some(sender) = export.sender.as_ref() else {
+                export.card = None;
                 self.lyric_share.export_timer.stop();
                 return;
             };
@@ -560,6 +576,7 @@ impl App {
                 }
                 Err(TrySendError::Disconnected(_)) => {
                     export.sender = None;
+                    export.card = None;
                     self.lyric_share.export_timer.stop();
                     return;
                 }
@@ -569,12 +586,18 @@ impl App {
             if export.next_frame >= export.total_frames {
                 // Closing the sender tells the encoder thread to finalise and rename.
                 export.sender = None;
+                export.card = None;
                 self.lyric_share.export_timer.stop();
                 return;
             }
+            let Some(card) = export.card.as_ref() else {
+                export.sender = None;
+                self.lyric_share.export_timer.stop();
+                return;
+            };
             let t = export.clip_start + f64::from(export.next_frame) / f64::from(lyric_video::FPS);
-            export.card.set_time(t as f32);
-            let snapshot = match export.card.window().take_snapshot() {
+            card.set_time(t as f32);
+            let snapshot = match card.window().take_snapshot() {
                 Ok(frame) => frame,
                 Err(e) => {
                     log::warn!(
@@ -582,12 +605,14 @@ impl App {
                         export.next_frame
                     );
                     export.sender = None;
+                    export.card = None;
                     self.lyric_share.export_timer.stop();
                     return;
                 }
             };
             export.next_frame += 1;
             let Some(sender) = export.sender.as_ref() else {
+                export.card = None;
                 self.lyric_share.export_timer.stop();
                 return;
             };
@@ -595,10 +620,14 @@ impl App {
                 Ok(()) => {}
                 Err(TrySendError::Full(frame)) => {
                     export.pending = Some(frame);
+                    if export.next_frame >= export.total_frames {
+                        export.card = None;
+                    }
                     return;
                 }
                 Err(TrySendError::Disconnected(_)) => {
                     export.sender = None;
+                    export.card = None;
                     self.lyric_share.export_timer.stop();
                     return;
                 }
@@ -606,6 +635,7 @@ impl App {
         }
         if export.next_frame >= export.total_frames && export.pending.is_none() {
             export.sender = None;
+            export.card = None;
             self.lyric_share.export_timer.stop();
         }
     }
@@ -967,24 +997,26 @@ mod tests {
             SharedString::from("Waiting in a car"),
             SharedString::from("Waiting for a ride in the dark"),
         ];
+        let line1 = "Waiting in a car";
+        let line2 = "Waiting for a ride in the dark";
         let words = vec![
             ModelRc::new(VecModel::from(
-                Lyrics::spread("Waiting in a car", 1.0, 3.0)
+                Lyrics::spread(line1, 1.0, 3.0)
                     .into_iter()
                     .map(|w| LyricWord {
-                        text: w.text.into(),
-                        start: w.start as f32,
-                        end: w.end as f32,
+                        text: w.text(line1).into(),
+                        start: w.start,
+                        end: w.end,
                     })
                     .collect::<Vec<_>>(),
             )),
             ModelRc::new(VecModel::from(
-                Lyrics::spread("Waiting for a ride in the dark", 3.2, 6.0)
+                Lyrics::spread(line2, 3.2, 6.0)
                     .into_iter()
                     .map(|w| LyricWord {
-                        text: w.text.into(),
-                        start: w.start as f32,
-                        end: w.end as f32,
+                        text: w.text(line2).into(),
+                        start: w.start,
+                        end: w.end,
                     })
                     .collect::<Vec<_>>(),
             )),

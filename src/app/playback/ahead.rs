@@ -158,7 +158,9 @@ impl App {
             if app.skips_prefetch() {
                 return;
             }
-            app.warm_stream(&stream);
+            if !app.stopped() {
+                app.warm_stream(&stream);
+            }
             let state = &mut *app.state.borrow_mut();
             // The next song's first bytes stay for it.
             let next = state.queue.peek_next().map(|t| t.id.as_str());

@@ -18,7 +18,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use super::{App, browse::actions::find_song, state::PageStamp};
 use crate::{
-    Api as ApiGlobal, PlaylistChoice, PlaylistPickerExtras, RowKind,
+    Api as ApiGlobal, PageHeaderState, PlaylistChoice, PlaylistPickerExtras,
     api::{
         self, Card, CardKind, Header, LibraryList, LibrarySort, More, Page, PlaylistOption, Rating,
         Route, Section, Track,
@@ -219,7 +219,7 @@ fn patch_shelf_in_page(
 
 /// Patches a cached `Route::Library` entry in place without renewing `stamp.fetched_at`.
 fn patch_cached_library(
-    entry: &mut (Page, PageStamp),
+    entry: &mut (Rc<Page>, PageStamp),
     stamp_seq: &mut u64,
     list: LibraryList,
     card: Option<&Card>,
@@ -228,7 +228,7 @@ fn patch_cached_library(
     can_prepend: bool,
 ) -> bool {
     let (page, stamp) = entry;
-    if !patch_shelf_in_page(page, list, card, id, added, can_prepend) {
+    if !patch_shelf_in_page(Rc::make_mut(page), list, card, id, added, can_prepend) {
         return false;
     }
     *stamp_seq += 1;
@@ -516,26 +516,19 @@ impl App {
     fn show_local_saved(&self, route: &Route, saved: bool) {
         let shown = {
             let mut state = self.state.borrow_mut();
-            if let Some((cached, _)) = state.page_cache.get_mut(route)
-                && let Some(header) = cached.header.as_mut()
-            {
-                header.saved = Some(saved);
-            }
-            if state.route == *route
-                && let Some(header) = state.page.header.as_mut()
-            {
-                header.saved = Some(saved);
-                true
-            } else {
-                false
-            }
+            let on_route = state.route == *route;
+            let (_, shown) = state.edit_page_in_place(route, on_route, |page| {
+                if let Some(header) = page.header.as_mut() {
+                    header.saved = Some(saved);
+                    true
+                } else {
+                    false
+                }
+            });
+            shown.unwrap_or(false)
         };
-        if shown
-            && let Some(i) = self.find_row(RowKind::Header)
-            && let Some(mut row) = self.rows().row_data(i)
-        {
-            row.saved = saved;
-            self.rows().set_row_data(i, row);
+        if shown {
+            self.ui().global::<PageHeaderState>().set_saved(saved);
         }
     }
 
@@ -557,23 +550,20 @@ impl App {
         };
         let mut state = self.state.borrow_mut();
         state.library_revision += 1;
-        if let Some((cached, _)) = state.page_cache.get_mut(route) {
-            set(cached.header.as_mut());
-        }
+        let on_route = state.route == *route;
         // `set` matches the ID too, as the last page stays while one loads.
-        let shown = state.route == *route && set(state.page.header.as_mut());
+        let (_, shown) =
+            state.edit_page_in_place(route, on_route, |page| set(page.header.as_mut()));
         drop(state);
         self.keep_on_disk(route);
-        if shown
-            && let Some(i) = self.find_row(RowKind::Header)
-            && let Some(mut row) = self.rows().row_data(i)
-        {
+        if shown.unwrap_or(false) {
+            let ui = self.ui();
+            let hdr = ui.global::<PageHeaderState>();
             if subscribe {
-                row.subscribed = on;
+                hdr.set_subscribed(on);
             } else {
-                row.saved = on;
+                hdr.set_saved(on);
             }
-            self.rows().set_row_data(i, row);
         }
     }
 
@@ -827,6 +817,7 @@ impl App {
         let ui = self.ui();
         ui.set_picker_open(false);
         ui.set_picker_loading(false);
+        ui.set_playlist_choices(ModelRc::default());
         let extras = ui.global::<PlaylistPickerExtras>();
         extras.set_dirty(false);
         extras.set_creating(false);
@@ -844,6 +835,7 @@ impl App {
     pub(in crate::app) fn save_multi_playlist_picks(self: &Rc<Self>) {
         let ui = self.ui();
         ui.set_picker_open(false);
+        ui.set_playlist_choices(ModelRc::default());
         let extras = ui.global::<PlaylistPickerExtras>();
         extras.set_dirty(false);
         extras.set_creating(false);
@@ -1066,7 +1058,7 @@ mod tests {
         };
 
         let mut entry = (
-            lib,
+            Rc::new(lib),
             PageStamp {
                 fetched_at: 1_000,
                 touched: 1,

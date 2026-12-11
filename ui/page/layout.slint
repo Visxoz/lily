@@ -1,6 +1,43 @@
 import { Icons } from "../theme.slint";
 import { RowItem, RowKind } from "../types.slint";
 
+// Singleton state for the open page's header, hoisted out of per-row RowItem.
+export global PageHeaderState {
+    in property <string> label;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> meta;
+    in property <image> art;
+    in property <image> backdrop;
+    in property <bool> round;
+    in property <bool> banner;
+    in property <bool> opens-artist;
+    in property <string> icon;
+    in property <bool> can-play;
+    in property <bool> can-shuffle;
+    in property <bool> can-radio;
+    in property <bool> can-story;
+    in property <bool> can-clear;
+    in property <bool> can-download;
+    in property <bool> can-share;
+    in property <bool> downloaded;
+    in property <bool> can-save;
+    in property <bool> saved;
+    in property <bool> can-subscribe;
+    in property <bool> subscribed;
+    in property <string> description;
+    in property <bool> can-dedup;
+    in property <bool> can-upload;
+    in property <bool> can-create-playlist;
+    in property <bool> can-save-to-youtube;
+    in property <bool> can-manage-local;
+    in property <bool> can-manage-folder;
+    in property <bool> is-podcast-show;
+    in property <bool> oldest-first;
+    in property <bool> hides-listened;
+    in property <bool> can-sort-oldest;
+}
+
 export global Layout {
     out property <length> card-width: 188px;
     out property <length> card-padding: 12px;
@@ -69,33 +106,34 @@ export global Layout {
         return max(1, floor((width + self.chip-gap) / (self.chip-min-width + self.chip-gap)));
     }
 
-    // A page header's height, less any row of buttons beneath: a banner,
-    // artwork, or just the title.
-    public pure function header-art-height(row: RowItem) -> length {
-        return row.banner ? self.banner-height : self.has-art(row) ? self.header-height : 160px;
+    // Header height excluding any action row below: banner, artwork, or title only.
+    public pure function header-art-height() -> length {
+        return PageHeaderState.banner ? self.banner-height : self.has-art() ? self.header-height : 160px;
     }
 
-    // Whether a page header shows artwork (or its placeholder) beside the title.
-    public pure function has-art(row: RowItem) -> bool {
-        return !row.banner && (row.art.width > 0 || row.can-play);
+    // Whether the page header shows artwork or its placeholder beside the title.
+    public pure function has-art() -> bool {
+        return !PageHeaderState.banner && (PageHeaderState.art.width > 0 || PageHeaderState.can-play);
     }
 
-    public pure function header-buttons(row: RowItem) -> bool {
-        return row.can-play || row.can-radio || row.can-story || row.can-clear || row.can-share
-            || row.can-save || row.can-subscribe || row.can-dedup || row.can-upload
-            || row.can-create-playlist || row.can-save-to-youtube || row.can-manage-folder
-            || row.can-manage-local || row.is-podcast-show;
+    public pure function header-buttons() -> bool {
+        return PageHeaderState.can-play || PageHeaderState.can-radio || PageHeaderState.can-story
+            || PageHeaderState.can-clear || PageHeaderState.can-share || PageHeaderState.can-save
+            || PageHeaderState.can-subscribe || PageHeaderState.can-dedup || PageHeaderState.can-upload
+            || PageHeaderState.can-create-playlist || PageHeaderState.can-save-to-youtube
+            || PageHeaderState.can-manage-folder || PageHeaderState.can-manage-local
+            || PageHeaderState.is-podcast-show;
     }
 
-    // Whether a page header's buttons fit under the title, beside the artwork.
-    public pure function header-inline(row: RowItem, inner: length) -> bool {
-        return self.header-buttons(row) && self.has-art(row)
-            && inner >= (row.is-podcast-show || row.can-save-to-youtube ? 920px : self.inline-actions-from);
+    // Whether the page header's buttons fit beside the artwork under the title.
+    public pure function header-inline(inner: length) -> bool {
+        return self.header-buttons() && self.has-art()
+            && inner >= (PageHeaderState.is-podcast-show || PageHeaderState.can-save-to-youtube ? 920px : self.inline-actions-from);
     }
 
-    // Whether a page header has its row of buttons beneath it.
-    public pure function header-actions(row: RowItem, inner: length) -> bool {
-        return self.header-buttons(row) && !self.header-inline(row, inner);
+    // Whether the page header puts its row of buttons below the artwork.
+    public pure function header-actions(inner: length) -> bool {
+        return self.header-buttons() && !self.header-inline(inner);
     }
 
     /// Resolves a symbolic icon name, SVG path, or fallback card kind to a path.
@@ -126,9 +164,9 @@ export global Rows {
             return Layout.greeting-height;
         }
         if row.kind == RowKind.header {
-            return Layout.header-art-height(row)
-                + (Layout.header-actions(row, inner) ? Layout.actions-height : 8px)
-                + (row.description != "" ? Layout.header-description-height : 0px);
+            return Layout.header-art-height()
+                + (Layout.header-actions(inner) ? Layout.actions-height : 8px)
+                + (PageHeaderState.description != "" ? Layout.header-description-height : 0px);
         }
         if row.kind == RowKind.title {
             return 68px;

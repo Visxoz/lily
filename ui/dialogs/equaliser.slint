@@ -168,7 +168,7 @@ export component HeadphonesDialog inherits Dialog {
     dialog-width: 480px;
     open: root.hp-open;
     close => { root.hp-open = false; }
-    // Kept while hidden, so the search starts afresh.
+    // Unmounted by hp-linger once faded out, so each open starts a fresh search.
     opened => {
         field.text = "";
         root.search("");

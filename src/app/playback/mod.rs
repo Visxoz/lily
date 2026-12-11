@@ -399,12 +399,13 @@ impl App {
         }
     }
 
-    fn load_stream(self: &Rc<Self>, id: &str, stream: ResolvedStream, resolved_at: Instant) {
+    fn load_stream(self: &Rc<Self>, id: &str, mut stream: ResolvedStream, resolved_at: Instant) {
         self.show_stream(&stream);
         let start_at = self.resume_position();
         let cache_key = resolve::automix_key(id, &stream);
         self.player
             .load_cached(self.stream_spec(id, stream.clone(), start_at), cache_key);
+        stream.head = Default::default();
         (self.state.borrow_mut().playback).set_playing(id.to_owned(), stream, resolved_at);
     }
 
@@ -645,6 +646,7 @@ impl App {
                 self.flush_deferred(None);
                 // Restored paused songs or early deferred flushes still need motion and replays.
                 if !self.player.is_paused() {
+                    self.ensure_media_controls();
                     if !self.motion_busy() {
                         self.refresh_motion();
                     }
@@ -934,8 +936,11 @@ impl App {
             // At the sizes `present` shows the moment the track starts; the
             // queue panel loads its own while open.
             let art = next.thumb.clone();
-            if self.ui().get_full_player() && !self.art_hidden.get() {
-                self.load_image(art.clone(), images::COVER, |_, _| {});
+            if self.ui().get_full_player()
+                && !self.art_hidden.get()
+                && let Some(url) = art.as_deref()
+            {
+                images::prefetch(&self.rt, url, images::COVER);
             }
             self.load_image(art, images::PLAYER, |_, _| {});
             self.prefetch_lyrics();
@@ -1143,6 +1148,9 @@ impl App {
         let ui = self.ui();
         let status = self.premium.status();
         if self.premium_shown.replace(status) != status {
+            if status == PREMIUM_YES {
+                crate::streams::evict_po_tokens();
+            }
             ui.set_premium_status(
                 match status {
                     PREMIUM_YES => tr!("Active: playing 256 kbps Premium streams."),

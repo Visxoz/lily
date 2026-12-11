@@ -11,6 +11,7 @@ export component ListView {
     callback scroll-letter(fraction: float) -> string;
     out property <length> visible-width: flick.width;
     out property <length> visible-height: flick.height;
+    out property <bool> scrolling: root.gliding || bar.pressed;
 
     property <length> max-scroll: max(0px, root.content-height - root.visible-height);
     property <string> hud-letter;

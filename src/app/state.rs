@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
+    rc::Rc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -20,7 +21,16 @@ use crate::{
 
 pub(super) const PLAYED_LIMIT: usize = 1_000;
 /// Streams resolved ahead that are kept.
-const PREFETCH_LIMIT: usize = 100;
+const PREFETCH_LIMIT: usize = 24;
+const NAV_HISTORY_LIMIT: usize = 64;
+
+// Drops oldest navigation history entries past `NAV_HISTORY_LIMIT`.
+fn cap_history(stack: &mut Vec<HistoryEntry>) {
+    if stack.len() > NAV_HISTORY_LIMIT {
+        let excess = stack.len() - NAV_HISTORY_LIMIT;
+        stack.drain(..excess);
+    }
+}
 
 /// Song IDs heard this run, evicting the oldest past `PLAYED_LIMIT`.
 #[derive(Default)]
@@ -54,7 +64,7 @@ pub(super) struct HistoryEntry {
 pub(super) struct PageStamp {
     /// Wall-clock Unix seconds when fetched (`0` = expired / forced refresh).
     pub(super) fetched_at: u64,
-    /// Monotonic access sequence for true 36-entry access-LRU eviction.
+    // Monotonic access sequence used for page-cache access-LRU eviction.
     pub(super) touched: u64,
     /// Monotonic write version so refresh/continuation replies match their baseline.
     pub(super) version: u64,
@@ -138,7 +148,7 @@ impl Playback {
         if let Some((id, stream, at)) = self.queued.take()
             && !self.queued_failed
         {
-            self.prefetched.insert(id, (stream, at));
+            self.store_prefetched_at(id, stream, at, None, false);
         }
         self.forget_queued();
     }
@@ -146,14 +156,12 @@ impl Playback {
     /// Makes `id` the playing stream, keeping the one it replaces as
     /// prefetched, so Previous plays it without asking YouTube again.
     pub(super) fn set_playing(&mut self, id: String, stream: ResolvedStream, at: Instant) {
-        if let Some((old, mut old_stream, old_at)) = self.playing.replace((id, stream, at))
+        if let Some((old, old_stream, old_at)) = self.playing.replace((id, stream, at))
             && self.playing.as_ref().is_some_and(|(id, ..)| *id != old)
             // Its URL may have been refused past the first megabyte.
             && !old_stream.client.is_some_and(crate::streams::is_cut_off)
         {
-            // Its first bytes stay only with the newest prefetch.
-            old_stream.head = Default::default();
-            self.prefetched.insert(old, (old_stream, old_at));
+            self.store_prefetched_at(old, old_stream, old_at, None, false);
         }
     }
 
@@ -236,22 +244,41 @@ impl Playback {
         stream: ResolvedStream,
         spare: Option<&str>,
     ) {
+        self.store_prefetched_at(id, stream, Instant::now(), spare, true);
+    }
+
+    // Enforces `PREFETCH_LIMIT`, drops stale entries, and strips `head` from non-spared streams.
+    pub(super) fn store_prefetched_at(
+        &mut self,
+        id: String,
+        mut stream: ResolvedStream,
+        at: Instant,
+        spare: Option<&str>,
+        keep_head: bool,
+    ) {
+        if !keep_head {
+            stream.head = Default::default();
+        }
         let prefetched = &mut self.prefetched;
-        prefetched.retain(|_, (_, at)| at.elapsed() < playback::PREFETCH_FRESH);
-        if prefetched.len() >= PREFETCH_LIMIT
-            && !prefetched.contains_key(&id)
-            && let Some(oldest) = (prefetched.iter())
-                .min_by_key(|(_, (_, at))| *at)
+        prefetched.retain(|_, (_, saved_at)| saved_at.elapsed() < playback::PREFETCH_FRESH);
+        if at.elapsed() >= playback::PREFETCH_FRESH {
+            return;
+        }
+        while prefetched.len() >= PREFETCH_LIMIT && !prefetched.contains_key(&id) {
+            let Some(oldest) = (prefetched.iter())
+                .min_by_key(|(_, (_, saved_at))| *saved_at)
                 .map(|(old, _)| old.clone())
-        {
+            else {
+                break;
+            };
             prefetched.remove(&oldest);
         }
-        for (old, (stream, _)) in prefetched.iter_mut() {
+        for (old, (existing, _)) in prefetched.iter_mut() {
             if spare != Some(old.as_str()) {
-                stream.head = Default::default();
+                existing.head = Default::default();
             }
         }
-        prefetched.insert(id, (stream, Instant::now()));
+        prefetched.insert(id, (stream, at));
     }
 }
 
@@ -264,7 +291,7 @@ pub(super) struct State {
     pub(super) route: Route,
     pub(super) back: Vec<HistoryEntry>,
     pub(super) forward: Vec<HistoryEntry>,
-    pub(super) page: Page,
+    pub(super) page: Rc<Page>,
     pub(super) page_generation: u64,
     /// Bumped by each edit to a playlist's page, by its route, so a refresh
     /// fetched from before one doesn't put back what it changed.
@@ -287,7 +314,7 @@ pub(super) struct State {
     /// Tracks already checked locally for sung spans while network fetch was barred.
     pub(super) sung_local_checked: HashSet<String>,
     pub(super) suggest_generation: u64,
-    pub(super) page_cache: HashMap<Route, (Page, PageStamp)>,
+    pub(super) page_cache: HashMap<Route, (Rc<Page>, PageStamp)>,
     pub(super) page_access_seq: u64,
     pub(super) page_stamp_seq: u64,
     /// Persistent 512-entry LRU mapping music video IDs to their song versions.
@@ -416,6 +443,8 @@ impl State {
     }
 
     pub(super) fn next_page_stamp(&mut self, fetched_at: u64) -> PageStamp {
+        cap_history(&mut self.back);
+        cap_history(&mut self.forward);
         self.page_access_seq += 1;
         self.page_stamp_seq += 1;
         PageStamp {
@@ -426,11 +455,72 @@ impl State {
     }
 
     pub(super) fn touch_page_stamp(&mut self, route: &Route) {
+        cap_history(&mut self.back);
+        cap_history(&mut self.forward);
         self.page_access_seq += 1;
         let touched = self.page_access_seq;
         if let Some((_, stamp)) = self.page_cache.get_mut(route) {
             stamp.touched = touched;
         }
+    }
+
+    // Edits the cached and shown pages in place, skipping a clone when both share one Rc.
+    pub(super) fn edit_page_in_place<R>(
+        &mut self,
+        route: &Route,
+        shown: bool,
+        mut edit: impl FnMut(&mut Page) -> R,
+    ) -> (bool, Option<R>) {
+        if let Some((cached, _)) = self.page_cache.get_mut(route) {
+            if shown && Rc::ptr_eq(cached, &self.page) {
+                self.page = Rc::new(Page::default());
+                let result = edit(Rc::make_mut(cached));
+                self.page = Rc::clone(cached);
+                return (true, Some(result));
+            }
+            let _ = edit(Rc::make_mut(cached));
+            let given = shown.then(|| edit(Rc::make_mut(&mut self.page)));
+            return (true, given);
+        }
+        let given = shown.then(|| edit(Rc::make_mut(&mut self.page)));
+        (false, given)
+    }
+
+    // Shrinks spare collection capacity and drops off-page caches when idle or hidden.
+    pub(super) fn shrink_idle(&mut self, playing: bool, hidden: bool) {
+        let active = self.route.clone();
+        if hidden {
+            self.page_cache.retain(|route, _| *route == active);
+        }
+        self.page_cache.shrink_to_fit();
+        if !matches!(active, Route::Replay(_)) {
+            self.replay_story = None;
+        }
+        if active != Route::Explore {
+            self.library_artists_ids.clear();
+            self.library_artists_ids.shrink_to_fit();
+            self.library_artists_names.clear();
+            self.library_artists_names.shrink_to_fit();
+            self.library_artists_rev = None;
+            self.liked_artist_ids.clear();
+            self.liked_artist_ids.shrink_to_fit();
+            self.liked_artist_names.clear();
+            self.liked_artist_names.shrink_to_fit();
+            self.liked_artists_rev = None;
+        }
+        if !playing {
+            self.playback
+                .prefetched
+                .retain(|_, (_, at)| at.elapsed() < playback::PREFETCH_FRESH);
+            self.playback.prefetched.shrink_to_fit();
+        }
+        self.back.shrink_to_fit();
+        self.forward.shrink_to_fit();
+        self.page_edits.shrink_to_fit();
+        self.sung_spans.shrink_to_fit();
+        self.sung_local_checked.shrink_to_fit();
+        self.download_queue.shrink_to_fit();
+        self.page_selected.shrink_to_fit();
     }
 
     /// `Playback::chosen` for the current song.
@@ -597,6 +687,44 @@ mod tests {
         }
         assert_eq!(playback.prefetched.len(), PREFETCH_LIMIT, "the oldest go");
         assert!(head(&playback, &(PREFETCH_LIMIT - 1).to_string()));
+    }
+
+    #[test]
+    fn set_playing_and_unqueue_enforce_prefetch_limit_and_strip_head() {
+        let mut playback = Playback::default();
+        let warmed = || {
+            let stream = ResolvedStream::default();
+            stream.head.set(vec![1, 2, 3]).unwrap();
+            stream
+        };
+        for i in 0..(PREFETCH_LIMIT + 5) {
+            playback.set_playing(format!("p{i}"), warmed(), Instant::now());
+        }
+        assert!(playback.prefetched.len() <= PREFETCH_LIMIT);
+        assert!(
+            playback
+                .prefetched
+                .values()
+                .all(|(s, _)| s.head.get().is_none())
+        );
+        playback.queued = Some(("q1".into(), warmed(), Instant::now()));
+        playback.unqueue();
+        assert_eq!(playback.prefetched.len(), PREFETCH_LIMIT);
+        assert!(playback.prefetched["q1"].0.head.get().is_none());
+    }
+
+    #[test]
+    fn nav_history_caps_at_64_dropping_oldest() {
+        let mut stack: Vec<HistoryEntry> = (0..(NAV_HISTORY_LIMIT + 10))
+            .map(|i| HistoryEntry {
+                route: Route::Playlist(format!("p{i}")),
+                scroll: i as f32,
+            })
+            .collect();
+        cap_history(&mut stack);
+        assert_eq!(stack.len(), NAV_HISTORY_LIMIT);
+        assert_eq!(stack[0].scroll, 10.0);
+        assert_eq!(stack.last().unwrap().scroll, (NAV_HISTORY_LIMIT + 9) as f32);
     }
 
     #[test]

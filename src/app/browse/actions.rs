@@ -14,6 +14,21 @@ use crate::app::{
 use crate::i18n::{tr, trn};
 use crate::settings::Settings;
 
+// Extracts tracks from a completed page's first section without cloning when uniquely owned.
+fn take_section_tracks(page: Rc<Page>, from: usize) -> Vec<Track> {
+    match Rc::try_unwrap(page) {
+        Ok(mut page) => match page.sections.first_mut() {
+            Some(Section::Tracks { tracks, .. }) if from == 0 => std::mem::take(tracks),
+            Some(Section::Tracks { tracks, .. }) => tracks.split_off(from.min(tracks.len())),
+            _ => Vec::new(),
+        },
+        Err(page) => match page.sections.first() {
+            Some(Section::Tracks { tracks, .. }) => tracks[from.min(tracks.len())..].to_vec(),
+            _ => Vec::new(),
+        },
+    }
+}
+
 pub(in crate::app) fn card_kind(kind: &str) -> Option<CardKind> {
     match kind {
         "album" => Some(CardKind::Album),
@@ -33,7 +48,7 @@ pub(in crate::app) fn find_song<'a>(state: &'a State, id: &str) -> Option<&'a Tr
             Section::Cards { .. } => None,
         })
     };
-    let cards = || shown_cards(state).find_map(|c| c.track.as_ref().filter(|t| t.id == id));
+    let cards = || shown_cards(state).find_map(|c| c.track.as_deref().filter(|t| t.id == id));
     (state.queue.items().find(|t| t.id == id))
         .or_else(rows)
         .or_else(cards)
@@ -684,7 +699,7 @@ impl App {
                 }
                 let (route, page) = {
                     let state = self.state.borrow();
-                    (state.route.clone(), state.page.clone())
+                    (state.route.clone(), Rc::clone(&state.page))
                 };
                 self.play_page(route, page, false);
             }
@@ -816,6 +831,40 @@ impl App {
         }
     }
 
+    // Updates the cached copy if the completed page is still fresh, returning the page to use.
+    fn store_completed_page(
+        &self,
+        route: &Route,
+        account: u64,
+        edits: Option<u64>,
+        mut page: Page,
+        whole: bool,
+    ) -> Rc<Page> {
+        let keep = whole && {
+            let state = self.state.borrow();
+            state.account == account && state.page_edits.get(route).copied() == edits
+        };
+        if !keep {
+            return Rc::new(page);
+        }
+        let rc = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            if let Some((cached, stamp)) = state.page_cache.get_mut(route) {
+                super::page::keep_library_state(&mut page, Some(cached.as_ref()));
+                let rc = Rc::new(page);
+                *cached = Rc::clone(&rc);
+                state.page_stamp_seq += 1;
+                stamp.version = state.page_stamp_seq;
+                rc
+            } else {
+                Rc::new(page)
+            }
+        };
+        self.keep_on_disk(route);
+        rc
+    }
+
     /// Continues a scroll-paged open playlist from `page.more` instead of re-fetching batch 1.
     fn download_open_playlist(self: &Rc<Self>) {
         let (route, page, account, edits) = {
@@ -824,8 +873,8 @@ impl App {
             let page = state
                 .page_cache
                 .get(&route)
-                .map(|(p, _)| p.clone())
-                .unwrap_or_else(|| state.page.clone());
+                .map(|(p, _)| (**p).clone())
+                .unwrap_or_else(|| (*state.page).clone());
             let edits = state.page_edits.get(&route).copied();
             (route, page, state.account, edits)
         };
@@ -844,24 +893,13 @@ impl App {
                 }
                 (page, all)
             },
-            move |app, (mut page, whole)| {
-                let keep = whole && {
-                    let state = app.state.borrow();
-                    state.account == account && state.page_edits.get(&route).copied() == edits
+            move |app, (page, whole)| {
+                let page = app.store_completed_page(&route, account, edits, page, whole);
+                let tracks = match Rc::try_unwrap(page) {
+                    Ok(page) => page.into_header_tracks(),
+                    Err(page) => page.header_tracks().to_vec(),
                 };
-                if keep {
-                    let mut guard = app.state.borrow_mut();
-                    let state = &mut *guard;
-                    if let Some((cached, stamp)) = state.page_cache.get_mut(&route) {
-                        super::page::keep_library_state(&mut page, Some(cached));
-                        *cached = page.clone();
-                        state.page_stamp_seq += 1;
-                        stamp.version = state.page_stamp_seq;
-                    }
-                    drop(guard);
-                    app.keep_on_disk(&route);
-                }
-                app.download(page.into_header_tracks());
+                app.download(tracks);
             },
         );
     }
@@ -982,9 +1020,10 @@ impl App {
             async move { api.page(&asked, signed_in).await },
             move |app, result| match result {
                 Ok(page) => {
+                    let page = Rc::new(page);
                     // So opening it next shows it at once.
                     if app.state.borrow().account == account {
-                        app.cache_page(route.clone(), page.clone());
+                        app.cache_page(route.clone(), Rc::clone(&page));
                     }
                     app.play_page(route, page, radio);
                 }
@@ -1011,11 +1050,9 @@ impl App {
 
     /// Plays an album or playlist page's tracks, or its first one's radio, at
     /// once, and queues the rest of a long playlist as it arrives.
-    fn play_page(self: &Rc<Self>, route: Route, mut page: Page, radio: bool) {
+    fn play_page(self: &Rc<Self>, route: Route, page: Rc<Page>, radio: bool) {
         let more = page.more.is_some() && !radio;
-        let tracks = match page.sections.first_mut() {
-            // Taken rather than copied when the page is done with.
-            Some(Section::Tracks { tracks, .. }) if !more => std::mem::take(tracks),
+        let tracks = match page.sections.first() {
             Some(Section::Tracks { tracks, .. }) => tracks.clone(),
             Some(Section::Cards { .. }) | None => Vec::new(),
         };
@@ -1037,31 +1074,17 @@ impl App {
         if !more || shown == 0 {
             return;
         }
+        let owned_page = (*page).clone();
         let api = self.api.clone();
         self.spawn(
-            async move { api.complete(page).await },
-            move |app, (mut page, whole)| {
+            async move { api.complete(owned_page).await },
+            move |app, (page, whole)| {
                 // Edited since it was asked, the cached copy is newer.
-                let keep = whole && {
-                    let state = app.state.borrow();
-                    state.account == account && state.page_edits.get(&route).copied() == edits
-                };
-                if keep {
-                    let mut guard = app.state.borrow_mut();
-                    let state = &mut *guard;
-                    if let Some((cached, stamp)) = state.page_cache.get_mut(&route) {
-                        super::page::keep_library_state(&mut page, Some(cached));
-                        *cached = page.clone();
-                        state.page_stamp_seq += 1;
-                        stamp.version = state.page_stamp_seq;
-                    }
-                    drop(guard);
-                    app.keep_on_disk(&route);
-                }
+                let page = app.store_completed_page(&route, account, edits, page, whole);
                 if app.state.borrow().queue_generation != queue_generation {
                     return;
                 }
-                let Some(Section::Tracks { tracks, .. }) = page.sections.first_mut() else {
+                let Some(Section::Tracks { tracks, .. }) = page.sections.first() else {
                     return;
                 };
                 if waits {
@@ -1074,10 +1097,10 @@ impl App {
                         app.toast(tr!("Couldn't load the rest of this playlist"));
                         return;
                     }
-                    app.play_tracks(std::mem::take(tracks), false);
+                    app.play_tracks(take_section_tracks(page, 0), false);
                 } else if tracks.len() > shown {
                     // Not deduplicated, as a playlist may list a song twice.
-                    app.append(tracks.split_off(shown));
+                    app.append(take_section_tracks(page, shown));
                 }
             },
         );

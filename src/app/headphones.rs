@@ -58,8 +58,23 @@ impl App {
 
     /// AutoEq's models matching `query`, replacing any search still running.
     pub(super) fn search_headphones(self: &Rc<Self>, query: SharedString) {
+        let ui = self.ui();
+        // Clear cached search results once the dialog closes and unmounts.
+        if !ui.get_hp_open() {
+            if let Some(old) = self.headphones_search.take() {
+                old.abort();
+            }
+            ui.set_hp_results(ModelRc::default());
+            let mut found = self.headphones_found.borrow_mut();
+            found.clear();
+            found.shrink_to_fit();
+            return;
+        }
         let search = self.spawn(autoeq::search(query.to_string()), move |app, found| {
             let ui = app.ui();
+            if !ui.get_hp_open() {
+                return;
+            }
             let (models, note) = match found {
                 Ok(models) if models.is_empty() && !query.trim().is_empty() => {
                     (models, tr!("No headphones match “{}”.", query.trim()))

@@ -22,13 +22,16 @@ export component FullPlayer inherits Rectangle {
     in property <int> lyrics-current;
     in property <string> lyrics-source;
     in property <bool> lyrics-loading;
+    in property <bool> drawer-open;
     in property <length> drawer-width;
     callback lyric-clicked(index: int);
     callback chapter-clicked(index: int);
     property <bool> show-chapters: root.podcast || root.chapters.length > 0;
     property <bool> moving: root.motion.width > 0;
     property <length> margin: 64px;
-    property <length> art-size: clamp(min((root.width - root.drawer-width - 3 * root.margin) / 2, root.height - Theme.player-bar - 2 * root.margin - 140px), 0px, 560px);
+    // Keep the smaller open art-size while closing so the cover never overlaps lyrics mid-slide.
+    property <length> target-drawer: root.drawer-open || root.drawer-width > 1px ? Theme.right-panel : 0px;
+    property <length> art-size: clamp(min((root.width - root.target-drawer - 3 * root.margin) / 2, root.height - Theme.player-bar - 2 * root.margin - 140px), 0px, 560px);
     background: Theme.panel;
 
     Image {

@@ -5,19 +5,19 @@
 use std::{
     path::PathBuf,
     rc::Rc,
-    sync::mpsc::{Receiver, TryRecvError},
+    sync::mpsc::TryRecvError,
     time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, Image, TimerMode};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, TimerMode};
 
 use super::super::App;
 use crate::{Api as ApiGlobal, motion::video, settings};
 
 /// While waiting on the decoder for a frame.
 const FRAME_TICK: Duration = Duration::from_millis(8);
-/// While paused or minimised, only to notice the change.
-const IDLE_TICK: Duration = Duration::from_millis(250);
+/// Brief pause grace before tearing down the decoder so quick unpauses stay instant.
+const PAUSE_GRACE: Duration = Duration::from_secs(2);
 /// A tick held up longer than this, as by a stall, doesn't skip the clip on.
 const MAX_STEP: Duration = Duration::from_millis(100);
 /// Settle delay before fetching animated artwork over the network.
@@ -26,21 +26,43 @@ const MOTION_SETTLE: Duration = Duration::from_millis(1500);
 /// A clip being drawn.
 pub(in crate::app) struct Playing {
     clip: PathBuf,
-    /// None while the window is hidden, so nothing decodes.
-    frames: Option<Receiver<video::Frame>>,
+    /// None while hidden or paused past grace so nothing stays decoding.
+    frames: Option<video::Stream>,
     next: Option<video::Frame>,
+    // Current and previous displayed frames, recycled once Slint moves on.
+    held: [Option<SharedPixelBuffer<Rgba8Pixel>>; 2],
     /// Time the clip has played, which stops while the song is paused.
     played: Duration,
     last_tick: Instant,
     shown: bool,
+    pause_grace: bool,
+}
+
+impl Playing {
+    fn drop_decoder(&mut self) {
+        self.frames = None;
+        self.next = None;
+        self.held = [None, None];
+        self.played = Duration::ZERO;
+        self.pause_grace = false;
+    }
 }
 
 impl App {
     /// True while a clip is playing, waiting on its settle timer, or fetching.
-    pub(in crate::app) fn motion_busy(&self) -> bool {
-        if self.motion_playing.borrow().is_some() || self.motion_delay_timer.running() {
+    pub(in crate::app) fn motion_busy(self: &Rc<Self>) -> bool {
+        if self.motion_playing.borrow().is_some() {
+            // Wake a poster-frozen or pause-parked clip when playback resumes.
+            self.resume_motion();
             return true;
         }
+        if self.motion_delay_timer.running() {
+            return true;
+        }
+        self.has_motion_fetch()
+    }
+
+    fn has_motion_fetch(&self) -> bool {
         match self.motion_fetch.take() {
             Some(handle) => {
                 self.motion_fetch.set(Some(handle));
@@ -93,7 +115,7 @@ impl App {
         let playing = ui.global::<ApiGlobal>().get_is_playing()
             && !self.player.is_paused()
             && !self.stopped();
-        if !playing || self.skips_prefetch() {
+        if !playing || self.skips_prefetch() || !super::super::window::is_shown(&ui) {
             return;
         }
         let generation = self.motion_generation.get();
@@ -108,7 +130,11 @@ impl App {
                 let still_playing = ui.global::<ApiGlobal>().get_is_playing()
                     && !app.player.is_paused()
                     && !app.stopped();
-                if !still_playing || app.skips_prefetch() || !ui.get_full_player() {
+                if !still_playing
+                    || app.skips_prefetch()
+                    || !ui.get_full_player()
+                    || !super::super::window::is_shown(&ui)
+                {
                     return;
                 }
                 let motion = app.motion.clone();
@@ -153,6 +179,55 @@ impl App {
         }
     }
 
+    /// Stops timers, cancels any pending fetch, and drops decoding while hidden.
+    pub(in crate::app) fn pause_motion_hidden(&self) {
+        self.motion_generation.set(self.motion_generation.get() + 1);
+        self.motion_timer.stop();
+        self.motion_delay_timer.stop();
+        if let Some(handle) = self.motion_fetch.take() {
+            handle.abort();
+        }
+        if let Some(clip) = self.motion_playing.borrow_mut().as_mut() {
+            clip.drop_decoder();
+        }
+    }
+
+    // Restarts decoding or refetches motion art once the full player is visible again.
+    pub(in crate::app) fn resume_motion(self: &Rc<Self>) {
+        let ui = self.ui();
+        if !ui.get_full_player() || !super::super::window::is_shown(&ui) || self.saving_power.get()
+        {
+            return;
+        }
+        let playing = ui.global::<ApiGlobal>().get_is_playing();
+        let has_clip = {
+            let mut slot = self.motion_playing.borrow_mut();
+            if let Some(clip) = slot.as_mut() {
+                if !playing && clip.shown {
+                    return;
+                }
+                if !clip.pause_grace && clip.frames.is_some() && self.motion_timer.running() {
+                    return;
+                }
+                clip.pause_grace = false;
+                clip.last_tick = Instant::now();
+                true
+            } else {
+                false
+            }
+        };
+        if has_clip {
+            self.motion_tick();
+        } else if playing
+            && !self.player.is_paused()
+            && !self.stopped()
+            && !self.motion_delay_timer.running()
+            && !self.has_motion_fetch()
+        {
+            self.refresh_motion();
+        }
+    }
+
     fn start_motion(self: &Rc<Self>, clip: PathBuf) {
         // Refresh the clip's mtime off-thread so cache pruning keeps recent art.
         let touch_path = clip.clone();
@@ -163,9 +238,11 @@ impl App {
             clip,
             frames: None,
             next: None,
+            held: [None, None],
             played: Duration::ZERO,
             last_tick: Instant::now(),
             shown: false,
+            pause_grace: false,
         });
         self.motion_tick();
     }
@@ -196,28 +273,32 @@ impl App {
         let step = now.duration_since(clip.last_tick).min(MAX_STEP);
         clip.last_tick = now;
         if !shown {
-            // Started again from its start once shown; the last frame stays.
-            clip.frames = None;
-            clip.next = None;
-            clip.played = Duration::ZERO;
-            return Some(IDLE_TICK);
+            // Drop decoding right away and let resume_motion kick it back off on restore.
+            clip.drop_decoder();
+            return None;
         }
         // The first frame is drawn even while paused, then held.
         let first = !clip.shown;
         if !playing && !first {
-            return Some(IDLE_TICK);
+            if clip.frames.is_none() || clip.pause_grace {
+                clip.drop_decoder();
+                return None;
+            }
+            clip.pause_grace = true;
+            return Some(PAUSE_GRACE);
         }
+        clip.pause_grace = false;
         if !first {
             clip.played += step;
         }
-        let frames = clip
+        let stream = clip
             .frames
             .get_or_insert_with(|| video::play(clip.clip.clone()));
         // Late frames are skipped, keeping the latest due.
-        let mut due = None;
+        let mut due: Option<video::Frame> = None;
         loop {
             if clip.next.is_none() {
-                match frames.try_recv() {
+                match stream.frames.try_recv() {
                     Ok(frame) => clip.next = Some(frame),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -234,7 +315,9 @@ impl App {
             let Some(frame) = clip.next.take_if(|f| first || f.at <= clip.played) else {
                 break;
             };
-            due = Some(frame);
+            if let Some(skipped) = due.replace(frame) {
+                stream.recycle(skipped.pixels);
+            }
             if first {
                 break;
             }
@@ -244,7 +327,16 @@ impl App {
                 clip.played = frame.at;
             }
             clip.shown = true;
-            ui.set_np_motion(Image::from_rgba8(frame.pixels));
+            let pixels = frame.pixels;
+            ui.set_np_motion(Image::from_rgba8(pixels.clone()));
+            let prev = clip.held[0].replace(pixels);
+            if let Some(done) = std::mem::replace(&mut clip.held[1], prev) {
+                stream.recycle(done);
+            }
+            if first && !playing {
+                clip.drop_decoder();
+                return None;
+            }
         }
         Some(match &clip.next {
             Some(next) => next.at.saturating_sub(clip.played).min(MAX_STEP),

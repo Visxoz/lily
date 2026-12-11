@@ -47,6 +47,7 @@ export component NavRow inherits Rectangle {
 
 export component LibraryRow inherits Rectangle {
     in property <CardItem> item;
+    in property <int> index;
     in property <bool> wide;
     height: 64px;
     border-radius: 6px;
@@ -61,6 +62,17 @@ export component LibraryRow inherits Rectangle {
     property <bool> is-local-playlist: root.item.kind == "local-playlist";
     property <bool> standard: !self.is-folder && !self.is-local-playlist;
     property <bool> icon-tile: root.item.art.width == 0 && (root.item.kind == "folder" || root.item.icon != "");
+    property <bool> has-art: root.item.art.width > 0;
+    property <string> art-key: !root.icon-tile && !root.has-art && root.item.id != ""
+        ? "\{root.index}/\{root.item.id}" : "";
+
+    function ask-art() {
+        if root.art-key != "" {
+            Api.grid-lines(-1, root.index, root.index + 1);
+        }
+    }
+    init => { root.ask-art(); }
+    changed art-key => { root.ask-art(); }
 
     menu := PopupMenu {
         x: root.menu-at.x - root.absolute-position.x;
@@ -268,9 +280,10 @@ export component Sidebar inherits Rectangle {
 
         if Api.signed-in || root.library.length > 0: library-list := ListView {
             vertical-stretch: 1;
-            for item in root.library: LibraryRow {
+            for item[i] in root.library: LibraryRow {
                 width: library-list.visible-width;
                 item: item;
+                index: i;
                 wide: root.wide;
             }
         }

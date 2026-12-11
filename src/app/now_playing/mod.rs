@@ -35,7 +35,34 @@ fn quality_label(stream: &ResolvedStream) -> String {
     }
 }
 
-/// The queue row for `track`, with its artwork once cached.
+// Builds a queue row, skipping cached thumbnails while the queue panel is closed.
+fn queue_item_with_art(
+    track: &Track,
+    downloads: &Downloads,
+    current: bool,
+    recommended: bool,
+    selected: bool,
+    with_art: bool,
+) -> QueueItem {
+    QueueItem {
+        id: s(&track.id),
+        title: s(&track.title),
+        artists: s(track.artist_names()),
+        duration: s(track.duration.map(api::format_duration).unwrap_or_default()),
+        art: if with_art {
+            images::cached_or_empty(track.thumb.as_deref(), images::ROW)
+        } else {
+            Image::default()
+        },
+        current,
+        recommended,
+        selected,
+        local: track.is_local(),
+        downloaded: downloads.contains(&track.id),
+    }
+}
+
+/// The queue row for `track`, deferring thumbnail attachment until the row is shown.
 pub(super) fn queue_item(
     track: &Track,
     downloads: &Downloads,
@@ -43,18 +70,7 @@ pub(super) fn queue_item(
     recommended: bool,
     selected: bool,
 ) -> QueueItem {
-    QueueItem {
-        id: s(&track.id),
-        title: s(&track.title),
-        artists: s(track.artist_names()),
-        duration: s(track.duration.map(api::format_duration).unwrap_or_default()),
-        art: images::cached_or_empty(track.thumb.as_deref(), images::ROW),
-        current,
-        recommended,
-        selected,
-        local: track.is_local(),
-        downloaded: downloads.contains(&track.id),
-    }
+    queue_item_with_art(track, downloads, current, recommended, selected, false)
 }
 
 impl App {
@@ -78,12 +94,15 @@ impl App {
         }
         self.show_track_details(&ui, track, position);
         ui.set_np_buffered(0.0);
+        let had_media = self.media.borrow().is_some();
         self.show_playing(true);
         ui.set_np_art(images::cached_or_empty(track.thumb.as_deref(), images::ROW));
         let cached_clip = self.cached_motion_clip(&ui, track);
         let cover_deferred = self.load_player_art_inner(track, defer, Some(cached_clip.is_some()));
 
-        self.show_media_track(track);
+        if had_media {
+            self.show_media_track(track);
+        }
         self.refresh_queue();
         self.persist_soon();
         if defer {
@@ -157,29 +176,90 @@ impl App {
         deferred
     }
 
-    /// Gives the overlay the length in clock time, which Windows advances the position by.
+    // Pushes track info right away and loads the SMTC thumbnail off the UI thread.
     pub(super) fn show_media_track(&self, track: &Track) {
-        if let Some(media) = self.media.borrow_mut().as_mut() {
-            let large = track.large_thumb();
-            let (duration, speed) = {
-                let state = self.state.borrow();
-                let secs = track.seconds();
-                let duration = if secs > 0.0 {
-                    secs
-                } else if state.queue.current().is_some_and(|c| c.id == track.id) {
-                    state.playback.duration.max(0.0)
-                } else {
-                    0.0
-                };
-                (duration, f64::from(state.speed()))
+        if self.media.borrow().is_none() {
+            return;
+        }
+        let new_track = self.media_track_id.borrow().as_deref() != Some(track.id.as_str());
+        if new_track {
+            *self.media_track_id.borrow_mut() = Some(track.id.clone());
+            *self.media_thumb_tier.borrow_mut() = None;
+            let generation = self.media_thumb_gen.get().wrapping_add(1);
+            self.media_thumb_gen.set(generation);
+        }
+        let (duration, speed) = {
+            let state = self.state.borrow();
+            let secs = track.seconds();
+            let duration = if secs > 0.0 {
+                secs
+            } else if state.queue.current().is_some_and(|c| c.id == track.id) {
+                state.playback.duration.max(0.0)
+            } else {
+                0.0
             };
+            (duration, f64::from(state.speed()))
+        };
+        if let Some(media) = self.media.borrow_mut().as_mut() {
             media.set_track(
                 &track.title,
                 &track.artist_names(),
                 track.album_name(),
-                large.as_deref(),
+                new_track,
                 duration / speed,
             );
+        }
+        self.load_media_thumbnail(track, 1);
+    }
+
+    // Loads cached cover bytes on Tokio and hands the thumbnail to SMTC if still current.
+    fn load_media_thumbnail(&self, track: &Track, tier: u8) {
+        if self.media.borrow().is_none() {
+            return;
+        }
+        if self
+            .media_thumb_tier
+            .borrow()
+            .as_ref()
+            .is_some_and(|(id, loaded)| id == &track.id && *loaded >= tier)
+        {
+            return;
+        }
+        let Some(url) = track.thumb.clone() else {
+            return;
+        };
+        let generation = self.media_thumb_gen.get().wrapping_add(1);
+        self.media_thumb_gen.set(generation);
+        let rt = self.rt.clone();
+        let media = Rc::clone(&self.media);
+        let thumb_gen = Rc::clone(&self.media_thumb_gen);
+        let thumb_tier = Rc::clone(&self.media_thumb_tier);
+        let track_id = track.id.clone();
+        let _ = slint::spawn_local(async move {
+            let res = rt
+                .spawn_blocking(move || {
+                    images::cached_bytes(&url)
+                        .and_then(|bytes| crate::platform::media_controls::build_thumbnail(&bytes))
+                })
+                .await;
+            if thumb_gen.get() == generation
+                && let Ok(Some(thumb)) = res
+            {
+                *thumb_tier.borrow_mut() = Some((track_id, tier));
+                if let Some(media) = media.borrow_mut().as_mut() {
+                    media.set_thumbnail(Some(&thumb));
+                }
+            }
+        });
+    }
+
+    fn load_media_thumbnail_for_current(&self, tier: u8) {
+        if self.media.borrow().is_none() {
+            return;
+        }
+        let current = self.state.borrow().queue.current().cloned();
+        if let Some(track) = current {
+            self.load_media_thumbnail(&track, tier);
         }
     }
 
@@ -243,6 +323,7 @@ impl App {
         };
         let id = track.id.clone();
         let fallback_id = id.clone();
+        let art_cached = images::cached(&url, images::PLAYER).is_some();
         self.load_image_or(
             Some(url.clone()),
             images::PLAYER,
@@ -259,6 +340,9 @@ impl App {
                     app.set_artwork_accent(images::vivid(color));
                 }
                 ui.set_np_backdrop(images::backdrop(&url, images::PLAYER).unwrap_or_default());
+                if !art_cached {
+                    app.load_media_thumbnail_for_current(1);
+                }
             },
             move |app| {
                 if let Some(local_file) = matched {
@@ -309,9 +393,6 @@ impl App {
         let ui = self.ui();
         ui.set_np_cover(Image::default());
         if !ui.get_full_player() || self.art_hidden.get() {
-            if let Some(url) = &track.thumb {
-                images::cached(url, images::COVER);
-            }
             return false;
         }
         if let Some(url) = &track.thumb
@@ -339,17 +420,13 @@ impl App {
     fn load_cover_inner(self: &Rc<Self>, force_static: bool, motion_cached: Option<bool>) {
         let ui = self.ui();
         ui.set_np_cover(Image::default());
+        if !ui.get_full_player() {
+            return;
+        }
         let Some(track) = self.state.borrow().queue.current().cloned() else {
             return;
         };
         let (id, url) = (track.id.clone(), track.thumb.clone());
-        if !ui.get_full_player() {
-            // Closing counts as a use, so reopening soon finds it cached.
-            if let Some(url) = &url {
-                images::cached(url, images::COVER);
-            }
-            return;
-        }
         if !force_static && motion_cached.unwrap_or_else(|| self.motion_covers_static(&track)) {
             if let Some(image) = url
                 .as_deref()
@@ -359,6 +436,9 @@ impl App {
             }
             return;
         }
+        let cover_cached = url
+            .as_deref()
+            .is_some_and(|u| images::cached(u, images::COVER).is_some());
         let matched = self.matched_local_file(&track);
         let fallback_id = id.clone();
         let wanted = move |app: &Rc<Self>| {
@@ -372,6 +452,9 @@ impl App {
             move |app, image| {
                 if wanted(app) {
                     app.ui().set_np_cover(image);
+                    if !cover_cached {
+                        app.load_media_thumbnail_for_current(2);
+                    }
                 }
             },
             move |app| {
@@ -536,6 +619,7 @@ impl App {
         }
         self.queue_shown.set(Some(revision));
 
+        let with_art = ui.get_queue_shown() && !self.art_hidden.get();
         let items: Vec<QueueItem> = {
             let state = self.state.borrow();
             state
@@ -543,7 +627,14 @@ impl App {
                 .entries()
                 .enumerate()
                 .map(|(i, (t, recommended))| {
-                    queue_item(t, &state.downloads, i as i32 == current, recommended, false)
+                    queue_item_with_art(
+                        t,
+                        &state.downloads,
+                        i as i32 == current,
+                        recommended,
+                        false,
+                        with_art,
+                    )
                 })
                 .collect()
         };
@@ -560,7 +651,9 @@ impl App {
             self.refresh_queue();
             return;
         }
-        let current = self.ui().get_queue_current();
+        let ui = self.ui();
+        let current = ui.get_queue_current();
+        let with_art = ui.get_queue_shown() && !self.art_hidden.get();
         let state = self.state.borrow();
         for &i in rows {
             let Some(track) = state.queue.get(i) else {
@@ -570,12 +663,13 @@ impl App {
                 .queue_model
                 .row_data(i)
                 .is_some_and(|item| item.selected);
-            let item = queue_item(
+            let item = queue_item_with_art(
                 track,
                 &state.downloads,
                 i as i32 == current,
                 state.queue.is_recommended(i),
                 selected,
+                with_art,
             );
             self.queue_model.set_row_data(i, item);
         }

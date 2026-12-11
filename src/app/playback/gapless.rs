@@ -428,7 +428,7 @@ impl App {
                 (current, next)
             };
             match result {
-                Ok(stream) if still_next && !episode => {
+                Ok(mut stream) if still_next && !episode => {
                     let (transition, sung) = {
                         let state = app.state.borrow();
                         let transition = next_transition(&state);
@@ -440,6 +440,7 @@ impl App {
                         sung,
                         automix_key(&next_id, &stream),
                     );
+                    stream.head = Default::default();
                     let playback = &mut app.state.borrow_mut().playback;
                     playback.queued = Some((next_id, stream, resolved_at));
                     playback.queued_failed = false;
@@ -448,7 +449,7 @@ impl App {
                 // loading as this ends, doesn't ask again.
                 Ok(stream) if current => {
                     let playback = &mut app.state.borrow_mut().playback;
-                    playback.prefetched.insert(next_id, (stream, resolved_at));
+                    playback.store_prefetched_at(next_id, stream, resolved_at, None, false);
                 }
                 Ok(_) => {}
                 Err(e) => log::debug!("could not queue the next track: {e}"),

@@ -428,7 +428,6 @@ impl App {
         on!(
             on_media_action,
             |app, action, value| match action.as_str() {
-                "toggle" => app.toggle_play(),
                 "play" => app.set_paused(false),
                 "pause" => app.set_paused(true),
                 "next" => {

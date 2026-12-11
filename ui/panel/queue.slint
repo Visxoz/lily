@@ -35,7 +35,7 @@ export component QueueRow inherits Rectangle {
     in property <int> selected-count;
     /// The copy carried under the pointer.
     in property <bool> ghost;
-    /// The panel is open, which a closed one keeps its rows through.
+    // True while the side panel is open; unmounts with the panel once closed.
     in property <bool> shown;
     callback clicked(control: bool, shift: bool);
     callback remove();
@@ -247,11 +247,11 @@ export component QueueRow inherits Rectangle {
     Rectangle {
         y: root.head-height;
         height: Theme.queue-row;
-        opacity: root.dragged ? 0 : 1;
+        visible: !root.dragged;
         border-radius: 6px;
         background: root.ghost ? Theme.menu : root.item.selected ? Theme.highlight : root.hot ? Theme.hover : transparent;
         drop-shadow-blur: root.ghost ? 16px : 0;
-        drop-shadow-color: #00000080;
+        drop-shadow-color: root.ghost ? #00000080 : transparent;
         animate background { duration: Theme.fast; }
 
         Art {
@@ -307,7 +307,7 @@ export component QueueRow inherits Rectangle {
             x: parent.width - self.width - 8px;
             icon: Icons.close;
             enabled: root.hot && !root.item.current;
-            opacity: self.enabled ? 1 : 0;
+            visible: self.enabled;
             clicked => { root.remove(); }
         }
 

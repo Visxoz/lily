@@ -198,7 +198,7 @@ export component PageRow {
     in property <RowItem> data;
     in property <length> content-width;
     in property <int> index;
-    /// The part of the row on screen, from `view-top` down, for a lazy grid.
+    // Vertical viewport slice passed to lazy card grids and card lists.
     in property <length> view-top;
     in property <length> view-height;
     /// Home's shelf titles are quieter, as its wash already heads the page.
@@ -276,7 +276,6 @@ export component PageRow {
         width: root.inner;
         height: root.height;
         full-width: root.content-width;
-        data: root.data;
     }
     if root.data.kind == RowKind.title: SectionTitle {
         x: Theme.page-padding;
@@ -304,6 +303,8 @@ export component PageRow {
         y: 0;
         width: root.inner;
         cards: root.data.cards;
+        page-row: root.index;
+        lazy: root.data.lazy-art;
     }
     if root.data.kind == RowKind.songs: SongShelf {
         x: Theme.page-padding;
@@ -311,6 +312,8 @@ export component PageRow {
         width: root.inner;
         tracks: root.data.tracks;
         section: root.data.section;
+        page-row: root.index;
+        lazy: root.data.lazy-art;
     }
     if root.data.kind == RowKind.grid: CardGrid {
         x: Theme.page-padding;
@@ -360,6 +363,10 @@ export component PageRow {
         y: 0;
         width: root.inner;
         cards: root.data.cards;
+        page-row: root.index;
+        lazy: root.data.lazy-art;
+        view-top: root.view-top;
+        view-height: root.view-height;
     }
     if root.data.kind == RowKind.empty-note: Rectangle {
         x: Theme.page-padding;

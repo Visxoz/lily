@@ -1,9 +1,9 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, CardItem, RowItem } from "../types.slint";
+import { Api, CardItem } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { ActionPill, IconButton, PillButton, PlayButton } from "../widgets/buttons.slint";
 import { MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
-import { Layout } from "layout.slint";
+import { Layout, PageHeaderState } from "layout.slint";
 
 export component TopResult inherits Rectangle {
     in property <CardItem> card;
@@ -75,119 +75,117 @@ component HeaderIcon inherits IconButton {
 
 /// A page header's buttons, beside its artwork or in a row beneath it.
 component HeaderActions inherits HorizontalLayout {
-    in property <RowItem> data;
-    /// The "more" button was clicked; where to open its menu, in window coordinates.
+    // Fires when the overflow button is clicked with window coordinates for its popup.
     callback more(at: Point);
     spacing: 12px;
     alignment: start;
     cross-axis-alignment: center;
-    if root.data.can-play: ActionPill {
+    if PageHeaderState.can-play: ActionPill {
         primary: true;
         icon: Icons.play;
         text: @tr("Play");
         clicked => { Api.header-action("play"); }
     }
-    if root.data.can-shuffle: ActionPill {
+    if PageHeaderState.can-shuffle: ActionPill {
         icon: Icons.shuffle;
         text: @tr("Shuffle");
         clicked => { Api.header-action("shuffle"); }
     }
-    if root.data.can-story: ActionPill {
+    if PageHeaderState.can-story: ActionPill {
         icon: Icons.sparkle;
         text: @tr("Your story");
         clicked => { Api.header-action("story"); }
     }
-    if root.data.can-clear: HeaderIcon {
+    if PageHeaderState.can-clear: HeaderIcon {
         icon: Icons.delete;
         clicked => { Api.header-action("clear-replay"); }
     }
-    if root.data.can-radio: HeaderIcon {
+    if PageHeaderState.can-radio: HeaderIcon {
         icon: Icons.radio;
         clicked => { Api.header-action("radio"); }
     }
-    if root.data.can-download: HeaderIcon {
-        icon: root.data.downloaded ? Icons.downloaded : Icons.download;
-        active: root.data.downloaded;
+    if PageHeaderState.can-download: HeaderIcon {
+        icon: PageHeaderState.downloaded ? Icons.downloaded : Icons.download;
+        active: PageHeaderState.downloaded;
         clicked => { Api.header-action("download"); }
     }
-    if root.data.can-save: HeaderIcon {
-        icon: root.data.saved ? Icons.in-library : Icons.save-to-playlist;
-        active: root.data.saved;
+    if PageHeaderState.can-save: HeaderIcon {
+        icon: PageHeaderState.saved ? Icons.in-library : Icons.save-to-playlist;
+        active: PageHeaderState.saved;
         accessible-role: button;
-        accessible-label: root.data.saved ? @tr("Remove from library") : @tr("Save to library");
+        accessible-label: PageHeaderState.saved ? @tr("Remove from library") : @tr("Save to library");
         accessible-action-default => { Api.header-action("save"); }
         clicked => { Api.header-action("save"); }
     }
-    if root.data.can-subscribe: PillButton {
-        text: root.data.subscribed ? @tr("Subscribed") : @tr("Subscribe");
-        primary: !root.data.subscribed;
+    if PageHeaderState.can-subscribe: PillButton {
+        text: PageHeaderState.subscribed ? @tr("Subscribed") : @tr("Subscribe");
+        primary: !PageHeaderState.subscribed;
         clicked => { Api.header-action("subscribe"); }
     }
-    if root.data.can-upload: ActionPill {
-        primary: !root.data.can-play;
+    if PageHeaderState.can-upload: ActionPill {
+        primary: !PageHeaderState.can-play;
         icon: Icons.upload;
         text: @tr("Upload songs");
         clicked => { Api.header-action("upload"); }
     }
-    if root.data.can-create-playlist: ActionPill {
-        primary: !root.data.can-play;
+    if PageHeaderState.can-create-playlist: ActionPill {
+        primary: !PageHeaderState.can-play;
         icon: Icons.add;
         text: @tr("New playlist");
         clicked => { Api.header-action("new-playlist"); }
     }
-    if root.data.can-save-to-youtube: ActionPill {
+    if PageHeaderState.can-save-to-youtube: ActionPill {
         icon: Icons.cloud-upload;
         text: @tr("Save to YouTube");
         clicked => { Api.header-action("save-to-youtube"); }
     }
-    if root.data.can-manage-folder: ActionPill {
+    if PageHeaderState.can-manage-folder: ActionPill {
         primary: true;
         icon: Icons.add;
         text: @tr("Add playlists");
         clicked => { Api.header-action("folder-fill"); }
     }
-    if root.data.can-manage-folder: HeaderIcon {
+    if PageHeaderState.can-manage-folder: HeaderIcon {
         icon: Icons.edit;
         accessible-role: button;
         accessible-label: @tr("Rename");
         accessible-action-default => { Api.header-action("folder-rename"); }
         clicked => { Api.header-action("folder-rename"); }
     }
-    if root.data.can-manage-folder: HeaderIcon {
+    if PageHeaderState.can-manage-folder: HeaderIcon {
         icon: Icons.delete;
         accessible-role: button;
         accessible-label: @tr("Delete folder");
         accessible-action-default => { Api.header-action("folder-delete"); }
         clicked => { Api.header-action("folder-delete"); }
     }
-    if root.data.is-podcast-show && root.data.can-sort-oldest: PillButton {
+    if PageHeaderState.is-podcast-show && PageHeaderState.can-sort-oldest: PillButton {
         small: true;
-        text: root.data.oldest-first ? @tr("Oldest first") : @tr("Newest first");
+        text: PageHeaderState.oldest-first ? @tr("Oldest first") : @tr("Newest first");
         clicked => { Api.header-action("podcast-order"); }
     }
-    if root.data.is-podcast-show: PillButton {
+    if PageHeaderState.is-podcast-show: PillButton {
         small: true;
         text: @tr("Hide listened");
-        primary: root.data.hides-listened;
+        primary: PageHeaderState.hides-listened;
         clicked => { Api.header-action("podcast-hide-listened"); }
     }
-    if root.data.can-share || root.data.can-dedup || Api.local-playlist: HeaderIcon {
+    if PageHeaderState.can-share || PageHeaderState.can-dedup || Api.local-playlist: HeaderIcon {
         icon: Icons.more;
         clicked => { root.more({ x: self.absolute-position.x, y: self.absolute-position.y + self.height }); }
     }
 }
 
 export component PageHeader {
-    in property <RowItem> data;
     in property <length> full-width;
-    property <length> art-height: Layout.header-art-height(root.data);
-    property <bool> inline: Layout.header-inline(root.data, root.width);
+    property <length> art-height: Layout.header-art-height();
+    property <bool> inline: Layout.header-inline(root.width);
     // The text sits level with the artwork's foot.
-    property <length> bottom: Layout.has-art(root.data) ? Layout.header-art-inset : 24px;
-    property <length> title-size: root.data.title.character-count <= 12 ? 76px : root.data.title.character-count <= 18 ? 60px : root.data.title.character-count <= 28 ? 44px : 34px;
+    property <length> bottom: Layout.has-art() ? Layout.header-art-inset : 24px;
+    property <length> title-size: PageHeaderState.title.character-count <= 12 ? 76px : PageHeaderState.title.character-count <= 18 ? 60px : PageHeaderState.title.character-count <= 28 ? 44px : 34px;
     // A banner is darkened behind its text, which stays white in every look.
-    property <color> fg: root.data.banner ? Theme.on-colour : Theme.text;
-    property <color> fg-secondary: root.data.banner ? Theme.on-colour.with-alpha(0.7) : Theme.text-secondary;
+    property <color> fg: PageHeaderState.banner ? Theme.on-colour : Theme.text;
+    property <color> fg-secondary: PageHeaderState.banner ? Theme.on-colour.with-alpha(0.7) : Theme.text-secondary;
 
     /// Where the menu was asked for, in window coordinates.
     property <Point> menu-at;
@@ -218,7 +216,7 @@ export component PageHeader {
             activated => { Api.header-action("add-to-folder"); }
         }
 
-        if root.data.can-share: MenuEntry {
+        if PageHeaderState.can-share: MenuEntry {
             text: @tr("Copy link");
             icon: Icons.link;
             activated => { Api.header-action("copy-link"); }
@@ -230,7 +228,7 @@ export component PageHeader {
             activated => { Api.header-action("block"); }
         }
 
-        if root.data.can-dedup: MenuEntry {
+        if PageHeaderState.can-dedup: MenuEntry {
             text: @tr("Remove duplicates");
             icon: Icons.checklist;
             activated => { Api.header-action("dedup"); }
@@ -271,7 +269,7 @@ export component PageHeader {
             icon: Icons.edit;
             activated => { Api.header-action("rename"); }
         }
-        if Api.local-playlist && root.data.can-save-to-youtube: MenuEntry {
+        if Api.local-playlist && PageHeaderState.can-save-to-youtube: MenuEntry {
             text: @tr("Save to YouTube");
             icon: Icons.cloud-upload;
             activated => { Api.header-action("save-to-youtube"); }
@@ -290,7 +288,7 @@ export component PageHeader {
         }
     }
 
-    if root.data.banner: Rectangle {
+    if PageHeaderState.banner: Rectangle {
         x: -Theme.page-padding;
         y: 0;
         width: root.full-width;
@@ -299,9 +297,9 @@ export component PageHeader {
         Image {
             width: 100%;
             height: 100%;
-            source: root.data.art;
+            source: PageHeaderState.art;
             image-fit: cover;
-            opacity: root.data.art.width > 0 ? 1 : 0;
+            opacity: PageHeaderState.art.width > 0 ? 1 : 0;
             animate opacity { duration: 400ms; }
         }
 
@@ -309,25 +307,25 @@ export component PageHeader {
             background: @linear-gradient(180deg, #00000000 35%, #000000b0 100%);
         }
 
-        if root.data.opens-artist: TouchArea {
+        if PageHeaderState.opens-artist: TouchArea {
             mouse-cursor: pointer;
             clicked => { Api.header-action("open"); }
         }
     }
 
     // The artwork blurred across the header, under its own copy.
-    if !root.data.banner: Rectangle {
+    if !PageHeaderState.banner: Rectangle {
         x: -Theme.page-padding;
         width: root.full-width;
         height: root.height;
         clip: true;
-        opacity: root.data.backdrop.width > 0 ? 1 : 0;
+        opacity: PageHeaderState.backdrop.width > 0 ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity { duration: 400ms; }
         Image {
             width: 100%;
             height: 100%;
-            source: root.data.backdrop;
+            source: PageHeaderState.backdrop;
             image-fit: cover;
         }
 
@@ -343,13 +341,13 @@ export component PageHeader {
         padding-bottom: root.bottom;
         spacing: Layout.header-art-gap;
         alignment: start;
-        if Layout.has-art(root.data): Art {
+        if Layout.has-art(): Art {
             y: parent.height - self.height - root.bottom;
             width: Layout.header-art;
             height: Layout.header-art;
-            source: root.data.art;
-            icon: Layout.icon-for(root.data.icon, "");
-            round: root.data.round;
+            source: PageHeaderState.art;
+            icon: Layout.icon-for(PageHeaderState.icon, "");
+            round: PageHeaderState.round;
             radius: 8px;
             drop-shadow-blur: 48px;
             drop-shadow-offset-y: 12px;
@@ -359,7 +357,7 @@ export component PageHeader {
             alignment: end;
             spacing: 4px;
             Text {
-                text: root.data.label.to-uppercase();
+                text: PageHeaderState.label.to-uppercase();
                 font-size: 12px;
                 font-weight: 700;
                 letter-spacing: 1.2px;
@@ -367,7 +365,7 @@ export component PageHeader {
             }
 
             Text {
-                text: root.data.title;
+                text: PageHeaderState.title;
                 font-size: root.title-size;
                 font-weight: 800;
                 font-family: Theme.display-font;
@@ -379,20 +377,20 @@ export component PageHeader {
             HorizontalLayout {
                 spacing: 0;
                 alignment: start;
-                if root.data.subtitle != "": Text {
-                    text: root.data.subtitle;
+                if PageHeaderState.subtitle != "": Text {
+                    text: PageHeaderState.subtitle;
                     font-size: 14px;
                     font-weight: 700;
                     color: root.fg;
                     overflow: elide;
                 }
-                if root.data.subtitle != "" && root.data.meta != "": Text {
+                if PageHeaderState.subtitle != "" && PageHeaderState.meta != "": Text {
                     text: " • ";
                     font-size: 14px;
                     color: root.fg-secondary;
                 }
-                if root.data.meta != "": Text {
-                    text: root.data.meta;
+                if PageHeaderState.meta != "": Text {
+                    text: PageHeaderState.meta;
                     font-size: 14px;
                     color: root.fg-secondary;
                     overflow: elide;
@@ -401,23 +399,21 @@ export component PageHeader {
 
             if root.inline: HeaderActions {
                 padding-top: 16px;
-                data: root.data;
                 more(at) => { root.open-menu(at); }
             }
         }
     }
 
-    if Layout.header-actions(root.data, root.width): HeaderActions {
+    if Layout.header-actions(root.width): HeaderActions {
         y: root.art-height;
         height: Layout.actions-height;
-        data: root.data;
         more(at) => { root.open-menu(at); }
     }
 
     // Collapsible three-line bio or playlist description, opening the full text on More.
-    if root.data.description != "": Rectangle {
+    if PageHeaderState.description != "": Rectangle {
         x: 0;
-        y: root.art-height + (Layout.header-actions(root.data, root.width) ? Layout.actions-height : 0px);
+        y: root.art-height + (Layout.header-actions(root.width) ? Layout.actions-height : 0px);
         width: min(root.width, 760px);
         height: Layout.header-description-height;
         clip: true;
@@ -426,7 +422,7 @@ export component PageHeader {
             alignment: start;
             spacing: 4px;
             Text {
-                text: root.data.description;
+                text: PageHeaderState.description;
                 font-size: 13px;
                 color: Theme.text-secondary;
                 wrap: word-wrap;

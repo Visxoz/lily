@@ -1,7 +1,7 @@
 import { Icons, Theme } from "../theme.slint";
 import { CardItem, TrackItem } from "../types.slint";
 import { IconButton } from "../widgets/buttons.slint";
-import { Card, GenreTile } from "cards.slint";
+import { Card, GenreTile, LazyArtRange } from "cards.slint";
 import { Layout } from "layout.slint";
 import { TrackRow } from "track-row.slint";
 
@@ -17,16 +17,62 @@ export component CarouselArrow inherits IconButton {
 
 export component Carousel {
     in property <[CardItem]> cards;
+    in property <int> page-row;
+    in property <bool> lazy;
     property <length> step: Layout.card-width + Layout.card-gap;
     property <length> content-width: root.cards.length * root.step - Layout.card-gap;
     property <length> max-offset: max(0px, root.content-width - root.width);
     /// What an arrow scrolls by: the whole cards in view, at least one.
     property <length> page: max(1, floor(root.width / root.step)) * root.step;
     property <length> offset;
+    property <length> shown-offset: min(root.offset, root.max-offset);
+    // Holds the prior offset until the 400ms slide ends so departing cards keep their art.
+    property <length> settled-offset;
+    property <duration> settle-at;
+    property <length> clamped-settled: min(root.settled-offset, root.max-offset);
     property <bool> dragging;
     /// The offset as the drag began, which the pointer's movement is added to.
     property <length> drag-from;
     height: Layout.card-height(Layout.card-width);
+    property <int> current-first: max(0, floor(root.shown-offset / root.step));
+    property <int> current-end: min(root.cards.length, max(0, ceil((root.shown-offset + root.width) / root.step) + 2));
+    property <int> settled-first: max(0, floor(root.clamped-settled / root.step));
+    property <int> settled-end: min(root.cards.length, max(0, ceil((root.clamped-settled + root.width) / root.step) + 2));
+    property <int> render-first: max(0, min(root.current-first, root.settled-first) - 1);
+    property <int> render-end: max(root.current-end, root.settled-end);
+
+    changed page-row => {
+        settle.running = false;
+        root.offset = 0px;
+        root.settled-offset = 0px;
+        root.dragging = false;
+    }
+    changed shown-offset => {
+        if root.shown-offset != root.settled-offset {
+            root.settle-at = animation-tick() + 400ms;
+            settle.running = true;
+        } else {
+            settle.running = false;
+            root.settled-offset = root.shown-offset;
+        }
+    }
+    settle := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            if animation-tick() >= root.settle-at {
+                self.running = false;
+                root.settled-offset = root.shown-offset;
+            }
+        }
+    }
+
+    if root.lazy: LazyArtRange {
+        page-row: root.page-row;
+        count: root.cards.length;
+        first: min(root.current-first, root.settled-first);
+        end: max(root.current-end, root.settled-end);
+    }
 
     Rectangle {
         // At rest the row is on whole cards, and an end card's hover
@@ -39,42 +85,49 @@ export component Carousel {
             // Keeps the cards where they are as the clip moves.
             x: -Layout.card-padding - parent.x;
             Rectangle {
-                x: -root.offset;
+                x: -root.shown-offset;
                 // The arrows glide; a drag follows the pointer at once.
                 animate x {
                     duration: root.dragging ? 0ms : 400ms;
                     easing: ease-in-out;
                 }
-                for card[i] in root.cards: Card {
+                // Mount only cards near the viewport so entering a carousel row stays fast.
+                for card[i] in root.cards: Rectangle {
                     x: i * root.step;
                     y: 0;
-                    card: card;
-                    dragged(dx) => {
-                        if !root.dragging {
-                            root.dragging = true;
-                            root.drag-from = root.offset;
+                    width: 0;
+                    height: 0;
+                    if i >= root.render-first && i < root.render-end: Card {
+                        x: 0;
+                        y: 0;
+                        card: card;
+                        dragged(dx) => {
+                            if !root.dragging {
+                                root.dragging = true;
+                                root.drag-from = root.shown-offset;
+                            }
+                            root.offset = clamp(root.drag-from - dx, 0px, root.max-offset);
                         }
-                        root.offset = clamp(root.drag-from - dx, 0px, root.max-offset);
-                    }
-                    // Settles on whole cards, as the arrows leave it.
-                    drag-ended => {
-                        root.dragging = false;
-                        root.offset = clamp(round(root.offset / root.step) * root.step, 0px, root.max-offset);
+                        // Settles on whole cards, as the arrows leave it.
+                        drag-ended => {
+                            root.dragging = false;
+                            root.offset = clamp(round(root.shown-offset / root.step) * root.step, 0px, root.max-offset);
+                        }
                     }
                 }
             }
         }
     }
 
-    if root.offset > 0: CarouselArrow {
+    if root.shown-offset > 0: CarouselArrow {
         x: -14px;
         icon: Icons.back;
-        clicked => { root.offset = max(0px, root.offset - root.page); }
+        clicked => { root.offset = max(0px, root.shown-offset - root.page); }
     }
-    if root.offset < root.max-offset: CarouselArrow {
+    if root.shown-offset < root.max-offset: CarouselArrow {
         x: root.width - self.width + 14px;
         icon: Icons.forward;
-        clicked => { root.offset = min(root.max-offset, root.offset + root.page); }
+        clicked => { root.offset = min(root.max-offset, root.shown-offset + root.page); }
     }
 }
 
@@ -89,13 +142,13 @@ component Shelf {
     property <int> columns: ceil(root.count / root.rows);
     /// Whole columns fill the width, so an arrow pages by whole columns; too
     /// few to fill it widen.
-    property <int> shown: max(1, min(root.columns, floor((root.width + root.gap) / (root.column-min + root.gap))));
+    out property <int> shown: max(1, min(root.columns, floor((root.width + root.gap) / (root.column-min + root.gap))));
     out property <length> column-width: (root.width - (root.shown - 1) * root.gap) / root.shown;
     out property <length> step: root.column-width + root.gap;
-    property <int> last-first: max(0, root.columns - root.shown);
+    out property <int> last-first: max(0, root.columns - root.shown);
     /// The first column in view, kept in columns so a resize keeps it.
-    property <int> first;
-    property <int> at: min(root.first, root.last-first);
+    in-out property <int> first;
+    out property <int> at: min(root.first, root.last-first);
 
     Rectangle {
         clip: true;
@@ -127,7 +180,48 @@ component Shelf {
 export component SongShelf {
     in property <[TrackItem]> tracks;
     in property <int> section;
+    in property <int> page-row;
+    in property <bool> lazy;
     height: min(root.tracks.length, Layout.song-rows) * Layout.song-height;
+    property <int> shelf-at: shelf.at;
+    // Holds the prior column until the 400ms slide finishes so departing tracks keep their art.
+    property <int> settled-at;
+    property <duration> settle-at;
+    property <int> clamped-settled: min(root.settled-at, shelf.last-first);
+    property <int> render-first: max(0, (min(root.shelf-at, root.clamped-settled) - 1) * Layout.song-rows);
+    property <int> render-end: min(root.tracks.length, (max(root.shelf-at, root.clamped-settled) + shelf.shown + 1) * Layout.song-rows);
+
+    changed page-row => {
+        settle.running = false;
+        shelf.first = 0;
+        root.settled-at = 0;
+    }
+    changed shelf-at => {
+        if root.shelf-at != root.settled-at {
+            root.settle-at = animation-tick() + 400ms;
+            settle.running = true;
+        } else {
+            settle.running = false;
+            root.settled-at = root.shelf-at;
+        }
+    }
+    settle := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            if animation-tick() >= root.settle-at {
+                self.running = false;
+                root.settled-at = root.shelf-at;
+            }
+        }
+    }
+
+    if root.lazy: LazyArtRange {
+        page-row: root.page-row;
+        count: root.tracks.length;
+        first: max(0, min(root.shelf-at, root.clamped-settled) * Layout.song-rows);
+        end: min(root.tracks.length, (max(root.shelf-at, root.clamped-settled) + shelf.shown + 1) * Layout.song-rows);
+    }
 
     shelf := Shelf {
         // Bare components take their preferred size, which here is none.
@@ -137,15 +231,22 @@ export component SongShelf {
         rows: Layout.song-rows;
         column-min: Layout.song-width;
         gap: Layout.song-gap;
-        for track[i] in root.tracks: TrackRow {
+        // Mount only track columns near the viewport so entering a song shelf stays fast.
+        for track[i] in root.tracks: Rectangle {
             x: floor(i / Layout.song-rows) * shelf.step;
             y: mod(i, Layout.song-rows) * Layout.song-height;
-            width: shelf.column-width;
-            height: Layout.song-height;
-            track: track;
-            compact: true;
-            section: root.section;
-            index: i;
+            width: 0;
+            height: 0;
+            if i >= root.render-first && i < root.render-end: TrackRow {
+                x: 0;
+                y: 0;
+                width: shelf.column-width;
+                height: Layout.song-height;
+                track: track;
+                compact: true;
+                section: root.section;
+                index: i;
+            }
         }
     }
 }

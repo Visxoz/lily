@@ -4,13 +4,18 @@
 pub(super) mod scrobble;
 pub(super) mod spotify;
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashSet, VecDeque},
+    rc::Rc,
+    time::Duration,
+};
 
 use slint::{ComponentHandle, Image, Model, SharedString, Timer, TimerMode};
 
-use super::{App, browse::items::card_item, now_playing::lyrics::PassCheck};
+use super::{App, browse::items::bare_card, now_playing::lyrics::PassCheck};
 use crate::{
-    Api as ApiGlobal, CardItem,
+    Api as ApiGlobal, AppWindow, CardItem,
     api::{Api, Card, Route},
     google_sign_in::{self, SignIn, Site},
     i18n::tr,
@@ -25,6 +30,100 @@ const SIGN_IN_RECHECK_AFTER: Duration = Duration::from_secs(10 * 60);
 const ROTATE_COOKIES_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long a saved account picture stands in before asking YouTube again.
 const ACCOUNT_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+// Height of one sidebar LibraryRow in logical pixels (`ui/shell/sidebar.slint`).
+const SIDEBAR_ROW_HEIGHT: f32 = 64.0;
+// Cap populated sidebar icons so scrolling long libraries stays light in RAM.
+const SIDEBAR_KEEP_ART: usize = 32;
+
+fn sidebar_visible_rows(ui: &AppWindow) -> usize {
+    let scale = ui.window().scale_factor().max(1.0);
+    let logical_h = ui.window().size().height as f32 / scale;
+    ((logical_h / SIDEBAR_ROW_HEIGHT).ceil() as usize).saturating_add(2)
+}
+
+#[derive(Default)]
+struct SidebarArt {
+    generation: u64,
+    items: Vec<Option<(String, SharedString)>>,
+    requested: HashSet<usize>,
+    populated: VecDeque<usize>,
+    held: Vec<usize>,
+    last: usize,
+}
+
+impl SidebarArt {
+    fn reset(&mut self, items: Vec<Option<(String, SharedString)>>) -> Vec<usize> {
+        self.generation += 1;
+        self.items = items;
+        let len = self.items.len();
+        // Re-ask only rows still loading so empty art-keys aren't stranded after a rebuild.
+        let in_flight: Vec<usize> = self
+            .requested
+            .iter()
+            .copied()
+            .filter(|i| *i < len && !self.populated.contains(i))
+            .collect();
+        self.requested.clear();
+        self.populated.clear();
+        self.held.retain(|&i| i < len);
+        in_flight
+    }
+
+    fn hold(&mut self, index: usize) {
+        if !self.held.contains(&index) {
+            self.held.push(index);
+        }
+    }
+
+    fn hide(&mut self) {
+        self.generation += 1;
+        let in_flight: Vec<usize> = self
+            .requested
+            .iter()
+            .copied()
+            .filter(|i| !self.populated.contains(i))
+            .collect();
+        for index in in_flight {
+            self.hold(index);
+        }
+        self.requested.clear();
+        self.populated.clear();
+    }
+
+    fn clear_requested(&mut self, generation: u64, index: usize) {
+        if self.generation == generation {
+            self.requested.remove(&index);
+        }
+    }
+
+    fn mark_populated(&mut self, index: usize, visible_rows: usize) -> Vec<usize> {
+        self.populated.retain(|&i| i != index);
+        self.populated.push_back(index);
+        let cap = SIDEBAR_KEEP_ART.max(visible_rows.saturating_add(16));
+        let anchor = self.last;
+        let mut evicted = Vec::new();
+        while self.populated.len() > cap {
+            let Some(pos) = self
+                .populated
+                .iter()
+                .position(|&old| old != index && old.abs_diff(anchor) > visible_rows)
+            else {
+                break;
+            };
+            let Some(old) = self.populated.remove(pos) else {
+                break;
+            };
+            self.requested.remove(&old);
+            evicted.push(old);
+        }
+        evicted
+    }
+}
+
+thread_local! {
+    // Tracks sidebar thumbnail URLs and bounded populated indices on the UI thread.
+    static SIDEBAR_ART: RefCell<SidebarArt> = RefCell::default();
+}
 
 impl App {
     pub(super) fn sign_in(self: &Rc<Self>, cookie: String) {
@@ -54,6 +153,7 @@ impl App {
                             state.signed_in = true;
                             state.account += 1;
                             state.page_cache.clear();
+                            state.page_cache.shrink_to_fit();
                         }
                         // Cancel any upload started under the previous account.
                         app.cancel_upload();
@@ -71,7 +171,6 @@ impl App {
                             s.no_premium = false;
                             s.account_photo = None;
                         });
-                        app.warm_premium();
                         // Fresh cookies need no renewal for the first interval.
                         app.renew_sign_in_after(ROTATE_COOKIES_EVERY);
                         ui.global::<ApiGlobal>().set_signed_in(true);
@@ -253,7 +352,7 @@ impl App {
         self.list_library();
     }
 
-    /// Lists the playlists kept: pinned first, folders, unfiled YouTube playlists, then PC playlists.
+    // Lists pinned playlists, folders, unfiled YouTube playlists, then local playlists lazily.
     pub(super) fn list_library(self: &Rc<Self>) {
         use crate::app::browse::items::{
             folder_card_item, local_playlist_card_item, local_playlist_thumb,
@@ -263,7 +362,7 @@ impl App {
             let mut items = Vec::new();
             let mut art = Vec::new();
             if state.signed_in {
-                let mut filed = std::collections::HashSet::new();
+                let mut filed = HashSet::new();
                 for folder in &state.settings.folders {
                     for card in &folder.playlists {
                         filed.insert(card.id.as_str());
@@ -276,10 +375,9 @@ impl App {
                     }
                     let item = CardItem {
                         pinned: true,
-                        ..card_item(card, images::ROW)
+                        ..bare_card(card)
                     };
-                    let need =
-                        (item.art.size().width == 0).then(|| (card.thumb.clone(), item.id.clone()));
+                    let need = card.thumb.clone().map(|url| (url, item.id.clone()));
                     items.push(item);
                     art.push(need);
                 }
@@ -291,35 +389,118 @@ impl App {
                     if pin.is_some() || filed.contains(card.id.as_str()) {
                         continue;
                     }
-                    let item = card_item(card, images::ROW);
-                    let need =
-                        (item.art.size().width == 0).then(|| (card.thumb.clone(), item.id.clone()));
+                    let item = bare_card(card);
+                    let need = card.thumb.clone().map(|url| (url, item.id.clone()));
                     items.push(item);
                     art.push(need);
                 }
             }
             for playlist in state.local_library.playlists() {
                 let item = local_playlist_card_item(playlist);
-                let need = (item.art.size().width == 0)
-                    .then(|| (local_playlist_thumb(playlist), item.id.clone()));
+                let need = local_playlist_thumb(playlist).map(|url| (url, item.id.clone()));
                 items.push(item);
                 art.push(need);
             }
             (items, art)
         };
+        let in_flight = SIDEBAR_ART.with_borrow_mut(|slot| slot.reset(art));
         self.library.set_vec(items);
-        for (i, art) in art.into_iter().enumerate() {
-            let Some((thumb, id)) = art else { continue };
-            // The saved list is replaced by the fresh one while its art loads.
-            self.load_image(thumb, images::ROW, move |app, image| {
-                if let Some(mut item) = app.library.row_data(i)
+        for index in in_flight {
+            self.load_sidebar_art(index);
+        }
+    }
+
+    // Clears populated sidebar tracking while hidden and holds any in-flight rows for restore.
+    pub(super) fn hide_sidebar_art(&self) {
+        SIDEBAR_ART.with_borrow_mut(SidebarArt::hide);
+    }
+
+    // Reloads only the visible sidebar icons held while hidden instead of rebuilding the model.
+    pub(super) fn restore_sidebar_art(self: &Rc<Self>) {
+        let held = SIDEBAR_ART.with_borrow_mut(|slot| std::mem::take(&mut slot.held));
+        for index in held {
+            self.load_sidebar_art(index);
+        }
+    }
+
+    // Defers sidebar artwork requests until Slint's layout pass finishes.
+    pub(in crate::app) fn on_sidebar_art(self: &Rc<Self>, index: usize) {
+        let app = Rc::clone(self);
+        Timer::single_shot(Duration::ZERO, move || app.load_sidebar_art(index));
+    }
+
+    fn load_sidebar_art(self: &Rc<Self>, index: usize) {
+        if self.art_hidden.get() {
+            SIDEBAR_ART.with_borrow_mut(|slot| slot.hold(index));
+            return;
+        }
+        let Some(row) = self
+            .library
+            .row_data(index)
+            .filter(|item| item.art.size().width == 0)
+        else {
+            return;
+        };
+        let Some((generation, url, id)) = SIDEBAR_ART.with_borrow_mut(|slot| {
+            slot.last = index;
+            let (url, id) = slot.items.get(index)?.as_ref()?;
+            if *id != row.id {
+                return None;
+            }
+            let url = url.clone();
+            let id = id.clone();
+            slot.requested
+                .insert(index)
+                .then_some((slot.generation, url, id))
+        }) else {
+            return;
+        };
+        let wanted = move |app: &Rc<Self>| {
+            if app.art_hidden.get() {
+                SIDEBAR_ART.with_borrow_mut(|slot| slot.hold(index));
+                return false;
+            }
+            SIDEBAR_ART.with_borrow(|slot| slot.generation == generation)
+        };
+        self.load_image_or(
+            Some(url),
+            images::ROW,
+            wanted,
+            move |app, image| {
+                if !wanted(app) {
+                    return;
+                }
+                if let Some(mut item) = app.library.row_data(index)
                     && item.id == id
+                    && item.art.size().width == 0
                 {
                     item.art = image;
-                    app.library.set_row_data(i, item);
+                    app.library.set_row_data(index, item);
+                    let visible = sidebar_visible_rows(&app.ui());
+                    let evicted =
+                        SIDEBAR_ART.with_borrow_mut(|slot| slot.mark_populated(index, visible));
+                    for old in evicted {
+                        if let Some(mut old_item) = app.library.row_data(old)
+                            && old_item.art.size().width > 0
+                        {
+                            old_item.art = Image::default();
+                            app.library.set_row_data(old, old_item);
+                        }
+                    }
+                } else {
+                    SIDEBAR_ART.with_borrow_mut(|slot| slot.clear_requested(generation, index));
                 }
-            });
-        }
+            },
+            move |app| {
+                let hidden = app.art_hidden.get();
+                SIDEBAR_ART.with_borrow_mut(|slot| {
+                    if hidden {
+                        slot.hold(index);
+                    }
+                    slot.clear_requested(generation, index);
+                });
+            },
+        );
     }
 
     /// Waits for YouTube to answer a signed-in request as signed out, then
@@ -402,8 +583,19 @@ impl App {
             state.signed_in = false;
             state.account += 1;
             state.page_cache.clear();
+            state.page_cache.shrink_to_fit();
+            state.page_edits.clear();
+            state.page_edits.shrink_to_fit();
+            state.playback.prefetched.clear();
+            state.playback.prefetched.shrink_to_fit();
             state.library.clear();
+            state.library.shrink_to_fit();
+            // load local playlists on sign-out since signed-in startup skips them
+            state.local_library = settings::LocalLibrary::load();
         }
+        crate::streams::evict_solver();
+        crate::streams::evict_po_tokens();
+        crate::streams::evict_player();
         // Its token would go with the next account's cookie.
         self.drop_history_removal();
         settings::remove_account_data();
@@ -571,5 +763,53 @@ mod tests {
             order,
             [("d", Some(0)), ("b", Some(3)), ("a", None), ("c", None)]
         );
+    }
+
+    #[test]
+    fn sidebar_art_evicts_only_off_screen_rows_and_clears_failed_requests() {
+        let mut art = SidebarArt::default();
+        let items = (0..80)
+            .map(|i| {
+                Some((
+                    format!("https://example.com/{i}"),
+                    SharedString::from(i.to_string()),
+                ))
+            })
+            .collect();
+        assert!(art.reset(items).is_empty());
+        let visible = 10;
+        for i in 0..SIDEBAR_KEEP_ART {
+            art.last = i;
+            art.requested.insert(i);
+            assert!(art.mark_populated(i, visible).is_empty());
+        }
+        art.last = SIDEBAR_KEEP_ART;
+        art.requested.insert(SIDEBAR_KEEP_ART);
+        assert_eq!(art.mark_populated(SIDEBAR_KEEP_ART, visible), vec![0]);
+        assert!(!art.requested.contains(&0));
+        assert!(art.requested.contains(&SIDEBAR_KEEP_ART));
+
+        // Scrolling back to the top protects rows near `last` and evicts far rows instead.
+        art.last = 1;
+        art.requested.insert(0);
+        assert_eq!(art.mark_populated(0, visible), vec![12]);
+        assert!(art.populated.contains(&1));
+        assert!(!art.requested.contains(&12));
+
+        // Tall portrait viewport showing > 32 rows never evicts visible rows.
+        let mut tall = SidebarArt::default();
+        for i in 0..60 {
+            tall.last = i;
+            tall.requested.insert(i);
+            assert!(tall.mark_populated(i, 62).is_empty());
+        }
+
+        // Failed request clears only for the matching generation.
+        let generation = art.generation;
+        art.requested.insert(70);
+        art.clear_requested(generation + 1, 70);
+        assert!(art.requested.contains(&70));
+        art.clear_requested(generation, 70);
+        assert!(!art.requested.contains(&70));
     }
 }

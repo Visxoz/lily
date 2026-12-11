@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 
+use raw_window_handle::HasWindowHandle;
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tokio::{runtime::Handle, task::AbortHandle};
 
@@ -70,20 +71,29 @@ const AFTER_STARTUP: Duration = Duration::from_secs(10);
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 /// Debounce before persisting cached Automix analyses to disk.
 const AUTOMIX_SAVE_AFTER: Duration = Duration::from_secs(60);
+const IDLE_TRIM_AFTER: Duration = Duration::from_secs(15);
 
-/// Wraps `AutomixMemory` so writes on the audio thread set a lock-free dirty flag.
+// Lazily loads AutomixMemory on first audio-thread use and marks dirty on writes.
 struct AutomixStoreBridge {
-    memory: Arc<Mutex<AutomixMemory>>,
+    memory: Arc<Mutex<Option<AutomixMemory>>>,
     dirty: Arc<AtomicBool>,
 }
 
 impl AutomixStore for AutomixStoreBridge {
     fn get(&self, key: &str, bytes: u64) -> Option<AutomixAnalyses> {
-        self.memory.get(key, bytes)
+        self.memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(AutomixMemory::load)
+            .analyses(key, bytes)
     }
 
     fn put(&self, key: &str, bytes: u64, analyses: AutomixAnalyses) {
-        self.memory.put(key, bytes, analyses);
+        self.memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(AutomixMemory::load)
+            .keep(analyses, key, bytes);
         self.dirty.store(true, Ordering::Release);
     }
 }
@@ -101,7 +111,12 @@ pub struct App {
     api: Api,
     player: Player,
     presence: PresenceHandle,
-    media: RefCell<Option<Controls>>,
+    window_attached: Cell<bool>,
+    media: Rc<RefCell<Option<Controls>>>,
+    media_tried: Cell<bool>,
+    media_track_id: RefCell<Option<String>>,
+    media_thumb_gen: Rc<Cell<u64>>,
+    media_thumb_tier: Rc<RefCell<Option<(String, u8)>>>,
     state: RefCell<State>,
     /// The page's rows, replaced for each new page (`App::show_page`).
     rows: RefCell<Rc<VecModel<RowItem>>>,
@@ -120,8 +135,11 @@ pub struct App {
     grid_lines: RefCell<HashMap<usize, (usize, usize)>>,
     /// The page's and the queue's artwork is let go while the window is hidden.
     art_hidden: Cell<bool>,
+    // Tracks whether hidden-window work was paused so tray restore only resumes once.
+    hidden_paused: Cell<bool>,
     /// Lets go of that artwork once the window has stayed minimised a while.
     art_trim_timer: Timer,
+    idle_trim_timer: Timer,
     /// Stops itself once idle; `wake_tick` starts it again.
     tick: Timer,
     /// Ticks in a row with nothing to do.
@@ -178,9 +196,6 @@ pub struct App {
     scrobble_now_playing_timer: Timer,
     /// Settles replays heatmap lookups by 1.5 s on non-episode tracks.
     replays_timer: Timer,
-    /// Waits for initial Home paint (or 1.5 s fallback) before warming Premium.
-    premium_warm_pending: Cell<bool>,
-    premium_warm_timer: Timer,
     /// Delays next-track prefetch by 4 s and cancels stale in-flight resolves.
     prefetch_timer: Timer,
     prefetch_pending: Cell<bool>,
@@ -233,7 +248,7 @@ pub struct App {
     hide_pending: Cell<bool>,
     mini: RefCell<Option<MiniPlayer>>,
     /// Disk-backed Automix analysis cache shared with the audio thread.
-    automix: Arc<Mutex<AutomixMemory>>,
+    automix: Arc<Mutex<Option<AutomixMemory>>>,
     automix_dirty: Arc<AtomicBool>,
     automix_timer: Timer,
     /// Optional Beat This! neural beat tracker state and active download task.
@@ -324,7 +339,8 @@ impl App {
         player.set_skip_silence(settings.skip_silence);
         player.set_pause_on_unplug(settings.pause_on_unplug);
         player.set_output_device(settings.output_device.as_ref().map(|d| d.id.clone()));
-        let automix = Arc::new(Mutex::new(AutomixMemory::load()));
+        let sponsor_on = !settings.sponsor_block.is_empty();
+        let automix = Arc::new(Mutex::new(settings.automix.then(AutomixMemory::load)));
         let automix_dirty = Arc::new(AtomicBool::new(false));
         player.set_automix_store(Some(Arc::new(AutomixStoreBridge {
             memory: Arc::clone(&automix),
@@ -343,14 +359,19 @@ impl App {
             api,
             player,
             presence,
-            media: RefCell::new(None),
+            window_attached: Cell::new(false),
+            media: Rc::new(RefCell::new(None)),
+            media_tried: Cell::new(false),
+            media_track_id: RefCell::new(None),
+            media_thumb_gen: Rc::new(Cell::new(0)),
+            media_thumb_tier: Rc::new(RefCell::new(None)),
             state: RefCell::new(State {
                 settings,
                 signed_in: false,
                 route: Route::Home,
                 back: Vec::new(),
                 forward: Vec::new(),
-                page: Page::default(),
+                page: Rc::new(Page::default()),
                 account: 0,
                 page_generation: 0,
                 page_edits: HashMap::new(),
@@ -410,7 +431,11 @@ impl App {
                 section_scroll_rows: Vec::new(),
                 letter_index: Vec::new(),
                 dedup_pending: None,
-                segments: SegmentMemory::load(),
+                segments: if sponsor_on {
+                    SegmentMemory::load()
+                } else {
+                    SegmentMemory::default()
+                },
                 sponsor: Default::default(),
             }),
             rows: RefCell::default(),
@@ -424,7 +449,9 @@ impl App {
             queue_art: RowArt::default(),
             grid_lines: RefCell::default(),
             art_hidden: Cell::new(false),
+            hidden_paused: Cell::new(false),
             art_trim_timer: Timer::default(),
+            idle_trim_timer: Timer::default(),
             tick: Timer::default(),
             tick_idle: Cell::new(0),
             eq_timer: Timer::default(),
@@ -459,8 +486,6 @@ impl App {
             scrobble_timer: Timer::default(),
             scrobble_now_playing_timer: Timer::default(),
             replays_timer: Timer::default(),
-            premium_warm_pending: Cell::new(false),
-            premium_warm_timer: Timer::default(),
             prefetch_timer: Timer::default(),
             prefetch_pending: Cell::new(false),
             prefetch_handles: RefCell::default(),
@@ -608,13 +633,18 @@ impl App {
         self.saving_power.get() || crate::platform::network::metered()
     }
 
-    /// Runs the deferred startup Premium warm-up once initial Home lands (or after fallback).
-    pub(super) fn maybe_warm_premium_after_home(self: &Rc<Self>) {
-        if !self.premium_warm_pending.replace(false) {
-            return;
-        }
-        self.premium_warm_timer.stop();
-        self.warm_premium();
+    // Trims idle artwork, state slack, and heap once after 15 quiet seconds.
+    pub(super) fn arm_idle_trim(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.idle_trim_timer
+            .start(TimerMode::SingleShot, IDLE_TRIM_AFTER, move || {
+                if let Some(app) = weak.upgrade() {
+                    let playing = app.ui().global::<ApiGlobal>().get_is_playing();
+                    app.shrink_idle_state(playing, false);
+                }
+                images::trim_idle();
+                crate::platform::trim_heap();
+            });
     }
 
     /// How much faster than the clock song time passes.
@@ -625,6 +655,9 @@ impl App {
     fn show_playing(self: &Rc<Self>, playing: bool) {
         let ui = self.ui();
         ui.global::<ApiGlobal>().set_is_playing(playing);
+        if playing {
+            self.ensure_media_controls();
+        }
         // The words stop where the sound did, and the next tick starts them again.
         if !playing {
             let clock = ui.global::<crate::LyricsClock>();
@@ -635,6 +668,7 @@ impl App {
         self.sync_mini();
         self.wake_tick();
         self.sync_eq();
+        self.arm_idle_trim();
     }
 
     /// The playing row's bars move only while playing on screen and visible.
@@ -671,7 +705,8 @@ impl App {
             .automix
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .unsaved();
+            .as_ref()
+            .and_then(AutomixMemory::unsaved);
         let Some((copy, revision)) = unsaved else {
             return;
         };
@@ -680,11 +715,14 @@ impl App {
             .rt
             .spawn_blocking(move || copy.save(ticket).then_some(revision));
         self.spawn(save, |app, saved| {
-            if let Ok(Some(revision)) = saved {
-                app.automix
+            if let Ok(Some(revision)) = saved
+                && let Some(memory) = app
+                    .automix
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .saved_up_to(revision);
+                    .as_mut()
+            {
+                memory.saved_up_to(revision);
             }
         });
     }
@@ -697,14 +735,17 @@ impl App {
             .automix
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .unsaved();
+            .as_ref()
+            .and_then(AutomixMemory::unsaved);
         if let Some((copy, revision)) = unsaved
             && copy.save(settings::AUTOMIX_SAVES.ticket())
-        {
-            self.automix
+            && let Some(memory) = self
+                .automix
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .saved_up_to(revision);
+                .as_mut()
+        {
+            memory.saved_up_to(revision);
         }
     }
 
@@ -714,10 +755,25 @@ impl App {
 
     /// Attaches the neural beat tracker only while Automix is enabled and weights exist.
     pub(super) fn follow_beat_model(&self) {
+        let automix_on = self.state.borrow().settings.automix;
+        if automix_on
+            && self
+                .automix
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none()
+        {
+            let automix = Arc::clone(&self.automix);
+            self.rt.spawn_blocking(move || {
+                let loaded = AutomixMemory::load();
+                let mut guard = automix.lock().unwrap_or_else(PoisonError::into_inner);
+                if guard.is_none() {
+                    *guard = Some(loaded);
+                }
+            });
+        }
         let path = match &*self.beat_model.borrow() {
-            BeatModelState::Installed(path) if self.state.borrow().settings.automix => {
-                Some(path.clone())
-            }
+            BeatModelState::Installed(path) if automix_on => Some(path.clone()),
             _ => None,
         };
         let want = path.is_some();
@@ -727,7 +783,14 @@ impl App {
         self.beat_tracker_on.set(want);
         let tracker = path
             .map(|p| Arc::new(beat_model::Tracker::new(p)) as Arc<dyn crate::audio::BeatTracking>);
-        self.player.set_beat_tracker(tracker);
+        if let Some(old) = self.player.set_beat_tracker(tracker) {
+            old.unload();
+        }
+    }
+
+    fn detach_beat_tracker(&self) -> Option<Arc<dyn crate::audio::BeatTracking>> {
+        self.beat_tracker_on.set(false);
+        self.player.set_beat_tracker(None)
     }
 
     fn sync_beat_model_ui(&self, error: Option<&str>) {
@@ -819,9 +882,14 @@ impl App {
         let generation = self.beat_model_generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.beat_model_removing.set(true);
         *self.beat_model.borrow_mut() = BeatModelState::Absent;
-        self.follow_beat_model();
+        let detached = self.detach_beat_tracker();
         self.sync_beat_model_ui(None);
-        let remove = self.rt.spawn_blocking(beat_model::remove);
+        let remove = self.rt.spawn_blocking(move || {
+            if let Some(t) = detached {
+                t.retire_and_unload();
+            }
+            beat_model::remove()
+        });
         self.spawn(remove, move |app, result| {
             if app.beat_model_generation.load(Ordering::Acquire) == generation {
                 app.beat_model_removing.set(false);
@@ -932,22 +1000,11 @@ impl App {
         } else {
             self.list_library();
         }
-        // Defer Premium warm-up until initial Home paints (or 1.5 s fallback) so startup stays fast.
-        self.premium_warm_pending.set(true);
-        let weak = Rc::downgrade(self);
-        self.premium_warm_timer.start(
-            TimerMode::SingleShot,
-            Duration::from_millis(1500),
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.maybe_warm_premium_after_home();
-                }
-            },
-        );
         self.show_scrobbling();
         // Plays left over from a run that could not reach a service.
         self.send_scrobbles();
         self.navigate(Route::Home, false);
+        self.arm_idle_trim();
         // Once at startup, then again on their timers for a copy left running.
         let weak = Rc::downgrade(self);
         Timer::single_shot(AFTER_STARTUP, move || {
@@ -965,14 +1022,29 @@ impl App {
             });
     }
 
-    /// Hooks up what needs the native window, which appears some time after
-    /// the event loop starts: the media overlay and the title bar's colours.
-    pub fn attach_window(&self, hwnd: *mut std::ffi::c_void) {
-        self.apply_theme(&self.ui());
+    // Styles the title bar once the window exists without waking SMTC while paused.
+    pub fn attach_window(&self) {
+        if self.window_attached.replace(true) {
+            return;
+        }
+        let ui = self.ui();
+        self.apply_theme(&ui);
+    }
+
+    // Lazily activates Windows SMTC the first time playback actually starts.
+    fn ensure_media_controls(&self) {
+        if self.media.borrow().is_some() || self.media_tried.get() {
+            return;
+        }
+        let ui = self.ui();
+        let window_handle = ui.window().window_handle();
+        let Ok(handle) = window_handle.window_handle() else {
+            return;
+        };
+        self.media_tried.set(true);
         let weak = self.ui.clone();
-        let controls = Controls::new(hwnd, move |action| {
+        let controls = Controls::new(handle, move |action| {
             let (name, value) = match action {
-                Action::Toggle => ("toggle", 0.0),
                 Action::Play => ("play", 0.0),
                 Action::Pause => ("pause", 0.0),
                 Action::Next => ("next", 0.0),
@@ -984,10 +1056,22 @@ impl App {
             let _ = weak
                 .upgrade_in_event_loop(move |ui| ui.invoke_media_action(name.into(), value as f32));
         });
+        let created = controls.is_some();
         *self.media.borrow_mut() = controls;
+        if created {
+            let current = self.state.borrow().queue.current().cloned();
+            if let Some(track) = current {
+                self.show_media_track(&track);
+                self.update_media_state();
+            }
+        }
     }
 
     fn shutdown(&self) {
+        self.idle_trim_timer.stop();
+        self.media_thumb_gen
+            .set(self.media_thumb_gen.get().wrapping_add(1));
+        self.media.borrow_mut().take();
         // Windows would leave the icon until the pointer passes over it.
         if let Some(tray) = self.tray.get() {
             tray.set_visible(false);
@@ -995,5 +1079,7 @@ impl App {
         self.persist();
         self.presence.shutdown();
         self.send_history_removal_on_exit();
+        crate::streams::evict_po_tokens();
+        crate::streams::evict_solver();
     }
 }

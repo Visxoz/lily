@@ -13,7 +13,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::app::{App, browse::page::track_list_page, playback::premium_state::PREMIUM_NO};
 use crate::{
-    Api as ApiGlobal, RowKind,
+    Api as ApiGlobal, PageHeaderState, RowKind,
     api::{self, Header, Page, QueueMode, Route, Section, Track},
     audio::Normalise,
     audio_cache::AudioCache,
@@ -182,7 +182,7 @@ impl App {
         );
     }
 
-    /// Loads offline cover bytes from `LocalCache` (or the matched file's tags) and decodes to `edge`.
+    /// Loads offline cover bytes from `LocalCache` or tags, decoded single-copy with accent only.
     pub(in crate::app) fn load_matched_offline_cover(
         self: &Rc<Self>,
         video_id: String,
@@ -190,26 +190,33 @@ impl App {
         edge: u32,
         apply: impl FnOnce(&Rc<Self>, slint::Image, Option<slint::Color>) + 'static,
     ) {
-        let work = self.rt.spawn_blocking(move || {
-            let bytes = LocalCache::default().read_cover(&video_id, Some(&local_file))?;
-            let img = image::load_from_memory(&bytes).ok()?;
-            let resized = if img.width().max(img.height()) > edge {
-                img.resize(edge, edge, image::imageops::FilterType::Triangle)
-            } else {
-                img
-            };
-            let rgba = resized.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            let raw = rgba.into_raw();
-            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&raw, w, h);
-            let accent = crate::images::look_from_rgba(&buf).map(|(color, ..)| color);
-            Some((buf, accent))
-        });
-        self.spawn(work, move |app, decoded| {
-            if let Ok(Some((buf, accent))) = decoded {
-                apply(app, slint::Image::from_rgba8(buf), accent);
-            }
-        });
+        let target = crate::images::target_pixels(edge);
+        self.spawn(
+            async move {
+                // Probe cached or embedded cover bytes before taking a decode slot.
+                let bytes = tokio::task::spawn_blocking(move || {
+                    LocalCache::default().read_cover(&video_id, Some(&local_file))
+                })
+                .await
+                .ok()??;
+                let slot = crate::images::acquire_decode_slot().await?;
+                tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    let (buf, ..) = crate::images::decode(&bytes, target, crate::images::ROW)?;
+                    let accent = (edge != crate::images::COVER)
+                        .then(|| crate::images::accent_from_rgba(&buf))
+                        .flatten();
+                    Some((buf, accent))
+                })
+                .await
+                .ok()?
+            },
+            move |app, decoded| {
+                if let Some((buf, accent)) = decoded {
+                    apply(app, slint::Image::from_rgba8(buf), accent);
+                }
+            },
+        );
     }
 
     /// `video_id`'s song among the user's own FLAC files, while the setting
@@ -512,8 +519,18 @@ impl App {
                 }
             }
         }
-        let header = state.page.header_tracks();
-        let all = !header.is_empty() && header.iter().all(|t| state.downloads.contains(&t.id));
+        if !ui.get_page_loading()
+            && ui.get_page_error().is_empty()
+            && state.page.header.is_some()
+            && self.find_row(RowKind::Header).is_some()
+        {
+            let header = state.page.header_tracks();
+            let all = !header.is_empty() && header.iter().all(|t| state.downloads.contains(&t.id));
+            let hdr = ui.global::<PageHeaderState>();
+            if hdr.get_downloaded() != all {
+                hdr.set_downloaded(all);
+            }
+        }
         for i in 0..self.rows().row_count() {
             let Some(mut row) = self.rows().row_data(i) else {
                 continue;
@@ -523,7 +540,6 @@ impl App {
                     let downloaded = state.downloads.contains(&row.track.id);
                     std::mem::replace(&mut row.track.downloaded, downloaded) != downloaded
                 }
-                RowKind::Header => std::mem::replace(&mut row.downloaded, all) != all,
                 // Changed in the shelf's own model, so the row itself isn't.
                 RowKind::Songs => {
                     for t in 0..row.tracks.row_count() {

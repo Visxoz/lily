@@ -234,6 +234,7 @@ impl App {
                     let mut state = app.state.borrow_mut();
                     state.sponsor.asking.remove(&track.id);
                     match result {
+                        Ok(_) if state.settings.sponsor_block.is_empty() => false,
                         Ok(segments) => {
                             let State {
                                 segments: memory,
@@ -320,6 +321,7 @@ impl App {
 
     /// Updates enabled SponsorBlock categories.
     pub(in crate::app) fn set_sponsor_block(self: &Rc<Self>, category: SegmentCategory, on: bool) {
+        let was_empty = self.state.borrow().settings.sponsor_block.is_empty();
         self.update_settings(|s| {
             if on {
                 s.sponsor_block.insert(category);
@@ -327,6 +329,22 @@ impl App {
                 s.sponsor_block.remove(&category);
             }
         });
+        let now_empty = self.state.borrow().settings.sponsor_block.is_empty();
+        if was_empty && !now_empty {
+            // Load existing cached segments before any fetch saves over segments.json.
+            let loaded = SegmentMemory::load();
+            let mut state = self.state.borrow_mut();
+            state.segments = loaded;
+            state.sponsor.dirty = false;
+            state.sponsor.reset(None);
+        } else if !was_empty && now_empty {
+            self.segments_timer.stop();
+            self.sponsor_timer.stop();
+            let mut state = self.state.borrow_mut();
+            state.segments = SegmentMemory::default();
+            state.sponsor.dirty = false;
+            state.sponsor.reset(None);
+        }
         self.refresh_sponsor_bands();
         if on {
             self.load_sponsorblock();
@@ -424,7 +442,10 @@ impl App {
         let save = self.rt.spawn_blocking(move || copy.save(ticket));
         self.spawn(save, |app, saved| {
             if !matches!(saved, Ok(true)) {
-                app.state.borrow_mut().sponsor.dirty = true;
+                let mut state = app.state.borrow_mut();
+                if !state.settings.sponsor_block.is_empty() {
+                    state.sponsor.dirty = true;
+                }
             }
         });
     }

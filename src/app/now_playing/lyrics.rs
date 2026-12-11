@@ -31,13 +31,37 @@ use crate::{
 };
 
 /// Songs whose lyrics stay in RAM, evicting the least recently used past this cap.
-const CACHE_LIMIT: usize = 64;
+const CACHE_LIMIT: usize = 10;
 /// Floor for single-shot waits so clock jitter before a line never busy-spins.
 const MIN_LYRIC_WAIT: Duration = Duration::from_millis(10);
 
 /// Every source's lyrics `Api::lyrics` found for a song, its choice first;
 /// empty for none.
 type Found = Vec<Rc<api::Lyrics>>;
+
+struct FetchedLyrics {
+    found: api::lyrics::Found,
+    saved_to_download: bool,
+    from_cache: bool,
+}
+
+// Checks the hub pass when word timing is missing (except whole cache hits) or on live renewal.
+fn should_check_lyrics_pass(
+    hub_eligible: bool,
+    from_cache: bool,
+    whole: bool,
+    found: &[Rc<api::Lyrics>],
+    renew_pass: bool,
+) -> bool {
+    if !hub_eligible {
+        return false;
+    }
+    if !from_cache && renew_pass {
+        return true;
+    }
+    let needs_words = !found.iter().any(|l| l.is_word_synced());
+    needs_words && (!from_cache || !whole)
+}
 
 pub(in crate::app) struct Lyrics {
     /// The song whose lyrics are shown or loading.
@@ -268,17 +292,35 @@ impl App {
         // Its line was the song left's.
         self.lyric_timer.stop();
         self.cancel_lyric_picking();
-        let mut state = self.state.borrow_mut();
-        let lyrics = &mut state.lyrics;
-        if let Some(handle) = lyrics
-            .shown_for
-            .take()
-            .and_then(|id| lyrics.fetching.remove(&id))
         {
-            handle.abort();
+            let mut state = self.state.borrow_mut();
+            let lyrics = &mut state.lyrics;
+            if let Some(handle) = lyrics
+                .shown_for
+                .take()
+                .and_then(|id| lyrics.fetching.remove(&id))
+            {
+                handle.abort();
+            }
+            lyrics.shown = Rc::default();
+            lyrics.found.clear();
+            lyrics.offset = 0.0;
+            lyrics.made.forget();
         }
-        lyrics.shown = Rc::default();
-        lyrics.made.forget();
+        let ui = self.ui();
+        ui.set_lyrics(ModelRc::default());
+        ui.set_lyrics_current(-1);
+        ui.set_lyrics_source(SharedString::default());
+        ui.set_lyrics_synced(false);
+        ui.global::<LyricShare>().set_available(false);
+        let extras = ui.global::<LyricsExtras>();
+        extras.set_has_translation(false);
+        extras.set_has_romanisation(false);
+        extras.set_can_report_wrong(false);
+        extras.set_machine_translated(false);
+        extras.set_sources(ModelRc::default());
+        extras.set_source(-1);
+        extras.set_offset(0);
     }
 
     /// Fetches the next song's lyrics while lyrics are on screen, so they show
@@ -328,7 +370,11 @@ impl App {
         let wrong: HashSet<Source> = pick.wrong.clone();
         let picked_source = pick.source;
         let hub_available = hub::has_pass() && !crate::http::held(hub::HOST);
-        // With whether they were read from disk (so downloads aren't re-saved).
+        let hub_eligible = api::is_video_id(&track.id)
+            && !track.is_local()
+            && !track.upload
+            && !track.is_episode()
+            && !track.video;
         let work = async move {
             if !api::is_video_id(&track.id) {
                 let path = PathBuf::from(&track.id);
@@ -340,13 +386,14 @@ impl App {
                 } else {
                     None
                 };
-                return Ok((
-                    api::lyrics::Found {
+                return Ok(FetchedLyrics {
+                    found: api::lyrics::Found {
                         lyrics: Vec::from_iter(lyrics),
                         whole: true,
                     },
-                    true,
-                ));
+                    saved_to_download: true,
+                    from_cache: true,
+                });
             }
             if drop_saved {
                 let id_rm = track.id.clone();
@@ -376,13 +423,14 @@ impl App {
                 && picked(&lyrics, picked_source, &wrong).is_some()
             {
                 let lyrics = merge_embedded_lyrics(lyrics, embedded);
-                return Ok((
-                    api::lyrics::Found {
+                return Ok(FetchedLyrics {
+                    found: api::lyrics::Found {
                         lyrics,
                         whole: true,
                     },
-                    true,
-                ));
+                    saved_to_download: true,
+                    from_cache: true,
+                });
             }
             // Probe persistent disk LRU before touching the network; partial hits upgrade cleanly.
             let mut existing = Vec::new();
@@ -400,14 +448,15 @@ impl App {
                     if complete && (usable_hit || confirmed_miss) {
                         let lyrics = merge_embedded_lyrics(entry.lyrics, embedded);
                         // Copy a whole disk-cache hit beside the download if it lacked saved lyrics.
-                        let from_download = !downloaded || !entry.whole;
-                        return Ok((
-                            api::lyrics::Found {
+                        let saved_to_download = !downloaded || !entry.whole;
+                        return Ok(FetchedLyrics {
+                            found: api::lyrics::Found {
                                 lyrics,
                                 whole: entry.whole,
                             },
-                            from_download,
-                        ));
+                            saved_to_download,
+                            from_cache: true,
+                        });
                     }
                     existing = entry.lyrics;
                 }
@@ -432,7 +481,11 @@ impl App {
                         });
                     }
                     found.lyrics = merge_embedded_lyrics(found.lyrics, embedded);
-                    Ok((found, false))
+                    Ok(FetchedLyrics {
+                        found,
+                        saved_to_download: false,
+                        from_cache: false,
+                    })
                 }
                 Err(err) => {
                     // Offline fallback for matched local files: cached lyrics, then embedded tags.
@@ -448,22 +501,24 @@ impl App {
                         .unwrap_or_default();
                         let merged = merge_embedded_lyrics(cached, embedded);
                         if !merged.is_empty() {
-                            return Ok((
-                                api::lyrics::Found {
+                            return Ok(FetchedLyrics {
+                                found: api::lyrics::Found {
                                     lyrics: merged,
                                     whole: false,
                                 },
-                                true,
-                            ));
+                                saved_to_download: true,
+                                from_cache: true,
+                            });
                         }
                     } else if let Some(file_lyrics) = embedded {
-                        return Ok((
-                            api::lyrics::Found {
+                        return Ok(FetchedLyrics {
+                            found: api::lyrics::Found {
                                 lyrics: vec![file_lyrics],
                                 whole: false,
                             },
-                            true,
-                        ));
+                            saved_to_download: true,
+                            from_cache: true,
+                        });
                     }
                     Err(err)
                 }
@@ -471,7 +526,7 @@ impl App {
         };
         let handle = self.spawn(work, {
             let id = id.clone();
-            move |app, result| app.lyrics_fetched(id, result)
+            move |app, result| app.lyrics_fetched(id, hub_eligible, result)
         });
         self.state.borrow_mut().lyrics.fetching.insert(id, handle);
     }
@@ -618,14 +673,27 @@ impl App {
     fn lyrics_fetched(
         self: &Rc<Self>,
         id: String,
-        result: api::Result<(api::lyrics::Found, bool)>,
+        hub_eligible: bool,
+        result: api::Result<FetchedLyrics>,
     ) {
-        if let Ok((found, false)) = &result {
-            self.keep_lyrics(&id, &found.lyrics, found.whole);
-        }
-        let result = result.map(|(found, _)| {
-            let lyrics: Found = found.lyrics.into_iter().map(Rc::new).collect();
-            (lyrics, found.whole)
+        let (from_cache, result) = match result {
+            Ok(fetched) => {
+                if !fetched.saved_to_download {
+                    self.keep_lyrics(&id, &fetched.found.lyrics, fetched.found.whole);
+                }
+                let lyrics: Found = fetched.found.lyrics.into_iter().map(Rc::new).collect();
+                (fetched.from_cache, Ok((lyrics, fetched.found.whole)))
+            }
+            Err(err) => (true, Err(err)),
+        };
+        let wants_pass = result.as_ref().is_ok_and(|(found, whole)| {
+            should_check_lyrics_pass(
+                hub_eligible,
+                from_cache,
+                *whole,
+                found,
+                hub::has_pass() && hub::wants_check(),
+            )
         });
         // Not while it is already showing, as after the hub's pass.
         let loading = self.ui().get_lyrics_loading();
@@ -661,7 +729,9 @@ impl App {
         }
         // `prefetch_sung` waited for these, or asks itself after a failure.
         self.prefetch_sung();
-        self.check_lyrics_pass();
+        if wants_pass {
+            self.check_lyrics_pass();
+        }
         // A download waiting on a hold of the hub, which this may outlast.
         self.keep_next_lyrics();
     }
@@ -833,25 +903,28 @@ impl App {
                 .map(Into::into)
                 .unwrap_or_default()
         };
-        let model = |words: &[api::lyrics::Word]| {
+        let model = |line: &str, words: &[api::lyrics::Word]| {
             if words.is_empty() {
                 return ModelRc::default();
             }
             ModelRc::new(VecModel::from_iter(words.iter().map(|word| LyricWord {
-                text: word.text.as_str().into(),
-                start: word.start as f32,
-                end: word.end as f32,
+                text: word.text(line).into(),
+                start: word.start,
+                end: word.end,
             })))
         };
-        let lines = lyrics.lines.iter().enumerate().map(|(i, text)| LyricLine {
-            text: text.into(),
-            translation: extra(&lyrics.translations, i),
-            romanised: extra(&lyrics.romanised, i),
-            words: model(words.get(i).map_or(&[], Vec::as_slice)),
-            background: extra(&lyrics.background, i),
-            background_words: model(lyrics.background_words(i)),
-            trailing: lyrics.trailing.binary_search(&i).is_ok(),
-            pickable: !api::lyrics::is_break(text),
+        let lines = lyrics.lines.iter().enumerate().map(|(i, text)| {
+            let bg = lyrics.background.get(i).map_or("", String::as_str);
+            LyricLine {
+                text: text.into(),
+                translation: extra(&lyrics.translations, i),
+                romanised: extra(&lyrics.romanised, i),
+                words: model(text, words.get(i).map_or(&[], Vec::as_slice)),
+                background: extra(&lyrics.background, i),
+                background_words: model(bg, lyrics.background_words(i)),
+                trailing: lyrics.trailing.binary_search(&i).is_ok(),
+                pickable: !api::lyrics::is_break(text),
+            }
         });
         ui.set_lyrics(ModelRc::new(VecModel::from_iter(lines)));
         // A message is no lyrics, so offers neither.
@@ -914,7 +987,7 @@ impl App {
                     .starts
                     .get(line)
                     .map(|start| (start - position) / speed),
-                words.and_then(|words| words.map(|w| w.end).reduce(f64::max)),
+                words.and_then(|words| words.map(|w| w.end).reduce(f32::max)),
                 speed,
                 // Until a track has started, the engine's position is not the bar's.
                 state.playback.started,
@@ -925,7 +998,7 @@ impl App {
         let playing = started && !self.player.is_paused() && !self.player.is_buffering();
         if let Some(until) = sung_until {
             let clock = ui.global::<LyricsClock>();
-            clock.set_until(until as f32);
+            clock.set_until(until);
             clock.set_at(position as f32);
             clock.set_rate(if playing { speed as f32 } else { 0.0 });
         }
@@ -1196,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_cache_evicts_least_recently_used_past_64_entries() {
+    fn memory_cache_evicts_least_recently_used_past_cache_limit() {
         let mut lyrics = Lyrics::default();
         for i in 0..CACHE_LIMIT {
             lyrics.cache.set(format!("song-{i}"), (Vec::new(), true));
@@ -1208,5 +1281,57 @@ mod tests {
         assert!(!lyrics.has_cached("song-1"), "oldest untouched entry went");
         assert!(lyrics.has_cached("song-new"));
         assert_eq!(lyrics.cache.len(), CACHE_LIMIT);
+    }
+
+    #[test]
+    fn gates_lyrics_pass_check_to_live_fetches_without_word_timing() {
+        let plain = [Rc::new(api::Lyrics::plain(
+            "Hello",
+            "Source: YouTube".into(),
+        ))];
+        let word_synced = [Rc::new(api::Lyrics {
+            lines: vec!["Hello".into()],
+            starts: vec![1.0],
+            words: vec![vec![api::lyrics::Word {
+                byte_start: 0,
+                byte_end: 5,
+                start: 1.0,
+                end: 2.0,
+            }]],
+            source: "Source: lrc.red".into(),
+            ..Default::default()
+        })];
+        assert!(should_check_lyrics_pass(true, false, false, &plain, false));
+        assert!(!should_check_lyrics_pass(true, true, true, &plain, false));
+        assert!(should_check_lyrics_pass(true, true, false, &plain, false));
+        assert!(!should_check_lyrics_pass(
+            true,
+            true,
+            false,
+            &word_synced,
+            false
+        ));
+        assert!(!should_check_lyrics_pass(false, false, false, &plain, true));
+        assert!(!should_check_lyrics_pass(
+            true,
+            false,
+            true,
+            &word_synced,
+            false
+        ));
+        assert!(should_check_lyrics_pass(
+            true,
+            false,
+            true,
+            &word_synced,
+            true
+        ));
+        assert!(!should_check_lyrics_pass(
+            true,
+            true,
+            true,
+            &word_synced,
+            true
+        ));
     }
 }

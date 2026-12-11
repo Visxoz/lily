@@ -1,5 +1,6 @@
 import { Icons, Theme } from "../theme.slint";
 import { Api, PageJump, PageSelection, RowItem, RowKind, UploadBanner } from "../types.slint";
+import { PageHeaderState } from "../page/layout.slint";
 import { PageRow } from "../page/page-row.slint";
 import { PageDrag } from "../page/track-row.slint";
 import { Icon, IconButton, PillButton, PillGroup, PlayButton } from "../widgets/buttons.slint";
@@ -108,7 +109,7 @@ export component PageView inherits Rectangle {
         background: @linear-gradient(180deg, Theme.tint(root.home ? root.tint.mix(Theme.panel, 0.35) : root.tint) 0%, Theme.panel 100%);
         animate background { duration: 500ms; }
         // Hidden under a header's blurred artwork, as it runs further down.
-        opacity: root.rows[0].backdrop.width > 0 ? 0 : 1;
+        opacity: PageHeaderState.backdrop.width > 0 ? 0 : 1;
         animate opacity { duration: 400ms; }
 
         // Two soft glows, the accent's and a violet's, after the icon's gradient.
@@ -167,11 +168,11 @@ export component PageView inherits Rectangle {
         content := Rectangle {
             property <bool> hidden: root.page-loading || root.page-error != "";
             opacity: self.hidden ? 0 : 1;
-            // Rises as it fades in; the page left goes quicker.
+            // Rises as it fades in; error states cut straight through so a cleared header never flashes blank.
             y: self.hidden ? 16px : 0;
-            visible: self.opacity > 0;
+            visible: root.page-error == "" && self.opacity > 0;
             animate opacity, y {
-                duration: self.hidden ? 160ms : 450ms;
+                duration: root.page-error != "" ? 0ms : self.hidden ? 160ms : 450ms;
                 easing: ease-out;
             }
             list := ListView {
@@ -187,8 +188,8 @@ export component PageView inherits Rectangle {
                     view-top: -list.content-y - self.y;
                     view-height: list.visible-height;
                     home: root.home;
-                    // Not during the page's own fade, or the two compound.
-                    fade-in: root.settling && content.opacity >= 1;
+                    // Skip full-row fade layers once scrolled so entering rows stay smooth.
+                    fade-in: root.settling && content.opacity >= 1 && root.page-scroll >= -4px && !list.scrolling;
                     content-width: list.visible-width;
                 }
             }

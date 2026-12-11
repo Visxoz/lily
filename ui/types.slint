@@ -43,57 +43,11 @@ export enum RowKind { greeting, header, title, columns, track, carousel, grid, c
 /// One row of the virtualised page list.
 export struct RowItem {
     kind: RowKind,
-    // header, title and greeting
+    // title and greeting
     label: string,
     title: string,
-    subtitle: string,
-    meta: string,
-    art: image,
-    /// The artwork blurred, behind a header's square copy.
-    backdrop: image,
-    round: bool,
-    banner: bool,
-    /// The banner is a search's top artist's, opening their page.
-    opens-artist: bool,
-    /// A header's icon without artwork: "history", "downloads" or "replay".
-    icon: string,
-    can-play: bool,
-    can-shuffle: bool,
-    can-radio: bool,
-    /// A year of Replay, told as a story.
-    can-story: bool,
-    /// Replay, which can be cleared.
-    can-clear: bool,
-    can-download: bool,
-    /// The page has a YouTube Music link to copy.
-    can-share: bool,
-    /// Every one of the page's tracks is downloaded.
-    downloaded: bool,
-    /// The album or playlist can be saved to the library, and whether it is.
-    can-save: bool,
-    saved: bool,
-    /// The artist can be subscribed to, and whether they are.
-    can-subscribe: bool,
-    subscribed: bool,
-    /// Collapsible artist bio or playlist/show description.
-    description: string,
-    /// Own playlist header offers removing duplicate entries.
-    can-dedup: bool,
-    /// Uploads header offers uploading song files.
-    can-upload: bool,
-    /// Library Playlists header or title offers making a new playlist.
+    // Library Playlists section title offers making a new playlist.
     can-create-playlist: bool,
-    /// Local playlist header offers saving a copy to YouTube when signed in.
-    can-save-to-youtube: bool,
-    /// Local playlist header always keeps its overflow menu for rename/delete.
-    can-manage-local: bool,
-    /// Folder header offers adding playlists, renaming and deleting the folder.
-    can-manage-folder: bool,
-    /// Podcast show header offers date order and hiding listened episodes.
-    is-podcast-show: bool,
-    oldest-first: bool,
-    hides-listened: bool,
-    can-sort-oldest: bool,
     /// Section title sort/filter menu choices and active index (-1 for none).
     sort-labels: [string],
     sort-index: int,
@@ -110,7 +64,7 @@ export struct RowItem {
     show-album: bool,
     // card rows
     cards: [CardItem],
-    /// A grid long enough to hold art only near the screen: see `grid-lines`.
+    // Holds art only near the visible range for grids, lists, carousels, and song shelves.
     lazy-art: bool,
     /// A song shelf's songs, in columns that scroll sideways.
     tracks: [TrackItem],
@@ -171,8 +125,7 @@ export global Api {
     /// A page or queue row without its artwork has come on screen.
     callback row-art(row: int);
     callback queue-art(row: int);
-    /// A lazy grid in page row `row` now has cards `first` up to `end` near
-    /// the screen, a line crossed at a time.
+    // Reports the visible item range `first..end` for lazy page rows, or `-1` for sidebar rows.
     callback grid-lines(row: int, first: int, end: int);
     callback track-action(action: string, section: int, index: int);
     callback play-card(kind: string, id: string);

@@ -18,7 +18,7 @@ use crate::{
     settings,
 };
 
-const PAGE_CACHE_SIZE: usize = 36;
+const PAGE_CACHE_SIZE: usize = 10;
 const SUGGEST_DELAY: Duration = Duration::from_millis(280);
 
 thread_local! {
@@ -47,16 +47,17 @@ fn is_stripped_own_playlist(route: &Route, page: &Page, signed_in: bool) -> bool
         && page.header.as_ref().is_some_and(|h| h.saved.is_none())
 }
 
-/// Drops expired partial entries and evicts the least-recently-accessed page past `PAGE_CACHE_SIZE`,
-/// never evicting `current` whose refresh may be in flight.
+// Drop expired disk-backed or partial pages, keeping non-disk expired pages and the open route.
 fn prune_page_cache(
-    cache: &mut HashMap<Route, (Page, PageStamp)>,
+    cache: &mut HashMap<Route, (Rc<Page>, PageStamp)>,
     incoming: &Route,
     current: &Route,
     now: u64,
 ) {
     cache.retain(|kept, (copy, stamp)| {
-        settings::page_is_fresh(kept, Some(stamp.fetched_at), now) || shows_expired(copy)
+        settings::page_is_fresh(kept, Some(stamp.fetched_at), now)
+            || (shows_expired(copy)
+                && (*kept == *current || (!settings::keeps_page(kept) && *kept != Route::Home)))
     });
     while !cache.contains_key(incoming) && cache.len() >= PAGE_CACHE_SIZE {
         let Some(oldest) = cache
@@ -205,7 +206,12 @@ impl App {
             state.route = route.clone();
             state.page_generation += 1;
             state.section_scroll_rows.clear();
+            state.section_scroll_rows.shrink_to_fit();
             state.letter_index.clear();
+            state.letter_index.shrink_to_fit();
+            if !matches!(route, Route::Replay(_)) {
+                state.replay_story = None;
+            }
             let online = state.account_history();
             state.history_shown =
                 (route == Route::History).then_some((state.page_generation, online));
@@ -297,7 +303,7 @@ impl App {
                 library::local_library::local_library_page(&self.state.borrow().local_library);
             ui.set_page_loading(false);
             match page {
-                Some(page) => self.show_page(page),
+                Some(page) => self.show_page(Rc::new(page)),
                 None => self
                     .show_error(tr!("Sign in to see your playlists, albums and artists.").into()),
             }
@@ -458,7 +464,7 @@ impl App {
                 match page {
                     Some(page) => {
                         ui.set_page_error(SharedString::new());
-                        self.show_page(page);
+                        self.show_page(Rc::new(page));
                     }
                     None => self.show_error(
                         tr!("Sign in to see your playlists, albums and artists.").into(),
@@ -486,7 +492,7 @@ impl App {
                     .borrow()
                     .page_cache
                     .get(&route)
-                    .map(|(page, _)| page.clone());
+                    .map(|(page, _)| Rc::clone(page));
                 self.prepare_reshow();
                 match cached {
                     Some(page) => self.show_page(page),
@@ -782,7 +788,7 @@ impl App {
                             state
                                 .page_cache
                                 .get(&Route::Explore)
-                                .map(|(p, _)| p.clone())
+                                .map(|(p, _)| Rc::clone(p))
                         })
                         .flatten();
                     let rerun = app.explore_artists_queued.replace(false)
@@ -844,7 +850,8 @@ impl App {
             } else {
                 disk_fetched_at.unwrap_or(0)
             };
-            let stamp = app.admit_page(route.clone(), page.clone(), fetched_at);
+            let page = Rc::new(page);
+            let stamp = app.admit_page(route.clone(), Rc::clone(&page), fetched_at);
             let fresh = settings::page_is_fresh(&route, Some(fetched_at), PageStamp::unix_now());
             app.ui().set_page_loading(false);
             app.show_loaded(page);
@@ -881,7 +888,7 @@ impl App {
     }
 
     /// The cached copy of `route`, whether it is fresh, and its stamp version.
-    pub(in crate::app) fn cached_page(&self, route: &Route) -> Option<(Page, bool, u64)> {
+    pub(in crate::app) fn cached_page(&self, route: &Route) -> Option<(Rc<Page>, bool, u64)> {
         let now = PageStamp::unix_now();
         let mut state = self.state.borrow_mut();
         let (page, stamp) = state.page_cache.get(route)?;
@@ -889,7 +896,7 @@ impl App {
         if !fresh && !shows_expired(page) {
             return None;
         }
-        let found = (page.clone(), fresh, stamp.version);
+        let found = (Rc::clone(page), fresh, stamp.version);
         state.touch_page_stamp(route);
         Some(found)
     }
@@ -907,8 +914,9 @@ impl App {
         ui.set_page_loading(false);
         match result {
             Ok(page) => {
+                let page = Rc::new(page);
                 if let Some(route) = cache_as {
-                    self.cache_page(route, page.clone());
+                    self.cache_page(route, Rc::clone(&page));
                 }
                 self.show_loaded(page);
             }
@@ -991,7 +999,7 @@ impl App {
                     }
                     // Saved or subscribed to since it was asked, it may predate that.
                     if state.library_revision != revision {
-                        super::page::keep_library_state(&mut page, Some(cached));
+                        super::page::keep_library_state(&mut page, Some(cached.as_ref()));
                     }
                     let ours = stamp.version == cached_version;
                     let current = state.page_generation == generation;
@@ -1031,6 +1039,7 @@ impl App {
                         "dropped"
                     }
                 );
+                let page = Rc::new(page);
                 if !swap && !adopt {
                     if ours {
                         if home && current {
@@ -1041,7 +1050,7 @@ impl App {
                     return;
                 }
                 if ours {
-                    app.cache_page(route, page.clone());
+                    app.cache_page(route, Rc::clone(&page));
                 }
                 if adopt {
                     app.state.borrow_mut().page = page;
@@ -1113,8 +1122,9 @@ impl App {
                     if app.state.borrow().page_generation != generation {
                         return;
                     }
+                    let page = Rc::new(page);
                     if app.state.borrow().account == account {
-                        app.admit_page(Route::Home, page.clone(), fetched_at);
+                        app.admit_page(Route::Home, Rc::clone(&page), fetched_at);
                     }
                     app.ui().set_page_loading(false);
                     app.show_loaded(page);
@@ -1173,13 +1183,13 @@ impl App {
         self.spawn(save, |_, _| {});
     }
 
-    pub(in crate::app) fn cache_page(&self, route: Route, page: Page) {
+    pub(in crate::app) fn cache_page(&self, route: Route, page: Rc<Page>) {
         self.admit_page(route.clone(), page, PageStamp::unix_now());
         self.keep_on_disk(&route);
     }
 
     /// Into the memory cache alone, stamped with `fetched_at` (`0` = expired / forced refresh).
-    fn admit_page(&self, route: Route, page: Page, fetched_at: u64) -> PageStamp {
+    fn admit_page(&self, route: Route, page: Rc<Page>, fetched_at: u64) -> PageStamp {
         let now = PageStamp::unix_now();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
@@ -1201,7 +1211,7 @@ impl App {
             let page = state
                 .page_cache
                 .get(route)
-                .map(|(page, _)| page)
+                .map(|(page, _)| page.as_ref())
                 .filter(|page| settings::worth_saving(page))
                 .cloned();
             let no_overwrite_full = *route == Route::Library && state.settings.hides_podcasts;
@@ -1238,6 +1248,10 @@ impl App {
 
     /// A page built on this PC, or the message in its place.
     pub(in crate::app) fn show_or_empty(self: &Rc<Self>, page: Option<Page>, empty: &str) {
+        self.show_or_empty_rc(page.map(Rc::new), empty);
+    }
+
+    fn show_or_empty_rc(self: &Rc<Self>, page: Option<Rc<Page>>, empty: &str) {
         let ui = self.ui();
         ui.set_page_loading(false);
         match page {
@@ -1256,7 +1270,7 @@ impl App {
 
     /// A page from YouTube, or for an empty uploaded album or artist, the
     /// message in its place.
-    fn show_loaded(self: &Rc<Self>, page: Page) {
+    fn show_loaded(self: &Rc<Self>, page: Rc<Page>) {
         let (none, home, explore_gen) = {
             let state = self.state.borrow();
             let none = page.sections.is_empty()
@@ -1272,13 +1286,10 @@ impl App {
         if home {
             self.prefetch_home_art(&page);
         }
-        self.show_or_empty(
+        self.show_or_empty_rc(
             (!none).then_some(page),
             tr!("Music you upload to YouTube Music shows up here."),
         );
-        if home {
-            self.maybe_warm_premium_after_home();
-        }
     }
 
     /// A message in place of the page, dropping the last page's scroll and tint.
@@ -1290,6 +1301,7 @@ impl App {
             super::page::route_tint(&state.route)
         };
         let ui = self.ui();
+        super::page::clear_page_header(&ui);
         ui.set_accent(tint);
         ui.set_page_error(error);
         ui.set_page_empty(false);
@@ -1487,7 +1499,7 @@ mod tests {
             cache.insert(
                 route,
                 (
-                    Page::default(),
+                    Rc::new(Page::default()),
                     PageStamp {
                         fetched_at: now,
                         touched: i as u64 + 1,
@@ -1516,9 +1528,10 @@ mod tests {
             "evicts lowest access sequence among non-current pages"
         );
 
-        // Expired partial page drops while an expired complete page stays to show during refresh.
+        // Expired partial and disk-backed pages drop; non-disk expired pages and current stay.
         let partial_route = Route::Playlist("PLpartial".into());
-        let whole_route = Route::Playlist("PLwhole".into());
+        let disk_route = Route::Playlist("PLwhole".into());
+        let ram_only_route = Route::Library;
         let partial = Page {
             more: Some(api::More::Search(String::new())),
             ..Page::default()
@@ -1526,7 +1539,7 @@ mod tests {
         cache.insert(
             partial_route.clone(),
             (
-                partial,
+                Rc::new(partial),
                 PageStamp {
                     fetched_at: 0,
                     touched: 2_000,
@@ -1535,9 +1548,9 @@ mod tests {
             ),
         );
         cache.insert(
-            whole_route.clone(),
+            disk_route.clone(),
             (
-                Page::default(),
+                Rc::new(Page::default()),
                 PageStamp {
                     fetched_at: 0,
                     touched: 2_001,
@@ -1545,9 +1558,35 @@ mod tests {
                 },
             ),
         );
-        prune_page_cache(&mut cache, &Route::Home, &current, now);
+        cache.insert(
+            Route::Home,
+            (
+                Rc::new(Page::default()),
+                PageStamp {
+                    fetched_at: 0,
+                    touched: 2_002,
+                    version: 2_002,
+                },
+            ),
+        );
+        cache.insert(
+            ram_only_route.clone(),
+            (
+                Rc::new(Page::default()),
+                PageStamp {
+                    fetched_at: 0,
+                    touched: 2_003,
+                    version: 2_003,
+                },
+            ),
+        );
+        cache.get_mut(&current).unwrap().1.fetched_at = 0;
+        prune_page_cache(&mut cache, &Route::Explore, &current, now);
         assert!(!cache.contains_key(&partial_route));
-        assert!(cache.contains_key(&whole_route));
+        assert!(!cache.contains_key(&disk_route));
+        assert!(!cache.contains_key(&Route::Home));
+        assert!(cache.contains_key(&ram_only_route));
+        assert!(cache.contains_key(&current));
     }
 
     #[test]

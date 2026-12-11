@@ -197,7 +197,7 @@ export component Lyrics inherits Rectangle {
     in property <length> line-size: 22px;
     /// The lines not being sung.
     in property <float> rest-opacity: 0.5;
-    /// Whether the lyrics are on screen, as a closed panel keeps them.
+    // True while the lyrics are visible; SidePanel unmounts them once closed.
     in property <bool> shown: true;
     callback line-clicked(index: int);
 
@@ -214,6 +214,7 @@ export component Lyrics inherits Rectangle {
     changed glide-t => {
         if root.gliding {
             flick.content-y = round((root.glide-from + (root.glide-to - root.glide-from) * (1 - pow(1 - root.glide-t, 3))) / 1phx) * 1phx;
+            root.placed-y = flick.content-y;
             root.gliding = root.glide-t < 1;
         }
     }
@@ -272,6 +273,8 @@ export component Lyrics inherits Rectangle {
 
     property <length> line-y;
     property <length> line-height;
+    // Last scroll offset we set ourselves so manual scrolling isn't snapped back on reflow.
+    property <length> placed-y;
 
     /// The scroll offset that puts the current line in the middle.
     pure function centred() -> length {
@@ -283,20 +286,28 @@ export component Lyrics inherits Rectangle {
         root.line-height = height;
         if !LyricShare.picking {
             flick.content-y = root.centred();
+            root.placed-y = flick.content-y;
         }
     }
 
-    /// Keeps the current line centred as rows resize; mid-glide, retargets it.
+    // Keeps the current line steady as off-screen rows reflow without jumping mid-glide.
     function follow(y: length, height: length) {
+        let dy = y - root.line-y;
+        let following = abs(flick.content-y - root.placed-y) <= 2px;
+        root.line-y = y;
+        root.line-height = height;
         if LyricShare.picking {
-            root.line-y = y;
-            root.line-height = height;
-        } else if root.gliding {
-            root.line-y = y;
-            root.line-height = height;
+            return;
+        }
+        if root.gliding {
+            let limit = min(0px, flick.height - flick.content-height);
+            flick.content-y = clamp(flick.content-y - dy, limit, 0px);
+            root.glide-from = clamp(root.glide-from - dy, limit, 0px);
             root.glide-to = root.centred();
-        } else {
-            root.centre-on(y, height);
+            root.placed-y = flick.content-y;
+        } else if following {
+            flick.content-y = root.centred();
+            root.placed-y = flick.content-y;
         }
     }
 
@@ -306,6 +317,7 @@ export component Lyrics inherits Rectangle {
         root.gliding = false;
         if root.current < 0 {
             flick.content-y = 0;
+            root.placed-y = 0;
         }
     }
 
@@ -314,11 +326,11 @@ export component Lyrics inherits Rectangle {
         height: 100%;
         content-height: column.preferred-height;
 
-        // A line made current as the rows are created sees only the rows before
-        // it, so it is centred again once the column has its full height.
+        // Re-centres once the column reaches full height if the user hasn't scrolled away.
         changed content-height => {
-            if root.current >= 0 && !root.gliding && !LyricShare.picking {
+            if root.current >= 0 && !root.gliding && !LyricShare.picking && abs(flick.content-y - root.placed-y) <= 2px {
                 flick.content-y = root.centred();
+                root.placed-y = flick.content-y;
             }
         }
 
@@ -335,6 +347,9 @@ export component Lyrics inherits Rectangle {
                 property <bool> is-current: i == root.current;
                 property <bool> is-picked: LyricShare.picking && line.pickable && i >= LyricShare.pick-first && i <= LyricShare.pick-last;
                 property <bool> sung: !LyricShare.picking && self.is-current;
+                // Keep lines near the active row in one layout mode without a y-binding loop.
+                property <bool> in-view: self.is-current
+                    || (root.current >= 0 ? abs(i - root.current) <= 10 : i <= 16);
                 property <float> alpha: LyricShare.picking
                     ? (self.is-picked ? 1 : self.has-hover && line.pickable ? 0.8 : root.rest-opacity)
                     : (!root.synced || self.is-current ? 1 : self.has-hover ? 0.8 : root.rest-opacity);
@@ -395,8 +410,9 @@ export component Lyrics inherits Rectangle {
                         text: LyricsExtras.translate-only && line.translation != "" ? line.translation : line.text;
                         words: LyricsExtras.translate-only ? [] : line.words;
                         trailing: line.trailing;
-                        time: root.time;
+                        time: sung ? root.time : 0;
                         current: sung;
+                        in-view: in-view;
                         line-alpha: alpha;
                         rest: root.rest-opacity;
                         size: root.line-size;
@@ -408,8 +424,9 @@ export component Lyrics inherits Rectangle {
                         text: line.background;
                         words: line.background-words;
                         trailing: line.trailing;
-                        time: root.time;
+                        time: sung ? root.time : 0;
                         current: sung;
+                        in-view: in-view;
                         line-alpha: alpha;
                         rest: root.rest-opacity;
                         size: root.line-size * 0.8;

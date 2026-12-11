@@ -255,6 +255,7 @@ impl Resolver {
                             if counts {
                                 if stream.premium {
                                     premium.record_hit(account_epoch);
+                                    streams::evict_po_tokens();
                                 } else if !*video {
                                     premium.record_miss(account_epoch);
                                 }
@@ -314,7 +315,10 @@ impl Resolver {
                 )
                 .await
                 {
-                    Ok(premium::Outcome::Stream(_)) => premium.record_hit(recheck_epoch),
+                    Ok(premium::Outcome::Stream(_)) => {
+                        premium.record_hit(recheck_epoch);
+                        streams::evict_po_tokens();
+                    }
                     Ok(premium::Outcome::NoPremiumFormats) => {
                         premium.mark_rechecked(recheck_epoch);
                     }
@@ -460,7 +464,12 @@ impl Resolver {
         } = self;
         let (video_id, max_kbps) = (video_id.as_str(), quality.max_kbps());
         let free = Instant::now();
-        let result = match streams::resolve(video_id, visitor, max_kbps, itag).await {
+        let initial = if self.guess {
+            streams::resolve_speculative(video_id, visitor, max_kbps, itag).await
+        } else {
+            streams::resolve(video_id, visitor, max_kbps, itag).await
+        };
+        let result = match initial {
             Ok(stream) => Ok(stream),
             // A fresh visitor ID helps neither offline nor a song refused for good.
             Err(e) if e.offline || e.lasting => Err(e),
@@ -468,7 +477,11 @@ impl Resolver {
             Err(e) => {
                 log::debug!("retrying with a new visitor ID: {}", e.message);
                 let fresh = api.visitor_data(true).await?;
-                let result = streams::resolve(video_id, &fresh, max_kbps, itag).await;
+                let result = if self.guess {
+                    streams::resolve_speculative(video_id, &fresh, max_kbps, itag).await
+                } else {
+                    streams::resolve(video_id, &fresh, max_kbps, itag).await
+                };
                 // Only a fresh ID working shows the old one was at fault;
                 // both failing points at the song instead.
                 if result.is_ok() {
@@ -708,27 +721,6 @@ impl App {
             Ok(source(stream, &rt_bg, &api_bg))
         });
         (initial, refresh)
-    }
-
-    /// Prepares the Premium player script in the background, so the first
-    /// song does not wait for it. Only runs when Premium audio can apply.
-    pub(in crate::app) fn warm_premium(self: &Rc<Self>) {
-        let wanted = {
-            let state = self.state.borrow();
-            state.signed_in
-                && !state.settings.no_premium
-                && self.premium.status() != PREMIUM_NO
-                && state.settings.quality_now(network::metered) == Quality::High
-                && self.api.has_cookie()
-        };
-        if !wanted && !premium_dry_run() {
-            return;
-        }
-        self.rt.spawn(async move {
-            if let Err(e) = premium::prepare_player().await {
-                premium::diag(format!("could not prepare the player: {e}"));
-            }
-        });
     }
 }
 

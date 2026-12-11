@@ -196,7 +196,7 @@ impl App {
             if !settings.block_ai {
                 return;
             }
-            settings.blocked_artists.is_listed()
+            settings.blocked_artists.listed()
         };
         let load = self.spawn(crate::ai_artists::load(held), move |app, listed| {
             // An abort misses a load already done whose `done` waits its turn.

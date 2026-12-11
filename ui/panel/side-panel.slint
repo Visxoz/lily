@@ -163,9 +163,10 @@ export component SidePanel inherits Rectangle {
     background: root.full-player ? Theme.ink.with-alpha(0.06) : Theme.panel;
     clip: true;
 
-    Rectangle {
+    if root.width > 1px: Rectangle {
         x: 0;
         width: Theme.right-panel;
+        height: 100%;
         if root.tab == 1 && !root.show-chapters: Rectangle {
             background: @linear-gradient(180deg, Theme.tint(root.np-accent) 0%, Theme.tint(root.np-accent.darker(0.5)) 100%);
             animate background { duration: 500ms; }

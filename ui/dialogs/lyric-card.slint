@@ -10,14 +10,14 @@ export struct LyricWord {
     end: float,
 }
 
-/// A line's text, or its words filling in as sung. Word-timed lines always
-/// wrap as words, so a line keeps its height as it starts and ends.
+// Uses per-word layout for visible word-timed lines and plain text off screen.
 export component Sung inherits VerticalLayout {
     in property <string> text;
     in property <[LyricWord]> words;
     in property <bool> trailing;
     in property <float> time;
     in property <bool> current;
+    in property <bool> in-view: true;
     /// The line's opacity; the current line's unsung words take `rest`.
     in property <float> line-alpha: 1;
     in property <float> rest: 0.5;
@@ -27,7 +27,8 @@ export component Sung inherits VerticalLayout {
     /// behind the scroll as the animated opacity would.
     in property <float> edge: 1;
     property <color> shown: root.colour.transparentize(1 - root.edge);
-    if root.words.length == 0: Text {
+    property <bool> split-words: root.words.length > 0 && root.in-view;
+    if !root.split-words: Text {
         text: root.text;
         wrap: word-wrap;
         horizontal-alignment: root.trailing ? right : left;
@@ -38,7 +39,7 @@ export component Sung inherits VerticalLayout {
         opacity: root.line-alpha;
         animate opacity { duration: Theme.normal; }
     }
-    if root.words.length > 0: FlexboxLayout {
+    if root.split-words: FlexboxLayout {
         alignment: root.trailing ? end : start;
         for word in root.words: Text {
             // How much has been sung, 0 to 1; zero-length words light as soon as they start.
@@ -118,6 +119,9 @@ component CardBackground inherits Rectangle {
     in property <image> frosted;
     in property <float> frost-scrim: 0.4;
     in property <color> solid-colour: #121212;
+    in property <length> radius: 0px;
+    // Set on the root so Slint's clip pass mirrors the radius onto the Clip item.
+    border-radius: root.radius;
     background: !root.has-look ? #121212 : root.style == 2 ? root.solid-colour : #000000;
     clip: true;
 
@@ -445,7 +449,7 @@ component StyleSwatch inherits Rectangle {
         y: 4px;
         width: 30px;
         height: 30px;
-        border-radius: 15px;
+        radius: 15px;
         style: root.style;
         has-look: LyricShare.has-look;
         backdrop: LyricShare.backdrop;

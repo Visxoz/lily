@@ -8,22 +8,20 @@ use std::{
     time::Duration,
 };
 
-use slint::{Image, Model, Timer};
+use slint::{ComponentHandle, Image, Model, Timer};
 use tokio::task::AbortHandle;
 
 use super::App;
 use crate::{
-    api::{self, Page, Section},
+    AppWindow, LyricShare, PageHeaderState,
+    api::{self, Page, Section, Track},
     images,
 };
 
-/// A row's artwork still waiting once this many more rows have asked is for
-/// one scrolled past, as a screen shows far fewer.
-const RECENT_ASKS: u64 = 64;
-/// Row thumbnails a list's model keeps. Past it, the oldest given away from
-/// the rows on screen are let go, as a long list scrolled through would
-/// otherwise hold every one it showed, beyond the artwork cache's budget.
-const KEEP_ROW_ART: usize = 160;
+/// Waiting row art older than this many newer asks was scrolled past already.
+const RECENT_ASKS: u64 = 24;
+/// Row thumbnails kept per list model before dropping the oldest off-screen ones.
+const KEEP_ROW_ART: usize = 48;
 /// First-viewport Home artwork prefetch bounds.
 const HOME_CARD_SHELVES: usize = 2;
 const HOME_CARDS_PER_SHELF: usize = 6;
@@ -115,9 +113,12 @@ impl RowArt {
         }
     }
 
-    /// Notes `row` given art, and returns the rows whose art to let go.
+    /// Notes `row` given art (deduped to the back) and returns rows whose art to drop.
     fn keep(&self, row: usize) -> Vec<usize> {
         let mut kept = self.kept.borrow_mut();
+        if let Some(pos) = kept.iter().position(|&r| r == row) {
+            kept.remove(pos);
+        }
         kept.push_back(row);
         overflow(&mut kept, self.last.get())
     }
@@ -259,10 +260,7 @@ impl App {
         HOME_PREFETCH.with_borrow_mut(|slot| *slot = handles);
     }
 
-    /// Lets go of the page's and the queue's artwork while the window is
-    /// hidden, as their models would otherwise hold it past the cache's
-    /// budget, and loads it again once shown. The player's stays, as the
-    /// mini player shows it.
+    /// Drops UI model artwork while hidden so memory stays low, then restores it on show.
     pub(super) fn hide_art(self: &Rc<Self>, hidden: bool) {
         if self.art_hidden.replace(hidden) == hidden {
             return;
@@ -271,6 +269,7 @@ impl App {
             self.cancel_home_art_prefetch();
             self.row_art.reset();
             self.queue_art.reset();
+            self.hide_sidebar_art();
             let rows = self.rows();
             for i in 0..rows.row_count() {
                 let Some(mut row) = rows.row_data(i) else {
@@ -288,9 +287,7 @@ impl App {
                         row.tracks.set_row_data(t, track);
                     }
                 }
-                if has(&row.art) || has(&row.backdrop) || has(&row.track.art) {
-                    row.art = Image::default();
-                    row.backdrop = Image::default();
+                if has(&row.track.art) {
                     row.track.art = Image::default();
                     rows.set_row_data(i, row);
                 }
@@ -301,7 +298,29 @@ impl App {
                     self.queue_model.set_row_data(i, item);
                 }
             }
-            self.ui().set_np_cover(Image::default());
+            for i in 0..self.library.row_count() {
+                if let Some(mut item) = self.library.row_data(i).filter(|c| has(&c.art)) {
+                    item.art = Image::default();
+                    self.library.set_row_data(i, item);
+                }
+            }
+            self.stop_motion();
+            let ui = self.ui();
+            let hdr = ui.global::<PageHeaderState>();
+            if has(&hdr.get_art()) {
+                hdr.set_art(Image::default());
+            }
+            if has(&hdr.get_backdrop()) {
+                hdr.set_backdrop(Image::default());
+            }
+            ui.set_np_cover(Image::default());
+            ui.set_np_motion(Image::default());
+            ui.set_np_backdrop(Image::default());
+            ui.set_account_photo(Image::default());
+            let share = ui.global::<LyricShare>();
+            if has(&share.get_cover()) {
+                share.set_cover(Image::default());
+            }
             images::set_hidden(true);
         } else {
             images::set_hidden(false);
@@ -312,10 +331,91 @@ impl App {
                 self.load_queue_art(row);
             }
             self.load_page_art();
-            if self.ui().get_full_player() {
+            self.restore_sidebar_art();
+            let (photo, current) = {
+                let state = self.state.borrow();
+                let photo = state
+                    .signed_in
+                    .then(|| state.settings.account_photo.clone())
+                    .flatten();
+                (photo, state.queue.current().cloned())
+            };
+            if let Some(url) = photo {
+                self.show_account_photo(url);
+            }
+            let ui = self.ui();
+            if ui.get_full_player() {
                 self.load_cover();
+                self.refresh_motion();
+            }
+            if let Some(track) = current {
+                self.restore_hidden_track_art(&ui, track);
             }
         }
+    }
+
+    fn playing_track_is(&self, id: &str) -> bool {
+        self.state
+            .borrow()
+            .queue
+            .current()
+            .is_some_and(|t| t.id == id)
+    }
+
+    fn restore_hidden_track_art(self: &Rc<Self>, ui: &AppWindow, track: Track) {
+        if let Some(url) = track.thumb.clone() {
+            if let Some(backdrop) = images::backdrop(&url, images::PLAYER) {
+                ui.set_np_backdrop(backdrop);
+            } else {
+                let id = track.id.clone();
+                let still =
+                    move |app: &Rc<Self>| !app.art_hidden.get() && app.playing_track_is(&id);
+                let check = still.clone();
+                self.load_image_while(Some(url.clone()), images::PLAYER, still, move |app, _| {
+                    if check(app) {
+                        app.ui().set_np_backdrop(
+                            images::backdrop(&url, images::PLAYER).unwrap_or_default(),
+                        );
+                    }
+                });
+            }
+        }
+        let share = ui.global::<LyricShare>();
+        if !share.get_open() || has(&share.get_cover()) {
+            return;
+        }
+        let np_cover = ui.get_np_cover();
+        if has(&np_cover) {
+            share.set_cover(np_cover);
+            return;
+        }
+        if let Some(header) = track
+            .thumb
+            .as_deref()
+            .and_then(|u| images::cached(u, images::HEADER))
+        {
+            share.set_cover(header);
+            return;
+        }
+        let np_art = ui.get_np_art();
+        if has(&np_art) {
+            share.set_cover(np_art);
+        }
+        let Some(url) = track.thumb else {
+            return;
+        };
+        let id = track.id;
+        let still = move |app: &Rc<Self>| {
+            !app.art_hidden.get()
+                && app.ui().global::<LyricShare>().get_open()
+                && app.playing_track_is(&id)
+        };
+        let check = still.clone();
+        self.load_image_while(Some(url), images::HEADER, still, move |app, image| {
+            if check(app) {
+                app.ui().global::<LyricShare>().set_cover(image);
+            }
+        });
     }
 }
 
@@ -342,6 +442,21 @@ mod tests {
         // Every row near the screen: none go, and the loop ends.
         let mut all_near: VecDeque<usize> = (0..=KEEP_ROW_ART).map(|_| 5).collect();
         assert!(overflow(&mut all_near, 5).is_empty());
+    }
+
+    #[test]
+    fn row_art_keep_deduplicates_and_refreshes_recency() {
+        let art = RowArt::default();
+        art.last.set(1_000);
+        for row in 0..KEEP_ROW_ART {
+            assert!(art.keep(row).is_empty());
+        }
+        // Re-keeping row 0 moves it to the back without adding a duplicate or evicting.
+        assert!(art.keep(0).is_empty());
+        assert_eq!(art.kept.borrow().len(), KEEP_ROW_ART);
+        assert_eq!(art.kept.borrow().back().copied(), Some(0));
+        // Next new row evicts row 1 (now oldest), not row 0.
+        assert_eq!(art.keep(1_000), [1]);
     }
 
     #[test]

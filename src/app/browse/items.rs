@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use slint::SharedString;
+use slint::{Image, SharedString};
 
 use crate::app::s;
 use crate::{
@@ -32,7 +32,8 @@ fn build_track_item(
         artists: s(track.artist_names()),
         album: s(episode.map_or(track.album_name(), |e| e.date.as_str())),
         duration: s(track.duration.map(api::format_duration).unwrap_or_default()),
-        art: images::cached_or_empty(track.thumb.as_deref(), images::ROW),
+        // Start track rows bare so RowArt and lazy shelves track every decoded image.
+        art: Image::default(),
         number: s(number.to_string()),
         has_artist: track.artist_page().is_some(),
         has_album: track.album_id().is_some(),
@@ -169,15 +170,13 @@ pub(in crate::app) fn local_playlist_thumb(playlist: &LocalPlaylist) -> Option<S
         .map(|url| api::resize_thumb(url, api::CARD_THUMB))
 }
 
-/// Card for a playlist kept on this PC, opening `Route::LocalPlaylist`.
+// Start local playlist cards bare so sidebar and Library load them at the right size lazily.
 pub(in crate::app) fn local_playlist_card_item(playlist: &LocalPlaylist) -> CardItem {
-    let thumb = local_playlist_thumb(playlist);
     CardItem {
         kind: s("local-playlist"),
         id: s(&playlist.id),
         title: s(&playlist.title),
         subtitle: s(api::songs(playlist.tracks.len() as u64)),
-        art: images::cached_or_empty(thumb.as_deref(), images::CARD),
         icon: SharedString::new(),
         ..Default::default()
     }

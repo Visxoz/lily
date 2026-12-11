@@ -20,7 +20,7 @@ import { Drag } from "panel/queue.slint";
 import { SidePanel } from "panel/side-panel.slint";
 import { FullPlayer } from "shell/full-player.slint";
 import { MiniPlayer } from "mini-player.slint";
-import { Rows } from "page/layout.slint";
+import { PageHeaderState, Rows } from "page/layout.slint";
 import { MilestoneTile, ReplayBar, ReplayDay, ReplayExtras } from "page/replay.slint";
 import { PageView } from "shell/page-view.slint";
 import { PlayerBar } from "shell/player-bar.slint";
@@ -50,6 +50,7 @@ export {
     FolderDialogState,
     LocalMatchChoice,
     LocalMatchState,
+    PageHeaderState,
     PageJump,
     PageSelection,
     PlaylistPickerExtras,
@@ -90,15 +91,16 @@ export {
     Rows,
 }
 
-/// Whether a dialog is in the tree: from opening until its closing
-/// animation has played.
+// Keeps a dialog mounted while fading out and fires `closed` once it unmounts.
 component Linger {
     in property <bool> open;
     out property <bool> shown;
+    callback closed();
     changed open => {
         if root.open {
+            closer.running = false;
             root.shown = true;
-        } else {
+        } else if root.shown {
             closer.running = true;
         }
     }
@@ -107,7 +109,10 @@ component Linger {
         running: false;
         triggered => {
             self.running = false;
-            root.shown = root.open;
+            if !root.open && root.shown {
+                root.shown = false;
+                root.closed();
+            }
         }
     }
 }
@@ -289,7 +294,7 @@ export component AppWindow inherits Window {
     property <bool> eq-naming;
     /// The headphone correction for the output device: the device's name, or
     /// empty with no device; AutoEq's model, or empty; and searching for one.
-    property <bool> hp-open;
+    in-out property <bool> hp-open;
     in property <string> hp-device;
     in property <string> hp-model;
     in-out property <bool> hp-on;
@@ -542,24 +547,14 @@ export component AppWindow inherits Window {
     eq-naming-linger := Linger {
         open: root.eq-naming;
     }
+    // Once faded out, drop the card's lines and artwork.
     share-linger := Linger {
         open: LyricShare.open;
-    }
-    // Once faded out, the card's lines and artwork go.
-    property <bool> share-shown: share-linger.shown;
-    changed share-shown => {
-        if !root.share-shown {
-            LyricShare.closed();
-        }
+        closed => { LyricShare.closed(); }
     }
     import-linger := Linger {
         open: PlaylistImport.open;
-    }
-    property <bool> import-shown: import-linger.shown;
-    changed import-shown => {
-        if !root.import-shown {
-            PlaylistImport.closed();
-        }
+        closed => { PlaylistImport.closed(); }
     }
     // Its name field had it.
     property <bool> import-open: PlaylistImport.open;
@@ -570,12 +565,7 @@ export component AppWindow inherits Window {
     }
     story-linger := Linger {
         open: ReplayStory.open;
-    }
-    property <bool> story-shown: story-linger.shown;
-    changed story-shown => {
-        if !root.story-shown {
-            ReplayStory.closed();
-        }
+        closed => { ReplayStory.closed(); }
     }
     locale-picker-linger := Linger {
         open: LocalePicker.open;
@@ -588,21 +578,11 @@ export component AppWindow inherits Window {
     }
     self-test-linger := Linger {
         open: SelfTest.open;
-    }
-    property <bool> self-test-shown: self-test-linger.shown;
-    changed self-test-shown => {
-        if !root.self-test-shown {
-            SelfTest.closed();
-        }
+        closed => { SelfTest.closed(); }
     }
     history-import-linger := Linger {
         open: HistoryImport.open;
-    }
-    property <bool> history-import-shown: history-import-linger.shown;
-    changed history-import-shown => {
-        if !root.history-import-shown {
-            HistoryImport.closed();
-        }
+        closed => { HistoryImport.closed(); }
     }
     property <bool> history-import-open: HistoryImport.open;
     changed history-import-open => {
@@ -637,6 +617,44 @@ export component AppWindow inherits Window {
     about-text-linger := Linger {
         open: AboutTextState.open;
     }
+    update-linger := Linger {
+        open: root.update-prompt;
+    }
+    block-ai-linger := Linger {
+        open: root.block-ai-open;
+    }
+    animated-art-linger := Linger {
+        open: root.animated-art-open;
+    }
+    remove-beat-model-linger := Linger {
+        open: root.remove-beat-model-open;
+    }
+    eq-linger := Linger {
+        open: root.eq-open;
+    }
+    // Once faded out, drop the AutoEq search results held in Rust and the UI.
+    hp-linger := Linger {
+        open: root.hp-open;
+        closed => { root.hp-search(""); }
+    }
+    picker-linger := Linger {
+        open: root.picker-open;
+    }
+    delete-linger := Linger {
+        open: root.delete-open;
+    }
+    delete-upload-linger := Linger {
+        open: root.delete-upload-open;
+    }
+    clear-replay-linger := Linger {
+        open: root.clear-replay-open;
+    }
+    confirm-dedup-linger := Linger {
+        open: ConfirmDedupState.open;
+    }
+    toast-linger := Linger {
+        open: root.toast-visible;
+    }
 
     public function focus-search() {
         top-bar.focus-input();
@@ -669,15 +687,17 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if ev.text == Key.Escape && root.remove-beat-model-open {
-                remove-beat-model-dialog.cancel();
+                root.remove-beat-model-open = false;
                 return accept;
             }
             if ev.text == Key.Escape && root.block-ai-open {
-                block-ai-dialog.cancel();
+                root.block-ai-open = false;
+                root.block-ai = false;
                 return accept;
             }
             if ev.text == Key.Escape && root.animated-art-open {
-                animated-art-dialog.cancel();
+                root.animated-art-open = false;
+                root.animated-art = false;
                 return accept;
             }
             // Over the equaliser, which stays open beneath it.
@@ -809,6 +829,7 @@ export component AppWindow inherits Window {
             lyrics-loading: root.lyrics-loading;
             lyric-clicked(index) => { root.lyric-clicked(index); }
             chapter-clicked(index) => { root.chapter-clicked(index); }
+            drawer-open: root.queue-drawer;
             drawer-width: side-panel.width;
         }
 
@@ -959,7 +980,7 @@ export component AppWindow inherits Window {
         }
 
         // Beneath the toast, which stays readable over it.
-        UpdateCard {
+        if update-linger.shown: UpdateCard {
             x: root.width - self.width - 2 * Theme.gap;
             y: root.height - Theme.player-bar - self.height - self.lift;
             width: 360px;
@@ -1102,19 +1123,19 @@ export component AppWindow inherits Window {
             sign-out => { root.sign-out(); }
         }
 
-        block-ai-dialog := BlockAiDialog {
+        if block-ai-linger.shown: BlockAiDialog {
             asking <=> root.block-ai-open;
             confirm => { root.set-block-ai(true); }
             cancelled => { root.block-ai = false; }
         }
 
-        animated-art-dialog := AnimatedArtDialog {
+        if animated-art-linger.shown: AnimatedArtDialog {
             asking <=> root.animated-art-open;
             confirm => { root.set-animated-art(true); }
             cancelled => { root.animated-art = false; }
         }
 
-        remove-beat-model-dialog := RemoveBeatModelDialog {
+        if remove-beat-model-linger.shown: RemoveBeatModelDialog {
             asking <=> root.remove-beat-model-open;
             confirm => { SettingsExtras.remove-beat-model(); }
         }
@@ -1125,7 +1146,7 @@ export component AppWindow inherits Window {
 
         if history-import-linger.shown: HistoryImportDialog { }
 
-        EqualiserDialog {
+        if eq-linger.shown: EqualiserDialog {
             eq-open <=> root.eq-open;
             equaliser <=> root.equaliser;
             eq-gains: root.eq-gains;
@@ -1145,7 +1166,7 @@ export component AppWindow inherits Window {
             set-eq-band(band, value, done) => { root.set-eq-band(band, value, done); }
         }
 
-        HeadphonesDialog {
+        if hp-linger.shown: HeadphonesDialog {
             hp-open <=> root.hp-open;
             hp-device: root.hp-device;
             hp-model: root.hp-model;
@@ -1165,7 +1186,7 @@ export component AppWindow inherits Window {
             rename(name) => { root.save-eq-preset(name); }
         }
 
-        PlaylistPicker {
+        if picker-linger.shown: PlaylistPicker {
             picker-open <=> root.picker-open;
             picker-loading: root.picker-loading;
             playlist-choices: root.playlist-choices;
@@ -1177,20 +1198,20 @@ export component AppWindow inherits Window {
             rename(name) => { root.rename-playlist(root.edit-playlist, name); }
         }
 
-        DeleteDialog {
+        if delete-linger.shown: DeleteDialog {
             asking <=> root.delete-open;
             name: root.edit-title;
             confirm => { root.delete-playlist(root.edit-playlist); }
         }
 
-        DeleteDialog {
+        if delete-upload-linger.shown: DeleteDialog {
             asking <=> root.delete-upload-open;
             heading: @tr("Delete from uploads");
             name: root.edit-title;
             confirm => { root.delete-upload(root.edit-playlist); }
         }
 
-        ConfirmDialog {
+        if clear-replay-linger.shown: ConfirmDialog {
             asking <=> root.clear-replay-open;
             title: @tr("Clear Replay");
             message: @tr("Clear every play Replay has counted on this PC? This can't be undone.");
@@ -1214,7 +1235,7 @@ export component AppWindow inherits Window {
 
         if about-text-linger.shown: AboutTextDialog { }
 
-        ConfirmDialog {
+        if confirm-dedup-linger.shown: ConfirmDialog {
             asking <=> ConfirmDedupState.open;
             title: @tr("Remove duplicates");
             message: ConfirmDedupState.message;
@@ -1234,7 +1255,7 @@ export component AppWindow inherits Window {
 
         // Over the dialogs, so a toast from Settings shows; it takes no input
         // but its button.
-        Toast {
+        if toast-linger.shown: Toast {
             x: (root.width - self.width) / 2;
             y: root.height - Theme.player-bar - self.height - self.lift;
             limit: min(480px, root.width - 64px);

@@ -399,8 +399,8 @@ impl App {
                     drop(state);
                     return self.toast(tr!("YouTube offers no way to remove this play"));
                 }
-                let Some(rows) =
-                    songs(&mut state.page).filter(|rows| rows.get(index) == Some(&track))
+                let Some(rows) = songs(Rc::make_mut(&mut state.page))
+                    .filter(|rows| rows.get(index) == Some(&track))
                 else {
                     return;
                 };
@@ -431,7 +431,7 @@ impl App {
     fn show_history(self: &Rc<Self>, online: bool) {
         self.prepare_reshow();
         if online {
-            let page = self.state.borrow().page.clone();
+            let page = Rc::clone(&self.state.borrow().page);
             self.show_page(page);
         } else {
             self.show_local_history();
@@ -464,7 +464,7 @@ impl App {
             let shown = state.history_shown == Some((page, online)) && state.account == account;
             if shown
                 && online
-                && let Some(rows) = songs(&mut state.page)
+                && let Some(rows) = songs(Rc::make_mut(&mut state.page))
             {
                 put_back_row(rows, track, next.as_deref(), row);
             }

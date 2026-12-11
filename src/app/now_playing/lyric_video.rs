@@ -2,7 +2,7 @@
 //! Foundation's sink writer, loaded at run time so Windows N still starts.
 
 use std::{
-    ffi::{CStr, c_void},
+    ffi::c_void,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -19,16 +19,15 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
     MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
     MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING,
-    MF_TRANSCODE_CONTAINERTYPE, MF_VERSION, MFMediaType_Video, MFNominalRange_16_235,
-    MFSTARTUP_LITE, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MFMediaType_Video,
+    MFNominalRange_16_235, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
     MFVideoTransferMatrix_BT709, eAVEncH264VProfile_High,
 };
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::{Error, HRESULT, HSTRING, Interface, PCWSTR, Result, w};
 
 use super::lyric_card::Picture;
+use crate::platform::media_foundation::{self, MfCore};
 use crate::settings;
 
 /// Typed export failure so `lyric_card` formats and translates user messages.
@@ -70,7 +69,7 @@ pub(super) struct Export {
 /// Spawns a dedicated Media Foundation encoder thread writing `still` + incoming
 /// `Lines` layers atomically to `path`.
 pub(super) fn start(path: PathBuf, still: Picture, expected_frames: u32) -> Export {
-    let (tx, rx) = sync_channel(2);
+    let (tx, rx) = sync_channel(1);
     let (done_tx, mut done_rx) = oneshot::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_worker = Arc::clone(&cancel);
@@ -244,8 +243,12 @@ fn encode_to_path(
     let base = StillNv12::new(still)?;
     let mf = Mf::load()?;
     // Dropped in reverse: writer, then Media Foundation, then COM.
-    let _com = Com::init()?;
-    let _started = mf.start()?;
+    let _com = media_foundation::init_com()
+        .map_err(|e| VideoError::Encode(format!("COM didn't start: {e}")))?;
+    let _started = mf
+        .core
+        .start()
+        .map_err(|e| VideoError::Encode(format!("Media Foundation didn't start: {e}")))?;
     let temp = settings::partial(target, "tmp.mp4");
     let encoded = write_mp4(mf, &temp, &base, expected_frames, frames, cancel);
     match encoded {
@@ -308,22 +311,21 @@ fn open_writer(
 ) -> Result<(IMFSinkWriter, u32)> {
     // SAFETY: Media Foundation is started on this thread and all COM objects are live.
     unsafe {
-        let attributes = mf.attributes(3)?;
+        let attributes = mf.attributes(2)?;
         attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
-        attributes.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
         attributes.SetUINT32(
             &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
             u32::from(hardware),
         )?;
         let writer = mf.sink_writer(path, &attributes)?;
 
-        let output = mf.media_type()?;
+        let output = mf.core.media_type()?;
         set_video_common(&output, &MFVideoFormat_H264, width, height)?;
         output.SetUINT32(&MF_MT_AVG_BITRATE, BITRATE)?;
         output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
         let stream = writer.AddStream(&output)?;
 
-        let input = mf.media_type()?;
+        let input = mf.core.media_type()?;
         set_video_common(&input, &MFVideoFormat_NV12, width, height)?;
         input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
         writer.SetInputMediaType(stream, &input, None)?;
@@ -408,10 +410,7 @@ fn failed(message: &str) -> Error {
     Error::new(E_FAIL, message)
 }
 
-type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
-type Shutdown = unsafe extern "system" fn() -> HRESULT;
 type CreateAttributes = unsafe extern "system" fn(*mut Option<IMFAttributes>, u32) -> HRESULT;
-type CreateMediaType = unsafe extern "system" fn(*mut Option<IMFMediaType>) -> HRESULT;
 type CreateSample = unsafe extern "system" fn(*mut Option<IMFSample>) -> HRESULT;
 type CreateMemoryBuffer = unsafe extern "system" fn(u32, *mut Option<IMFMediaBuffer>) -> HRESULT;
 type CreateSinkWriter = unsafe extern "system" fn(
@@ -421,33 +420,30 @@ type CreateSinkWriter = unsafe extern "system" fn(
     *mut Option<IMFSinkWriter>,
 ) -> HRESULT;
 
-/// Media Foundation entry points looked up at run time so Windows N still starts.
+// Shared Media Foundation core plus sink-writer functions looked up at run time.
 struct Mf {
-    startup: Startup,
-    shutdown: Shutdown,
+    core: &'static MfCore,
     create_attributes: CreateAttributes,
-    create_media_type: CreateMediaType,
     create_sample: CreateSample,
     create_memory_buffer: CreateMemoryBuffer,
     create_sink_writer: CreateSinkWriter,
 }
 
-struct MissingMf;
-
 impl Mf {
     fn load() -> std::result::Result<&'static Self, VideoError> {
-        static FOUND: OnceLock<std::result::Result<Mf, MissingMf>> = OnceLock::new();
+        static FOUND: OnceLock<std::result::Result<Mf, &'static str>> = OnceLock::new();
         let (plat, readwrite) = (w!("mfplat.dll"), w!("mfreadwrite.dll"));
         // SAFETY: each type matches its documented Media Foundation signature.
         let found = FOUND.get_or_init(|| unsafe {
             Ok(Self {
-                startup: function(plat, c"MFStartup")?,
-                shutdown: function(plat, c"MFShutdown")?,
-                create_attributes: function(plat, c"MFCreateAttributes")?,
-                create_media_type: function(plat, c"MFCreateMediaType")?,
-                create_sample: function(plat, c"MFCreateSample")?,
-                create_memory_buffer: function(plat, c"MFCreateMemoryBuffer")?,
-                create_sink_writer: function(readwrite, c"MFCreateSinkWriterFromURL")?,
+                core: MfCore::load()?,
+                create_attributes: media_foundation::function(plat, c"MFCreateAttributes")?,
+                create_sample: media_foundation::function(plat, c"MFCreateSample")?,
+                create_memory_buffer: media_foundation::function(plat, c"MFCreateMemoryBuffer")?,
+                create_sink_writer: media_foundation::function(
+                    readwrite,
+                    c"MFCreateSinkWriterFromURL",
+                )?,
             })
         });
         found
@@ -455,26 +451,11 @@ impl Mf {
             .map_err(|_| VideoError::MissingMediaFoundation)
     }
 
-    fn start(&self) -> std::result::Result<Started, VideoError> {
-        // SAFETY: paired with `MFShutdown` when `Started` drops.
-        unsafe { (self.startup)(MF_VERSION, MFSTARTUP_LITE) }
-            .ok()
-            .map_err(|e| VideoError::Encode(format!("Media Foundation didn't start: {e}")))?;
-        Ok(Started(self.shutdown))
-    }
-
     unsafe fn attributes(&self, initial_size: u32) -> Result<IMFAttributes> {
         let mut attributes = None;
         // SAFETY: out pointer refers to a live local.
         unsafe { (self.create_attributes)(&mut attributes, initial_size) }.ok()?;
         attributes.ok_or_else(|| failed("no attributes"))
-    }
-
-    unsafe fn media_type(&self) -> Result<IMFMediaType> {
-        let mut media = None;
-        // SAFETY: out pointer refers to a live local.
-        unsafe { (self.create_media_type)(&mut media) }.ok()?;
-        media.ok_or_else(|| failed("no media type"))
     }
 
     unsafe fn sample(&self) -> Result<IMFSample> {
@@ -505,41 +486,6 @@ impl Mf {
         }
         .ok()?;
         writer.ok_or_else(|| failed("no sink writer"))
-    }
-}
-
-/// # Safety
-/// `F` must match the exported function's exact signature.
-unsafe fn function<F: Copy>(library: PCWSTR, name: &CStr) -> std::result::Result<F, MissingMf> {
-    // SAFETY: `library` is a null-terminated literal; caller guarantees `F`.
-    unsafe { crate::platform::system_function(library.as_ptr(), name) }.ok_or(MissingMf)
-}
-
-struct Started(Shutdown);
-
-impl Drop for Started {
-    fn drop(&mut self) {
-        // SAFETY: pairs the `MFStartup` that created this guard.
-        let _ = unsafe { (self.0)() };
-    }
-}
-
-struct Com;
-
-impl Com {
-    fn init() -> std::result::Result<Self, VideoError> {
-        // SAFETY: paired with `CoUninitialize` when `Com` drops on this thread.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .ok()
-            .map_err(|e| VideoError::Encode(format!("COM didn't start: {e}")))?;
-        Ok(Com)
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: pairs the `CoInitializeEx` that created this guard.
-        unsafe { CoUninitialize() };
     }
 }
 

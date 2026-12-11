@@ -19,7 +19,7 @@ use crate::{
 
 /// How long the window stays minimised before the artwork cache shrinks to
 /// what a hidden window needs; going to the tray shrinks it at once.
-const TRIM_ARTWORK_AFTER: Duration = Duration::from_secs(60);
+const TRIM_ARTWORK_AFTER: Duration = Duration::from_secs(10);
 /// Going to the tray, the frame that drops the GPU surface is drawn by then.
 const HIDE_AFTER: Duration = Duration::from_millis(100);
 
@@ -150,13 +150,35 @@ impl App {
         }
     }
 
+    // Stops hidden timers, animated art, and any lyrics check without cancelling lyric card work.
+    fn pause_hidden_work(&self) {
+        self.hidden_paused.set(true);
+        self.lyric_timer.stop();
+        self.pause_motion_hidden();
+        drop(self.stop_lyrics_pass());
+        self.stop_lyric_preview();
+    }
+
+    // Restarts artwork, motion, lyrics, replays, and lyric preview once when visible again.
+    fn restore_visible_work(self: &Rc<Self>) {
+        if !self.hidden_paused.replace(false) && !self.art_hidden.get() {
+            return;
+        }
+        self.hide_art(false);
+        self.resume_motion();
+        self.restore_lyrics();
+        self.load_replays();
+        self.sync_lyric_preview();
+        self.arm_idle_trim();
+    }
+
     /// Minimised first, as a hidden window draws no frame for the renderer to
     /// drop its GPU surface on, and hidden once that frame is drawn.
     fn hide_to_tray(self: &Rc<Self>) {
         let ui = self.ui();
         // Now, as quitting may never come, as when Windows shuts down.
         self.save_geometry(&ui);
-        self.lyric_timer.stop();
+        self.pause_hidden_work();
         self.hide_pending.set(true);
         ui.window().with_winit_window(|window| {
             set_animated(window, false);
@@ -186,7 +208,7 @@ impl App {
         api.set_minimised(minimised);
         self.sync_eq();
         if minimised {
-            self.lyric_timer.stop();
+            self.pause_hidden_work();
             // Going to the tray minimises first, so this covers it too.
             self.save_replay_on_hide();
             // The patched renderer drops its GPU surface on this frame. Asked
@@ -205,9 +227,7 @@ impl App {
         }
         self.art_trim_timer.stop();
         self.cancel_hide();
-        self.hide_art(false);
-        self.restore_lyrics();
-        self.load_replays();
+        self.restore_visible_work();
         // Some drivers show a blank window after restoring until something
         // repaints, so repaint now and after the restore animation, which
         // can swallow frames.
@@ -225,12 +245,48 @@ impl App {
         }
     }
 
-    /// Drops cached art and any idle QuickJS solver once the window stays hidden.
-    fn trim_hidden(self: &Rc<Self>) {
-        self.hide_art(true);
-        if !self.ui().global::<ApiGlobal>().get_is_playing() {
-            crate::streams::evict_solver();
+    // Shrinks idle state collections and drops the local library unless Local files or own FLACs need it.
+    pub(super) fn shrink_idle_state(&self, playing: bool, hidden: bool) {
+        let keep_local = {
+            let mut state = self.state.borrow_mut();
+            state.shrink_idle(playing, hidden);
+            state.route == Route::LocalFiles || state.settings.own_flacs
+        };
+        if !keep_local && let Ok(mut local) = self.local.try_lock() {
+            *local = None;
         }
+        if let Ok(mut grid) = self.grid_lines.try_borrow_mut() {
+            grid.shrink_to_fit();
+        }
+        if let Ok(mut handles) = self.prefetch_handles.try_borrow_mut() {
+            handles.shrink_to_fit();
+        }
+        if let Ok(mut checked) = self.embedded_cover_checked.try_borrow_mut() {
+            checked.shrink_to_fit();
+        }
+    }
+
+    // Drops idle art, caches, and helpers once hidden, then asks Windows to trim the heap.
+    fn trim_hidden(self: &Rc<Self>) {
+        self.art_trim_timer.stop();
+        let ui = self.ui();
+        if is_shown(&ui) {
+            return;
+        }
+        self.idle_trim_timer.stop();
+        self.hide_art(true);
+        crate::images::trim_idle();
+        self.api.trim_caches();
+        self.player.trim_idle();
+        crate::streams::evict_po_tokens();
+        self.leave_lyrics();
+        let playing = ui.global::<ApiGlobal>().get_is_playing();
+        self.shrink_idle_state(playing, true);
+        if !playing {
+            crate::streams::evict_solver();
+            crate::streams::evict_player();
+        }
+        crate::platform::trim_heap();
     }
 
     /// The window came back before reaching the tray, as from its taskbar button.
@@ -244,6 +300,7 @@ impl App {
 
     pub(super) fn show_window(self: &Rc<Self>) {
         let ui = self.ui();
+        self.art_trim_timer.stop();
         self.hide_pending.set(false);
         if !ui.window().is_visible() {
             let _ = ui.show();
@@ -253,8 +310,7 @@ impl App {
             window.focus_window();
             set_animated(window, true);
         });
-        self.restore_lyrics();
-        self.load_replays();
+        self.restore_visible_work();
     }
 
     pub fn quit(&self) {

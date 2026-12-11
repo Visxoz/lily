@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     cmp::Reverse,
-    collections::HashSet,
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -26,8 +26,8 @@ use crate::app::{
     opaque, s,
 };
 use crate::{
-    Api as ApiGlobal, AppWindow, CardItem, PageJump, PageSelection, RowItem, RowKind, Rows, Theme,
-    TrackItem,
+    Api as ApiGlobal, AppWindow, CardItem, PageHeaderState, PageJump, PageSelection, RowItem,
+    RowKind, Rows, Theme,
     api::{
         self, Card, CardKind, CardLayout, Header, LibraryList, LibrarySort, More, Page, QueueMode,
         ReplayPeriod, Route, Section, Track,
@@ -126,26 +126,179 @@ pub(in crate::app) fn track_list_page(
     })
 }
 
-/// Grids longer than this hold art only near the screen: about what the 32 MB
-/// artwork cache holds of card covers at 150% scale.
-const LAZY_GRID: usize = 120;
+// Sentinel row passed over Api.grid-lines by visible sidebar LibraryRow items.
+const SIDEBAR_ROW: i32 = -1;
 
-/// A lazy grid's cards from `first` up to `end` are near the screen; those
-/// past a quarter as many again either side let go of their art.
+// Keeps a small buffer past the visible range, or nothing when scrolled off screen.
 fn grid_keeps(first: usize, end: usize) -> std::ops::Range<usize> {
-    let margin = end.saturating_sub(first) / 4;
+    if first >= end {
+        return 0..0;
+    }
+    let margin = ((end - first) / 8).max(4);
     first.saturating_sub(margin)..end + margin
 }
 
-/// A lazy grid's cards `first` up to `end` not near the screen as it last
-/// said, `was`, so not yet asked for.
-fn newly_near(
-    first: usize,
-    end: usize,
-    was: Option<(usize, usize)>,
-) -> impl Iterator<Item = usize> {
-    let asked = was.map_or(0..0, |(first, end)| first..end);
-    (first..end).filter(move |i| !asked.contains(i))
+// Maps a row index across a splice of `old` rows into `new` rows starting at `start`.
+fn remap_row_index(row: usize, start: usize, old: usize, new: usize) -> Option<usize> {
+    if (start..start + old).contains(&row) {
+        None
+    } else if row >= start + old {
+        Some((row + new).saturating_sub(old))
+    } else {
+        Some(row)
+    }
+}
+
+#[derive(Default)]
+struct LazyArtState {
+    populated: HashMap<usize, HashSet<usize>>,
+    requested: HashMap<usize, HashSet<usize>>,
+    order: VecDeque<usize>,
+}
+
+impl LazyArtState {
+    fn clear_all(&mut self) {
+        self.populated.clear();
+        self.requested.clear();
+        self.order.clear();
+    }
+
+    fn clear_loaded(&mut self) {
+        self.populated.clear();
+        self.requested.clear();
+    }
+
+    fn clear_row_tracking(&mut self, row: usize) {
+        self.populated.remove(&row);
+        self.requested.remove(&row);
+    }
+
+    fn has_row(&self, row: usize) -> bool {
+        self.populated.contains_key(&row) || self.requested.contains_key(&row)
+    }
+
+    fn drop_row(&mut self, row: usize) -> Vec<usize> {
+        self.requested.remove(&row);
+        self.order.retain(|&r| r != row);
+        self.populated.remove(&row).into_iter().flatten().collect()
+    }
+
+    fn prune_row(&mut self, row: usize, keeps: &std::ops::Range<usize>, len: usize) -> Vec<usize> {
+        if let Some(req) = self.requested.get_mut(&row) {
+            req.retain(|&i| i < len && keeps.contains(&i));
+            if req.is_empty() {
+                self.requested.remove(&row);
+            }
+        }
+        let mut cleared = Vec::new();
+        if let Some(pop) = self.populated.get_mut(&row) {
+            pop.retain(|&i| {
+                if i < len && keeps.contains(&i) {
+                    true
+                } else {
+                    cleared.push(i);
+                    false
+                }
+            });
+            if pop.is_empty() {
+                self.populated.remove(&row);
+            }
+        }
+        cleared
+    }
+
+    fn touch_and_evict(
+        &mut self,
+        row: usize,
+        cap: usize,
+        keep: impl Fn(usize) -> bool,
+    ) -> Vec<(usize, Vec<usize>)> {
+        self.order.retain(|&r| r != row);
+        self.order.push_back(row);
+        let mut evicted = Vec::new();
+        while self.order.len() > cap {
+            let Some(pos) = self.order.iter().position(|&old| old != row && !keep(old)) else {
+                break;
+            };
+            let Some(old) = self.order.remove(pos) else {
+                break;
+            };
+            self.requested.remove(&old);
+            let indices = self.populated.remove(&old).into_iter().flatten().collect();
+            evicted.push((old, indices));
+        }
+        evicted
+    }
+
+    fn mark_requested(&mut self, row: usize, index: usize) -> bool {
+        self.requested.entry(row).or_default().insert(index)
+    }
+
+    fn clear_requested(&mut self, row: usize, index: usize) {
+        if let Some(req) = self.requested.get_mut(&row) {
+            req.remove(&index);
+            if req.is_empty() {
+                self.requested.remove(&row);
+            }
+        }
+    }
+
+    fn mark_populated(&mut self, row: usize, index: usize) {
+        self.populated.entry(row).or_default().insert(index);
+    }
+
+    fn remap_rows(&mut self, start: usize, old: usize, new: usize) {
+        let shift = |row: usize| remap_row_index(row, start, old, new);
+        self.populated = self
+            .populated
+            .drain()
+            .filter_map(|(row, set)| Some((shift(row)?, set)))
+            .collect();
+        // Drop pending requests on shifted rows since their closures hold the old index.
+        self.requested = self
+            .requested
+            .drain()
+            .filter_map(|(row, set)| (row < start).then_some((row, set)))
+            .collect();
+        self.order = self.order.drain(..).filter_map(shift).collect();
+    }
+}
+
+thread_local! {
+    // Tracks exact populated and requested lazy-row artwork indices on the UI thread.
+    static LAZY_ART: RefCell<LazyArtState> = RefCell::default();
+}
+
+fn page_viewport(ui: &AppWindow) -> (f32, f32) {
+    let scale = ui.window().scale_factor().max(1.0);
+    let size = ui.window().size();
+    let logical_w = (size.width as f32 / scale).max(320.0);
+    let logical_h = size.height as f32 / scale;
+    let view_h = (logical_h - 140.0).max(300.0);
+    (logical_w, view_h)
+}
+
+// Scales the lazy-row eviction cap with viewport height; active on-screen rows are spared.
+fn max_lazy_rows(view_h: f32) -> usize {
+    ((view_h * 1.5 / 240.0).ceil() as usize).clamp(4, 12)
+}
+
+fn clear_row_indices(item: &RowItem, indices: &[usize]) {
+    if item.kind == RowKind::Songs {
+        for &i in indices {
+            if let Some(mut track) = item.tracks.row_data(i).filter(|t| t.art.size().width > 0) {
+                track.art = Image::default();
+                item.tracks.set_row_data(i, track);
+            }
+        }
+    } else {
+        for &i in indices {
+            if let Some(mut card) = item.cards.row_data(i).filter(|c| c.art.size().width > 0) {
+                card.art = Image::default();
+                item.cards.set_row_data(i, card);
+            }
+        }
+    }
 }
 
 /// Where Library scrolls to as its Pinned rows change by `added` (0 as they
@@ -186,17 +339,29 @@ fn card_edge(layout: &CardLayout) -> u32 {
     }
 }
 
-/// Whether a card section is a grid long enough (or scroll-paged) to report viewport lines.
-fn is_lazy(cards: &[Card], row_kind: RowKind, scroll_paged: bool) -> bool {
-    row_kind == RowKind::Grid && (cards.len() > LAZY_GRID || scroll_paged)
+// Picks the right artwork edge for list rows, compact grids, and standard cards.
+fn row_card_edge(row_kind: RowKind, compact_grid: bool, layout: &CardLayout) -> u32 {
+    match row_kind {
+        RowKind::CardList => images::ROW,
+        RowKind::Grid if compact_grid => images::COMPACT_CARD,
+        _ => card_edge(layout),
+    }
 }
 
-/// A card as its section shows it: a lazy grid's without art until near the screen.
-fn section_card(card: &Card, layout: &CardLayout, lazy: bool, local_playlist: bool) -> CardItem {
-    let mut item = if lazy {
+// All card grids, carousels, card lists, and song shelves load artwork lazily from the viewport.
+fn is_lazy(row_kind: RowKind) -> bool {
+    matches!(
+        row_kind,
+        RowKind::Grid | RowKind::Carousel | RowKind::CardList | RowKind::Songs
+    )
+}
+
+// Cards in lazy or text-only sections skip cached art lookups until near the screen.
+fn section_card(card: &Card, edge: u32, bare: bool, local_playlist: bool) -> CardItem {
+    let mut item = if bare {
         bare_card(card)
     } else {
-        card_item(card, card_edge(layout))
+        card_item(card, edge)
     };
     if local_playlist {
         item.kind = s("local-playlist");
@@ -204,25 +369,16 @@ fn section_card(card: &Card, layout: &CardLayout, lazy: bool, local_playlist: bo
     item
 }
 
-fn card_model(
-    cards: &[Card],
-    layout: &CardLayout,
-    lazy: bool,
-    local_playlist: bool,
-) -> ModelRc<CardItem> {
+fn card_model(cards: &[Card], edge: u32, bare: bool, local_playlist: bool) -> ModelRc<CardItem> {
     let items: Vec<_> = cards
         .iter()
-        .map(|c| section_card(c, layout, lazy, local_playlist))
+        .map(|c| section_card(c, edge, bare, local_playlist))
         .collect();
     ModelRc::new(VecModel::from(items))
 }
 
 fn card_thumbs(cards: &[Card]) -> Vec<Option<String>> {
     cards.iter().map(|c| c.thumb.clone()).collect()
-}
-
-fn track_thumbs(tracks: &[Track]) -> Vec<Option<String>> {
-    tracks.iter().map(|t| t.thumb.clone()).collect()
 }
 
 fn header_edge(header: Option<&Header>) -> u32 {
@@ -668,15 +824,95 @@ fn compute_letter_index(route: &Route, page: &Page, state: &State) -> Vec<char> 
 }
 
 struct Transformed {
-    page: Page,
+    page: Rc<Page>,
     can_sort_oldest: bool,
     podcasts_new_episodes: Option<usize>,
     explore_empty_note: Option<&'static str>,
     podcast_all_listened: bool,
 }
 
-/// Applies all display-only filters and sorts without ever touching `state.page_cache`.
-fn transform_page(state: &State, mut page: Page) -> Transformed {
+#[derive(Default)]
+struct HeaderData {
+    label: SharedString,
+    title: SharedString,
+    subtitle: SharedString,
+    meta: SharedString,
+    art: Image,
+    backdrop: Image,
+    round: bool,
+    banner: bool,
+    opens_artist: bool,
+    icon: SharedString,
+    can_play: bool,
+    can_shuffle: bool,
+    can_radio: bool,
+    can_story: bool,
+    can_clear: bool,
+    can_download: bool,
+    can_share: bool,
+    downloaded: bool,
+    can_save: bool,
+    saved: bool,
+    can_subscribe: bool,
+    subscribed: bool,
+    description: SharedString,
+    can_dedup: bool,
+    can_upload: bool,
+    can_create_playlist: bool,
+    can_save_to_youtube: bool,
+    can_manage_local: bool,
+    can_manage_folder: bool,
+    is_podcast_show: bool,
+    oldest_first: bool,
+    hides_listened: bool,
+    can_sort_oldest: bool,
+}
+
+// Writes all singleton header fields to the UI global in one place.
+fn apply_header_data(ui: &AppWindow, data: HeaderData) {
+    let hdr = ui.global::<PageHeaderState>();
+    hdr.set_label(data.label);
+    hdr.set_title(data.title);
+    hdr.set_subtitle(data.subtitle);
+    hdr.set_meta(data.meta);
+    hdr.set_art(data.art);
+    hdr.set_backdrop(data.backdrop);
+    hdr.set_round(data.round);
+    hdr.set_banner(data.banner);
+    hdr.set_opens_artist(data.opens_artist);
+    hdr.set_icon(data.icon);
+    hdr.set_can_play(data.can_play);
+    hdr.set_can_shuffle(data.can_shuffle);
+    hdr.set_can_radio(data.can_radio);
+    hdr.set_can_story(data.can_story);
+    hdr.set_can_clear(data.can_clear);
+    hdr.set_can_download(data.can_download);
+    hdr.set_can_share(data.can_share);
+    hdr.set_downloaded(data.downloaded);
+    hdr.set_can_save(data.can_save);
+    hdr.set_saved(data.saved);
+    hdr.set_can_subscribe(data.can_subscribe);
+    hdr.set_subscribed(data.subscribed);
+    hdr.set_description(data.description);
+    hdr.set_can_dedup(data.can_dedup);
+    hdr.set_can_upload(data.can_upload);
+    hdr.set_can_create_playlist(data.can_create_playlist);
+    hdr.set_can_save_to_youtube(data.can_save_to_youtube);
+    hdr.set_can_manage_local(data.can_manage_local);
+    hdr.set_can_manage_folder(data.can_manage_folder);
+    hdr.set_is_podcast_show(data.is_podcast_show);
+    hdr.set_oldest_first(data.oldest_first);
+    hdr.set_hides_listened(data.hides_listened);
+    hdr.set_can_sort_oldest(data.can_sort_oldest);
+}
+
+// Clears the singleton page header so stale art and flags drop on error or headerless pages.
+pub(super) fn clear_page_header(ui: &AppWindow) {
+    apply_header_data(ui, HeaderData::default());
+}
+
+// Applies display-only filters and sorts via copy-on-write without touching `state.page_cache`.
+fn transform_page(state: &State, mut page: Rc<Page>) -> Transformed {
     let route = &state.route;
     let hides_podcasts = state.settings.hides_podcasts;
     let hides_explicit = state.settings.explicit_filter.hides_explicit();
@@ -686,31 +922,33 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
         let recent = state.history.heard().filter(|t| {
             !t.is_local() && !(hides_podcasts && t.is_episode()) && !(hides_explicit && t.explicit)
         });
-        api::add_recent(&mut page.sections, recent);
+        api::add_recent(&mut Rc::make_mut(&mut page).sections, recent);
     }
 
     if hides_podcasts && matches!(route, Route::Home | Route::Library | Route::Search(..)) {
-        for section in &mut page.sections {
+        let page_mut = Rc::make_mut(&mut page);
+        for section in &mut page_mut.sections {
             match section {
                 Section::Cards { cards, .. } => cards.retain(|c| !c.is_podcast()),
                 Section::Tracks { tracks, .. } => tracks.retain(|t| !t.is_episode()),
             }
         }
-        page.sections.retain(|s| !s.is_empty());
+        page_mut.sections.retain(|s| !s.is_empty());
     }
 
     let editable_own = page.header.as_ref().is_some_and(|h| h.editable);
     if hides_explicit && !editable_own && !matches!(route, Route::LocalPlaylist(_)) {
-        for section in &mut page.sections {
+        let page_mut = Rc::make_mut(&mut page);
+        for section in &mut page_mut.sections {
             match section {
                 Section::Tracks { tracks, .. } => tracks.retain(|t| !t.explicit),
                 Section::Cards { cards, .. } => {
-                    cards.retain(|c| !c.track.as_ref().is_some_and(|t| t.explicit));
+                    cards.retain(|c| !c.track.as_deref().is_some_and(|t| t.explicit));
                 }
             }
         }
         if *route != Route::Explore {
-            page.sections.retain(|s| !s.is_empty());
+            page_mut.sections.retain(|s| !s.is_empty());
         }
     }
 
@@ -719,23 +957,32 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
     if let Route::Podcast(id) = route {
         can_sort_oldest = podcast_can_sort_oldest(&page);
         let oldest_first = state.settings.oldest_first_shows.contains(id);
-        if let Some(Section::Tracks { tracks, .. }) = page.sections.first_mut() {
-            if oldest_first && page.more.is_none() && can_sort_oldest {
-                sort_episodes_oldest_first(tracks);
+        let do_sort = oldest_first && page.more.is_none() && can_sort_oldest;
+        let do_hide = state.settings.hides_listened;
+        if do_sort || do_hide {
+            let page_mut = Rc::make_mut(&mut page);
+            if let Some(Section::Tracks { tracks, .. }) = page_mut.sections.first_mut() {
+                if do_sort {
+                    sort_episodes_oldest_first(tracks);
+                }
+                if do_hide {
+                    let had = !tracks.is_empty();
+                    tracks.retain(|t| !state.episodes.is_listened(&t.id));
+                    podcast_all_listened = had && tracks.is_empty() && page_mut.more.is_none();
+                }
             }
-            if state.settings.hides_listened {
-                let had = !tracks.is_empty();
-                tracks.retain(|t| !state.episodes.is_listened(&t.id));
-                podcast_all_listened = had && tracks.is_empty() && page.more.is_none();
-            }
+            page_mut.sections.retain(|s| !s.is_empty());
+        } else if page.sections.iter().any(Section::is_empty) {
+            Rc::make_mut(&mut page).sections.retain(|s| !s.is_empty());
         }
-        page.sections.retain(|s| !s.is_empty());
     }
 
     let mut podcasts_new_episodes = None;
     if *route == Route::LibraryPodcasts {
+        let page_mut = Rc::make_mut(&mut page);
         let continue_title = tr!("Continue listening");
-        page.sections
+        page_mut
+            .sections
             .retain(|s| !matches!(s, Section::Tracks { title, .. } if title == continue_title));
         let mut continue_ids = HashSet::new();
         let continue_tracks: Vec<Track> = state
@@ -752,7 +999,8 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
             .cloned()
             .collect();
         let new_ep_title = tr!("New episodes");
-        for section in &mut page.sections {
+        let is_whole = page_mut.more.is_none();
+        for section in &mut page_mut.sections {
             match section {
                 Section::Tracks { title, tracks, .. } if title == new_ep_title => {
                     tracks.retain(|t| {
@@ -762,7 +1010,7 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
                 }
                 Section::Cards { cards, .. } => {
                     cards.retain(|c| !matches!(c.id.as_str(), "RDPN" | "SE"));
-                    if page.more.is_none() {
+                    if is_whole {
                         sort_cards(
                             cards,
                             LibraryList::Podcasts,
@@ -773,9 +1021,9 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
                 _ => {}
             }
         }
-        page.sections.retain(|s| !s.is_empty());
+        page_mut.sections.retain(|s| !s.is_empty());
         if !continue_tracks.is_empty() {
-            page.sections.insert(
+            page_mut.sections.insert(
                 0,
                 Section::Tracks {
                     title: continue_title.to_owned(),
@@ -785,7 +1033,7 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
                 },
             );
         }
-        podcasts_new_episodes = page
+        podcasts_new_episodes = page_mut
             .sections
             .iter()
             .position(|s| matches!(s, Section::Tracks { title, .. } if title == new_ep_title));
@@ -809,13 +1057,14 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
             .map(|c| c.id.as_str())
             .collect();
         let mut sort_albums_by_artist = false;
-        let more = page.more.as_ref();
-        for section in &mut page.sections {
+        let Page { sections, more, .. } = Rc::make_mut(&mut page);
+        let more_ref = more.as_ref();
+        for section in sections.iter_mut() {
             let Some(list) = section_library_list(route, section) else {
                 continue;
             };
             let sort = state.settings.library_sort(list);
-            let complete = more_complete(more, list_card_kind(list));
+            let complete = more_complete(more_ref, list_card_kind(list));
             match section {
                 Section::Cards { cards, .. } => {
                     if list == LibraryList::Playlists {
@@ -839,11 +1088,11 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
             }
         }
         if sort_albums_by_artist {
-            api::sort_by_artist(&mut page.sections);
+            api::sort_by_artist(sections);
         }
         // Keep Playlists title row on signed-in Library so its action bar stays reachable.
         let playlists_title = tr!("Playlists");
-        page.sections.retain(|s| {
+        sections.retain(|s| {
             !s.is_empty()
                 || (*route == Route::Library
                     && matches!(s, Section::Cards { title, .. } if title == playlists_title))
@@ -852,6 +1101,7 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
 
     let mut explore_empty_note = None;
     if *route == Route::Explore {
+        let page_mut = Rc::make_mut(&mut page);
         let filter_artists =
             state.signed_in && state.settings.new_releases == NewReleases::YourArtists;
         let albums_title = tr!("New albums & singles");
@@ -877,7 +1127,7 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
                     || (has_liked && state.liked_artist_ids.contains(id))
             };
             let radar_cards = explore_radar_cards(state.account);
-            for section in &mut page.sections {
+            for section in &mut page_mut.sections {
                 match section {
                     Section::Cards { title, cards, .. } if title == albums_title => {
                         let mut seen = HashSet::new();
@@ -908,14 +1158,14 @@ fn transform_page(state: &State, mut page: Page) -> Transformed {
                 }
             }
         } else {
-            for section in &mut page.sections {
+            for section in &mut page_mut.sections {
                 if let Section::Tracks { title, tracks, .. } = section
                     && title == videos_title
                 {
                     tracks.truncate(EXPLORE_VIDEOS);
                 }
             }
-            page.sections.retain(|s| !s.is_empty());
+            page_mut.sections.retain(|s| !s.is_empty());
         }
     }
 
@@ -1054,18 +1304,14 @@ fn title_meta_for(
 struct Built {
     rows: Vec<RowItem>,
     card_art: Vec<ModelArt<CardItem>>,
-    track_art: Vec<ModelArt<TrackItem>>,
     /// Home's titled song sections become shelves that scroll sideways.
     shelves: bool,
-    /// Card grids on scroll-paged routes stay lazy so `on_grid_lines` drives `more_near`.
-    scroll_paged: bool,
 }
 
 impl Built {
     fn new(route: &Route) -> Self {
         Self {
             shelves: *route == Route::Home,
-            scroll_paged: route.pages_on_scroll(),
             ..Default::default()
         }
     }
@@ -1106,8 +1352,7 @@ impl Built {
             return;
         }
         match section {
-            // A shelf makes all its rows, in view or not, so its art loads up
-            // front as a card row's does.
+            // Song shelves load only the columns near the viewport via grid-lines.
             Section::Tracks { tracks, .. } if self.shelves && !meta.title.is_empty() => {
                 let model = ModelRc::new(VecModel::from(
                     tracks
@@ -1124,11 +1369,10 @@ impl Built {
                         })
                         .collect::<Vec<_>>(),
                 ));
-                self.track_art
-                    .push((model.clone(), track_thumbs(tracks), images::ROW));
                 self.rows.push(RowItem {
                     kind: RowKind::Songs,
                     tracks: model,
+                    lazy_art: true,
                     section: section_index as i32,
                     ..Default::default()
                 });
@@ -1180,11 +1424,13 @@ impl Built {
                             false,
                         )
                     };
-                let lazy = is_lazy(shown, row_kind, self.scroll_paged);
-                let model = card_model(shown, layout, lazy, meta.local_playlist_cards);
-                if !lazy {
+                let lazy = is_lazy(row_kind);
+                let edge = row_card_edge(row_kind, compact_grid, layout);
+                let needs_art = !matches!(row_kind, RowKind::Chips | RowKind::Tiles);
+                let model = card_model(shown, edge, lazy || !needs_art, meta.local_playlist_cards);
+                if !lazy && needs_art {
                     self.card_art
-                        .push((model.clone(), card_thumbs(shown), card_edge(layout)));
+                        .push((model.clone(), card_thumbs(shown), edge));
                 }
                 self.rows.push(RowItem {
                     kind: row_kind,
@@ -1272,9 +1518,7 @@ impl Built {
             ..Default::default()
         });
         let items: Vec<CardItem> = playlists.iter().map(local_playlist_card_item).collect();
-        let thumbs: Vec<Option<String>> = playlists.iter().map(local_playlist_thumb).collect();
         let model = ModelRc::new(VecModel::from(items));
-        self.card_art.push((model.clone(), thumbs, images::CARD));
         let (kind, compact_grid) = match state.settings.library_layout {
             LibraryLayout::Grid => (RowKind::Grid, false),
             LibraryLayout::Compact => (RowKind::Grid, true),
@@ -1283,6 +1527,7 @@ impl Built {
         self.rows.push(RowItem {
             kind,
             cards: model,
+            lazy_art: true,
             compact_grid,
             section: LOCAL_PLAYLISTS,
             ..Default::default()
@@ -1311,7 +1556,7 @@ fn page_inner_width(ui: &AppWindow) -> f32 {
 }
 
 impl App {
-    pub(in crate::app) fn show_page(self: &Rc<Self>, page: Page) {
+    pub(in crate::app) fn show_page(self: &Rc<Self>, page: Rc<Page>) {
         let transformed = transform_page(&self.state.borrow(), page);
         self.show_transformed(transformed);
     }
@@ -1326,8 +1571,8 @@ impl App {
             let cached = state
                 .page_cache
                 .get(&state.route)
-                .map(|(page, _)| page.clone());
-            let current_whole = state.page.more.is_none().then(|| state.page.clone());
+                .map(|(page, _)| Rc::clone(page));
+            let current_whole = state.page.more.is_none().then(|| Rc::clone(&state.page));
             (state.route.clone(), state.signed_in, cached, current_whole)
         };
         match route {
@@ -1376,7 +1621,7 @@ impl App {
 
         let page = &transformed.page;
         let header_edge = header_edge(page.header.as_ref());
-        let (section_scroll_rows, letter_index) = {
+        let (header_data, section_scroll_rows, letter_index) = {
             let state = self.state.borrow();
             let has_nav_chips = route == Route::Library && signed_in;
             if has_nav_chips {
@@ -1391,6 +1636,7 @@ impl App {
             let downloads = &state.downloads;
             // A search's header is its top artist's banner, standing for its card.
             let led = matches!(route, Route::Search(..)) && page.header.is_some();
+            let mut header_data = HeaderData::default();
             if let Some(header) = &page.header {
                 let tracks = page.header_tracks();
                 let has_tracks = !tracks.is_empty();
@@ -1416,14 +1662,14 @@ impl App {
                     Route::Podcast(id) if state.settings.oldest_first_shows.contains(id)
                 );
                 let is_podcast_show = matches!(route, Route::Podcast(_));
-                built.rows.push(RowItem {
-                    kind: RowKind::Header,
+                header_data = HeaderData {
                     label: s(&header.label),
                     title: s(&header.title),
                     subtitle: s(&header.subtitle),
                     meta: s(&header.meta),
                     description: s(header.description.as_deref().unwrap_or("")),
                     art: images::cached_or_empty(header.thumb.as_deref(), header_edge),
+                    backdrop: Image::default(),
                     round: header.round,
                     banner: header.banner,
                     icon: s(match route {
@@ -1462,6 +1708,9 @@ impl App {
                     oldest_first,
                     hides_listened: is_podcast_show && state.settings.hides_listened,
                     can_sort_oldest: is_podcast_show && transformed.can_sort_oldest,
+                };
+                built.rows.push(RowItem {
+                    kind: RowKind::Header,
                     ..Default::default()
                 });
             }
@@ -1511,11 +1760,12 @@ impl App {
                 Vec::new()
             };
             let letters = compute_letter_index(&route, page, &state);
-            (scroll_rows, letters)
+            (header_data, scroll_rows, letters)
         };
 
         let page = transformed.page;
         let ui = self.ui();
+        apply_header_data(&ui, header_data);
         let header_thumb = page.header.as_ref().and_then(|h| h.thumb.clone());
         ui.set_page_title(s(page.header.as_ref().map_or("", |h| h.title.as_str())));
         ui.set_page_can_play(!page.header_tracks().is_empty());
@@ -1536,12 +1786,7 @@ impl App {
             state.restore_scroll.take()
         };
         self.offer_edits();
-        let Built {
-            rows,
-            card_art,
-            track_art,
-            ..
-        } = built;
+        let Built { rows, card_art, .. } = built;
         // Shown again in place, as a refresh does, the rows keep their model.
         // Any other page gets a new one, as Slint's ListView keeps where the old
         // rows were scrolled through a reset and can open it part-way down.
@@ -1549,6 +1794,7 @@ impl App {
         self.row_art.reset();
         // Rows are made afresh either way, so lazy grids say their lines again.
         self.grid_lines.borrow_mut().clear();
+        LAZY_ART.with_borrow_mut(LazyArtState::clear_all);
         if in_place {
             self.rows().set_vec(rows);
         } else {
@@ -1576,8 +1822,12 @@ impl App {
         }
 
         self.load_header_art(header_thumb, header_edge, generation);
-        self.load_art(card_art, track_art, generation);
+        self.load_art(card_art, generation);
+        let is_home = route == Route::Home;
         self.follow_more(route, generation, more, true);
+        if is_home {
+            self.preload_home_shelves(generation, 0);
+        }
     }
 
     /// Saves a Library section sort or Explore's "Your artists" toggle, skipping refetch when possible.
@@ -1871,66 +2121,64 @@ impl App {
                 .header
                 .as_ref()
                 .and_then(|h| h.thumb.clone());
-            if !on_page(generation)(app) || shown.as_deref() != Some(url.as_str()) {
+            let ui = app.ui();
+            if !on_page(generation)(app)
+                || ui.get_page_loading()
+                || !ui.get_page_error().is_empty()
+                || shown.as_deref() != Some(url.as_str())
+            {
                 return;
             }
             if let Some(color) = images::accent(&url, edge) {
-                app.ui().set_accent(color);
+                ui.set_accent(color);
             }
-            if let Some(index) = app.find_row(RowKind::Header) {
-                let mut row = app.rows().row_data(index).unwrap_or_default();
-                row.art = image;
-                row.backdrop = images::backdrop(&url, edge).unwrap_or_default();
-                app.rows().set_row_data(index, row);
+            if app.find_row(RowKind::Header).is_some() {
+                let hdr = ui.global::<PageHeaderState>();
+                hdr.set_art(image);
+                hdr.set_backdrop(images::backdrop(&url, edge).unwrap_or_default());
             }
         });
     }
 
-    /// Loads the shown page's header, card and shelf art again, as the page first
-    /// did, once the window that let go of it is shown.
+    // Reloads header, eager top-card, and visible lazy artwork once a hidden window returns.
     pub(in crate::app) fn load_page_art(self: &Rc<Self>) {
+        let ui = self.ui();
+        if ui.get_page_loading() || !ui.get_page_error().is_empty() {
+            return;
+        }
         let (generation, thumb, edge) = {
             let state = self.state.borrow();
             let header = state.page.header.as_ref();
             let thumb = header.and_then(|h| h.thumb.clone());
             (state.page_generation, thumb, header_edge(header))
         };
-        let (mut card_art, mut track_art) = (Vec::new(), Vec::new());
+        LAZY_ART.with_borrow_mut(LazyArtState::clear_loaded);
+        let mut card_art = Vec::new();
         {
             let state = self.state.borrow();
             for row in self.rows().iter() {
-                if row.section == LOCAL_PLAYLISTS && row.cards.row_count() > 0 && !row.lazy_art {
-                    let thumbs: Vec<Option<String>> = state
-                        .local_library
-                        .playlists()
-                        .iter()
-                        .take(row.cards.row_count())
-                        .map(local_playlist_thumb)
-                        .collect();
-                    card_art.push((row.cards, thumbs, images::CARD));
+                if row.section < 0
+                    || row.lazy_art
+                    || row.cards.row_count() == 0
+                    || matches!(row.kind, RowKind::Chips | RowKind::Tiles)
+                {
                     continue;
                 }
-                if row.section < 0 {
-                    continue;
-                }
-                match state.page.sections.get(row.section as usize) {
-                    Some(Section::Cards { cards, layout, .. })
-                        if row.cards.row_count() > 0 && !row.lazy_art =>
-                    {
-                        let n = row.cards.row_count().min(cards.len());
-                        card_art.push((row.cards, card_thumbs(&cards[..n]), card_edge(layout)));
-                    }
-                    Some(Section::Tracks { tracks, .. }) if row.kind == RowKind::Songs => {
-                        track_art.push((row.tracks, track_thumbs(tracks), images::ROW));
-                    }
-                    _ => {}
+                if let Some(Section::Cards { cards, layout, .. }) =
+                    state.page.sections.get(row.section as usize)
+                {
+                    let n = row.cards.row_count().min(cards.len());
+                    card_art.push((
+                        row.cards,
+                        card_thumbs(&cards[..n]),
+                        row_card_edge(row.kind, row.compact_grid, layout),
+                    ));
                 }
             }
         }
         self.load_header_art(thumb, edge, generation);
-        self.load_art(card_art, track_art, generation);
+        self.load_art(card_art, generation);
         self.load_grids();
-        self.show_pins();
     }
 
     /// Shows Library's Pinned row as the pins now are, in place, so the rest
@@ -1942,11 +2190,10 @@ impl App {
             return;
         }
         let mut built = Built::new(&Route::Library);
-        let generation = {
+        {
             let state = self.state.borrow();
             built.pins(&state, &state.page.sections);
-            state.page_generation
-        };
+        }
         let rows = self.rows();
         let start = usize::from(
             rows.row_data(0)
@@ -1959,7 +2206,10 @@ impl App {
         if old == new && new > 0 {
             // The same title and a carousel, so nothing moves.
             if let Some(carousel) = built.rows.pop() {
-                rows.set_row_data(start + new - 1, carousel);
+                let pin_row = start + new - 1;
+                rows.set_row_data(pin_row, carousel);
+                LAZY_ART.with_borrow_mut(|lazy| lazy.clear_row_tracking(pin_row));
+                self.load_grid(pin_row);
             }
         } else if old != new {
             // Slint keeps rows on screen still through rows changed above them,
@@ -1988,21 +2238,14 @@ impl App {
             if let Some(scroll) = pins_scroll(first_shown, scroll, added) {
                 ui.set_page_scroll(scroll);
             }
-            // Lazy grids say where they are by their row, which moved.
+            // Drop removed pin-row ranges and shift rows below them to their new indices.
             let moved = (self.grid_lines.take().into_iter())
-                .map(|(row, lines)| {
-                    let row = if row >= start {
-                        (row + new).saturating_sub(old)
-                    } else {
-                        row
-                    };
-                    (row, lines)
-                })
+                .filter_map(|(row, lines)| Some((remap_row_index(row, start, old, new)?, lines)))
                 .collect();
             *self.grid_lines.borrow_mut() = moved;
+            LAZY_ART.with_borrow_mut(|lazy| lazy.remap_rows(start, old, new));
             self.load_grids();
         }
-        self.load_art(built.card_art, Vec::new(), generation);
     }
 
     pub(in crate::app) fn find_row(&self, kind: RowKind) -> Option<usize> {
@@ -2010,31 +2253,16 @@ impl App {
             .find(|&i| self.rows().row_data(i).is_some_and(|r| r.kind == kind))
     }
 
-    /// Loads card rows' and song shelves' artwork into their models.
-    fn load_art(
-        self: &Rc<Self>,
-        cards: Vec<ModelArt<CardItem>>,
-        tracks: Vec<ModelArt<TrackItem>>,
-        generation: u64,
-    ) {
-        self.load_model_art(cards, generation, |card, image| card.art = image);
-        self.load_model_art(tracks, generation, |track, image| track.art = image);
-    }
-
-    fn load_model_art<T: Clone + 'static>(
-        self: &Rc<Self>,
-        art: Vec<ModelArt<T>>,
-        generation: u64,
-        set: fn(&mut T, Image),
-    ) {
-        for (model, urls, edge) in art {
+    // Loads eager non-lazy card artwork (such as search's single TopResult card).
+    fn load_art(self: &Rc<Self>, cards: Vec<ModelArt<CardItem>>, generation: u64) {
+        for (model, urls, edge) in cards {
             for (i, url) in urls.into_iter().enumerate() {
                 let model = model.clone();
                 self.load_image_while(url, edge, on_page(generation), move |app, image| {
                     if on_page(generation)(app)
                         && let Some(mut item) = model.row_data(i)
                     {
-                        set(&mut item, image);
+                        item.art = image;
                         model.set_row_data(i, item);
                     }
                 });
@@ -2094,9 +2322,32 @@ impl App {
         );
     }
 
-    /// Lazy grid `row` has cards `first` up to `end` near the screen.
+    // Handles viewport updates for lazy grids, carousels, card lists, song shelves, and sidebar rows.
     pub(in crate::app) fn on_grid_lines(self: &Rc<Self>, row: i32, first: i32, end: i32) {
+        if row == SIDEBAR_ROW {
+            if let Ok(index) = usize::try_from(first) {
+                self.on_sidebar_art(index);
+            }
+            return;
+        }
         let [row, first, end] = [row, first, end].map(|n| usize::try_from(n).unwrap_or(0));
+        if first >= end {
+            let had = self.grid_lines.borrow_mut().remove(&row).is_some();
+            if !had && !LAZY_ART.with_borrow(|lazy| lazy.has_row(row)) {
+                return;
+            }
+            let generation = self.state.borrow().page_generation;
+            let app = Rc::clone(self);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if app.state.borrow().page_generation != generation {
+                    return;
+                }
+                if !app.grid_lines.borrow().contains_key(&row) {
+                    app.clear_lazy_row(row);
+                }
+            });
+            return;
+        }
         let was = self.grid_lines.borrow_mut().insert(row, (first, end));
         // `first` and `end` often say the same change twice.
         if was == Some((first, end)) {
@@ -2109,60 +2360,37 @@ impl App {
             if app.state.borrow().page_generation != generation {
                 return;
             }
-            app.load_grid(row, was);
+            app.load_grid(row);
             app.more_near_grid(row, end);
         });
+    }
+
+    fn clear_lazy_row(&self, row: usize) {
+        let cleared = LAZY_ART.with_borrow_mut(|lazy| lazy.drop_row(row));
+        if !cleared.is_empty()
+            && let Some(item) = self.rows().row_data(row)
+        {
+            clear_row_indices(&item, &cleared);
+        }
     }
 
     fn load_grids(self: &Rc<Self>) {
         let rows: Vec<usize> = self.grid_lines.borrow().keys().copied().collect();
         for row in rows {
-            self.load_grid(row, None);
+            self.load_grid(row);
         }
     }
 
-    /// Loads art for lazy grid `row`'s cards newly near the screen (since `was`)
-    /// and lets go of those now far off; none while the window is hidden.
-    fn load_grid(self: &Rc<Self>, row: usize, was: Option<(usize, usize)>) {
-        if self.art_hidden.get() {
-            return;
-        }
-        let Some((first, end)) = self.grid_lines.borrow().get(&row).copied() else {
-            return;
-        };
-        let Some(item) = self.rows().row_data(row).filter(|r| r.lazy_art) else {
-            return;
-        };
-        let (cards, keeps) = (item.cards, grid_keeps(first, end));
-        // A lazy grid starts bare and art lands only within where it last said
-        // it was, so only those cards can need letting go of.
-        let held = was.map_or(0..0, |(first, end)| grid_keeps(first, end));
-        for i in held.start..held.end.min(cards.row_count()) {
-            if !keeps.contains(&i)
-                && let Some(mut card) = cards.row_data(i).filter(|c| c.art.size().width > 0)
-            {
-                card.art = Image::default();
-                cards.set_row_data(i, card);
-            }
-        }
-        let (generation, wanted) = {
-            let state = self.state.borrow();
-            let Some(Section::Cards { cards: page, .. }) =
-                state.page.sections.get(item.section as usize)
-            else {
-                return;
-            };
-            // A card whose art failed stays blank until it nears the screen anew.
-            let wanted: Vec<_> = newly_near(first, end.min(cards.row_count()), was)
-                .filter_map(|i| {
-                    let card = cards.row_data(i).filter(|c| c.art.size().width == 0)?;
-                    Some((i, card.id, page.get(i).and_then(|c| c.thumb.clone())))
-                })
-                .collect();
-            (state.page_generation, wanted)
-        };
+    // Loads lazy artwork items for `row`, clearing `requested` if any fetch fails or drops.
+    fn load_lazy_entries(
+        self: &Rc<Self>,
+        row: usize,
+        generation: u64,
+        edge: u32,
+        wanted: Vec<(usize, SharedString, String)>,
+        apply: impl Fn(&Rc<Self>, usize, &SharedString, Image) -> bool + Clone + 'static,
+    ) {
         for (i, id, url) in wanted {
-            // Skipped once scrolled far past before its turn comes.
             let still = move |app: &Rc<Self>| {
                 on_page(generation)(app)
                     && app
@@ -2171,21 +2399,250 @@ impl App {
                         .get(&row)
                         .is_some_and(|&(first, end)| grid_keeps(first, end).contains(&i))
             };
-            let cards = cards.clone();
-            self.load_image_while(url, images::CARD, still, move |app, image| {
-                // Only on that card, should a reorder have moved another in, and
-                // while its grid is still that row, as Pinned's rows move them.
-                if still(app)
-                    && app.rows().row_data(row).is_some_and(|r| r.cards == cards)
-                    && let Some(mut card) = cards
-                        .row_data(i)
-                        .filter(|c| c.id == id && c.art.size().width == 0)
-                {
-                    card.art = image;
-                    cards.set_row_data(i, card);
-                }
-            });
+            let apply = apply.clone();
+            self.load_image_or(
+                Some(url),
+                edge,
+                still,
+                move |app, image| {
+                    if still(app) && apply(app, i, &id, image) {
+                        LAZY_ART.with_borrow_mut(|lazy| lazy.mark_populated(row, i));
+                    } else if app.state.borrow().page_generation == generation {
+                        LAZY_ART.with_borrow_mut(|lazy| lazy.clear_requested(row, i));
+                    }
+                },
+                move |app| {
+                    if app.state.borrow().page_generation == generation {
+                        LAZY_ART.with_borrow_mut(|lazy| lazy.clear_requested(row, i));
+                    }
+                },
+            );
         }
+    }
+
+    // Loads visible art for a lazy row, releases off-range items, and evicts off-screen rows.
+    fn load_grid(self: &Rc<Self>, row: usize) {
+        if self.art_hidden.get() {
+            return;
+        }
+        let Some((first, end)) = self.grid_lines.borrow().get(&row).copied() else {
+            return;
+        };
+        let rows_model = self.rows();
+        let Some(item) = rows_model.row_data(row).filter(|r| r.lazy_art) else {
+            return;
+        };
+        let keeps = grid_keeps(first, end);
+        let is_songs = item.kind == RowKind::Songs;
+        let count = if is_songs {
+            item.tracks.row_count()
+        } else {
+            item.cards.row_count()
+        };
+        let stale = LAZY_ART.with_borrow_mut(|lazy| lazy.prune_row(row, &keeps, count));
+        clear_row_indices(&item, &stale);
+        if keeps.is_empty() {
+            self.grid_lines.borrow_mut().remove(&row);
+            self.clear_lazy_row(row);
+            return;
+        }
+        let ui = self.ui();
+        let (_, view_h) = page_viewport(&ui);
+        let cap = max_lazy_rows(view_h);
+        let evicted = {
+            let lines = self.grid_lines.borrow();
+            LAZY_ART.with_borrow_mut(|lazy| {
+                lazy.touch_and_evict(row, cap, |old| {
+                    lines.contains_key(&old) && old.abs_diff(row) <= cap * 2
+                })
+            })
+        };
+        if !evicted.is_empty() {
+            {
+                let mut lines = self.grid_lines.borrow_mut();
+                for (old_row, _) in &evicted {
+                    lines.remove(old_row);
+                }
+            }
+            for (old_row, indices) in evicted {
+                if let Some(old_item) = rows_model.row_data(old_row) {
+                    clear_row_indices(&old_item, &indices);
+                }
+            }
+        }
+        let visible_end = end.min(count);
+        if is_songs {
+            let tracks = item.tracks;
+            let (generation, wanted) = {
+                let state = self.state.borrow();
+                let Some(Section::Tracks { tracks: page, .. }) = usize::try_from(item.section)
+                    .ok()
+                    .and_then(|s| state.page.sections.get(s))
+                else {
+                    return;
+                };
+                let wanted: Vec<_> = LAZY_ART.with_borrow_mut(|lazy| {
+                    (first..visible_end)
+                        .filter_map(|i| {
+                            let track = tracks.row_data(i).filter(|t| t.art.size().width == 0)?;
+                            let url = page.get(i).and_then(|t| t.thumb.clone())?;
+                            lazy.mark_requested(row, i).then_some((i, track.id, url))
+                        })
+                        .collect()
+                });
+                (state.page_generation, wanted)
+            };
+            self.load_lazy_entries(
+                row,
+                generation,
+                images::ROW,
+                wanted,
+                move |app, i, id, image| {
+                    if app.rows().row_data(row).is_some_and(|r| r.tracks == tracks)
+                        && let Some(mut track) = tracks
+                            .row_data(i)
+                            .filter(|t| t.id == *id && t.art.size().width == 0)
+                    {
+                        track.art = image;
+                        tracks.set_row_data(i, track);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
+            return;
+        }
+        let cards = item.cards;
+        let (generation, edge, wanted) = {
+            let state = self.state.borrow();
+            let (edge, thumbs): (u32, Vec<Option<String>>) = if item.section == PINNED {
+                let mut pinned = pinned_cards(&state.settings.pinned, &state.page.sections);
+                if state.settings.hides_podcasts {
+                    pinned.retain(|c| !c.is_podcast());
+                }
+                (
+                    images::CARD,
+                    (first..visible_end)
+                        .map(|i| pinned.get(i).and_then(|c| c.thumb.clone()))
+                        .collect(),
+                )
+            } else if item.section == LOCAL_PLAYLISTS {
+                let playlists = state.local_library.playlists();
+                (
+                    row_card_edge(item.kind, item.compact_grid, &CardLayout::Grid),
+                    (first..visible_end)
+                        .map(|i| playlists.get(i).and_then(local_playlist_thumb))
+                        .collect(),
+                )
+            } else {
+                let Some(Section::Cards {
+                    cards: page,
+                    layout,
+                    ..
+                }) = usize::try_from(item.section)
+                    .ok()
+                    .and_then(|s| state.page.sections.get(s))
+                else {
+                    return;
+                };
+                (
+                    row_card_edge(item.kind, item.compact_grid, layout),
+                    (first..visible_end)
+                        .map(|i| page.get(i).and_then(|c| c.thumb.clone()))
+                        .collect(),
+                )
+            };
+            let wanted: Vec<_> = LAZY_ART.with_borrow_mut(|lazy| {
+                (first..visible_end)
+                    .zip(thumbs)
+                    .filter_map(|(i, url)| {
+                        let url = url?;
+                        let card = cards.row_data(i).filter(|c| c.art.size().width == 0)?;
+                        lazy.mark_requested(row, i).then_some((i, card.id, url))
+                    })
+                    .collect()
+            });
+            (state.page_generation, edge, wanted)
+        };
+        self.load_lazy_entries(row, generation, edge, wanted, move |app, i, id, image| {
+            if app.rows().row_data(row).is_some_and(|r| r.cards == cards)
+                && let Some(mut card) = cards
+                    .row_data(i)
+                    .filter(|c| c.id == *id && c.art.size().width == 0)
+            {
+                card.art = image;
+                cards.set_row_data(i, card);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    // Gently pre-warms Home shelves' visible covers before scrolling so first scroll stays smooth.
+    fn preload_home_shelves(self: &Rc<Self>, generation: u64, from_row: usize) {
+        if !on_page(generation)(self) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let delay = if from_row == 0 {
+            Duration::from_millis(120)
+        } else {
+            Duration::from_millis(30)
+        };
+        slint::Timer::single_shot(delay, move || {
+            let Some(app) = weak.upgrade() else { return };
+            if !on_page(generation)(&app) || app.state.borrow().route != Route::Home {
+                return;
+            }
+            let ui = app.ui();
+            let (_, view_h) = page_viewport(&ui);
+            let cap = max_lazy_rows(view_h);
+            let loaded_rows = LAZY_ART.with_borrow(|lazy| lazy.order.len());
+            if loaded_rows >= cap {
+                return;
+            }
+            let inner = page_inner_width(&ui);
+            let rows = app.rows();
+            let total = rows.row_count();
+            for r in from_row..total {
+                let Some(item) = rows.row_data(r).filter(|row| row.lazy_art) else {
+                    continue;
+                };
+                let end = match item.kind {
+                    RowKind::Carousel => {
+                        let count = item.cards.row_count();
+                        (((inner / 192.0).ceil() as usize) + 2).min(count)
+                    }
+                    RowKind::Songs => {
+                        let count = item.tracks.row_count();
+                        let shown = ((inner + 16.0) / 356.0).floor().max(1.0) as usize;
+                        ((shown + 1) * 4).min(count)
+                    }
+                    _ => continue,
+                };
+                if end == 0 {
+                    continue;
+                }
+                let inserted = {
+                    let mut lines = app.grid_lines.borrow_mut();
+                    if let std::collections::hash_map::Entry::Vacant(e) = lines.entry(r) {
+                        e.insert((0, end));
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if inserted {
+                    app.load_grid(r);
+                    if r + 1 < total {
+                        app.preload_home_shelves(generation, r + 1);
+                    }
+                    return;
+                }
+            }
+        });
     }
 
     /// Unpauses and drains remaining batches when a sort toggle requires the full list.
@@ -2247,7 +2704,12 @@ impl App {
         if self.art_hidden.get() {
             return;
         }
-        let Some(count) = self.rows().row_data(row).map(|r| r.cards.row_count()) else {
+        let Some(count) = self
+            .rows()
+            .row_data(row)
+            .filter(|r| matches!(r.kind, RowKind::Grid | RowKind::CardList))
+            .map(|r| r.cards.row_count())
+        else {
             return;
         };
         if count == 0 || end < count {
@@ -2272,10 +2734,9 @@ impl App {
             let cached = state.page_cache.get(&route);
             // Step from the raw cached copy so display filters/sorts never leak into continuations.
             let page = match cached {
-                Some((page, _)) => page,
-                None => &state.page,
-            }
-            .clone();
+                Some((page, _)) => (**page).clone(),
+                None => (*state.page).clone(),
+            };
             (page, state.account, edits, cached.map(|(_, s)| s.version))
         };
         let shown = page.sections.len();
@@ -2300,12 +2761,16 @@ impl App {
                 {
                     let state = app.state.borrow();
                     let live = if current {
-                        Some(&state.page)
+                        Some(state.page.as_ref())
                     } else {
-                        state.page_cache.get(&route).map(|(cached, _)| cached)
+                        state
+                            .page_cache
+                            .get(&route)
+                            .map(|(cached, _)| cached.as_ref())
                     };
                     keep_library_state(&mut page, live);
                 }
+                let page = Rc::new(page);
                 if route == Route::Home {
                     if current {
                         app.complete_home(&page, shown, whole);
@@ -2322,12 +2787,7 @@ impl App {
                         && let Some((cached, stamp)) = state.page_cache.get_mut(&route)
                         && Some(stamp.version) == taken_version
                     {
-                        // Not on screen, it is needed only here.
-                        *cached = if current {
-                            page.clone()
-                        } else {
-                            std::mem::take(&mut page)
-                        };
+                        *cached = Rc::clone(&page);
                         stamp.version = next_version;
                         if route.pages_on_scroll() {
                             stamp.mark_fresh();
@@ -2362,6 +2822,7 @@ impl App {
             let Some((cached, _)) = state.page_cache.get_mut(&Route::Home) else {
                 return;
             };
+            let cached = Rc::make_mut(cached);
             cached
                 .sections
                 .extend(page.sections.iter().skip(shown).cloned());
@@ -2375,7 +2836,13 @@ impl App {
 
     /// Shows tracks or cards added to the shown sections, re-applying whole-list sorts and
     /// HUD indices cleanly once a page finishes loading.
-    fn extend_page(self: &Rc<Self>, raw_page: Page, route: Route, generation: u64, whole: bool) {
+    fn extend_page(
+        self: &Rc<Self>,
+        raw_page: Rc<Page>,
+        route: Route,
+        generation: u64,
+        whole: bool,
+    ) {
         // Once a Library, Podcast or own-playlist page finishes loading, redrawing in place
         // applies whole-list sorting, oldest-first ordering, `can_dedup` and the letter HUD.
         let redraw_when_whole = raw_page.more.is_none()
@@ -2461,7 +2928,7 @@ impl App {
             {
                 let state = self.state.borrow();
                 let stub = Transformed {
-                    page: page.clone(),
+                    page: Rc::clone(&page),
                     can_sort_oldest: false,
                     podcasts_new_episodes: None,
                     explore_empty_note: None,
@@ -2474,26 +2941,26 @@ impl App {
                     built.section(section_index, section, meta, &state);
                 }
             }
-            let Built {
-                rows,
-                card_art,
-                track_art,
-                ..
-            } = built;
+            let Built { rows, card_art, .. } = built;
             added.extend(rows.iter().map(|r| (r.cards.clone(), 0)));
             self.rows().extend(rows);
-            self.load_art(card_art, track_art, generation);
+            self.load_art(card_art, generation);
         }
 
+        let is_home = route == Route::Home;
+        let more_sections = page.sections.len() > shown_sections;
         let more = page.more.is_some();
         self.state.borrow_mut().page = page;
         // Once the page holds their cards' artwork.
         for &row in &lazy_rows {
-            self.load_grid(row, None);
+            self.load_grid(row);
         }
         self.mark_cards(added.into_iter());
         self.header_changed();
         self.follow_more(route, generation, more, whole);
+        if is_home && more_sections {
+            self.preload_home_shelves(generation, 0);
+        }
         if more {
             for row in lazy_rows {
                 if let Some((_, end)) = self.grid_lines.borrow().get(&row).copied() {
@@ -2536,9 +3003,9 @@ impl App {
             }) else {
                 continue;
             };
-            let lazy = is_lazy(slice, row.kind, route.pages_on_scroll());
-            // Grown long, a grid starts again bare, so art still on its way to
-            // its cards lands on none, and only those near the screen get theirs.
+            let lazy = is_lazy(row.kind);
+            let edge = row_card_edge(row.kind, row.compact_grid, layout);
+            let needs_art = !matches!(row.kind, RowKind::Chips | RowKind::Tiles);
             let mut changed = row.lazy_art != lazy;
             row.lazy_art = lazy;
             // Grown in place, so the cards shown and what lies below stay put.
@@ -2550,29 +3017,28 @@ impl App {
                 model.extend(
                     slice[shown..]
                         .iter()
-                        .map(|c| section_card(c, layout, lazy, false)),
+                        .map(|c| section_card(c, edge, lazy || !needs_art, false)),
                 );
                 from = shown;
             } else {
-                row.cards = card_model(slice, layout, lazy, false);
+                row.cards = card_model(slice, edge, lazy || !needs_art, false);
                 changed = true;
             }
             let model = row.cards.clone();
             added.push((model.clone(), from));
             if changed {
                 self.rows().set_row_data(at, row);
+                if lazy {
+                    LAZY_ART.with_borrow_mut(|lazy| lazy.clear_row_tracking(at));
+                }
             }
             if lazy {
                 lazy_rows.push(at);
-            } else {
+            } else if needs_art {
                 // Those shown have theirs.
                 let mut urls = vec![None; from];
                 urls.extend(slice[from..].iter().map(|c| c.thumb.clone()));
-                self.load_art(
-                    vec![(model, urls, card_edge(layout))],
-                    Vec::new(),
-                    generation,
-                );
+                self.load_art(vec![(model, urls, edge)], generation);
             }
         }
         (lazy_rows, added)
@@ -2595,15 +3061,14 @@ impl App {
             && state.page.more.is_none();
         drop(state);
 
-        self.ui().set_page_title(title.clone());
-        if let Some(i) = self.find_row(RowKind::Header)
-            && let Some(mut row) = self.rows().row_data(i)
-        {
-            row.title = title;
-            row.meta = meta;
-            row.downloaded = downloaded;
-            row.can_dedup = can_dedup;
-            self.rows().set_row_data(i, row);
+        let ui = self.ui();
+        ui.set_page_title(title.clone());
+        if self.find_row(RowKind::Header).is_some() {
+            let hdr = ui.global::<PageHeaderState>();
+            hdr.set_title(title);
+            hdr.set_meta(meta);
+            hdr.set_downloaded(downloaded);
+            hdr.set_can_dedup(can_dedup);
         }
     }
 }
@@ -2664,15 +3129,83 @@ mod tests {
 
     #[test]
     fn lazy_grids_keep_art_a_little_past_the_screen() {
-        assert_eq!(grid_keeps(80, 160), 60..180);
-        assert_eq!(grid_keeps(0, 40), 0..50, "none before the first");
+        assert_eq!(grid_keeps(80, 160), 70..170);
+        assert_eq!(grid_keeps(0, 40), 0..45, "none before the first");
+        assert_eq!(grid_keeps(10, 16), 6..20, "at least 4 cards either side");
+        assert_eq!(grid_keeps(0, 0), 0..0, "empty range keeps nothing");
+        assert_eq!(grid_keeps(20, 12), 0..0, "inverted range keeps nothing");
     }
 
     #[test]
-    fn lazy_grids_ask_only_for_cards_new_near_the_screen() {
-        assert!(newly_near(10, 20, Some((5, 15))).eq(15..20));
-        assert!(newly_near(10, 20, Some((15, 30))).eq(10..15));
-        assert!(newly_near(10, 20, None).eq(10..20), "all when first said");
+    fn lazy_art_state_prunes_rapid_scrolls_evicts_old_rows_and_remaps() {
+        let mut state = LazyArtState::default();
+        for i in 0..12 {
+            assert!(state.mark_requested(2, i));
+            state.mark_populated(2, i);
+        }
+        assert!(!state.mark_requested(2, 5));
+        let mut pruned = state.prune_row(2, &grid_keeps(40, 56), 100);
+        pruned.sort_unstable();
+        assert_eq!(pruned, (0..12).collect::<Vec<_>>());
+        assert!(!state.has_row(2));
+
+        state.mark_populated(1, 0);
+        state.touch_and_evict(1, 3, |_| false);
+        state.mark_populated(2, 0);
+        state.touch_and_evict(2, 3, |_| false);
+        state.mark_populated(3, 0);
+        state.touch_and_evict(3, 3, |_| false);
+        state.mark_populated(4, 0);
+        // Active rows stay pinned even past `cap`; only inactive rows are evicted.
+        assert!(state.touch_and_evict(4, 3, |_| true).is_empty());
+        assert!(state.has_row(1));
+        let evicted = state.touch_and_evict(4, 3, |r| r == 1);
+        assert_eq!(evicted, vec![(2, vec![0])]);
+        assert!(state.has_row(1) && !state.has_row(2));
+
+        assert!(state.mark_requested(4, 9));
+        assert!(!state.mark_requested(4, 9));
+        state.clear_requested(4, 9);
+        assert!(state.mark_requested(4, 9));
+
+        assert_eq!(remap_row_index(0, 1, 2, 0), Some(0));
+        assert_eq!(remap_row_index(1, 1, 2, 0), None);
+        assert_eq!(remap_row_index(3, 1, 2, 0), Some(1));
+
+        state.mark_requested(0, 0);
+        state.mark_requested(3, 0);
+        state.remap_rows(1, 2, 0);
+        assert!(state.requested.contains_key(&0));
+        assert!(state.populated.contains_key(&1));
+        assert!(state.populated.contains_key(&2));
+        assert!(!state.requested.contains_key(&1));
+        assert!(!state.has_row(3));
+        assert!(!state.has_row(4));
+        assert_eq!(state.order, VecDeque::from([1, 2]));
+    }
+
+    #[test]
+    fn row_card_edge_matches_list_compact_and_regular_cards() {
+        assert_eq!(
+            row_card_edge(RowKind::CardList, false, &CardLayout::Grid),
+            images::ROW
+        );
+        assert_eq!(
+            row_card_edge(RowKind::Grid, true, &CardLayout::Grid),
+            images::COMPACT_CARD
+        );
+        assert_eq!(
+            row_card_edge(RowKind::Grid, false, &CardLayout::Grid),
+            images::CARD
+        );
+        assert_eq!(
+            row_card_edge(RowKind::Carousel, false, &CardLayout::Carousel),
+            images::CARD
+        );
+        assert_eq!(
+            row_card_edge(RowKind::Top, false, &CardLayout::Top),
+            images::TOP
+        );
     }
 
     #[test]
@@ -2865,11 +3398,14 @@ mod tests {
             &settings
         ));
 
-        // Card-grid search filters stay lazy even with fewer than LAZY_GRID cards.
-        let short_cards = vec![Card::bare(CardKind::Album, "a1", "One")];
-        assert!(!is_lazy(&short_cards, RowKind::Grid, false));
-        assert!(is_lazy(&short_cards, RowKind::Grid, true));
-        assert!(!is_lazy(&short_cards, RowKind::Carousel, true));
+        // Grids, carousels, card lists, and song shelves all load artwork lazily.
+        assert!(is_lazy(RowKind::Grid));
+        assert!(is_lazy(RowKind::Carousel));
+        assert!(is_lazy(RowKind::CardList));
+        assert!(is_lazy(RowKind::Songs));
+        assert!(!is_lazy(RowKind::Top));
+        assert!(!is_lazy(RowKind::Chips));
+        assert!(!is_lazy(RowKind::Tiles));
 
         // Filtered track lists keep loading until enough visible rows land, without retry loops.
         let empty_tracks = Page::default();

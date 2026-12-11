@@ -505,19 +505,11 @@ impl App {
                 if !entity.starts_with(UPLOADED_SONG) {
                     // An album's songs go with it, from every list.
                     let id = format!("{UPLOADED_ALBUM}{entity}");
-                    app.forget_uploads(|t| t.album_id() == Some(id.as_str()), Some(&id));
+                    let _ = app.forget_uploads(|t| t.album_id() == Some(id.as_str()), Some(&id));
                     return app.leave_deleted(Route::Album(id));
                 }
                 let gone = |t: &Track| t.upload_entity() == Some(entity.as_str());
-                let held = app.forget_uploads(gone, None);
-                let shown = {
-                    let mut state = app.state.borrow_mut();
-                    let state = &mut *state;
-                    let shown = state.route.is_upload();
-                    shown
-                        .then(|| take_songs(&state.route, &mut state.page, gone))
-                        .flatten()
-                };
+                let (held, shown) = app.forget_uploads(gone, None);
                 if let Some((at, _)) = &shown {
                     app.take_row(*at);
                     app.refresh_header();
@@ -529,47 +521,94 @@ impl App {
         );
     }
 
-    /// Takes the songs `gone` picks, and the deleted `album`'s card, out of
-    /// the uploads pages held, as YouTube's may not show the delete yet,
-    /// answering a song taken. Edits are counted, so a load already on its
-    /// way never brings them back, and stamped fresh, so a visit shows
-    /// them. The artist list loads afresh, as its counts change, as does
-    /// the album list after a song, which may have been its album's last.
-    fn forget_uploads(&self, gone: impl Fn(&Track) -> bool, album: Option<&str>) -> Option<Track> {
+    // Edits cached and shown upload pages in place, returning a removed song and any shown row.
+    fn forget_uploads(
+        &self,
+        gone: impl Fn(&Track) -> bool,
+        album: Option<&str>,
+    ) -> (Option<Track>, Option<(usize, Track)>) {
         let mut taken = None;
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        state.page_cache.retain(|route, (page, at)| {
-            if !route.is_upload() {
-                return true;
-            }
+        let current = state.route.clone();
+        let routes: Vec<Route> = state
+            .page_cache
+            .keys()
+            .filter(|route| route.is_upload())
+            .cloned()
+            .collect();
+        let mut shown_handled = false;
+        let mut shown_taken = None;
+        for route in routes {
             *state.page_edits.entry(route.clone()).or_default() += 1;
-            let held = match route {
-                Route::Uploads(UploadList::Artists) => return false,
-                Route::Uploads(UploadList::Albums) => match album {
-                    Some(id) => take_card(page, id),
-                    None => return false,
-                },
-                _ => match take_songs(route, page, &gone) {
-                    Some((_, song)) => {
-                        taken = Some(song);
-                        true
-                    }
-                    None => false,
-                },
+            let drop_entry = match &route {
+                Route::Uploads(UploadList::Artists) => true,
+                Route::Uploads(UploadList::Albums) => album.is_none(),
+                _ => false,
             };
-            if held {
-                at.mark_fresh();
-                state.page_stamp_seq += 1;
-                at.version = state.page_stamp_seq;
-                // Emptied, it shows as having none.
-                page.sections.retain(|s| !s.is_empty());
-                return true;
+            if drop_entry {
+                state.page_cache.remove(&route);
+                continue;
             }
-            // Not one that may hold it in the part still to load.
-            page.more.is_none()
-        });
-        taken
+            let is_shown = current == route;
+            if is_shown {
+                shown_handled = true;
+            }
+            let mut cached_held = None;
+            let (_, given) = state.edit_page_in_place(&route, is_shown, |page| {
+                let (held, pair) = match &route {
+                    Route::Uploads(UploadList::Albums) => {
+                        (album.is_some_and(|id| take_card(page, id)), None)
+                    }
+                    _ => match take_songs(&route, page, &gone) {
+                        Some(pair) => (true, Some(pair)),
+                        None => (false, None),
+                    },
+                };
+                if held {
+                    // Emptied, it shows as having none.
+                    page.sections.retain(|s| !s.is_empty());
+                }
+                if cached_held.is_none() {
+                    cached_held = Some(held);
+                    if let Some((_, ref song)) = pair {
+                        taken = Some(song.clone());
+                    }
+                }
+                pair
+            });
+            if is_shown {
+                shown_taken = given.flatten();
+            }
+            if cached_held == Some(true) {
+                if let Some((_, at)) = state.page_cache.get_mut(&route) {
+                    at.mark_fresh();
+                    state.page_stamp_seq += 1;
+                    at.version = state.page_stamp_seq;
+                }
+            } else if state
+                .page_cache
+                .get(&route)
+                .is_some_and(|(page, _)| page.more.is_some())
+            {
+                // Drop partial pages that may still hold the deleted upload in unloaded rows.
+                state.page_cache.remove(&route);
+            }
+        }
+        // If the open upload page wasn't cached, edit `state.page` in place directly.
+        if !shown_handled
+            && album.is_none()
+            && current.is_upload()
+            && !matches!(
+                current,
+                Route::Uploads(UploadList::Artists | UploadList::Albums)
+            )
+        {
+            let (_, given) =
+                state.edit_page_in_place(&current, true, |page| take_songs(&current, page, &gone));
+            shown_taken = given.flatten();
+        }
+        (taken, shown_taken)
     }
 }
 

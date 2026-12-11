@@ -417,7 +417,6 @@ impl App {
             self.premium.clear_recheck();
         }
         self.player.clear_next();
-        self.warm_premium();
     }
 
     /// Runs `work` on the dialog's thread with the path picked, then `done`
@@ -728,6 +727,12 @@ impl App {
         player.set_skip_silence(new.skip_silence);
         player.set_pause_on_unplug(new.pause_on_unplug);
         if new.sponsor_block != old.sponsor_block {
+            // load or drop the segment cache when sponsorblock turns on or off
+            if old.sponsor_block.is_empty() && !new.sponsor_block.is_empty() {
+                self.state.borrow_mut().segments = crate::sponsorblock::SegmentMemory::load();
+            } else if new.sponsor_block.is_empty() {
+                self.state.borrow_mut().segments = crate::sponsorblock::SegmentMemory::default();
+            }
             self.refresh_sponsor_bands();
             self.load_sponsorblock();
         }

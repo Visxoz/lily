@@ -20,22 +20,22 @@ export component Slider {
         y: (parent.height - self.height) / 2;
         height: 4px;
         border-radius: 2px;
-        background: Theme.ink.with-alpha(0.19);
+        // Fade the track brushes directly so disabled sliders skip offscreen opacity layers.
+        background: Theme.ink.with-alpha(root.enabled ? 0.19 : 0.08);
+        animate background { duration: Theme.fast; }
         clip: true;
-        // So a slider that does nothing doesn't look as if it would.
-        opacity: root.enabled ? 1 : 0.4;
-        animate opacity { duration: Theme.fast; }
         Rectangle {
             x: 0;
             width: parent.width * clamp(root.buffered, 0, 1);
-            background: Theme.ink.with-alpha(0.16);
+            background: Theme.ink.with-alpha(root.enabled ? 0.16 : 0.06);
+            animate background { duration: Theme.fast; }
         }
 
         Rectangle {
             x: 0;
             width: parent.width * root.shown;
             border-radius: 2px;
-            background: root.hot ? Theme.accent : Theme.text;
+            background: root.hot ? Theme.accent : Theme.text.with-alpha(root.enabled ? 1.0 : 0.4);
             animate background { duration: Theme.fast; }
         }
 
@@ -43,7 +43,7 @@ export component Slider {
         for band in root.skip-bands: Rectangle {
             x: parent.width * clamp(band.start, 0, 1);
             width: max(2px, parent.width * max(0, clamp(band.end, 0, 1) - clamp(band.start, 0, 1)));
-            background: band.colour;
+            background: band.colour.transparentize(root.enabled ? 0.0 : 0.6);
         }
 
         // Hairline chapter boundary ticks cut into the scrubber track.

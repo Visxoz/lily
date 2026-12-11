@@ -319,14 +319,13 @@ impl App {
         }
         let route = Route::Playlist(target.id.clone());
         *state.page_edits.entry(route.clone()).or_default() += 1;
-        if let Some((page, at)) = state.page_cache.get_mut(&route) {
-            edit(page);
+        let (in_cache, given) = state.edit_page_in_place(&route, shown, edit);
+        if in_cache && let Some((_, at)) = state.page_cache.get_mut(&route) {
             // As fresh as YouTube's, which may not show the edit yet.
             at.mark_fresh();
             state.page_stamp_seq += 1;
             at.version = state.page_stamp_seq;
         }
-        let given = shown.then(|| edit(&mut state.page));
         drop(guard);
         self.keep_on_disk(&route);
         given
@@ -435,28 +434,29 @@ impl App {
                 let mut guard = self.state.borrow_mut();
                 let state = &mut *guard;
                 *state.page_edits.entry(route.clone()).or_default() += 1;
-                let in_cache = state.page_cache.get_mut(&route).is_some_and(|(page, at)| {
+                let shown = state.route == route;
+                let mut first_changed = None;
+                let (in_cache, in_page) = state.edit_page_in_place(&route, shown, |page| {
                     let changed = insert_playlist_card_in_page(&route, page, &card);
-                    if changed {
-                        at.mark_fresh();
-                        state.page_stamp_seq += 1;
-                        at.version = state.page_stamp_seq;
-                    }
+                    first_changed.get_or_insert(changed);
                     changed
                 });
-                if state.route == route {
-                    let in_page = insert_playlist_card_in_page(&route, &mut state.page, &card);
-                    if in_cache || in_page {
-                        reshow = Some(
-                            state
-                                .page_cache
-                                .get(&route)
-                                .map(|(page, _)| page.clone())
-                                .unwrap_or_else(|| state.page.clone()),
-                        );
-                    }
+                let cache_changed = in_cache && first_changed == Some(true);
+                if cache_changed && let Some((_, at)) = state.page_cache.get_mut(&route) {
+                    at.mark_fresh();
+                    state.page_stamp_seq += 1;
+                    at.version = state.page_stamp_seq;
                 }
-                in_cache
+                if shown && (cache_changed || in_page == Some(true)) {
+                    reshow = Some(
+                        state
+                            .page_cache
+                            .get(&route)
+                            .map(|(page, _)| Rc::clone(page))
+                            .unwrap_or_else(|| Rc::clone(&state.page)),
+                    );
+                }
+                cache_changed
             };
             if changed_cache {
                 self.keep_on_disk(&route);
