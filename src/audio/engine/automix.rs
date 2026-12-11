@@ -7,6 +7,7 @@ use std::{
     f64::consts::SQRT_2,
     ops::RangeInclusive,
     sync::atomic::AtomicBool,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,13 @@ const MIN_DOWNBEATS: usize = 5;
 /// Finds beats and downbeats from a 30 s mel spectrogram (`1500 * 128` floats).
 pub trait BeatTracking: Send + Sync {
     fn seed(&self, mel: &[f32], cancel: &AtomicBool) -> Result<Option<Seed>, String>;
+    fn unload(&self) {}
+    fn retire_and_unload(&self) {
+        self.unload();
+    }
+    fn unload_if_idle(&self, _: Instant, _: Duration) -> Option<Duration> {
+        None
+    }
 }
 
 /// Parabolic peak vertex through three evenly spaced samples, clamped to `[-0.5, 0.5]`.
@@ -613,6 +621,68 @@ impl TryFrom<RawTailAnalysis> for TailAnalysis {
     }
 }
 
+const MODELLED_INTRO: u8 = 1 << 0;
+const MODELLED_TAIL: u8 = 1 << 1;
+
+fn window_bit(window: Window) -> u8 {
+    match window {
+        Window::Intro => MODELLED_INTRO,
+        Window::Tail => MODELLED_TAIL,
+    }
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn serialize_modelled<S: serde::Serializer>(mask: &u8, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let len = usize::from(mask & MODELLED_INTRO != 0) + usize::from(mask & MODELLED_TAIL != 0);
+    let mut seq = serializer.serialize_seq(Some(len))?;
+    if mask & MODELLED_INTRO != 0 {
+        seq.serialize_element(&Window::Intro)?;
+    }
+    if mask & MODELLED_TAIL != 0 {
+        seq.serialize_element(&Window::Tail)?;
+    }
+    seq.end()
+}
+
+fn deserialize_modelled<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    struct MaskVisitor;
+    impl<'de> serde::de::Visitor<'de> for MaskVisitor {
+        type Value = u8;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional list of windows")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<u8, E> {
+            Ok(0)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<u8, E> {
+            Ok(0)
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<u8, D2::Error> {
+            deserializer.deserialize_seq(self)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<u8, A::Error> {
+            let mut mask = 0u8;
+            while let Some(w) = seq.next_element::<Window>()? {
+                mask |= window_bit(w);
+            }
+            Ok(mask)
+        }
+    }
+    deserializer.deserialize_option(MaskVisitor)
+}
+
 /// Automix analyses for one file, kept between plays so replays skip decoding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutomixAnalyses {
@@ -621,9 +691,14 @@ pub struct AutomixAnalyses {
     pub intro: Option<Analysis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tail: Option<TailAnalysis>,
-    /// Windows answered by the beat model so pre-model caches refresh once installed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    modelled: Option<HashSet<Window>>,
+    // 1-byte bitmask of beat-modelled windows, kept JSON-compatible as `["intro", "tail"]`.
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero_u8",
+        serialize_with = "serialize_modelled",
+        deserialize_with = "deserialize_modelled"
+    )]
+    modelled: u8,
 }
 
 impl Default for AutomixAnalyses {
@@ -632,7 +707,7 @@ impl Default for AutomixAnalyses {
             version: Self::CURRENT,
             intro: None,
             tail: None,
-            modelled: None,
+            modelled: 0,
         }
     }
 }
@@ -642,12 +717,16 @@ impl AutomixAnalyses {
     pub const CURRENT: u32 = 5;
 
     pub fn mark(&mut self, window: Window, modelled: bool) {
-        let windows = self.modelled.get_or_insert_with(HashSet::new);
+        let bit = window_bit(window);
         if modelled {
-            windows.insert(window);
+            self.modelled |= bit;
         } else {
-            windows.remove(&window);
+            self.modelled &= !bit;
         }
+    }
+
+    fn is_modelled(&self, window: Window) -> bool {
+        self.modelled & window_bit(window) != 0
     }
 
     /// `None` for older versions; while `modelling`, clears windows not yet beat-modelled.
@@ -656,11 +735,10 @@ impl AutomixAnalyses {
             return None;
         }
         let mut fresh = self.clone();
-        let has = |w| self.modelled.as_ref().is_some_and(|set| set.contains(&w));
-        if modelling && !has(Window::Intro) {
+        if modelling && !self.is_modelled(Window::Intro) {
             fresh.intro = None;
         }
-        if modelling && !has(Window::Tail) {
+        if modelling && !self.is_modelled(Window::Tail) {
             fresh.tail = None;
         }
         Some(fresh)
@@ -679,26 +757,19 @@ impl AutomixAnalyses {
             return self.clone();
         }
         let mut combined = self.clone();
-        let older_modelled =
-            |w: Window| older.modelled.as_ref().is_some_and(|set| set.contains(&w));
-        let keep_older = |combined: &Self, w: Window| {
-            older_modelled(w)
-                && !combined
-                    .modelled
-                    .as_ref()
-                    .is_some_and(|set| set.contains(&w))
-        };
+        let keep_older =
+            |combined: &Self, w: Window| older.is_modelled(w) && !combined.is_modelled(w);
         if let Some(intro) = &older.intro
             && (combined.intro.is_none() || keep_older(&combined, Window::Intro))
         {
             combined.intro = Some(intro.clone());
-            combined.mark(Window::Intro, older_modelled(Window::Intro));
+            combined.mark(Window::Intro, older.is_modelled(Window::Intro));
         }
         if let Some(tail) = &older.tail
             && (combined.tail.is_none() || keep_older(&combined, Window::Tail))
         {
             combined.tail = Some(tail.clone());
-            combined.mark(Window::Tail, older_modelled(Window::Tail));
+            combined.mark(Window::Tail, older.is_modelled(Window::Tail));
         }
         combined
     }
@@ -4979,6 +5050,18 @@ pub(super) mod tests {
         let fresh = kept.fresh(true).unwrap();
         assert!(fresh.intro.is_none() && fresh.tail == kept.tail);
         assert_eq!(kept.fresh(false).as_ref(), Some(&kept));
+        let both_json = {
+            let mut both = kept.clone();
+            both.mark(Window::Intro, true);
+            serde_json::to_string(&both).unwrap()
+        };
+        assert!(both_json.contains(r#""modelled":["intro","tail"]"#));
+        let both_read: AutomixAnalyses = serde_json::from_str(&both_json).unwrap();
+        assert!(both_read.fresh(true).unwrap().intro.is_some());
+        assert!(both_read.fresh(true).unwrap().tail.is_some());
+        let null_mod: AutomixAnalyses =
+            serde_json::from_str(r#"{"version":5,"modelled":null}"#).unwrap();
+        assert_eq!(null_mod, AutomixAnalyses::default());
         kept.mark(Window::Tail, false);
         assert!(kept.fresh(true).unwrap().tail.is_none());
     }

@@ -132,6 +132,16 @@ impl BeatMel {
         input
     }
 
+    // Consumes the spectrogram into a 1,500-frame window, reusing `self.mel` when starting at 0.
+    pub fn into_window(mut self, first: isize) -> Vec<f32> {
+        if first == 0 {
+            self.mel.resize(Self::WINDOW_FRAMES * Self::BANDS, 0.0);
+            self.mel.shrink_to_fit();
+            return self.mel;
+        }
+        self.window(first)
+    }
+
     fn take(&mut self, run: &[f32]) {
         self.samples.extend_from_slice(run);
         self.count += run.len();
@@ -490,6 +500,11 @@ mod tests {
         assert!(input[..lead].iter().all(|&v| v == 0.0));
         assert_eq!(&input[lead..end], found.mel());
         assert!(input[end..].iter().all(|&v| v == 0.0));
+
+        let expected_zero = found.window(0);
+        let expected_neg = found.window(-3);
+        assert_eq!(mel(&samples, 22_050.0).into_window(0), expected_zero);
+        assert_eq!(mel(&samples, 22_050.0).into_window(-3), expected_neg);
     }
 
     #[test]

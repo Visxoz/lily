@@ -4,7 +4,9 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
-    sync::PoisonError,
+    path::Path,
+    sync::{Arc, PoisonError},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -26,142 +28,512 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// client plus the token path.
 const MAX_REFRESHES: u32 = crate::streams::CLIENT_COUNT as u32 + 1;
 
-impl Download {
-    /// With `keep`, the stream is handed to it once whole.
-    pub(super) fn run(&self, mut source: Source, mut refresh: Refresh, keep: Option<Keep>) {
-        if let Err(e) = check_host(&source.url) {
-            return self.fail(e);
-        }
-        // Kept apart, so a stray error once a lost connection is back gets
-        // its own tries.
-        let (mut retries, mut drops, mut refreshes) = (0, 0, 0);
-        // From the first failure in a row, not the last byte, as a PC
-        // waking from sleep fails at once while its network comes back.
-        let mut failing_since = None;
-        let mut buf = vec![0; READ_BUF];
-        loop {
-            let (offset, total, paced) = {
-                let mut state = self.lock();
+enum Sink<'a> {
+    Memory(&'a Download),
+    File {
+        file: &'a mut File,
+        at: u64,
+        total: u64,
+        done: bool,
+        write_err: Option<io::Error>,
+        cancel: Arc<crate::streams::sabr::Cancel>,
+    },
+}
+
+impl<'a> Sink<'a> {
+    fn next_job(&mut self, keep: &mut Option<Keep>) -> Option<(u64, u64, bool)> {
+        match self {
+            Sink::Memory(dl) => {
+                let mut state = dl.lock();
                 loop {
                     if state.cancelled {
-                        return;
+                        return None;
                     }
                     if state.total > 0 && state.run_end(0) >= state.total {
                         state.done = true;
                         drop(state);
-                        self.changed.notify_all();
-                        if let Some(keep) = keep {
-                            self.write_out(keep);
+                        dl.changed.notify_all();
+                        if let Some(keep) = keep.take() {
+                            dl.write_out(keep);
                         }
-                        return;
+                        return None;
                     }
                     state.evict();
                     match state.next_range() {
                         Some(offset) if !state.should_wait(offset) => {
-                            break (offset, state.total, state.pacing.paced);
+                            return Some((offset, state.total, state.pacing.paced));
                         }
                         Some(offset) => {
-                            if state.abandoned {
+                            if state.abandoned && state.readers == 0 {
                                 drop(state);
-                                return self.cancel();
+                                dl.cancel();
+                                return None;
                             }
-                            state = self
+                            state = dl
                                 .changed
                                 .wait_while(state, |s| {
                                     !s.cancelled
-                                        && !s.abandoned
+                                        && !(s.abandoned && s.readers == 0)
                                         && s.next_range() == Some(offset)
                                         && s.should_wait(offset)
                                 })
                                 .unwrap_or_else(PoisonError::into_inner);
                         }
                         None => {
-                            if state.abandoned {
+                            if state.abandoned && state.readers == 0 {
                                 // Frees the window, and fails any late reader at once.
                                 drop(state);
-                                return self.cancel();
+                                dl.cancel();
+                                return None;
                             }
-                            state = self
+                            state = dl
                                 .changed
                                 .wait_while(state, |s| {
-                                    !s.cancelled && !s.abandoned && s.next_range().is_none()
+                                    !s.cancelled
+                                        && !(s.abandoned && s.readers == 0)
+                                        && s.next_range().is_none()
                                 })
                                 .unwrap_or_else(PoisonError::into_inner);
                         }
                     }
                 }
-            };
-            let error = match self.fetch(&source, offset, total, paced, &mut buf) {
-                Ok(()) => {
-                    retries = 0;
-                    drops = 0;
-                    refreshes = 0;
-                    failing_since = None;
-                    continue;
-                }
-                Err(e) => e,
-            };
-            let arrived = {
-                let state = self.lock();
-                // Nobody reads a cancelled download, so it neither waits nor asks.
-                if state.cancelled {
-                    return;
-                }
-                state.run_end(offset) > offset
-            };
-            // A range that broke off after some bytes still got somewhere,
-            // so only a stretch with nothing arriving gives up.
-            if arrived {
-                retries = 0;
-                drops = 0;
-                failing_since = None;
             }
-            let refused = is_refused(&*error);
-            if refused && refreshes < MAX_REFRESHES {
-                // Asking the same URL again cannot help, but a fresh one
-                // carries on from the same byte.
-                refreshes += 1;
-                match refreshed(&mut refresh, &source, refreshes > 1) {
-                    Ok(new) => {
-                        source = new;
-                        continue;
-                    }
-                    Err(e) => log::warn!("no fresh URL for a refused download: {e}"),
+            Sink::File {
+                at, total, done, ..
+            } => {
+                if *done || (*total > 0 && *at >= *total) {
+                    None
+                } else {
+                    Some((*at, *total, false))
                 }
-            } else if is_connection(&*error) {
-                let failing = *failing_since.get_or_insert_with(Instant::now);
-                // A host that won't answer at all is left at once for the
-                // second one YouTube names, as its web player does.
-                if !arrived
-                    && source.sabr.is_none()
-                    && let Some(url) = second_host(&source.url)
-                    && check_host(&url).is_ok()
-                {
-                    log::warn!("stream host unreachable, trying its second one: {error}");
-                    source.url = url;
-                    continue;
-                }
-                if let Some(delay) = retry_delay(drops, failing.elapsed()) {
-                    drops += 1;
-                    log::debug!("download lost its connection, retrying ({drops}): {error}");
-                    self.wait(delay);
-                    continue;
-                }
-                self.lock().dropped = true;
-            } else if source.sabr.is_none() && is_retryable(&*error) && retries < MAX_RETRIES {
-                retries += 1;
-                log::debug!("download chunk failed, retrying ({retries}): {error}");
-                self.wait(RETRY_DELAY * retries);
-                continue;
             }
-            log::warn!("download failed: {error}");
-            return self.fail(error.to_string());
         }
     }
 
-    /// Hands the whole stream to `keep`, each block copied out under the lock
-    /// and written after, so no read waits on the disk. A cancel stops it.
+    fn set_total(&mut self, len: u64) {
+        match self {
+            Sink::Memory(dl) => dl.lock().total = len,
+            Sink::File { total, .. } => *total = len,
+        }
+    }
+
+    fn finish_unsized(&mut self, at: u64) {
+        match self {
+            Sink::Memory(dl) => {
+                let mut state = dl.lock();
+                if state.total == 0 {
+                    state.total = at;
+                }
+            }
+            Sink::File { total, done, .. } => {
+                if *total == 0 {
+                    *total = at;
+                    *done = true;
+                }
+            }
+        }
+    }
+
+    fn put_http(&mut self, at: u64, slice: &[u8], offset: u64, end: u64, total: u64) -> bool {
+        match self {
+            Sink::Memory(dl) => {
+                let mut state = dl.lock();
+                if state.cancelled || !state.kept((at / CHUNK) as usize) {
+                    return true;
+                }
+                state.put(at, slice);
+                let next_at = at + slice.len() as u64;
+                let abandon = should_abandon_range(&state, offset, end, next_at, total);
+                drop(state);
+                dl.changed.notify_all();
+                abandon
+            }
+            Sink::File {
+                file,
+                at: cur,
+                write_err,
+                ..
+            } => {
+                debug_assert_eq!(at, *cur);
+                if let Err(e) = file.write_all(slice) {
+                    *write_err = Some(e);
+                    return true;
+                }
+                *cur += slice.len() as u64;
+                false
+            }
+        }
+    }
+
+    fn sabr_end(&self, offset: u64) -> u64 {
+        match self {
+            Sink::Memory(dl) => {
+                let state = dl.lock();
+                let allowed = state.allowed_end();
+                let floor = range_end(offset, state.total, state.pacing.paced);
+                let gap = gap_end(&state.inner, offset);
+                if state.total > 0 {
+                    gap.min(allowed.max(floor))
+                } else {
+                    gap
+                }
+            }
+            Sink::File { total, .. } => {
+                if *total > 0 {
+                    *total
+                } else {
+                    u64::MAX
+                }
+            }
+        }
+    }
+
+    fn put_sabr(&mut self, at: u64, slice: &[u8], end: u64, total: u64) -> Option<bool> {
+        match self {
+            Sink::Memory(dl) => {
+                let mut state = dl.lock();
+                if state.cancelled || !state.kept((at / CHUNK) as usize) {
+                    return None;
+                }
+                state.put(at, slice);
+                // Jump immediately if the reader sought away; finish boundary segments so SABR saves continuation.
+                let next_at = at + slice.len() as u64;
+                let keep_going = if next_at < end && total > 0 {
+                    state.next_range().is_some_and(|wanted| {
+                        (next_at..next_at.saturating_add(CHUNK).min(end)).contains(&wanted)
+                    })
+                } else {
+                    true
+                };
+                drop(state);
+                dl.changed.notify_all();
+                Some(keep_going)
+            }
+            Sink::File {
+                file,
+                at: cur,
+                write_err,
+                ..
+            } => {
+                debug_assert_eq!(at, *cur);
+                if let Err(e) = file.write_all(slice) {
+                    *write_err = Some(e);
+                    return None;
+                }
+                *cur += slice.len() as u64;
+                Some(true)
+            }
+        }
+    }
+
+    fn arrived_after(&self, offset: u64) -> Option<bool> {
+        match self {
+            Sink::Memory(dl) => {
+                let state = dl.lock();
+                if state.cancelled {
+                    return None;
+                }
+                Some(state.run_end(offset) > offset)
+            }
+            Sink::File { at, .. } => Some(*at > offset),
+        }
+    }
+
+    fn wait(&self, delay: Duration) {
+        match self {
+            Sink::Memory(dl) => {
+                dl.wait(delay);
+            }
+            Sink::File { .. } => thread::sleep(delay),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        match self {
+            Sink::Memory(dl) => dl.lock().cancelled,
+            Sink::File { .. } => false,
+        }
+    }
+
+    fn mark_dropped(&self) {
+        if let Sink::Memory(dl) = self {
+            dl.lock().dropped = true;
+        }
+    }
+
+    fn cancel_token(&self) -> Arc<crate::streams::sabr::Cancel> {
+        match self {
+            Sink::Memory(dl) => Arc::clone(&dl.cancel),
+            Sink::File { cancel, .. } => Arc::clone(cancel),
+        }
+    }
+
+    fn memory_download(&self) -> Option<&'a Download> {
+        match self {
+            Sink::Memory(dl) => Some(*dl),
+            Sink::File { .. } => None,
+        }
+    }
+
+    fn has_write_err(&self) -> bool {
+        matches!(
+            self,
+            Sink::File {
+                write_err: Some(_),
+                ..
+            }
+        )
+    }
+
+    fn take_write_err(&mut self) -> Option<io::Error> {
+        match self {
+            Sink::Memory(_) => None,
+            Sink::File { write_err, .. } => write_err.take(),
+        }
+    }
+}
+
+// Streams a whole download sequentially straight into `file` without buffering blocks in RAM.
+pub(super) fn fetch_to(
+    mut source: Source,
+    refresh: Refresh,
+    file: &mut File,
+) -> Result<(), String> {
+    check_host(&source.url)?;
+    let head = std::mem::take(&mut source.head);
+    let mut at = 0u64;
+    if !head.is_empty() && source.size > 0 && head.len() as u64 <= source.size {
+        file.write_all(&head)
+            .map_err(|e| format!("couldn't save it: {e}"))?;
+        at = head.len() as u64;
+    }
+    let total = source.size;
+    let mut sink = Sink::File {
+        file,
+        at,
+        total,
+        done: false,
+        write_err: None,
+        cancel: Arc::new(crate::streams::sabr::Cancel::default()),
+    };
+    drive_download(&mut sink, source, refresh, None)
+}
+
+fn drive_download(
+    sink: &mut Sink<'_>,
+    mut source: Source,
+    mut refresh: Refresh,
+    mut keep: Option<Keep>,
+) -> Result<(), String> {
+    check_host(&source.url)?;
+    let (mut retries, mut drops, mut refreshes) = (0, 0, 0);
+    let mut failing_since = None;
+    let mut buf = vec![0; READ_BUF];
+    loop {
+        let Some((offset, total, paced)) = sink.next_job(&mut keep) else {
+            return Ok(());
+        };
+        let error = match fetch_into(sink, &source, offset, total, paced, &mut buf) {
+            Ok(()) => {
+                if let Some(e) = sink.take_write_err() {
+                    return Err(format!("couldn't save it: {e}"));
+                }
+                retries = 0;
+                drops = 0;
+                refreshes = 0;
+                failing_since = None;
+                continue;
+            }
+            Err(e) => {
+                if let Some(e) = sink.take_write_err() {
+                    return Err(format!("couldn't save it: {e}"));
+                }
+                e
+            }
+        };
+        let Some(arrived) = sink.arrived_after(offset) else {
+            return Ok(());
+        };
+        if arrived {
+            retries = 0;
+            drops = 0;
+            failing_since = None;
+        }
+        let refused = is_refused(&*error);
+        if refused && refreshes < MAX_REFRESHES {
+            refreshes += 1;
+            match refreshed(&mut refresh, &source, refreshes > 1) {
+                Ok(new) => {
+                    source = new;
+                    continue;
+                }
+                Err(e) => log::warn!("no fresh URL for a refused download: {e}"),
+            }
+        } else if is_connection(&*error) {
+            let failing = *failing_since.get_or_insert_with(Instant::now);
+            if !arrived
+                && source.sabr.is_none()
+                && let Some(url) = second_host(&source.url)
+                && check_host(&url).is_ok()
+            {
+                log::warn!("stream host unreachable, trying its second one: {error}");
+                source.url = url;
+                continue;
+            }
+            if let Some(delay) = retry_delay(drops, failing.elapsed()) {
+                drops += 1;
+                log::debug!("download lost its connection, retrying ({drops}): {error}");
+                sink.wait(delay);
+                continue;
+            }
+            sink.mark_dropped();
+        } else if source.sabr.is_none() && is_retryable(&*error) && retries < MAX_RETRIES {
+            retries += 1;
+            log::debug!("download chunk failed, retrying ({retries}): {error}");
+            sink.wait(RETRY_DELAY * retries);
+            continue;
+        }
+        log::warn!("download failed: {error}");
+        return Err(error.to_string());
+    }
+}
+
+fn fetch_into(
+    sink: &mut Sink<'_>,
+    source: &Source,
+    offset: u64,
+    total: u64,
+    paced: bool,
+    buf: &mut [u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(sabr) = &source.sabr {
+        return fetch_sabr_into(sink, sabr, offset, total, buf);
+    }
+    let mut end = u64::MAX;
+    let mut range_param = None;
+    let mut ranged_url = None;
+    if total > 0 {
+        end = range_end(offset, total, paced);
+        let last = end - 1;
+        if let Some(url) = query_ranged_url(&source.url, offset, last) {
+            range_param = Some(format!("{offset}-{last}"));
+            ranged_url = Some(url);
+        }
+    }
+    let query_ranged = ranged_url.is_some();
+    let mut response = if let (Some(url), Some(range)) = (ranged_url, range_param) {
+        send_query_ranged(&url, &source.headers, &range)?
+    } else {
+        let mut request = crate::http::blocking_client().get(&source.url);
+        for (name, value) in &source.headers {
+            request = request.header(name, value);
+        }
+        if total > 0 {
+            let last = end - 1;
+            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-{last}"));
+        }
+        crate::http::send_sync(request)
+            .and_then(crate::http::SyncResponse::error_for_status)
+            .map_err(reqwest::Error::without_url)?
+    };
+    let has_range_param = query_param(response.url().as_str(), "range").is_some();
+    if !range_response_ok(
+        response.status(),
+        offset,
+        end,
+        query_ranged,
+        has_range_param,
+        response.content_length(),
+    ) {
+        return Err(Box::new(WholeFile));
+    }
+    if total == 0 {
+        sink.set_total(response.content_length().unwrap_or(0));
+    }
+
+    let mut at = offset;
+    loop {
+        if at == end {
+            break;
+        }
+        // Never past the range, as the next block may be held already.
+        let room = usize::try_from(end - at).unwrap_or(usize::MAX);
+        let n = response.read(buf)?.min(room);
+        if n == 0 {
+            break;
+        }
+        if sink.put_http(at, &buf[..n], offset, end, total) {
+            return Ok(());
+        }
+        at += n as u64;
+    }
+    if sink.has_write_err() {
+        return Ok(());
+    }
+    // An empty answer would be asked again forever.
+    if at == offset {
+        return Err("the server sent no bytes".into());
+    }
+    sink.finish_unsized(at);
+    Ok(())
+}
+
+fn fetch_sabr_into(
+    sink: &mut Sink<'_>,
+    sabr: &crate::streams::sabr::SabrSession,
+    offset: u64,
+    total: u64,
+    buf: &mut [u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let end = sink.sabr_end(offset);
+    let cancel = sink.cancel_token();
+    let dl_wait = sink.memory_download();
+    let mut wrote = 0u64;
+    let mut stopped_early = false;
+    sabr.fetch_range(
+        offset,
+        end,
+        &cancel,
+        buf,
+        |at, slice| match sink.put_sabr(at, slice, end, total) {
+            Some(keep_going) => {
+                wrote += slice.len() as u64;
+                if !keep_going {
+                    stopped_early = true;
+                }
+                keep_going
+            }
+            None => {
+                stopped_early = true;
+                false
+            }
+        },
+        |delay| match dl_wait {
+            Some(dl) => dl.wait(delay),
+            None => {
+                thread::sleep(delay);
+                true
+            }
+        },
+    )?;
+    if !sink.has_write_err() && wrote == 0 && !stopped_early && !sink.is_cancelled() {
+        return Err("the server sent no bytes".into());
+    }
+    Ok(())
+}
+
+impl Download {
+    /// With `keep`, the stream is handed to it once whole.
+    pub(super) fn run(&self, source: Source, refresh: Refresh, keep: Option<Keep>) {
+        if let Err(e) = drive_download(&mut Sink::Memory(self), source, refresh, keep) {
+            self.fail(e);
+        }
+    }
+
+    // Writes the finished stream to cache, then hands reads over to the cached file and drops RAM blocks.
     fn write_out(&self, keep: Keep) {
+        let path = keep.path;
+        let mut wrote = false;
         let mut write = |file: &mut File| {
             // Allocated here, so no copy under the lock waits on the heap.
             let mut block = Vec::with_capacity(CHUNK as usize);
@@ -179,11 +551,32 @@ impl Download {
                 }
                 file.write_all(&block)?;
             }
+            wrote = true;
             Ok(())
         };
-        if let Err(e) = (keep.kept)(&mut write) {
-            log::debug!("could not keep a song played: {e}");
+        match (keep.kept)(&mut write) {
+            Ok(()) if wrote => self.handoff_file(&path),
+            Ok(()) => {}
+            Err(e) => log::debug!("could not keep a song played: {e}"),
         }
+    }
+
+    // Swaps readers onto the newly cached file and drops all in-memory blocks outside the lock.
+    fn handoff_file(&self, path: &Path) {
+        let Ok(file) = File::open(path) else {
+            return;
+        };
+        let Ok(meta) = file.metadata() else {
+            return;
+        };
+        let mut state = self.lock();
+        if state.cancelled || state.total == 0 || meta.len() != state.total {
+            return;
+        }
+        let _ = self.file.set(file);
+        let blocks = std::mem::take(&mut state.blocks);
+        drop(state);
+        drop(blocks);
     }
 
     /// Sleeps for `delay`, or until cancelled; returns `false` if cancelled.
@@ -202,101 +595,7 @@ impl Download {
         self.changed.notify_all();
     }
 
-    /// Fetches one range starting at `offset`, reading through `buf`: to the
-    /// end of its paced step/block (or contiguous gap over SABR), or all of an unsized stream.
-    fn fetch(
-        &self,
-        source: &Source,
-        offset: u64,
-        total: u64,
-        paced: bool,
-        buf: &mut [u8],
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(sabr) = &source.sabr {
-            return self.fetch_sabr(sabr, offset, total, buf);
-        }
-        let mut end = u64::MAX;
-        let mut range_param = None;
-        let mut ranged_url = None;
-        if total > 0 {
-            end = range_end(offset, total, paced);
-            let last = end - 1;
-            if let Some(url) = query_ranged_url(&source.url, offset, last) {
-                range_param = Some(format!("{offset}-{last}"));
-                ranged_url = Some(url);
-            }
-        }
-        let query_ranged = ranged_url.is_some();
-        let mut response = if let (Some(url), Some(range)) = (ranged_url, range_param) {
-            send_query_ranged(&url, &source.headers, &range)?
-        } else {
-            let mut request = crate::http::blocking_client().get(&source.url);
-            for (name, value) in &source.headers {
-                request = request.header(name, value);
-            }
-            if total > 0 {
-                let last = end - 1;
-                request = request.header(reqwest::header::RANGE, format!("bytes={offset}-{last}"));
-            }
-            request
-                .send()
-                .and_then(|r| r.error_for_status())
-                .map_err(reqwest::Error::without_url)?
-        };
-        let has_range_param = query_param(response.url().as_str(), "range").is_some();
-        if !range_response_ok(
-            response.status(),
-            offset,
-            end,
-            query_ranged,
-            has_range_param,
-            response.content_length(),
-        ) {
-            return Err(Box::new(WholeFile));
-        }
-        if total == 0 {
-            self.lock().total = response.content_length().unwrap_or(0);
-        }
-
-        let mut at = offset;
-        loop {
-            if at == end {
-                break;
-            }
-            // Never past the range, as the next block may be held already.
-            let room = usize::try_from(end - at).unwrap_or(usize::MAX);
-            let n = response.read(buf)?.min(room);
-            if n == 0 {
-                break;
-            }
-            let mut state = self.lock();
-            // A seek out of the window would only see this block dropped.
-            if state.cancelled || !state.kept((at / CHUNK) as usize) {
-                return Ok(());
-            }
-            state.put(at, &buf[..n]);
-            let next_at = at + n as u64;
-            let abandon = should_abandon_range(&state, offset, end, next_at, total);
-            drop(state);
-            self.changed.notify_all();
-            if abandon {
-                return Ok(());
-            }
-            at = next_at;
-        }
-        // An empty answer would be asked again forever.
-        if at == offset {
-            return Err("the server sent no bytes".into());
-        }
-        let mut state = self.lock();
-        // All of a stream of unknown length has arrived, so now it is known.
-        if state.total == 0 {
-            state.total = at;
-        }
-        Ok(())
-    }
-
-    /// Streams a contiguous gap over SABR so it avoids per-megabyte round trips.
+    #[cfg(test)]
     fn fetch_sabr(
         &self,
         sabr: &crate::streams::sabr::SabrSession,
@@ -304,55 +603,7 @@ impl Download {
         total: u64,
         buf: &mut [u8],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let end = {
-            let state = self.lock();
-            let allowed = state.allowed_end();
-            let floor = range_end(offset, state.total, state.pacing.paced);
-            let gap = gap_end(&state.inner, offset);
-            if state.total > 0 {
-                gap.min(allowed.max(floor))
-            } else {
-                gap
-            }
-        };
-        let mut wrote = 0u64;
-        let mut stopped_early = false;
-        sabr.fetch_range(
-            offset,
-            end,
-            &self.cancel,
-            buf,
-            |at, slice| {
-                let mut state = self.lock();
-                if state.cancelled || !state.kept((at / CHUNK) as usize) {
-                    stopped_early = true;
-                    return false;
-                }
-                state.put(at, slice);
-                wrote += slice.len() as u64;
-                // Jump immediately if the reader sought away; keep going at `end` so SABR
-                // drains the boundary segment into `Leftover` and saves `Continuation`.
-                let next_at = at + slice.len() as u64;
-                let keep_going = if next_at < end && total > 0 {
-                    state.next_range().is_some_and(|wanted| {
-                        (next_at..next_at.saturating_add(CHUNK).min(end)).contains(&wanted)
-                    })
-                } else {
-                    true
-                };
-                if !keep_going {
-                    stopped_early = true;
-                }
-                drop(state);
-                self.changed.notify_all();
-                keep_going
-            },
-            |delay| self.wait(delay),
-        )?;
-        if wrote == 0 && !stopped_early && !self.lock().cancelled {
-            return Err("the server sent no bytes".into());
-        }
-        Ok(())
+        fetch_sabr_into(&mut Sink::Memory(self), sabr, offset, total, buf)
     }
 }
 
@@ -537,7 +788,6 @@ fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::Arc, thread};
 
     use crate::{
         audio::source::{
@@ -1017,5 +1267,48 @@ mod tests {
         // Seeking into held tail past 2 MiB makes `next_range` None and aborts the prefix range.
         state.pos = 3 * MB;
         assert!(should_abandon_range(&state, 0, MB, 64 * 1024, 16 * MB));
+    }
+
+    #[test]
+    fn hands_off_to_cached_file_and_drops_memory_blocks() {
+        let dir = scratch("handoff");
+        let path = dir.join("song.audio");
+        let to = path.clone();
+        let keep = Keep {
+            path: path.clone(),
+            kept: Box::new(move |write| crate::settings::write_atomic_parts(&to, write)),
+        };
+        let bytes: Vec<u8> = (0..MB + 17).map(|i| (i % 251) as u8).collect();
+        let download = Arc::new(Download::sized(bytes.len() as u64));
+        download.lock().put(0, &bytes);
+        download.run(
+            source(URL, bytes.len() as u64),
+            refresh_to(URL, bytes.len() as u64),
+            Some(keep),
+        );
+        assert!(download.file.get().is_some(), "switched to file-backed");
+        assert!(download.lock().blocks.is_empty(), "RAM blocks freed");
+        let mut read_back = Vec::new();
+        download.reader().read_to_end(&mut read_back).unwrap();
+        assert_eq!(read_back, bytes);
+        drop(download);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_to_streams_head_directly_to_file() {
+        let dir = scratch("fetch-to");
+        let path = dir.join("out.audio");
+        let bytes: Vec<u8> = (0..128 * 1024).map(|i| (i % 199) as u8).collect();
+        let src = Source {
+            head: bytes.clone(),
+            ..source(URL, bytes.len() as u64)
+        };
+        crate::settings::write_atomic_parts(&path, |file| {
+            fetch_to(src, refresh_to(URL, bytes.len() as u64), file).map_err(io::Error::other)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

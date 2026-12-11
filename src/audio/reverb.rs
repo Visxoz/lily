@@ -134,6 +134,16 @@ impl Stage {
         self.wet == 0.0
     }
 
+    // Drops delay lines once the output stream closes so prepare rebuilds them on reopen.
+    pub(super) fn release(&mut self) -> Vec<Line> {
+        self.rate = 0;
+        self.channels = 0;
+        self.wet = 0.0;
+        self.quiet = 0;
+        self.closing = false;
+        std::mem::take(&mut self.lines)
+    }
+
     fn rung_out(&self) -> bool {
         self.quiet >= RINGS_FOR_SECS * self.rate as usize
     }
@@ -461,5 +471,19 @@ mod tests {
         assert_eq!(samples, music, "dry at first");
         hall.process(&mut samples, RATE, 2, false);
         assert!(samples != music, "then wet");
+    }
+
+    #[test]
+    fn release_frees_lines_and_rebuilds_on_reopen() {
+        let mut room = stage(Reverb::Room, 2);
+        room.process(&mut noise(RATE as usize / 2, 2), RATE, 2, false);
+        let freed = room.release();
+        assert_eq!(freed.len(), 2);
+        assert!(room.lines.is_empty());
+        assert_eq!(room.wants_lines(Reverb::Hall), None);
+
+        room.prepare(RATE, 2);
+        assert_eq!(room.lines.len(), 2);
+        assert!(tail(&mut room, 2) > 1e-4);
     }
 }

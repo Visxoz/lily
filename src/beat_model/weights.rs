@@ -1,6 +1,22 @@
-//! MILBlob loader and packed weight layout for Beat This! (`final0` int8).
+//! MILBlob loader and row-major mapped weights for Beat This! (`final0` int8).
 
-use std::{fs, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    path::Path,
+    ptr,
+    sync::Arc,
+};
+
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    Storage::FileSystem::FILE_SHARE_READ,
+    System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+        PAGE_READONLY, UnmapViewOfFile,
+    },
+};
 
 use super::{BANDS, DOWNLOAD_BYTES, WINDOW_FRAMES};
 
@@ -19,11 +35,117 @@ const B2_ATTNF_GATES_BIAS: [f32; 4] = [-0.120_544_43, -0.086_120_605, -0.071_350
 const B2_ATTNT_GATES_BIAS: [f32; 4] = [0.070_861_82, 0.036_926_27, -0.003_536_224_4, 0.020_629_883];
 const HEAD_BIAS: [f32; 2] = [0.023_941_04, -0.034_332_275];
 
-/// Int8 matrix packed in `[rows / 16, cols, 16]` panels for AVX2 microkernels.
+// Read-only Windows file mapping that keeps the view alive without private commit.
+pub(crate) struct ReadOnlyMapping {
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+    len: usize,
+    _file: File,
+}
+
+// SAFETY: the mapped view is read-only and stays immutable until dropped.
+unsafe impl Send for ReadOnlyMapping {}
+
+// SAFETY: concurrent reads from a read-only mapped view are data-race free.
+unsafe impl Sync for ReadOnlyMapping {}
+
+impl ReadOnlyMapping {
+    fn open(path: &Path, expected_len: u64) -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .map_err(|e| format!("couldn't read weights: {e}"))?;
+        let file_len = file
+            .metadata()
+            .map_err(|e| format!("couldn't read weights: {e}"))?
+            .len();
+        if file_len != expected_len {
+            return Err(format!(
+                "expected {expected_len} weight bytes, got {file_len}"
+            ));
+        }
+        let len =
+            isize::try_from(file_len).map_err(|_| "weights file too large".to_owned())? as usize;
+        if len == 0 {
+            return Err("weights file is empty".into());
+        }
+        // SAFETY: `file` is an open handle and null pointers request default unnamed mapping.
+        let mapping = unsafe {
+            CreateFileMappingW(
+                file.as_raw_handle(),
+                ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                ptr::null(),
+            )
+        };
+        if mapping.is_null() {
+            return Err(format!(
+                "couldn't create weights mapping: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: `mapping` is a valid read-only section covering `len` bytes.
+        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len) };
+        let map_err = view.Value.is_null().then(io::Error::last_os_error);
+        // SAFETY: `mapping` is owned here and Windows keeps the section alive while mapped.
+        unsafe { CloseHandle(mapping) };
+        if let Some(err) = map_err {
+            return Err(format!("couldn't map weights view: {err}"));
+        }
+        Ok(Self {
+            view,
+            len,
+            _file: file,
+        })
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `view.Value` is non-null and mapped read-only for `self.len` bytes while `_file` blocks writers.
+        unsafe { std::slice::from_raw_parts(self.view.Value.cast::<u8>().cast_const(), self.len) }
+    }
+
+    fn as_i8_slice(&self, offset: usize, len: usize) -> &[i8] {
+        assert!(offset.checked_add(len).is_some_and(|end| end <= self.len));
+        // SAFETY: range is bounds-checked inside the read-only view and `i8` has alignment 1.
+        unsafe {
+            std::slice::from_raw_parts(self.view.Value.cast::<i8>().cast_const().add(offset), len)
+        }
+    }
+}
+
+impl Drop for ReadOnlyMapping {
+    fn drop(&mut self) {
+        // SAFETY: `self.view` came from `MapViewOfFile` and is unmapped once here.
+        unsafe { UnmapViewOfFile(self.view) };
+    }
+}
+
+pub(crate) enum WeightData {
+    Mapped {
+        map: Arc<ReadOnlyMapping>,
+        offset: usize,
+        len: usize,
+    },
+    Owned(Vec<i8>),
+}
+
+impl WeightData {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[i8] {
+        match self {
+            Self::Mapped { map, offset, len } => map.as_i8_slice(*offset, *len),
+            Self::Owned(v) => v.as_slice(),
+        }
+    }
+}
+
+// Int8 matrix in row-major `[rows, cols]` order, mapped straight from disk when contiguous.
 pub(crate) struct QuantWeight {
     pub rows: usize,
     pub cols: usize,
-    pub packed: Vec<i8>,
+    pub data: WeightData,
     pub scale: Vec<f32>,
     pub bias: Option<Vec<f32>>,
 }
@@ -89,14 +211,8 @@ pub(crate) struct Weights {
 
 impl Weights {
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
-        let data = fs::read(path).map_err(|e| format!("couldn't read weights: {e}"))?;
-        if data.len() as u64 != DOWNLOAD_BYTES {
-            return Err(format!(
-                "expected {DOWNLOAD_BYTES} weight bytes, got {}",
-                data.len()
-            ));
-        }
-        let mut r = BlobReader::new(&data)?;
+        let map = Arc::new(ReadOnlyMapping::open(path, DOWNLOAD_BYTES)?);
+        let mut r = BlobReader::new(map)?;
 
         // Fold stem bn1d into scale/shift once at load time.
         let bn_mean = r.read_fp16(BANDS)?;
@@ -249,40 +365,38 @@ impl Weights {
     }
 }
 
-struct BlobReader<'a> {
-    data: &'a [u8],
+struct BlobReader {
+    map: Arc<ReadOnlyMapping>,
     pos: usize,
     index: u32,
 }
 
-impl<'a> BlobReader<'a> {
-    fn new(data: &'a [u8]) -> Result<Self, String> {
-        if data.len() < 64 {
+impl BlobReader {
+    fn new(map: Arc<ReadOnlyMapping>) -> Result<Self, String> {
+        let bytes = map.as_bytes();
+        if bytes.len() < 64 {
             return Err("weights file too small for header".into());
         }
-        let count = u32::from_le_bytes(data[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
+        let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
         if count != BLOB_COUNT || version != BLOB_VERSION {
             return Err(format!(
                 "unexpected MILBlob header: count={count}, version={version}"
             ));
         }
         Ok(Self {
-            data,
+            map,
             pos: 64,
             index: 0,
         })
     }
 
-    fn next_blob(
-        &mut self,
-        expected_dtype: u32,
-        expected_bytes: usize,
-    ) -> Result<&'a [u8], String> {
-        if self.pos + 64 > self.data.len() {
+    fn begin_blob(&mut self, expected_dtype: u32, expected_bytes: usize) -> Result<usize, String> {
+        let bytes = self.map.as_bytes();
+        if self.pos + 64 > bytes.len() {
             return Err(format!("truncated blob metadata at index {}", self.index));
         }
-        let h = &self.data[self.pos..self.pos + 64];
+        let h = &bytes[self.pos..self.pos + 64];
         let sentinel = u32::from_le_bytes(h[0..4].try_into().unwrap());
         let dtype = u32::from_le_bytes(h[4..8].try_into().unwrap());
         let size = u64::from_le_bytes(h[8..16].try_into().unwrap()) as usize;
@@ -300,16 +414,22 @@ impl<'a> BlobReader<'a> {
             ));
         }
         let end = offset.checked_add(size).ok_or("blob offset overflow")?;
-        if end > self.data.len() {
+        if end > bytes.len() {
             return Err(format!("blob {} runs past EOF", self.index));
         }
-        self.pos = (end + 63) & !63;
+        let aligned = (end + 63) & !63;
+        if aligned > bytes.len() {
+            return Err(format!("blob {} padding runs past EOF", self.index));
+        }
+        self.pos = aligned;
         self.index += 1;
-        Ok(&self.data[offset..end])
+        Ok(offset)
     }
 
     fn read_fp16(&mut self, len: usize) -> Result<Vec<f32>, String> {
-        let raw = self.next_blob(DTYPE_FP16, len * 2)?;
+        let byte_len = len * 2;
+        let offset = self.begin_blob(DTYPE_FP16, byte_len)?;
+        let raw = &self.map.as_bytes()[offset..offset + byte_len];
         Ok(raw
             .as_chunks::<2>()
             .0
@@ -319,8 +439,12 @@ impl<'a> BlobReader<'a> {
     }
 
     fn skip_zero_fp16(&mut self, len: usize) -> Result<(), String> {
-        let raw = self.next_blob(DTYPE_FP16, len * 2)?;
-        if raw.iter().any(|&b| b != 0) {
+        let byte_len = len * 2;
+        let offset = self.begin_blob(DTYPE_FP16, byte_len)?;
+        if self.map.as_bytes()[offset..offset + byte_len]
+            .iter()
+            .any(|&b| b != 0)
+        {
             return Err(format!(
                 "expected zero bias at blob {}, found non-zero bytes",
                 self.index - 1
@@ -329,14 +453,12 @@ impl<'a> BlobReader<'a> {
         Ok(())
     }
 
-    fn read_i8(&mut self, len: usize) -> Result<&'a [u8], String> {
-        self.next_blob(DTYPE_INT8, len)
-    }
-
     fn read_dequant_rows(&mut self, rows: usize, cols: usize) -> Result<Vec<f32>, String> {
-        let raw = self.read_i8(rows * cols)?;
+        let byte_len = rows * cols;
+        let offset = self.begin_blob(DTYPE_INT8, byte_len)?;
         let scale = self.read_fp16(rows)?;
-        let mut out = Vec::with_capacity(rows * cols);
+        let raw = &self.map.as_bytes()[offset..offset + byte_len];
+        let mut out = Vec::with_capacity(byte_len);
         for (r, row) in raw.chunks_exact(cols).enumerate() {
             let s = scale[r];
             for &b in row {
@@ -353,7 +475,8 @@ impl<'a> BlobReader<'a> {
         has_bias: bool,
     ) -> Result<QuantWeight, String> {
         debug_assert_eq!(rows % 16, 0);
-        let raw = self.read_i8(rows * cols)?;
+        let len = rows * cols;
+        let offset = self.begin_blob(DTYPE_INT8, len)?;
         let scale = self.read_fp16(rows)?;
         let bias = if has_bias {
             Some(self.read_fp16(rows)?)
@@ -363,39 +486,42 @@ impl<'a> BlobReader<'a> {
         Ok(QuantWeight {
             rows,
             cols,
-            packed: pack_i8_n16(raw, rows, cols),
+            data: WeightData::Mapped {
+                map: Arc::clone(&self.map),
+                offset,
+                len,
+            },
             scale,
             bias,
         })
     }
 
-    /// Permutes `[c_out, c_in, 2, 3]` into `[c_out, 2, 3, c_in]` and packs for GEMM.
+    // Permutes `[c_out, c_in, 2, 3]` into row-major `[c_out, 2, 3, c_in]` for GEMM.
     fn read_downsample_conv(&mut self, c_out: usize, c_in: usize) -> Result<QuantWeight, String> {
         debug_assert_eq!(c_out % 16, 0);
         let k = 6 * c_in;
-        let raw = self.read_i8(c_out * k)?;
-        let scale = self.read_fp16(c_out)?;
-        let bias = self.read_fp16(c_out)?;
-        let tiles = c_out / 16;
-        let mut packed = vec![0i8; c_out * k];
-        for nt in 0..tiles {
-            for j in 0..16 {
-                let co = nt * 16 + j;
-                for kf in 0..2 {
-                    for kt in 0..3 {
-                        for ci in 0..c_in {
-                            let src = ((co * c_in + ci) * 2 + kf) * 3 + kt;
-                            let col = (kf * 3 + kt) * c_in + ci;
-                            packed[(nt * k + col) * 16 + j] = raw[src] as i8;
-                        }
+        let offset = self.begin_blob(DTYPE_INT8, c_out * k)?;
+        let raw = &self.map.as_bytes()[offset..offset + c_out * k];
+        let mut permuted = vec![0i8; c_out * k];
+        for row in 0..c_out {
+            let src_row = &raw[row * k..(row + 1) * k];
+            let dst_row = &mut permuted[row * k..(row + 1) * k];
+            for kf in 0..2 {
+                for kt in 0..3 {
+                    for ci in 0..c_in {
+                        let src = (ci * 2 + kf) * 3 + kt;
+                        let col = (kf * 3 + kt) * c_in + ci;
+                        dst_row[col] = src_row[src] as i8;
                     }
                 }
             }
         }
+        let scale = self.read_fp16(c_out)?;
+        let bias = self.read_fp16(c_out)?;
         Ok(QuantWeight {
             rows: c_out,
             cols: k,
-            packed,
+            data: WeightData::Owned(permuted),
             scale,
             bias: Some(bias),
         })
@@ -472,31 +598,14 @@ impl<'a> BlobReader<'a> {
     }
 
     fn finish(self) -> Result<(), String> {
-        if self.index != BLOB_COUNT || self.pos != self.data.len() {
+        if self.index != BLOB_COUNT || self.pos != self.map.len {
             return Err(format!(
                 "weights did not finish cleanly: blob {}/{BLOB_COUNT}, byte {}/{}",
-                self.index,
-                self.pos,
-                self.data.len()
+                self.index, self.pos, self.map.len
             ));
         }
         Ok(())
     }
-}
-
-/// Packs row-major `[rows, cols]` signed bytes into `[rows / 16, cols, 16]`.
-pub(crate) fn pack_i8_n16(raw: &[u8], rows: usize, cols: usize) -> Vec<i8> {
-    let tiles = rows / 16;
-    let mut packed = vec![0i8; rows * cols];
-    for nt in 0..tiles {
-        for c in 0..cols {
-            let dst = (nt * cols + c) * 16;
-            for j in 0..16 {
-                packed[dst + j] = raw[(nt * 16 + j) * cols + c] as i8;
-            }
-        }
-    }
-    packed
 }
 
 /// Bit-exact IEEE-754 binary16 to binary32 conversion.
@@ -532,5 +641,56 @@ mod tests {
         assert_eq!(f16_to_f32(0x0001), 2.0_f32.powi(-24));
         assert_eq!(f16_to_f32(0x7C00), f32::INFINITY);
         assert!(f16_to_f32(0x7E00).is_nan());
+    }
+
+    #[test]
+    fn mapped_blob_reader_reads_row_major_quant_and_fp16_blobs() {
+        let mut buf = Vec::new();
+        let mut hdr = [0u8; 64];
+        hdr[0..4].copy_from_slice(&BLOB_COUNT.to_le_bytes());
+        hdr[4..8].copy_from_slice(&BLOB_VERSION.to_le_bytes());
+        buf.extend_from_slice(&hdr);
+
+        let push_blob = |buf: &mut Vec<u8>, dtype: u32, payload: &[u8]| {
+            let offset = buf.len() + 64;
+            let mut meta = [0u8; 64];
+            meta[0..4].copy_from_slice(&BLOB_SENTINEL.to_le_bytes());
+            meta[4..8].copy_from_slice(&dtype.to_le_bytes());
+            meta[8..16].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+            meta[16..24].copy_from_slice(&(offset as u64).to_le_bytes());
+            buf.extend_from_slice(&meta);
+            buf.extend_from_slice(payload);
+            let pad = ((buf.len() + 63) & !63) - buf.len();
+            buf.resize(buf.len() + pad, 0);
+        };
+
+        let raw: Vec<u8> = (0..(16 * 5))
+            .map(|i| (i as i8).wrapping_sub(20) as u8)
+            .collect();
+        let expected: Vec<i8> = raw.iter().map(|&b| b as i8).collect();
+        let scales: Vec<u8> = [0x3C00u16; 16]
+            .iter()
+            .flat_map(|b| b.to_le_bytes())
+            .collect();
+        push_blob(&mut buf, DTYPE_INT8, &raw);
+        push_blob(&mut buf, DTYPE_FP16, &scales);
+        push_blob(&mut buf, DTYPE_FP16, &[0u8; 6]);
+
+        let path =
+            crate::settings::partial(&std::env::temp_dir().join("lily-beat-mmap-test"), "bin");
+        std::fs::write(&path, &buf).unwrap();
+        let len = buf.len();
+        {
+            let map = Arc::new(ReadOnlyMapping::open(&path, len as u64).unwrap());
+            let mut reader = BlobReader::new(map).unwrap();
+            let q = reader.read_quant_linear(16, 5, false).unwrap();
+            assert!(matches!(q.data, WeightData::Mapped { .. }));
+            assert_eq!(q.data.as_slice(), expected.as_slice());
+            assert_eq!(q.scale, vec![1.0; 16]);
+            reader.skip_zero_fp16(3).unwrap();
+            assert_eq!(reader.pos, len);
+        }
+        // Unmapping and closing `_file` on drop lets Windows delete the file right away.
+        std::fs::remove_file(&path).unwrap();
     }
 }

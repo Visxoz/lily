@@ -216,8 +216,11 @@ struct SharedPlan {
     window: Vec<f32>,
 }
 
-/// Cached per FFT size (`log2n` 14..=17) so repeated windows never rebuild twiddles or Hann tables.
-static PLANS: [OnceLock<SharedPlan>; 4] = [const { OnceLock::new() }; 4];
+// Cap the tone FFT at 16,384 samples by decimating inputs over 48 kHz.
+const FFT_LEN: usize = 1 << 14;
+const MAX_ANALYSIS_RATE: f64 = 48_000.0;
+
+static PLAN: OnceLock<SharedPlan> = OnceLock::new();
 
 static CENT_TURNS: LazyLock<[(f32, f32); 100]> = LazyLock::new(|| {
     std::array::from_fn(|c| {
@@ -243,6 +246,9 @@ pub(super) struct ToneMeter {
     frame_bins: [f32; Self::BINS],
     total: [f32; Self::BINS],
     filled: usize,
+    decimate: usize,
+    dec_sum: f32,
+    dec_count: usize,
 }
 
 impl ToneMeter {
@@ -252,16 +258,25 @@ impl ToneMeter {
         if !rate.is_finite() || rate < 1_000.0 {
             return None;
         }
-        // Bins at most 3 Hz apart (capped for bogus rates); 6 Hz loses key confidence.
-        let log2n = ((rate / 3.0).log2().ceil() as u32).clamp(14, 17);
-        let length = 1usize << log2n;
-        let low = ((50.0 * length as f64 / rate) as usize).max(2);
-        let high = ((3_000.0 * length as f64 / rate) as usize).min(length / 2 - 2);
+        // Decimate >48 kHz rates into <=48 kHz so bins stay <=3 Hz apart with a 16,384 FFT.
+        let decimate = if rate > MAX_ANALYSIS_RATE {
+            let factor = (rate / MAX_ANALYSIS_RATE).ceil();
+            if !factor.is_finite() || factor > 1_024.0 {
+                return None;
+            }
+            factor as usize
+        } else {
+            1
+        };
+        let eff_rate = rate / decimate as f64;
+        let length = FFT_LEN;
+        let low = ((50.0 * length as f64 / eff_rate) as usize).max(2);
+        let high = ((3_000.0 * length as f64 / eff_rate) as usize).min(length / 2 - 2);
         if low >= high {
             return None;
         }
-        let plan = Self::shared_plan(log2n, length);
-        let offset = (6_900.0 + 1_200.0 * (rate / length as f64 / 440.0).log2()) as f32;
+        let plan = Self::shared_plan();
+        let offset = (6_900.0 + 1_200.0 * (eff_rate / length as f64 / 440.0).log2()) as f32;
         let half = length / 2;
         Some(Self {
             length,
@@ -278,17 +293,20 @@ impl ToneMeter {
             frame_bins: [0.0; Self::BINS],
             total: [0.0; Self::BINS],
             filled: 0,
+            decimate,
+            dec_sum: 0.0,
+            dec_count: 0,
         })
     }
 
-    fn shared_plan(log2n: u32, length: usize) -> &'static SharedPlan {
-        PLANS[(log2n - 14) as usize].get_or_init(|| {
+    fn shared_plan() -> &'static SharedPlan {
+        PLAN.get_or_init(|| {
             // Scaled so a full-scale sine peaks at 1.0 under an unscaled DFT.
-            let window = (0..length)
-                .map(|n| periodic_hann(n, length, 4.0 / length as f64))
+            let window = (0..FFT_LEN)
+                .map(|n| periodic_hann(n, FFT_LEN, 4.0 / FFT_LEN as f64))
                 .collect();
             SharedPlan {
-                fft: RealFft::shared(length),
+                fft: RealFft::shared(FFT_LEN),
                 window,
             }
         })
@@ -301,24 +319,18 @@ impl ToneMeter {
             return;
         }
         let frames = samples.len() / channels;
+        if frames == 0 {
+            return;
+        }
         if channels == 1 {
             self.add_mono(&samples[..frames]);
             return;
         }
-        let mut done = 0;
-        let half = self.length / 2;
-        while done < frames {
-            let run = (frames - done).min(self.length - self.filled);
-            let dst = &mut self.samples[self.filled..self.filled + run];
-            let src = &samples[done * channels..(done + run) * channels];
-            super::downmix_mono(src, channels, dst);
-            done += run;
-            self.filled += run;
-            if self.filled == self.length {
-                self.transform();
-                self.samples.copy_within(half..self.length, 0);
-                self.filled = half;
-            }
+        let mut mono = vec![0.0; frames.min(8_192)];
+        for chunk in samples[..frames * channels].chunks(mono.len() * channels) {
+            let n = chunk.len() / channels;
+            super::downmix_mono(chunk, channels, &mut mono[..n]);
+            self.add_mono(&mono[..n]);
         }
     }
 
@@ -327,17 +339,38 @@ impl ToneMeter {
         if mono.is_empty() {
             return;
         }
-        let mut done = 0;
         let half = self.length / 2;
-        while done < mono.len() {
-            let run = (mono.len() - done).min(self.length - self.filled);
-            self.samples[self.filled..self.filled + run].copy_from_slice(&mono[done..done + run]);
-            done += run;
-            self.filled += run;
-            if self.filled == self.length {
-                self.transform();
-                self.samples.copy_within(half..self.length, 0);
-                self.filled = half;
+        if self.decimate == 1 {
+            let mut done = 0;
+            while done < mono.len() {
+                let run = (mono.len() - done).min(self.length - self.filled);
+                self.samples[self.filled..self.filled + run]
+                    .copy_from_slice(&mono[done..done + run]);
+                done += run;
+                self.filled += run;
+                if self.filled == self.length {
+                    self.transform();
+                    self.samples.copy_within(half..self.length, 0);
+                    self.filled = half;
+                }
+            }
+            return;
+        }
+        // Boxcar-average `decimate` samples at a time to suppress high-frequency aliasing.
+        let inv = 1.0 / self.decimate as f32;
+        for &s in mono {
+            self.dec_sum += s;
+            self.dec_count += 1;
+            if self.dec_count == self.decimate {
+                self.samples[self.filled] = self.dec_sum * inv;
+                self.dec_sum = 0.0;
+                self.dec_count = 0;
+                self.filled += 1;
+                if self.filled == self.length {
+                    self.transform();
+                    self.samples.copy_within(half..self.length, 0);
+                    self.filled = half;
+                }
             }
         }
     }
@@ -512,7 +545,9 @@ pub(super) mod tests {
 
     #[test]
     fn reads_a_detuned_cadences_key_and_tuning() {
-        for rate in [44_100.0, RATE, 96_000.0] {
+        for rate in [44_100.0, RATE, 96_000.0, 192_000.0] {
+            let meter = ToneMeter::new(rate).unwrap();
+            assert_eq!(meter.length, FFT_LEN, "{rate} Hz capped at 16,384 FFT");
             let tone = measured(&cadence(30.0, 1.0, rate), rate).unwrap();
             let key = tone.key().unwrap();
             assert!(

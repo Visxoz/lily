@@ -13,6 +13,8 @@ use crate::audio::{PlayerEvent, output::fill};
 
 /// Long enough for the device to play out its buffer as silence.
 const PAUSE_AFTER: Duration = Duration::from_millis(250);
+// Drop the WASAPI stream after 30 s of pause so idle playback holds no audio client.
+const PAUSE_CLOSE_AFTER: Duration = Duration::from_secs(30);
 /// How often to look for the chosen device while the default stands in.
 const DEVICE_RECHECK: Duration = Duration::from_secs(3);
 /// How soon after starting a lost chosen device counts as one that won't start.
@@ -201,11 +203,17 @@ impl Engine {
         {
             return;
         }
-        if self.track.is_none() && self.prepare_until.is_some() {
-            self.drop_prepared();
+        if self.track.is_none() && self.previous.is_none() {
+            self.close_stream();
+            self.retry_at = None;
             return;
         }
         self.pause_if_unplugged();
+        if self.shared.paused.load(Ordering::Relaxed) {
+            self.close_stream();
+            self.retry_at = None;
+            return;
+        }
         // The default failing to start leaves nothing to fall back on, so it
         // closes and waits as if there were no device; a track load still tries.
         if self.stream.is_some()
@@ -294,19 +302,37 @@ impl Engine {
     pub(super) fn apply_paused(&mut self) {
         self.paused = self.shared.paused.load(Ordering::Relaxed);
         self.sync_download_paused(self.paused);
-        let Some((stream, ..)) = &self.stream else {
-            // So resuming tries opening a device at once rather than waiting out the backoff.
+        if self.stream.is_none() {
+            self.close_stream_at = None;
             if self.paused {
                 self.retry_at = None;
+                return;
+            }
+            // Reopen the WASAPI stream lazily if it closed while paused.
+            if let Some((rate, channels)) = self
+                .track
+                .as_ref()
+                .map(|t| (t.output_rate(), t.decoder.channels))
+            {
+                self.open_stream_or_wait(rate, channels);
             }
             return;
-        };
-        if self.shared.paused.load(Ordering::Relaxed) {
-            self.pause_at = Some(Instant::now() + PAUSE_AFTER);
+        }
+        if self.paused {
+            let now = Instant::now();
+            self.pause_at = Some(now + PAUSE_AFTER);
+            let close_at = now + PAUSE_CLOSE_AFTER;
+            self.close_stream_at = Some(
+                self.close_stream_at
+                    .map_or(close_at, |cur| cur.min(close_at)),
+            );
             return;
         }
         self.pause_at = None;
-        if let Err(e) = stream.play() {
+        self.close_stream_at = None;
+        if let Some((stream, ..)) = &self.stream
+            && let Err(e) = stream.play()
+        {
             log::warn!("could not resume audio output: {e}");
             // Its thread has ended, whatever the error that ended it.
             self.shared.device_lost.store(true, Ordering::Relaxed);
@@ -322,7 +348,7 @@ impl Engine {
         }
         self.pause_at = None;
         if self.track.is_none() && self.prepare_until.is_some() {
-            self.drop_prepared();
+            self.close_stream();
             return;
         }
         if let Some((stream, ..)) = &self.stream

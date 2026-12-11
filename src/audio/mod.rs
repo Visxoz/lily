@@ -19,7 +19,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
         mpsc::{self, Sender},
     },
@@ -153,10 +153,9 @@ pub fn output_devices() -> (Vec<(String, String)>, Option<String>) {
     (devices, default)
 }
 
-/// The whole stream, fetched on this thread, which may block, for keeping:
-/// its blocks in order, which together are the file.
-pub fn fetch(source: Source, refresh: Refresh) -> Result<Vec<Vec<u8>>, String> {
-    Download::fetch_all(source, refresh)
+// Streams the whole download directly into `file` on this thread, which may block.
+pub fn fetch_to(source: Source, refresh: Refresh, file: &mut File) -> Result<(), String> {
+    Download::fetch_to(source, refresh, file)
 }
 
 #[derive(Debug)]
@@ -212,6 +211,8 @@ enum Command {
     AutomixStore(Option<Arc<dyn AutomixStore>>),
     /// Refreshes sung spans so an unstarted Automix blend can replan.
     UpdateNextSung(Sung),
+    // Drops idle audio device stream, beat model, and scratch buffers when paused or stopped.
+    TrimIdle,
 }
 
 /// Empties a download slot and cancels what it held, once the slot's lock
@@ -290,6 +291,8 @@ struct Shared {
     next_download: Mutex<Option<Arc<Download>>>,
     /// The chosen output device's cpal ID, or `None` for the default.
     device: Mutex<Option<String>>,
+    // Keeps the active beat tracker so callers can detach and retire it off-thread.
+    beat_tracker: Mutex<Option<Arc<dyn BeatTracking>>>,
 }
 
 impl Default for Shared {
@@ -310,6 +313,7 @@ impl Default for Shared {
             download: Mutex::new(None),
             next_download: Mutex::new(None),
             device: Mutex::new(None),
+            beat_tracker: Mutex::new(None),
         }
     }
 }
@@ -402,9 +406,24 @@ impl Player {
         let _ = self.tx.send(Command::UpdateNextSung(sung));
     }
 
-    /// Sets or clears the beat tracker used to seed Automix beat grids.
-    pub fn set_beat_tracker(&self, tracker: Option<Arc<dyn BeatTracking>>) {
+    // Swaps the active beat tracker, notifies the engine, and returns any replaced tracker.
+    pub fn set_beat_tracker(
+        &self,
+        tracker: Option<Arc<dyn BeatTracking>>,
+    ) -> Option<Arc<dyn BeatTracking>> {
+        let prev = std::mem::replace(
+            &mut *self
+                .shared
+                .beat_tracker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            tracker.clone(),
+        );
+        let same = prev.as_ref().zip(tracker.as_ref()).is_some_and(|(a, b)| {
+            std::ptr::addr_eq(Arc::as_ptr(a).cast::<()>(), Arc::as_ptr(b).cast::<()>())
+        });
         let _ = self.tx.send(Command::BeatTracker(tracker));
+        if same { None } else { prev }
     }
 
     /// Sets or clears the persistent store for cached Automix analyses.
@@ -574,6 +593,11 @@ impl Player {
         let _ = self.tx.send(Command::Prepare);
     }
 
+    // Frees idle beat model weights and closes a paused or stopped output stream.
+    pub fn trim_idle(&self) {
+        let _ = self.tx.send(Command::TrimIdle);
+    }
+
     pub fn set_normalise(&self, normalise: Normalise) {
         self.shared
             .normalise
@@ -649,5 +673,53 @@ mod tests {
         for level in [Normalise::Off, Normalise::Quiet, Normalise::Normal] {
             assert_eq!(Normalise::from_index(level.index()), level);
         }
+    }
+
+    #[test]
+    fn set_beat_tracker_returns_detached_tracker_without_blocking_unload() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct SpyTracker {
+            unloads: AtomicUsize,
+            retires: AtomicUsize,
+        }
+        impl BeatTracking for SpyTracker {
+            fn seed(&self, _: &[f32], _: &AtomicBool) -> Result<Option<Seed>, String> {
+                Ok(None)
+            }
+            fn unload(&self) {
+                self.unloads.fetch_add(1, Ordering::Relaxed);
+            }
+            fn retire_and_unload(&self) {
+                self.retires.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let player = Player {
+            tx,
+            shared: Arc::new(Shared::default()),
+        };
+        let spy = Arc::new(SpyTracker {
+            unloads: AtomicUsize::new(0),
+            retires: AtomicUsize::new(0),
+        });
+        assert!(player.set_beat_tracker(Some(spy.clone())).is_none());
+        assert!(matches!(rx.try_recv(), Ok(Command::BeatTracker(Some(_)))));
+        assert!(player.set_beat_tracker(Some(spy.clone())).is_none());
+        assert!(matches!(rx.try_recv(), Ok(Command::BeatTracker(Some(_)))));
+
+        let detached = player
+            .set_beat_tracker(None)
+            .expect("returns detached tracker");
+        assert!(matches!(rx.try_recv(), Ok(Command::BeatTracker(None))));
+        assert_eq!(spy.unloads.load(Ordering::Relaxed), 0);
+        assert_eq!(spy.retires.load(Ordering::Relaxed), 0);
+
+        detached.unload();
+        detached.retire_and_unload();
+        assert_eq!(spy.unloads.load(Ordering::Relaxed), 1);
+        assert_eq!(spy.retires.load(Ordering::Relaxed), 1);
+        assert!(player.set_beat_tracker(None).is_none());
     }
 }

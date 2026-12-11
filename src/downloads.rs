@@ -168,11 +168,17 @@ impl Saved {
                 .is_ok()
         });
         if !moved {
-            let blocks = audio::fetch(source, refresh)?;
-            let write = |file: &mut std::fs::File| {
-                (blocks.iter()).try_for_each(|b| std::io::Write::write_all(file, b))
+            let mut fetch_err = None;
+            let write = |file: &mut std::fs::File| match audio::fetch_to(source, refresh, file) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    fetch_err = Some(e);
+                    Err(std::io::Error::other("download failed"))
+                }
             };
-            settings::write_atomic_parts(&audio, write).map_err(saving)?;
+            if let Err(io_err) = settings::write_atomic_parts(&audio, write) {
+                return Err(fetch_err.unwrap_or_else(|| saving(io_err)));
+            }
         }
         // Without its cover it still plays, with the cover online.
         let cover = save_cover_in(&base, &track.id, cover);
@@ -250,11 +256,11 @@ fn fetch_cover(url: &str) -> Option<impl AsRef<[u8]> + use<>> {
     if !crate::http::allowed(url) {
         return None;
     }
-    let response = crate::http::blocking_client()
+    let request = crate::http::blocking_client()
         .get(url)
-        .timeout(Duration::from_secs(20))
-        .send()
-        .and_then(|r| r.error_for_status())
+        .timeout(Duration::from_secs(20));
+    let response = crate::http::send_sync(request)
+        .and_then(crate::http::SyncResponse::error_for_status)
         .map_err(|e| log::debug!("could not fetch a cover: {}", e.without_url()))
         .ok()?;
     response.bytes().ok()

@@ -9,8 +9,8 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
+        atomic::{AtomicBool, AtomicU64, Ordering, fence},
     },
     time::{Duration, Instant},
 };
@@ -386,6 +386,7 @@ const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 
 struct TrackerState {
     model: Option<Model>,
+    last_used: Option<Instant>,
     load_failures: u32,
     retry_after: Option<Instant>,
     last_error: Option<String>,
@@ -395,6 +396,8 @@ struct TrackerState {
 pub struct Tracker {
     path: PathBuf,
     state: Mutex<TrackerState>,
+    unload_pending: AtomicBool,
+    retired: AtomicBool,
 }
 
 impl Tracker {
@@ -403,10 +406,71 @@ impl Tracker {
             path,
             state: Mutex::new(TrackerState {
                 model: None,
+                last_used: None,
                 load_failures: 0,
                 retry_after: None,
                 last_error: None,
             }),
+            unload_pending: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+        }
+    }
+
+    fn try_lock(&self) -> Option<MutexGuard<'_, TrackerState>> {
+        match self.state.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn should_stop(&self, cancel: &AtomicBool) -> bool {
+        cancel.load(Ordering::Relaxed)
+            || self.retired.load(Ordering::Acquire)
+            || self.unload_pending.load(Ordering::Acquire)
+    }
+
+    // Drops the loaded model if idle, or tells active inference to drop it on exit.
+    pub fn unload(&self) {
+        self.unload_pending.store(true, Ordering::SeqCst);
+        let Some(mut state) = self.try_lock() else {
+            return;
+        };
+        self.unload_pending.store(false, Ordering::Release);
+        state.model = None;
+        state.last_used = None;
+    }
+
+    // Permanently retires this tracker and blocks until its mapped weights close.
+    pub fn retire_and_unload(&self) {
+        self.retired.store(true, Ordering::Release);
+        self.unload_pending.store(true, Ordering::SeqCst);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.model = None;
+        state.last_used = None;
+        self.unload_pending.store(false, Ordering::Release);
+    }
+
+    // Drops the model after `max_idle`, or returns how long to wait before retrying.
+    pub fn unload_if_idle(&self, now: Instant, max_idle: Duration) -> Option<Duration> {
+        let Some(mut state) = self.try_lock() else {
+            return Some(max_idle);
+        };
+        if state.model.is_none() {
+            state.last_used = None;
+            return None;
+        }
+        let Some(last_used) = state.last_used else {
+            state.model = None;
+            return None;
+        };
+        let elapsed = now.saturating_duration_since(last_used);
+        if elapsed >= max_idle {
+            state.model = None;
+            state.last_used = None;
+            None
+        } else {
+            Some(max_idle - elapsed)
         }
     }
 
@@ -423,7 +487,7 @@ impl Tracker {
         mel: &[f32],
         cancel: &AtomicBool,
     ) -> Result<(Vec<f32>, Vec<f32>), String> {
-        if cancel.load(Ordering::Relaxed) {
+        if self.should_stop(cancel) {
             return Err("cancelled".to_owned());
         }
         if mel.len() != WINDOW_FRAMES * BANDS {
@@ -434,11 +498,28 @@ impl Tracker {
             ));
         }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".to_owned());
+        let result = if self.should_stop(cancel) {
+            Err("cancelled".to_owned())
+        } else {
+            match self.load_locked(&mut state, Instant::now()) {
+                Ok(model) => model.predict(mel, || self.should_stop(cancel)),
+                Err(e) => Err(e),
+            }
+        };
+        if self.unload_pending.swap(false, Ordering::AcqRel) || self.retired.load(Ordering::Acquire)
+        {
+            state.model = None;
+            state.last_used = None;
+        } else if state.model.is_some() {
+            state.last_used = Some(Instant::now());
         }
-        let model = self.load_locked(&mut state, Instant::now())?;
-        model.predict(mel, cancel)
+        drop(state);
+        // Catch an `unload()` that missed `try_lock()` right before we released the lock.
+        fence(Ordering::SeqCst);
+        if self.unload_pending.load(Ordering::Acquire) {
+            self.unload();
+        }
+        result
     }
 
     fn load_locked<'a>(
@@ -446,6 +527,9 @@ impl Tracker {
         state: &'a mut TrackerState,
         now: Instant,
     ) -> Result<&'a Model, String> {
+        if self.retired.load(Ordering::Acquire) || self.unload_pending.load(Ordering::Acquire) {
+            return Err("cancelled".to_owned());
+        }
         if state.model.is_none() {
             if state.load_failures >= MAX_LOAD_FAILURES {
                 return Err(state
@@ -465,7 +549,14 @@ impl Tracker {
             }
             match Model::load(&self.path) {
                 Ok(model) => {
+                    if self.retired.load(Ordering::Acquire)
+                        || self.unload_pending.load(Ordering::Acquire)
+                    {
+                        drop(model);
+                        return Err("cancelled".to_owned());
+                    }
                     state.model = Some(model);
+                    state.last_used = Some(now);
                     state.load_failures = 0;
                     state.retry_after = None;
                     state.last_error = None;
@@ -490,6 +581,18 @@ impl crate::audio::BeatTracking for Tracker {
     fn seed(&self, mel: &[f32], cancel: &AtomicBool) -> Result<Option<crate::audio::Seed>, String> {
         let (beats, downbeats) = self.predict(mel, cancel)?;
         Ok(crate::audio::automix_seed(&beats, &downbeats))
+    }
+
+    fn unload(&self) {
+        Tracker::unload(self);
+    }
+
+    fn retire_and_unload(&self) {
+        Tracker::retire_and_unload(self);
+    }
+
+    fn unload_if_idle(&self, now: Instant, max_idle: Duration) -> Option<Duration> {
+        Tracker::unload_if_idle(self, now, max_idle)
     }
 }
 
@@ -686,5 +789,58 @@ mod tests {
         let bpm = 60.0 * rate / grid.period;
         assert!((bpm - 120.0).abs() < 1.0, "expected ~120 BPM, got {bpm:.2}");
         assert!(grid.downbeat.is_some(), "expected 4/4 downbeat phase");
+        // Check idle unload and immediate unload clear the loaded model cleanly.
+        let now = Instant::now();
+        assert!(
+            tracker
+                .unload_if_idle(now, Duration::from_secs(60))
+                .is_some()
+        );
+        assert!(tracker.state.lock().unwrap().model.is_some());
+        assert_eq!(
+            tracker.unload_if_idle(now + Duration::from_secs(20), Duration::from_secs(15)),
+            None
+        );
+        assert!(tracker.state.lock().unwrap().model.is_none());
+        assert!(tracker.prepare());
+        assert!(tracker.state.lock().unwrap().model.is_some());
+        tracker.unload();
+        assert!(tracker.state.lock().unwrap().model.is_none());
+    }
+
+    #[test]
+    fn tracker_unload_is_nonblocking_and_retire_prevents_reopen() {
+        let tracker = Tracker::new(PathBuf::from("nonexistent.weight.bin"));
+        let max_idle = Duration::from_secs(15);
+        {
+            let _busy = tracker.state.lock().unwrap();
+            // Holding the lock simulates active inference so unload must not block.
+            tracker.unload();
+            assert!(tracker.unload_pending.load(Ordering::Acquire));
+            assert_eq!(
+                tracker.unload_if_idle(Instant::now(), max_idle),
+                Some(max_idle)
+            );
+        }
+        tracker.unload();
+        assert!(!tracker.unload_pending.load(Ordering::Acquire));
+        assert_eq!(tracker.unload_if_idle(Instant::now(), max_idle), None);
+
+        tracker.retire_and_unload();
+        assert!(tracker.retired.load(Ordering::Acquire));
+        assert_eq!(
+            tracker
+                .predict(&vec![0.0; WINDOW_FRAMES * BANDS], &AtomicBool::new(false))
+                .unwrap_err(),
+            "cancelled"
+        );
+        let mut state = tracker.state.lock().unwrap();
+        assert_eq!(
+            tracker
+                .load_locked(&mut state, Instant::now())
+                .err()
+                .as_deref(),
+            Some("cancelled")
+        );
     }
 }

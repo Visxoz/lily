@@ -19,7 +19,6 @@ pub use beat_mel::BeatMel;
 pub(super) use stretch::Stretch;
 
 use std::{
-    collections::VecDeque,
     sync::{
         Arc, PoisonError,
         atomic::Ordering,
@@ -28,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gapless::{Fade, IncomingDeck, Next, PlannedAutomix};
+use gapless::{Fade, HeldPcm, IncomingDeck, Next, PlannedAutomix};
 use resample::PlaybackResampler;
 
 use super::{
@@ -43,6 +42,10 @@ const BUFFER_AHEAD_SECS: f64 = 2.0;
 const IDLE_POLL: Duration = Duration::from_millis(20);
 /// Drop a prepared silent stream if nothing loads in time.
 const PREPARE_IDLE: Duration = Duration::from_secs(8);
+// Drop an idle WASAPI stream shortly after stopping so reverb can fade out cleanly.
+const STOP_CLOSE_AFTER: Duration = Duration::from_secs(2);
+// Unload the Beat This! weights and worker pool once no beat task has run for 15 s.
+const BEAT_MODEL_IDLE: Duration = Duration::from_secs(15);
 /// About -60 dBFS: quieter than this, a frame counts as silence.
 const SILENCE: f32 = 0.001;
 
@@ -101,10 +104,8 @@ struct Track {
     trimmed: bool,
     /// Set once any sample of this track reached `output.samples`.
     spilled: bool,
-    /// Pre-decoded intro samples from `open_next`, drained before `decoder`.
-    lead: VecDeque<f32>,
-    /// True if `open_next` already reached EOF while decoding `lead`.
-    lead_eof: bool,
+    // Leading silent frames left to drop from a freshly reopened decoder.
+    skip_frames: usize,
     /// Active Automix incoming stretch deck, drained verbatim once handed back.
     deck: Option<IncomingDeck>,
     /// Cache key for looking up and saving Automix analyses.
@@ -130,34 +131,28 @@ impl Track {
         }
     }
 
-    /// Pulls raw unstretched samples from `lead`, then `decoder`.
+    // Pulls raw unstretched samples from `decoder`, skipping any trimmed leading frames.
     fn pull_raw(&mut self, out: &mut Vec<f32>) -> Result<Decoded, String> {
         let channels = self.decoder.channels.max(1);
-        if !self.lead.is_empty() {
-            let chunk = (self.decoder.rate as usize / 10).clamp(512, 4_096);
-            let take = self.lead.len().min(chunk * channels);
-            out.extend(self.lead.drain(..take));
-            if self.lead.is_empty() {
-                self.lead = VecDeque::new();
+        loop {
+            let before = out.len();
+            let decoded = self.decoder.decode_next(out)?;
+            if self.skip_frames > 0 {
+                let produced = (out.len() - before) / channels;
+                let drop_frames = produced.min(self.skip_frames);
+                if drop_frames > 0 {
+                    out.drain(before..before + drop_frames * channels);
+                    self.skip_frames -= drop_frames;
+                }
+                if out.len() == before && !matches!(decoded, Decoded::EndOfStream) {
+                    continue;
+                }
             }
             if let Some(n) = &mut self.decoded_frames {
-                *n += (take / channels) as u64;
+                *n += ((out.len() - before) / channels) as u64;
             }
-            return Ok(if self.lead.is_empty() && self.lead_eof {
-                Decoded::EndOfStream
-            } else {
-                Decoded::Samples
-            });
+            return Ok(decoded);
         }
-        if self.lead_eof {
-            return Ok(Decoded::EndOfStream);
-        }
-        let before = out.len();
-        let decoded = self.decoder.decode_next(out)?;
-        if let Some(n) = &mut self.decoded_frames {
-            *n += ((out.len() - before) / channels) as u64;
-        }
-        Ok(decoded)
     }
 
     /// Pulls samples at `output_rate()`, resampling lazily when cross-rate matched.
@@ -241,7 +236,7 @@ pub(super) struct Engine {
     track: Option<Track>,
     next: Option<Next>,
     previous: Option<Track>,
-    held: VecDeque<f32>,
+    held: HeldPcm,
     fade: Option<Fade>,
     blend: u64,
     skip: Option<Skip>,
@@ -250,6 +245,8 @@ pub(super) struct Engine {
     resample_scratch: Vec<f32>,
     pause_at: Option<Instant>,
     prepare_until: Option<Instant>,
+    close_stream_at: Option<Instant>,
+    beat_model_unload_at: Option<Instant>,
     fallback_since: Option<Instant>,
     chosen_since: Option<Instant>,
     chosen_failures: u32,
@@ -283,7 +280,7 @@ impl Engine {
             track: None,
             next: None,
             previous: None,
-            held: VecDeque::new(),
+            held: HeldPcm::new(),
             fade: None,
             blend: 0,
             skip: None,
@@ -292,6 +289,8 @@ impl Engine {
             resample_scratch: Vec::new(),
             pause_at: None,
             prepare_until: None,
+            close_stream_at: None,
+            beat_model_unload_at: None,
             fallback_since: None,
             chosen_since: None,
             chosen_failures: 0,
@@ -350,7 +349,9 @@ impl Engine {
                     self.started_at = None;
                     self.retry_at = None;
                     self.no_device_reported = false;
-                    if self.stream.is_some() || self.track.is_some() {
+                    if self.stream.is_some()
+                        || (self.track.is_some() && !self.shared.paused.load(Ordering::Relaxed))
+                    {
                         self.shared.device_lost.store(true, Ordering::Relaxed);
                         self.reopen_lost_device();
                     } else {
@@ -364,10 +365,13 @@ impl Engine {
                 Some(Command::BeatTracker(tracker)) => self.set_beat_tracker(tracker),
                 Some(Command::AutomixStore(store)) => self.automix_store = store,
                 Some(Command::UpdateNextSung(sung)) => self.update_next_sung(sung),
+                Some(Command::TrimIdle) => self.trim_idle(),
                 None => {
                     self.expire_prepared();
                     self.recheck_device();
                     self.pause_when_due();
+                    self.close_idle_stream_if_due();
+                    self.expire_beat_model();
                     self.poll_next();
                     self.poll_beats();
                     self.check_advanced();
@@ -417,8 +421,12 @@ impl Engine {
     fn idle(&self) -> bool {
         let stopped = self.track.is_none() && self.previous.is_none();
         let retiring = self.retiring && self.stream.is_some();
+        let retry_pending = self.retry_at.is_some() && self.stream.is_none();
         self.pause_at.is_none()
             && self.prepare_until.is_none()
+            && self.close_stream_at.is_none()
+            && self.beat_model_unload_at.is_none()
+            && !retry_pending
             && !retiring
             && !self.next_opening()
             && !self.beats_pending()
@@ -430,16 +438,32 @@ impl Engine {
         if self.next_opening() || self.beats_pending() || self.pause_at.is_some() || retiring {
             return IDLE_POLL;
         }
-        if let Some(at) = self.retry_at
-            && self.stream.is_none()
-        {
-            return at.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        let mut earliest: Option<Instant> = None;
+        let mut consider = |at: Option<Instant>| {
+            if let Some(at) = at {
+                earliest = Some(earliest.map_or(at, |e| e.min(at)));
+            }
+        };
+        if self.stream.is_none() {
+            consider(self.retry_at);
         }
-        if let Some(at) = self.prepare_until
-            && self.track.is_none()
-            && self.previous.is_none()
-        {
-            return at.saturating_duration_since(Instant::now());
+        if self.track.is_none() && self.previous.is_none() {
+            consider(self.prepare_until);
+        }
+        if self.stream.is_some() {
+            consider(self.close_stream_at);
+        }
+        if self.beat_tracker.is_some() {
+            consider(self.beat_model_unload_at);
+        }
+        if let Some(at) = earliest {
+            let wait = at.saturating_duration_since(now);
+            let stopped = self.track.is_none() && self.previous.is_none();
+            if stopped || self.shared.paused.load(Ordering::Relaxed) {
+                return wait;
+            }
+            return wait.min(IDLE_POLL);
         }
         IDLE_POLL
     }
@@ -456,20 +480,142 @@ impl Engine {
         }
     }
 
-    pub(super) fn drop_prepared(&mut self) {
+    // Closes the WASAPI stream and drops reverb delay lines outside the output lock.
+    pub(super) fn close_stream(&mut self) {
+        self.close_stream_at = None;
         self.prepare_until = None;
+        self.pause_at = None;
         self.stream = None;
         self.playing_on = None;
-        self.pause_at = None;
         self.started_at = None;
         self.fallback_since = None;
         self.chosen_since = None;
+        self.retiring = false;
         self.shared.device_lost.store(false, Ordering::Relaxed);
-        self.shared
-            .output
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .underrun = false;
+        let freed = {
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            output.underrun = false;
+            output.gain = 0.0;
+            output.reverb.release()
+        };
+        drop(freed);
+    }
+
+    fn arm_stop_stream_close(&mut self) {
+        if self.stream.is_some() && self.track.is_none() && self.previous.is_none() {
+            self.close_stream_at = Some(Instant::now() + STOP_CLOSE_AFTER);
+        }
+    }
+
+    fn close_idle_stream_if_due(&mut self) {
+        let Some(at) = self.close_stream_at else {
+            return;
+        };
+        let stopped = self.track.is_none() && self.previous.is_none();
+        let paused = self.shared.paused.load(Ordering::Relaxed);
+        if (!stopped && !paused) || self.stream.is_none() {
+            self.close_stream_at = None;
+            return;
+        }
+        if Instant::now() < at {
+            return;
+        }
+        if stopped && !paused {
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !output.samples.is_empty() || !output.reverb.close() {
+                self.close_stream_at = Some(Instant::now() + IDLE_POLL);
+                return;
+            }
+        }
+        self.close_stream();
+        if stopped {
+            let freed = {
+                let mut output = self
+                    .shared
+                    .output
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                output.take_samples()
+            };
+            drop(freed);
+        }
+    }
+
+    pub(super) fn unload_beat_model(&mut self) {
+        self.beat_model_unload_at = None;
+        if let Some(tracker) = &self.beat_tracker {
+            tracker.unload();
+        }
+    }
+
+    pub(super) fn note_beat_ask_started(&mut self) {
+        self.beat_model_unload_at = None;
+    }
+
+    pub(super) fn note_beat_ask_finished(&mut self) {
+        if self.beat_tracker.is_some() && !self.beats_pending() {
+            self.beat_model_unload_at = Some(Instant::now() + BEAT_MODEL_IDLE);
+        }
+    }
+
+    fn expire_beat_model(&mut self) {
+        let Some(at) = self.beat_model_unload_at else {
+            return;
+        };
+        if self.beats_pending() {
+            self.beat_model_unload_at = None;
+            return;
+        }
+        let now = Instant::now();
+        if now >= at {
+            self.beat_model_unload_at = self
+                .beat_tracker
+                .as_ref()
+                .and_then(|tracker| tracker.unload_if_idle(now, BEAT_MODEL_IDLE))
+                .map(|rem| now + rem);
+        }
+    }
+
+    fn free_scratch(&mut self) {
+        self.scratch = Vec::new();
+        self.raw_scratch = Vec::new();
+        self.resample_scratch = Vec::new();
+    }
+
+    fn trim_idle(&mut self) {
+        if !self.beats_pending() {
+            self.unload_beat_model();
+        }
+        let stopped = self.track.is_none() && self.previous.is_none();
+        let paused = self.shared.paused.load(Ordering::Relaxed);
+        if stopped || paused {
+            if self.stream.is_some() {
+                self.close_stream();
+            }
+            self.free_scratch();
+            if self.held.is_empty() {
+                self.held.clear();
+            }
+            if stopped {
+                let freed = {
+                    let mut output = self
+                        .shared
+                        .output
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    output.take_samples()
+                };
+                drop(freed);
+            }
+        }
     }
 
     fn expire_prepared(&mut self) {
@@ -481,26 +627,44 @@ impl Engine {
             return;
         }
         if Instant::now() >= at {
-            self.drop_prepared();
+            self.close_stream();
         }
     }
 
     fn clear(&mut self) {
+        let had_beats = self.beats_pending();
+        self.prepare_until = None;
         self.drop_tracks();
-        self.shared.output.lock().unwrap().reset(0.0);
+        // Swap out the output sample buffer under lock and free its heap allocation outside.
+        let freed = {
+            let mut output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            output.reset(0.0);
+            output.take_samples()
+        };
+        drop(freed);
+        self.unload_beat_model();
+        if had_beats && self.beat_tracker.is_some() {
+            self.beat_model_unload_at = Some(Instant::now() + BEAT_MODEL_IDLE);
+        }
+        self.arm_stop_stream_close();
     }
 
     fn drop_tracks(&mut self) {
         self.track = None;
         self.next = None;
         self.previous = None;
-        self.held = VecDeque::new();
+        self.held.clear();
         self.fade = None;
         self.blend = 0;
         self.skip = None;
         self.planned_automix = None;
         self.retry_at = None;
         self.no_device_reported = false;
+        self.free_scratch();
         self.set_loaded(false);
         if self.stream.is_none() {
             self.shared.device_lost.store(false, Ordering::Relaxed);
@@ -574,6 +738,7 @@ impl Engine {
         if self.track.is_some() || self.shared.paused.load(Ordering::Relaxed) {
             return;
         }
+        self.close_stream_at = None;
         if self.stream.is_some() {
             if self.prepare_until.is_some() {
                 self.prepare_until = Some(Instant::now() + PREPARE_IDLE);
@@ -620,6 +785,7 @@ impl Engine {
         cache_key: Option<AutomixKey>,
     ) {
         self.prepare_until = None;
+        self.close_stream_at = None;
         decoder.set_speed(self.speed);
         let lead_trim =
             (self.skip_silence && trim_lead).then(|| LeadTrim::new(self.speed, decoder.rate));
@@ -661,8 +827,7 @@ impl Engine {
             all_silent: false,
             trimmed: false,
             spilled: false,
-            lead: VecDeque::new(),
-            lead_eof: false,
+            skip_frames: 0,
             deck: None,
             cache_key,
             decoded_frames: trim_lead.then_some(0),
@@ -695,13 +860,16 @@ impl Engine {
                 track.all_silent = false;
                 track.trimmed = false;
                 track.spilled = false;
-                track.lead = VecDeque::new();
-                track.lead_eof = false;
+                track.skip_frames = 0;
                 track.deck = None;
                 track.decoded_frames = None;
                 self.held.clear();
                 self.fade = None;
                 self.blend = 0;
+                let had_beats = self
+                    .planned_automix
+                    .as_ref()
+                    .is_some_and(PlannedAutomix::beats_pending);
                 self.planned_automix = None;
                 if let Some(Skip::Into(_, loudness)) = self.skip.take() {
                     self.shared.set_loudness(loudness);
@@ -715,7 +883,11 @@ impl Engine {
                 }
                 output.reset(reached);
                 drop(output);
-                if respeed && self.next.take().is_some() {
+                let next_dropped = respeed && self.next.take().is_some();
+                if had_beats || next_dropped {
+                    self.note_beat_ask_finished();
+                }
+                if next_dropped {
                     (self.on_event)(PlayerEvent::NextDropped);
                 }
             }
@@ -732,8 +904,17 @@ impl Engine {
                 return;
             }
         }
+        let had_beats = self.beats_pending()
+            || self
+                .next
+                .as_ref()
+                .is_some_and(|n| n.is_automix && n.ready.is_none());
         let undone = self.undo_switch();
-        if self.next.take().is_some() || undone {
+        let next_dropped = self.next.take().is_some();
+        if had_beats {
+            self.note_beat_ask_finished();
+        }
+        if next_dropped || undone {
             (self.on_event)(PlayerEvent::NextDropped);
         }
         let position = self.shared.output.lock().unwrap().position();
@@ -751,8 +932,7 @@ impl Engine {
                     track.all_silent = false;
                     track.trimmed = false;
                     track.spilled = false;
-                    track.lead = VecDeque::new();
-                    track.lead_eof = false;
+                    track.skip_frames = 0;
                     track.deck = None;
                     track.decoded_frames = None;
                     track.decoder.set_speed(speed);
@@ -881,8 +1061,28 @@ impl Engine {
                 } else if ended {
                     self.spill();
                 }
+                let cap = MAX_FRAME * channels.max(1);
                 if ended {
-                    scratch.shrink_to(MAX_FRAME * channels);
+                    scratch.clear();
+                    scratch.shrink_to(cap);
+                    raw_scratch.clear();
+                    raw_scratch.shrink_to(cap);
+                    resample_scratch.clear();
+                    resample_scratch.shrink_to(cap);
+                } else {
+                    let limit = cap * 4;
+                    if scratch.capacity() > limit {
+                        scratch.clear();
+                        scratch.shrink_to(cap * 2);
+                    }
+                    if raw_scratch.capacity() > limit {
+                        raw_scratch.clear();
+                        raw_scratch.shrink_to(cap * 2);
+                    }
+                    if resample_scratch.capacity() > limit {
+                        resample_scratch.clear();
+                        resample_scratch.shrink_to(cap * 2);
+                    }
                 }
             }
             Err(e) => {
@@ -891,13 +1091,16 @@ impl Engine {
                 if self.is_current(&download) {
                     self.track = None;
                     self.set_loaded(false);
+                    self.arm_stop_stream_close();
                     (self.on_event)(failed(&download, e));
                 }
             }
         }
-        self.scratch = scratch;
-        self.raw_scratch = raw_scratch;
-        self.resample_scratch = resample_scratch;
+        if self.track.is_some() {
+            self.scratch = scratch;
+            self.raw_scratch = raw_scratch;
+            self.resample_scratch = resample_scratch;
+        }
     }
 
     fn check_finished(&mut self) {
@@ -924,6 +1127,8 @@ impl Engine {
             };
             self.track = None;
             self.set_loaded(false);
+            self.free_scratch();
+            self.arm_stop_stream_close();
             (self.on_event)(event);
         }
     }

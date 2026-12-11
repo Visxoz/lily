@@ -118,6 +118,11 @@ impl Output {
         self.reverb.closing = false;
     }
 
+    // Swaps out the sample queue so callers drop its heap buffer outside the mutex.
+    pub(super) fn take_samples(&mut self) -> VecDeque<f32> {
+        std::mem::take(&mut self.samples)
+    }
+
     /// Counts `frames` as played. Returns the next track's loudness
     /// correction when they cross into it, which then counts from its start.
     fn played(&mut self, frames: u64) -> Option<f32> {
@@ -273,6 +278,7 @@ mod tests {
             download: Mutex::new(None),
             next_download: Mutex::new(None),
             device: Mutex::new(None),
+            beat_tracker: Mutex::new(None),
         }
     }
 

@@ -3,6 +3,8 @@
 
 use super::{CHUNK, KEEP_AHEAD, KEEP_BEHIND};
 
+const SMALL_RESERVE: usize = 256 * 1024;
+
 #[derive(Default)]
 pub(super) struct State {
     /// The stream by `CHUNK`, each block held from its start.
@@ -86,9 +88,19 @@ impl State {
             } as usize;
             let block = &mut self.blocks[b];
             debug_assert_eq!(at, b as u64 * CHUNK + block.len() as u64);
-            // Sized once, as growing by doubling can hold twice the block.
-            block.reserve_exact(size.saturating_sub(block.len()));
             let n = bytes.len().min(CHUNK as usize - block.len());
+            let new_len = block.len() + n;
+            // Let block 0 grow lazily up to 256 KiB so small heads and pauses don't grab 1 MiB.
+            if b > 0 || new_len > SMALL_RESERVE || size <= SMALL_RESERVE {
+                block.reserve_exact(size.saturating_sub(block.len()));
+            } else if new_len > block.capacity() {
+                let cap = if block.is_empty() {
+                    new_len
+                } else {
+                    (block.capacity() * 2).clamp(new_len, SMALL_RESERVE)
+                };
+                block.reserve_exact(cap - block.len());
+            }
             block.extend_from_slice(&bytes[..n]);
             bytes = &bytes[n..];
             at += n as u64;
@@ -177,5 +189,16 @@ mod tests {
             Some(5 * MB),
             "a seek back fetches again"
         );
+    }
+
+    #[test]
+    fn block_zero_avoids_eager_one_mib_reservation_for_small_puts() {
+        let mut state = sized(4 * MB);
+        state.put(0, &[1; 64 * 1024]);
+        assert_eq!(state.blocks[0].capacity(), 64 * 1024);
+        state.put(64 * 1024, &[2; 192 * 1024]);
+        assert_eq!(state.blocks[0].capacity(), 256 * 1024);
+        state.put(256 * 1024, &[3; 64 * 1024]);
+        assert_eq!(state.blocks[0].capacity(), MB as usize);
     }
 }

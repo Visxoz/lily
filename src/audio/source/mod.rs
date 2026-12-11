@@ -34,13 +34,13 @@ const UPCOMING_LIMIT: u64 = CHUNK;
 /// Long files sought past `SKIP_PREFIX_AFTER` skip backfilling the start.
 const SKIP_PREFIX_OVER: u64 = 12 * CHUNK;
 const SKIP_PREFIX_AFTER: u64 = 2 * CHUNK;
-/// Streams longer than this, which only long mixes and uploads reach, keep
-/// only the blocks around the read position; songs are held whole, for replays.
-const WINDOW_FROM: u64 = 64 * CHUNK;
-/// Blocks a window keeps behind the read position, and fetches ahead of it:
-/// minutes of sound either way, far longer than `RIDE_OUT` waits on a drop.
-const KEEP_BEHIND: usize = 4;
-const KEEP_AHEAD: usize = 8;
+// Non-kept streams over 4 MiB use a sliding window; kept streams allow up to 64 MiB before handoff.
+const WINDOW_FROM: u64 = 4 * CHUNK;
+const KEPT_WINDOW_FROM: u64 = 64 * CHUNK;
+
+// Keep 1 MiB behind and 3 MiB ahead when windowing to bound RAM to ~4 MiB.
+const KEEP_BEHIND: usize = 1;
+const KEEP_AHEAD: usize = 3;
 
 /// Adaptive pacing state kept alongside `blocks::State` under the same mutex.
 #[derive(Default)]
@@ -257,8 +257,13 @@ impl Download {
         keep: Option<Keep>,
         pacing: Pacing,
     ) -> Arc<Self> {
-        // Only here, as `fetch_all` must keep every byte.
-        let window = source.size > WINDOW_FROM;
+        // Kept streams cache up to 64 MiB and immediately hand off to disk; non-kept window at 4 MiB.
+        let limit = if keep.is_some() {
+            KEPT_WINDOW_FROM
+        } else {
+            WINDOW_FROM
+        };
+        let window = source.size > limit;
         let keep = keep.filter(|_| !window);
         let mut download = Self {
             url: source.url.clone(),
@@ -368,21 +373,9 @@ impl Download {
         download
     }
 
-    /// The whole stream, fetched on this thread as the player would, for keeping.
-    /// Its blocks, which are written out in turn rather than joined, as
-    /// joining would hold the stream twice.
-    pub fn fetch_all(source: Source, refresh: Refresh) -> Result<Vec<Vec<u8>>, String> {
-        let download = Self::sized(source.size);
-        download.run(source, refresh, None);
-        let state = download
-            .state
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner)
-            .inner;
-        if let Some(e) = state.error {
-            return Err(e);
-        }
-        Ok(state.blocks)
+    // Streams the whole download straight into `file` through a 64 KiB buffer.
+    pub fn fetch_to(source: Source, refresh: Refresh, file: &mut File) -> Result<(), String> {
+        download::fetch_to(source, refresh, file)
     }
 
     /// Stops the download and fails any blocked read.
@@ -424,7 +417,10 @@ impl Download {
     }
 
     pub fn reader(self: &Arc<Self>) -> StreamReader {
-        self.lock().readers += 1;
+        let mut state = self.lock();
+        state.readers += 1;
+        state.abandoned = false;
+        drop(state);
         StreamReader {
             download: Arc::clone(self),
             pos: 0,
@@ -822,5 +818,22 @@ mod tests {
             assert!(state.should_wait(PAUSE_CUSHION));
         }
         download.cancel();
+    }
+
+    #[test]
+    fn reopening_a_reader_clears_abandoned_flag() {
+        let download = Arc::new(Download::sized(4 * MB));
+        let first = download.reader();
+        assert_eq!(download.lock().readers, 1);
+        assert!(!download.lock().abandoned);
+        drop(first);
+        assert_eq!(download.lock().readers, 0);
+        assert!(download.lock().abandoned);
+
+        let second = download.reader();
+        assert_eq!(download.lock().readers, 1);
+        assert!(!download.lock().abandoned);
+        drop(second);
+        assert!(download.lock().abandoned);
     }
 }
