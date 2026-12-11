@@ -668,6 +668,9 @@ impl App {
         if action == "podcast-hide-listened" {
             return self.toggle_hide_listened();
         }
+        if action == "cancel-downloads" {
+            return self.cancel_downloads();
+        }
         let (tracks, shuffle_playlist, unloaded, radio_id, led_by) = {
             let state = self.state.borrow();
             let Some(header) = &state.page.header else {
@@ -714,7 +717,10 @@ impl App {
                 app.play_tracks(tracks, true);
             }),
             "download" if unloaded.is_some() => self.download_open_playlist(),
-            "download" => self.download(tracks),
+            "download" => {
+                let route = self.state.borrow().route.clone();
+                self.download_page(tracks, route);
+            }
             "radio" => {
                 if let Some(radio) = radio_id {
                     self.play_radio(radio);
@@ -900,7 +906,7 @@ impl App {
                     Ok(page) => page.into_header_tracks(),
                     Err(page) => page.header_tracks().to_vec(),
                 };
-                app.download(tracks);
+                app.download_page(tracks, route);
             },
         );
     }

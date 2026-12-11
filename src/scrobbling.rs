@@ -1,11 +1,14 @@
 //! What Last.fm and ListenBrainz share: the play, the rule for when it
 //! counts, the errors, the account and the plays kept until taken.
 
-use std::{collections::VecDeque, path::PathBuf, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{lastfm, listenbrainz};
+use crate::{
+    lastfm, listenbrainz,
+    settings::{self, Saves},
+};
 
 pub const USER_AGENT: &str = concat!("Lily/", env!("CARGO_PKG_VERSION"));
 pub const TIMEOUT: Duration = Duration::from_secs(20);
@@ -63,15 +66,19 @@ impl Service {
         let _ = std::fs::remove_file(self.session_path());
     }
 
-    pub fn pending(self) -> Pending {
-        let file = match self {
-            Service::LastFm => "scrobbles.json",
-            Service::ListenBrainz => "listens.json",
+    /// Where its pending plays are kept, and the numbering of their saves.
+    fn pending_file(self) -> (PathBuf, &'static Saves) {
+        let (file, saves) = match self {
+            Service::LastFm => ("scrobbles.json", &settings::SCROBBLES_SAVES),
+            Service::ListenBrainz => ("listens.json", &settings::LISTENS_SAVES),
         };
+        (settings::data_dir().join(file), saves)
+    }
+
+    pub fn pending(self) -> Pending {
         Pending {
-            file,
-            ..crate::settings::read_json(&crate::settings::data_dir().join(file))
-                .unwrap_or_default()
+            service: Some(self),
+            ..settings::read_json(&self.pending_file().0).unwrap_or_default()
         }
     }
 
@@ -139,14 +146,15 @@ pub fn counts(heard: Duration, length: Duration) -> bool {
 
 /// Plays a service has yet to accept, oldest first, kept across runs so
 /// none are lost while it cannot be reached.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Pending {
-    plays: VecDeque<Play>,
+    /// Shared with a save under way, so queuing a play doesn't copy them all.
+    plays: Arc<VecDeque<Play>>,
     /// Who the plays were heard as, so no other account gets them.
     #[serde(default)]
     account: Option<String>,
     #[serde(skip)]
-    file: &'static str,
+    service: Option<Service>,
     #[serde(skip)]
     changed: bool,
 }
@@ -157,18 +165,20 @@ impl Pending {
     }
 
     pub fn push(&mut self, play: Play) {
-        if self.plays.len() == PENDING_LIMIT {
-            self.plays.pop_front();
+        let plays = Arc::make_mut(&mut self.plays);
+        if plays.len() == PENDING_LIMIT {
+            plays.pop_front();
         }
-        self.plays.push_back(play);
+        plays.push_back(play);
         self.changed = true;
     }
 
     /// Drops every play, as when the account is disconnected.
     pub fn clear(&mut self) {
-        self.changed |= !self.plays.is_empty();
-        self.plays.clear();
-        self.maybe_shrink();
+        if !self.plays.is_empty() {
+            self.plays = Arc::default();
+            self.changed = true;
+        }
     }
 
     /// Holds the plays for `account`, dropping any heard under another.
@@ -193,24 +203,41 @@ impl Pending {
     /// meanwhile.
     pub fn sent(&mut self, sent: &[Play]) {
         let n = self.plays.iter().take_while(|p| sent.contains(p)).count();
-        self.plays.drain(..n);
-        self.changed |= n > 0;
-        self.maybe_shrink();
+        if n == 0 {
+            return;
+        }
+        let plays = Arc::make_mut(&mut self.plays);
+        plays.drain(..n);
+        // Shrinks oversized storage after draining most plays.
+        if plays.capacity() > 64 && plays.len().saturating_mul(4) <= plays.capacity() {
+            plays.shrink_to_fit();
+        }
+        self.changed = true;
     }
 
-    // Shrinks oversized pending queue storage after draining most plays.
-    fn maybe_shrink(&mut self) {
-        let cap = self.plays.capacity();
-        if cap > 64 && self.plays.len().saturating_mul(4) <= cap {
-            self.plays.shrink_to_fit();
-        }
+    /// Its file, should it have changed since the last save.
+    fn unsaved_file(&self) -> Option<(PathBuf, &'static Saves)> {
+        Some(self.service.filter(|_| self.changed)?.pending_file())
     }
 
     pub fn save(&mut self) {
-        let path = crate::settings::data_dir().join(self.file);
-        if self.changed && crate::settings::save_json(&path, self, "the scrobbles") {
-            self.changed = false;
+        if let Some((path, saves)) = self.unsaved_file() {
+            self.changed = !saves.save(saves.ticket(), &path, self, "the scrobbles");
         }
+    }
+
+    /// A save of the plays as they are now, to run off the UI thread; numbered,
+    /// so a late one never lands over a newer. Returns whether it saved.
+    pub fn save_later(&mut self) -> Option<impl FnOnce() -> bool + Send + use<>> {
+        let (path, saves) = self.unsaved_file()?;
+        self.changed = false;
+        let (ticket, copy) = (saves.ticket(), self.clone());
+        Some(move || saves.save(ticket, &path, &copy, "the scrobbles"))
+    }
+
+    /// Saves again next time, as one from `save_later` failed.
+    pub fn save_failed(&mut self) {
+        self.changed = true;
     }
 }
 
@@ -268,5 +295,29 @@ mod tests {
         assert!(!pending.is_empty(), "the same account keeps its plays");
         pending.for_account("b");
         assert!(pending.is_empty(), "another account gets none of them");
+    }
+
+    #[test]
+    fn a_queued_play_is_saved_once() {
+        let mut pending = Pending {
+            service: Some(Service::LastFm),
+            ..Default::default()
+        };
+        assert!(pending.save_later().is_none(), "nothing new");
+        pending.push(Play {
+            artist: "A".into(),
+            track: "T".into(),
+            album: None,
+            duration: None,
+            timestamp: 0,
+            local: false,
+        });
+        assert!(pending.save_later().is_some());
+        assert!(pending.save_later().is_none(), "not again until it changes");
+        pending.save_failed();
+        assert!(
+            pending.save_later().is_some(),
+            "a failed save is tried again"
+        );
     }
 }

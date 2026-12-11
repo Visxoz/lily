@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     rc::Rc,
+    sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +17,7 @@ use crate::{
     downloads::Downloads,
     queue::Queue,
     settings::{self, Settings},
-    streams::ResolvedStream,
+    streams::{ResolvedStream, sabr::Cancel},
 };
 
 pub(super) const PLAYED_LIMIT: usize = 1_000;
@@ -339,9 +340,14 @@ pub(super) struct State {
     pub(super) artwork_accent: Option<slint::Color>,
     pub(super) scrobbler: account::scrobble::Scrobbler,
     pub(super) downloads: Downloads,
-    /// Songs waiting to download; the first is downloading while `downloading`.
+    /// Songs waiting to download; the first is downloading while `downloading` isn't cancelled.
     pub(super) download_queue: VecDeque<Track>,
-    pub(super) downloading: bool,
+    /// Stops the song downloading, should one be.
+    pub(super) downloading: Option<Arc<Cancel>>,
+    /// Songs queued since the queue was last empty, for "n of m".
+    pub(super) download_total: usize,
+    /// The album or playlist page the latest batch was started from.
+    pub(super) download_page: Option<Route>,
     /// Batch deletes under way; downloads wait so a late delete can't take a fresh file.
     pub(super) removing_downloads: u32,
     /// The sidebar's playlists in YouTube's order; `list_library` puts the pinned first.

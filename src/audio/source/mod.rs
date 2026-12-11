@@ -366,8 +366,13 @@ impl Download {
     }
 
     // Streams the whole download straight into `file` through a 64 KiB buffer.
-    pub fn fetch_to(source: Source, refresh: Refresh, file: &mut File) -> Result<(), String> {
-        download::fetch_to(source, refresh, file)
+    pub fn fetch_to(
+        source: Source,
+        refresh: Refresh,
+        file: &mut File,
+        cancel: Arc<crate::streams::sabr::Cancel>,
+    ) -> Result<(), String> {
+        download::fetch_to(source, refresh, file, cancel)
     }
 
     /// Stops the download and fails any blocked read.

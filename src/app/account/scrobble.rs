@@ -234,8 +234,18 @@ impl App {
             else {
                 return;
             };
-            for link in scrobbler.links.iter_mut().filter(|l| l.session.is_some()) {
+            let links = Service::ALL.into_iter().zip(&mut scrobbler.links);
+            for (service, link) in links.filter(|(_, l)| l.session.is_some()) {
                 link.pending.push(play.clone());
+                // Saved now, so a crash before the service answers loses nothing.
+                let Some(save) = link.pending.save_later() else {
+                    continue;
+                };
+                self.spawn(self.rt.spawn_blocking(save), move |app, saved| {
+                    if !matches!(saved, Ok(true)) {
+                        app.link_mut(service).pending.save_failed();
+                    }
+                });
             }
         }
         self.send_scrobbles();

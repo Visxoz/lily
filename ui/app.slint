@@ -336,6 +336,8 @@ export component AppWindow inherits Window {
     /// password.
     in property <string> proxy-detail;
     in property <string> proxy-address;
+    /// Windows' proxy, none, or the user's own.
+    in property <int> proxy-mode;
 
     in property <string> toast;
     /// The toast's button, as Undo, or none.
@@ -397,6 +399,8 @@ export component AppWindow inherits Window {
     /// Saves a proxy for the next start, or Windows' for an empty address,
     /// answering why the address won't do, or nothing.
     callback set-proxy(address: string) -> string;
+    /// Saves Windows' proxy (0) or none (1), answering any failure.
+    callback set-proxy-mode(mode: int) -> string;
     /// In Explorer, for the log.
     callback open-data-folder();
     /// Through a file the user picks.
@@ -1113,6 +1117,7 @@ export component AppWindow inherits Window {
             local-folders: root.local-folders;
             proxy-detail: root.proxy-detail;
             proxy-address: root.proxy-address;
+            proxy-mode: root.proxy-mode;
             add-folder => { root.go("add-folder"); }
             remove-folder(i) => { root.remove-folder(i); }
             own-flacs: root.own-flacs;
@@ -1123,6 +1128,7 @@ export component AppWindow inherits Window {
             block-ai-open <=> root.block-ai-open;
             set-block-ai(v) => { root.set-block-ai(v); }
             set-proxy(address) => { return root.set-proxy(address); }
+            set-proxy-mode(mode) => { return root.set-proxy-mode(mode); }
             open-data-folder => { root.open-data-folder(); }
             back-up-settings => { root.back-up-settings(); }
             restore-settings => { root.restore-settings(); }

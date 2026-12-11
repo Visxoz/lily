@@ -40,13 +40,14 @@ pub use automix::AutomixMemory;
 pub use blocked::{Blocked, BlockedSongs, ExplicitFilter, Listed, leave_out_matching};
 pub use episodes::Episodes;
 pub use files::{
-    AUTOMIX_SAVES, EPISODES_SAVES, HISTORY_SAVES, LIBRARY_ARTISTS_SAVES, LOCAL_LIBRARY_SAVES,
-    LOCAL_MATCHES_SAVES, LYRICS_PICKS_SAVES, ReadJsonError, SEGMENTS_SAVES, SESSION_SAVES,
-    SONG_VERSIONS_SAVES, VERSIONS_SAVES, data_dir, etag_is_valid, move_data_dir, partial, prune,
-    prune_count, read_etag, remove_old_cookie, set_data_dir, touch, try_read_json_within,
-    write_atomic, write_atomic_parts, write_etag, write_json_pretty,
+    AUTOMIX_SAVES, EPISODES_SAVES, HISTORY_SAVES, LIBRARY_ARTISTS_SAVES, LISTENS_SAVES,
+    LOCAL_LIBRARY_SAVES, LOCAL_MATCHES_SAVES, LYRICS_PICKS_SAVES, ReadJsonError, SCROBBLES_SAVES,
+    SEGMENTS_SAVES, SESSION_SAVES, SONG_VERSIONS_SAVES, Saves, VERSIONS_SAVES, data_dir,
+    etag_is_valid, move_data_dir, partial, prune, prune_count, read_etag, remove_old_cookie,
+    set_data_dir, touch, try_read_json_within, write_atomic, write_atomic_parts, write_etag,
+    write_json_pretty,
 };
-pub(crate) use files::{read_json, read_json_within, save_json};
+pub(crate) use files::{SaveHold, read_json, read_json_within, read_or_set_aside, save_json};
 pub use history::History;
 pub use library_artists::LibraryArtistsDisk;
 pub use local_library::{LocalLibrary, LocalPlaylist};

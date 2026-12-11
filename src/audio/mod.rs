@@ -185,9 +185,15 @@ pub fn output_devices() -> (Vec<(String, String)>, Option<String>) {
     (devices, default)
 }
 
-// Streams the whole download directly into `file` on this thread, which may block.
-pub fn fetch_to(source: Source, refresh: Refresh, file: &mut File) -> Result<(), String> {
-    Download::fetch_to(source, refresh, file)
+// Streams the whole download directly into `file` on this thread, which may block;
+// fails once `cancel` fires.
+pub fn fetch_to(
+    source: Source,
+    refresh: Refresh,
+    file: &mut File,
+    cancel: Arc<crate::streams::sabr::Cancel>,
+) -> Result<(), String> {
+    Download::fetch_to(source, refresh, file, cancel)
 }
 
 #[derive(Debug)]

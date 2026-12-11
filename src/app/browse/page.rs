@@ -19,6 +19,7 @@ use crate::app::{
     },
     library::{
         local_library::local_library_page,
+        offline::download_progress,
         pins::{PINNED, pinned_cards},
     },
     opaque, s,
@@ -817,6 +818,7 @@ struct HeaderData {
     can_download: bool,
     can_share: bool,
     downloaded: bool,
+    download_progress: SharedString,
     can_save: bool,
     saved: bool,
     can_subscribe: bool,
@@ -855,6 +857,7 @@ fn apply_header_data(ui: &AppWindow, data: HeaderData) {
     hdr.set_can_download(data.can_download);
     hdr.set_can_share(data.can_share);
     hdr.set_downloaded(data.downloaded);
+    hdr.set_download_progress(data.download_progress);
     hdr.set_can_save(data.can_save);
     hdr.set_saved(data.saved);
     hdr.set_can_subscribe(data.can_subscribe);
@@ -1663,6 +1666,7 @@ impl App {
                     can_share: header.link(&route).is_some(),
                     opens_artist: led,
                     downloaded: has_tracks && tracks.iter().all(|t| downloads.contains(&t.id)),
+                    download_progress: download_progress(&state, &route),
                     can_save,
                     saved,
                     can_subscribe: header.subscribed.is_some() && header.channel_id.is_some(),

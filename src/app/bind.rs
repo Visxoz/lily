@@ -11,6 +11,7 @@ use crate::{
     api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
+    http::ProxyChoice,
     platform::network,
     scrobbling::Service,
     settings::{Accent, Look, MAX_LYRICS_OFFSET, Quality},
@@ -437,7 +438,13 @@ impl App {
             .remove_folder(index as usize));
         on!(on_unblock_artist, |app, index| app
             .unblock_at(index as usize));
-        on!(on_set_proxy, |app, address| app.set_proxy(&address));
+        on!(on_set_proxy, |app, address| app
+            .set_proxy(ProxyChoice::Custom(&address)));
+        on!(on_set_proxy_mode, |app, mode| app.set_proxy(if mode == 1 {
+            ProxyChoice::Direct
+        } else {
+            ProxyChoice::System
+        }));
         on!(on_back_up_settings, |app| app.back_up_settings());
         on!(on_restore_settings, |app| app.restore_settings());
         ui.on_open_data_folder(|| {

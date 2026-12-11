@@ -82,12 +82,24 @@ fn redirects_if(allowed: impl Fn(&Url) -> bool + Send + Sync + 'static) -> redir
     })
 }
 
-/// The user's own proxy, read once at startup by `load_proxy`, as the
-/// clients are built once. Unset, they follow Windows' proxy setting.
+/// The user's own proxy choice, read once at startup by `load_proxy`, as the
+/// clients are built once. Unset, they follow Windows' proxy setting; `None`
+/// goes direct.
 // shortcut: reqwest reads only Windows' manual "Use a proxy server" address,
 // not a setup script, automatic detection or per-protocol servers; PAC would
 // need WinHTTP's WinHttpGetProxyForUrl.
-static PROXY: OnceLock<(Url, reqwest::Proxy)> = OnceLock::new();
+static PROXY: OnceLock<Option<(Url, reqwest::Proxy)>> = OnceLock::new();
+
+/// Saved for no proxy at all; older versions read it as a bad address and follow Windows.
+const DIRECT: &str = "direct://";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProxyChoice<'a> {
+    /// Follows Windows' setting and the `HTTPS_PROXY` variables.
+    System,
+    Direct,
+    Custom(&'a str),
+}
 
 fn proxy_path() -> std::path::PathBuf {
     crate::settings::data_dir().join("proxy.bin")
@@ -99,47 +111,70 @@ pub fn load_proxy() {
     let Some(saved) = crate::platform::secret::read(&proxy_path()) else {
         return;
     };
+    if saved == DIRECT {
+        log::info!("connecting without a proxy");
+        let _ = PROXY.set(None);
+        return;
+    }
     match parse_proxy(&saved) {
         Ok(proxy) => {
             log::info!(
                 "connecting through the proxy at {}",
                 proxy_address(&proxy.0)
             );
-            let _ = PROXY.set(proxy);
+            let _ = PROXY.set(Some(proxy));
         }
         Err(e) => log::warn!("ignoring the saved proxy: {e}"),
     }
 }
 
-/// Saves `text` as the proxy for the next start, or none when it is empty.
-/// Returns its address without any password, and whether it differs from
-/// the one in use, credentials included. Errors are in English.
-pub fn save_proxy(text: &str) -> Result<(Option<String>, bool), &'static str> {
-    let url = if text.trim().is_empty() {
-        match std::fs::remove_file(proxy_path()) {
+/// Saves `choice` for the next start. Returns its address without any
+/// password, and whether it differs from the one in use, credentials
+/// included. Errors are in English.
+pub fn save_proxy(choice: ProxyChoice) -> Result<(Option<String>, bool), &'static str> {
+    let write = |text: &str| {
+        crate::platform::secret::write(&proxy_path(), text)
+            .map_err(|_| tr_noop!("Couldn't save the proxy."))
+    };
+    // As `PROXY` holds it: unset for Windows', `None` for direct.
+    let chosen = match choice {
+        ProxyChoice::Custom(text) => {
+            let (url, _) = parse_proxy(text)?;
+            write(url.as_str())?;
+            Some(Some(url))
+        }
+        ProxyChoice::Direct => {
+            write(DIRECT)?;
+            Some(None)
+        }
+        ProxyChoice::System => match std::fs::remove_file(proxy_path()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(tr_noop!("Couldn't clear the saved proxy."));
             }
             _ => None,
-        }
-    } else {
-        let (url, _) = parse_proxy(text)?;
-        crate::platform::secret::write(&proxy_path(), url.as_str())
-            .map_err(|_| tr_noop!("Couldn't save the proxy."))?;
-        Some(url)
+        },
     };
-    let pending = PROXY.get().map(|(u, _)| u) != url.as_ref();
-    Ok((url.as_ref().map(proxy_address), pending))
+    let in_use = PROXY.get().map(|p| p.as_ref().map(|(url, _)| url));
+    let pending = in_use != chosen.as_ref().map(Option::as_ref);
+    Ok((chosen.flatten().as_ref().map(proxy_address), pending))
 }
 
-/// The proxy in use, without any password.
+/// The custom proxy in use, without any password.
 pub fn proxy_in_use() -> Option<String> {
-    PROXY.get().map(|(url, _)| proxy_address(url))
+    PROXY.get()?.as_ref().map(|(url, _)| proxy_address(url))
 }
 
-/// WebView2's flag for the proxy in use.
+/// Whether Lily goes direct, ignoring Windows' proxy.
+pub fn proxy_off() -> bool {
+    matches!(PROXY.get(), Some(None))
+}
+
+/// WebView2's flag for the proxy choice in use.
 pub fn proxy_server_arg() -> Option<String> {
-    PROXY.get().map(|(url, _)| proxy_server_flag(url))
+    Some(match PROXY.get()? {
+        Some((url, _)) => proxy_server_flag(url),
+        None => "--no-proxy-server".to_owned(),
+    })
 }
 
 /// Built from the parsed parts, never the text typed, as it joins a command
@@ -193,11 +228,12 @@ fn proxy_address(url: &Url) -> String {
     format!("{}://{host}:{port}", url.scheme())
 }
 
-/// The user's proxy, should they have set one; otherwise reqwest follows
-/// Windows' setting and the `HTTPS_PROXY` variables.
+/// The user's proxy, or none at all, should they have chosen; otherwise
+/// reqwest follows Windows' setting and the `HTTPS_PROXY` variables.
 pub fn proxied(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     match PROXY.get() {
-        Some((_, proxy)) => builder.proxy(proxy.clone()),
+        Some(Some((_, proxy))) => builder.proxy(proxy.clone()),
+        Some(None) => builder.no_proxy(),
         None => builder,
     }
 }
@@ -1236,6 +1272,10 @@ mod tests {
             "says how to write a password's #"
         );
         assert!(address("http://user:pa%23ss@proxy:8080").is_ok());
+        assert!(
+            address(DIRECT).is_err(),
+            "older versions fall back to Windows'"
+        );
     }
 
     #[test]

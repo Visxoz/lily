@@ -9,9 +9,9 @@ use std::{
     time::Duration,
 };
 
-use slint::{ComponentHandle, Model};
+use slint::{ComponentHandle, Model, SharedString};
 
-use crate::app::{App, browse::page::track_list_page, playback::premium_state::PREMIUM_NO};
+use crate::app::{App, State, browse::page::track_list_page, playback::premium_state::PREMIUM_NO};
 use crate::{
     Api as ApiGlobal, PageHeaderState, RowKind,
     api::{self, Header, Page, QueueMode, Route, Section, Track},
@@ -22,7 +22,7 @@ use crate::{
     local::{self, cache::LocalCache},
     platform::file_dialog::Pick,
     settings::Quality,
-    streams::{self, ResolvedStream},
+    streams::{self, ResolvedStream, sabr::Cancel},
 };
 
 /// How long a song waits on its own FLAC file before it streams.
@@ -41,11 +41,13 @@ fn scan_library(library: &Mutex<Option<local::Library>>) -> (Vec<Track>, u64) {
     (tracks, library.revision())
 }
 
-/// Builds the Downloads page from permanent downloads plus heard songs still in the audio cache.
+/// Builds the Downloads page from permanent downloads plus heard songs still in the audio cache,
+/// with a header alone while a `batching` download has yet to finish one.
 pub(super) fn downloads_page<'a>(
     downloaded: Vec<Track>,
     heard: impl IntoIterator<Item = &'a Track>,
     cached_ids: &HashSet<String>,
+    batching: bool,
 ) -> Option<Page> {
     let held: HashSet<&str> = downloaded.iter().map(|t| t.id.as_str()).collect();
     let saved_while_playing: Vec<Track> = heard
@@ -53,7 +55,7 @@ pub(super) fn downloads_page<'a>(
         .filter(|t| cached_ids.contains(&t.id) && !held.contains(t.id.as_str()))
         .cloned()
         .collect();
-    if downloaded.is_empty() && saved_while_playing.is_empty() {
+    if !batching && downloaded.is_empty() && saved_while_playing.is_empty() {
         return None;
     }
     let meta = if downloaded.is_empty() {
@@ -88,6 +90,21 @@ pub(super) fn downloads_page<'a>(
         sections,
         ..Default::default()
     })
+}
+
+/// The song downloading and how many were queued, while a batch of them is under way.
+fn download_count(total: usize, left: usize) -> Option<(usize, usize)> {
+    (total > 1 && left > 0).then(|| (total.saturating_sub(left) + 1, total))
+}
+
+/// What `route`'s header says of the downloads: on Downloads, and on the page
+/// a batch came from.
+pub(in crate::app) fn download_progress(state: &State, route: &Route) -> SharedString {
+    let shown = *route == Route::Downloads || state.download_page.as_ref() == Some(route);
+    match download_count(state.download_total, state.download_queue.len()) {
+        Some((n, total)) if shown => tr!("Downloading {} of {}", n, total).into(),
+        _ => SharedString::new(),
+    }
 }
 
 /// A local file plays as the decoders find it, which the badge names by
@@ -331,6 +348,15 @@ impl App {
     /// Queues `tracks` to download one after another, skipping those
     /// downloaded or on their way.
     pub(in crate::app) fn download(self: &Rc<Self>, tracks: Vec<Track>) {
+        self.queue_downloads(tracks, None);
+    }
+
+    /// An album's or playlist's songs, its page then showing how far they've got.
+    pub(in crate::app) fn download_page(self: &Rc<Self>, tracks: Vec<Track>, route: Route) {
+        self.queue_downloads(tracks, Some(route));
+    }
+
+    fn queue_downloads(self: &Rc<Self>, tracks: Vec<Track>, page: Option<Route>) {
         let (added, waiting) = {
             let mut state = self.state.borrow_mut();
             let before = state.download_queue.len();
@@ -342,7 +368,15 @@ impl App {
                     state.download_queue.push_back(track);
                 }
             }
-            (state.download_queue.len() - before, waiting)
+            let added = state.download_queue.len() - before;
+            if before == 0 {
+                state.download_total = 0;
+            }
+            state.download_total += added;
+            if added > 0 && page.is_some() {
+                state.download_page = page;
+            }
+            (added, waiting)
         };
         match added {
             0 if waiting => self.toast(tr!("Already downloading")),
@@ -354,27 +388,60 @@ impl App {
                 n as u64
             )),
         }
+        self.show_download_progress();
         self.download_next();
+    }
+
+    /// Stops the song downloading and drops those waiting; finished ones stay.
+    pub(in crate::app) fn cancel_downloads(self: &Rc<Self>) {
+        {
+            let state = &mut *self.state.borrow_mut();
+            if let Some(cancel) = &state.downloading {
+                cancel.cancel();
+            }
+            // The one under way leaves now too, so a batch queued behind it counts only its own.
+            state.download_queue.clear();
+            state.download_total = 0;
+            state.download_page = None;
+        }
+        self.show_download_progress();
+    }
+
+    /// Shows the open page how far the downloads have got, where it should.
+    fn show_download_progress(self: &Rc<Self>) {
+        let progress = {
+            let state = self.state.borrow();
+            download_progress(&state, &state.route)
+        };
+        let ui = self.ui();
+        let header = ui.global::<PageHeaderState>();
+        let reshow = header.get_download_progress().is_empty() != progress.is_empty();
+        header.set_download_progress(progress);
+        // An empty Downloads page only has a header for the progress while a batch runs.
+        if reshow {
+            self.refresh_downloads_page();
+        }
     }
 
     /// Starts the first queued download unless one is under way. Adopts a complete
     /// `AudioCache` copy before calling `/player` so played tracks download with zero wire cost.
     fn download_next(self: &Rc<Self>) {
-        let (track, quality, allow_premium) = {
+        let (track, quality, allow_premium, cancel) = {
             let mut state = self.state.borrow_mut();
-            if state.downloading || state.removing_downloads > 0 {
+            if state.downloading.is_some() || state.removing_downloads > 0 {
                 return;
             }
             let Some(track) = state.download_queue.front().cloned() else {
                 return;
             };
-            state.downloading = true;
+            let cancel = Arc::new(Cancel::default());
+            state.downloading = Some(Arc::clone(&cancel));
             let quality = state.settings.quality;
             let allow_premium = state.signed_in
                 && !track.video
                 && quality == Quality::High
                 && self.premium.status() != PREMIUM_NO;
-            (track, quality, allow_premium)
+            (track, quality, allow_premium, cancel)
         };
         if !track.upload && AudioCache::default().may_hold(&track.id) {
             let probe_track = track.clone();
@@ -395,28 +462,29 @@ impl App {
             });
             self.spawn(adopt, move |app, result| match result {
                 Ok(Some(saved)) => app.download_done(Ok(saved)),
-                _ => app.resolve_download(track),
+                _ => app.resolve_download(track, cancel),
             });
             return;
         }
-        self.resolve_download(track);
+        self.resolve_download(track, cancel);
     }
 
-    fn resolve_download(self: &Rc<Self>, track: Track) {
+    fn resolve_download(self: &Rc<Self>, track: Track, cancel: Arc<Cancel>) {
         let resolve = self.keeping_future(&track);
         self.spawn(resolve, move |app, result| match result {
-            Ok(stream) => app.save_download(track, stream),
+            Ok(stream) if !cancel.is_cancelled() => app.save_download(track, stream, cancel),
+            Ok(_) => app.download_done(Err((track.title, String::new()))),
             Err(e) => app.download_done(Err((track.title, e))),
         });
     }
 
-    fn save_download(self: &Rc<Self>, track: Track, stream: ResolvedStream) {
+    fn save_download(self: &Rc<Self>, track: Track, stream: ResolvedStream, cancel: Arc<Cancel>) {
         let (source, refresh) = self.remote_source(&track.id, stream.clone());
         let title = track.title.clone();
         // Blocking, as the player's download is, so off Tokio's workers.
         let save = self
             .rt
-            .spawn_blocking(move || Saved::fetch(track, stream, source, refresh));
+            .spawn_blocking(move || Saved::fetch(track, stream, source, refresh, cancel));
         self.spawn(save, move |app, result| {
             let result = result
                 .unwrap_or_else(|_| Err("the download stopped".into()))
@@ -426,27 +494,37 @@ impl App {
     }
 
     fn download_done(self: &Rc<Self>, result: Result<Saved, (String, String)>) {
-        let finished = {
+        let (finished, cancelled) = {
             let mut state = self.state.borrow_mut();
-            state.download_queue.pop_front();
-            state.downloading = false;
-            state.download_queue.is_empty()
+            let cancelled = (state.downloading.take()).is_some_and(|c| c.is_cancelled());
+            // A cancel already took it off the queue.
+            if !cancelled {
+                state.download_queue.pop_front();
+            }
+            let finished = state.download_queue.is_empty();
+            if finished {
+                state.download_page = None;
+            }
+            (finished, cancelled)
         };
         match result {
+            // Done before the cancel reached it, so kept.
             Ok(saved) => {
                 let track = saved.track.clone();
                 self.state.borrow_mut().downloads.insert(saved);
                 self.downloads_changed();
                 self.keep_download_lyrics(track.clone());
                 self.prefetch_sponsorblock(track);
-                if finished {
+                if finished && !cancelled {
                     self.toast(tr!("Downloads are ready to play offline"));
                 }
             }
+            Err(_) if cancelled => {}
             Err((title, e)) => {
                 self.toast(tr!("Couldn't download \u{201c}{}\u{201d}: {}", title, e))
             }
         }
+        self.show_download_progress();
         self.download_next();
     }
 
@@ -595,7 +673,14 @@ impl App {
     fn show_downloads_with(self: &Rc<Self>, cached_ids: &HashSet<String>) {
         let page = {
             let state = self.state.borrow();
-            downloads_page(state.downloads.tracks(), state.history.heard(), cached_ids)
+            let batching =
+                download_count(state.download_total, state.download_queue.len()).is_some();
+            downloads_page(
+                state.downloads.tracks(),
+                state.history.heard(),
+                cached_ids,
+                batching,
+            )
         };
         self.show_or_empty(page, tr!("Songs you download will show up here."));
     }
@@ -865,7 +950,7 @@ mod tests {
         ]);
 
         // Only cached songs: page shows them under "Saved while playing" with blank download count.
-        let page = downloads_page(Vec::new(), history.heard(), &cached).unwrap();
+        let page = downloads_page(Vec::new(), history.heard(), &cached, false).unwrap();
         assert_eq!(page.header.as_ref().unwrap().meta, "");
         assert_eq!(page.sections.len(), 1);
         assert_eq!(page.sections[0].title(), "Saved while playing");
@@ -877,7 +962,8 @@ mod tests {
         );
 
         // Once ddddddddddd is downloaded, it leaves "Saved while playing" and leads Downloads.
-        let both = downloads_page(vec![song("ddddddddddd")], history.heard(), &cached).unwrap();
+        let both =
+            downloads_page(vec![song("ddddddddddd")], history.heard(), &cached, false).unwrap();
         assert_eq!(both.header.as_ref().unwrap().meta, "1 song");
         assert_eq!(both.sections.len(), 2);
         assert_eq!(both.sections[0].title(), "");
@@ -889,6 +975,17 @@ mod tests {
         assert_eq!(tracks[0].id, "bbbbbbbbbbb");
 
         // Nothing downloaded or cached returns None.
-        assert!(downloads_page(Vec::new(), history.heard(), &HashSet::new()).is_none());
+        assert!(downloads_page(Vec::new(), history.heard(), &HashSet::new(), false).is_none());
+        // A batch under way keeps a header for its progress.
+        let batching = downloads_page(Vec::new(), history.heard(), &HashSet::new(), true).unwrap();
+        assert!(batching.header.is_some() && batching.sections.is_empty());
+    }
+
+    #[test]
+    fn counts_a_batch_from_the_song_downloading() {
+        assert_eq!(download_count(12, 12), Some((1, 12)));
+        assert_eq!(download_count(12, 1), Some((12, 12)));
+        assert_eq!(download_count(1, 1), None, "a lone song isn't a batch");
+        assert_eq!(download_count(12, 0), None, "all done");
     }
 }

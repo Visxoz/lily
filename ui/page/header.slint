@@ -109,6 +109,16 @@ component HeaderActions inherits HorizontalLayout {
         active: PageHeaderState.downloaded;
         clicked => { Api.header-action("download"); }
     }
+    if PageHeaderState.download-progress != "": Text {
+        text: PageHeaderState.download-progress;
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+    if PageHeaderState.download-progress != "": PillButton {
+        small: true;
+        text: @tr("Cancel");
+        clicked => { Api.header-action("cancel-downloads"); }
+    }
     if PageHeaderState.can-save: HeaderIcon {
         icon: PageHeaderState.saved ? Icons.in-library : Icons.save-to-playlist;
         active: PageHeaderState.saved;

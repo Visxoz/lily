@@ -5,6 +5,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -15,7 +16,7 @@ use crate::{
     audio::{self, Refresh, Source},
     audio_cache::AudioCache,
     settings,
-    streams::ResolvedStream,
+    streams::{ResolvedStream, sabr::Cancel},
 };
 
 thread_local! {
@@ -146,12 +147,13 @@ impl Saved {
 
     /// Moves `track`'s stream from the audio cache should it hold that very
     /// file, else downloads it, saves its cover, then drops the cache's copy.
-    /// Blocking.
+    /// Blocking; `cancel` stops it, leaving nothing behind.
     pub fn fetch(
         track: Track,
         stream: ResolvedStream,
         source: Source,
         refresh: Refresh,
+        cancel: Arc<Cancel>,
     ) -> Result<Self, String> {
         if !crate::api::is_video_id(&track.id) {
             return Err("not a YouTube song".into());
@@ -170,13 +172,14 @@ impl Saved {
         });
         if !moved {
             let mut fetch_err = None;
-            let write = |file: &mut std::fs::File| match audio::fetch_to(source, refresh, file) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    fetch_err = Some(e);
-                    Err(std::io::Error::other("download failed"))
-                }
-            };
+            let write =
+                |file: &mut std::fs::File| match audio::fetch_to(source, refresh, file, cancel) {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        fetch_err = Some(e);
+                        Err(std::io::Error::other("download failed"))
+                    }
+                };
             if let Err(io_err) = settings::write_atomic_parts(&audio, write) {
                 return Err(fetch_err.unwrap_or_else(|| saving(io_err)));
             }
@@ -246,6 +249,12 @@ fn fetch_cover(url: &str) -> Option<impl AsRef<[u8]> + use<>> {
     response.bytes().ok()
 }
 
+/// Way past any real index, at a couple of KB a song.
+const INDEX_MAX: u64 = 64 << 20;
+
+/// Keeps saves off an index that's there but wouldn't open, so its songs aren't orphaned.
+static KEEP_INDEX: settings::SaveHold = settings::SaveHold::new();
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Downloads {
     songs: HashMap<String, Saved>,
@@ -253,14 +262,29 @@ pub struct Downloads {
 
 impl Downloads {
     pub fn load() -> Self {
-        let downloads: Self = settings::read_json(&index_path()).unwrap_or_default();
+        Self::load_from(&index_path())
+    }
+
+    /// A corrupt index is set aside rather than saved over.
+    fn load_from(path: &Path) -> Self {
+        let read = settings::read_or_set_aside(path, INDEX_MAX, "the downloads index");
+        KEEP_INDEX.set(read.is_err());
+        let downloads: Self = read
+            .unwrap_or_else(|e| {
+                log::warn!("could not read the downloads index: {e}");
+                None
+            })
+            .unwrap_or_default();
         downloads.songs.values().for_each(|s| s.show_cover(true));
         downloads
     }
 
     /// On the UI thread, as it changes only as a song finishes or is removed.
     pub fn save(&self) {
-        settings::save_json(&index_path(), self, "the downloads");
+        let path = index_path();
+        if KEEP_INDEX.allows::<Self>(&path, INDEX_MAX, "the downloads index") {
+            settings::save_json(&path, self, "the downloads");
+        }
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -357,6 +381,30 @@ mod tests {
             ..Default::default()
         };
         assert!(Saved::adopt_in(&downloads_dir, bad, stream, root.join("x")).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_corrupt_index_is_set_aside_not_lost() {
+        let root = std::env::temp_dir().join(format!("lily-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("downloads.json");
+
+        assert!(Downloads::load_from(&path).songs.is_empty(), "none yet");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        std::fs::write(&path, b"{\"songs\":{\"x\":").unwrap();
+        assert!(Downloads::load_from(&path).songs.is_empty());
+        assert!(!path.exists(), "moved out of the way of the next save");
+        let aside: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(
+            std::fs::read(aside[0].path()).unwrap(),
+            b"{\"songs\":{\"x\":",
+            "kept as it was"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

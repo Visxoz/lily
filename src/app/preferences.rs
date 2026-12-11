@@ -13,6 +13,7 @@ use crate::{
     Api as ApiGlobal, AppWindow, LocaleOption, LocalePicker, LyricsExtras, SettingsExtras, Theme,
     api::{ContentLocale, Route, SearchKind},
     audio_cache::AudioCache,
+    http::ProxyChoice,
     i18n::{self, tr, trn},
     images, local,
     platform::{
@@ -829,13 +830,15 @@ impl App {
         self.toast(tr!("Settings restored"));
     }
 
-    /// Saves `address` as the proxy for the next start, returning why it
+    /// Saves `choice` as the proxy for the next start, returning why it
     /// won't do, or nothing.
-    pub(super) fn set_proxy(&self, address: &str) -> SharedString {
-        match crate::http::save_proxy(address) {
+    pub(super) fn set_proxy(&self, choice: ProxyChoice) -> SharedString {
+        match crate::http::save_proxy(choice) {
             Ok((saved, pending)) => {
                 let ui = self.ui();
-                ui.set_proxy_detail(proxy_detail(saved.is_some(), pending).into());
+                let off = choice == ProxyChoice::Direct;
+                ui.set_proxy_mode(proxy_mode(off, saved.is_some()));
+                ui.set_proxy_detail(proxy_detail(off, saved.is_some(), pending).into());
                 ui.set_proxy_address(saved.unwrap_or_default().into());
                 SharedString::new()
             }
@@ -941,16 +944,21 @@ pub(super) fn size_text(bytes: u64) -> String {
     }
 }
 
-/// What the proxy row says of the one saved, which is `pending` until the
+/// The proxy row's pill: Windows', off, or the user's own.
+pub(super) fn proxy_mode(off: bool, saved: bool) -> i32 {
+    if off { 1 } else { 2 * i32::from(saved) }
+}
+
+/// What the proxy row says of the choice saved, which is `pending` until the
 /// next start, as the clients took theirs at startup.
-pub(super) fn proxy_detail(saved: bool, pending: bool) -> &'static str {
-    match (saved, pending) {
-        (true, false) => tr!("Connects through this proxy."),
-        (true, true) => tr!("Connects through this proxy from Lily's next start."),
-        (false, false) => tr!(
-            "Follows the proxy set in Windows. Enter an http:// or socks5:// address to use another."
-        ),
-        (false, true) => tr!("Follows the proxy set in Windows from Lily's next start."),
+pub(super) fn proxy_detail(off: bool, saved: bool, pending: bool) -> &'static str {
+    match (off, saved, pending) {
+        (true, _, false) => tr!("Connects directly, without any proxy."),
+        (true, _, true) => tr!("Connects directly from Lily's next start."),
+        (_, true, false) => tr!("Connects through this proxy."),
+        (_, true, true) => tr!("Connects through this proxy from Lily's next start."),
+        (_, false, false) => tr!("Follows the proxy set in Windows."),
+        (_, false, true) => tr!("Follows the proxy set in Windows from Lily's next start."),
     }
 }
 

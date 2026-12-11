@@ -21,6 +21,8 @@ export global PageHeaderState {
     in property <bool> can-download;
     in property <bool> can-share;
     in property <bool> downloaded;
+    /// How far the downloads have got, as "Downloading 3 of 12", or none.
+    in property <string> download-progress;
     in property <bool> can-save;
     in property <bool> saved;
     in property <bool> can-subscribe;
@@ -132,7 +134,7 @@ export global Layout {
             || PageHeaderState.can-subscribe || PageHeaderState.can-dedup || PageHeaderState.can-upload
             || PageHeaderState.can-create-playlist || PageHeaderState.can-save-to-youtube
             || PageHeaderState.can-manage-folder || PageHeaderState.can-manage-local
-            || PageHeaderState.is-podcast-show;
+            || PageHeaderState.is-podcast-show || PageHeaderState.download-progress != "";
     }
 
     // Whether the page header's buttons fit beside the artwork under the title.

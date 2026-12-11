@@ -442,6 +442,7 @@ export component SettingsDialog inherits Dialog {
     in property <string> proxy-detail;
     /// The saved proxy without any password, or none.
     in property <string> proxy-address;
+    in property <int> proxy-mode;
     callback set-quality(value: int);
     callback set-metered-quality(value: int);
     callback set-normalise(value: int);
@@ -488,6 +489,7 @@ export component SettingsDialog inherits Dialog {
     callback unblock-artist(index: int);
     callback set-block-ai(value: bool);
     callback set-proxy(address: string) -> string;
+    callback set-proxy-mode(mode: int) -> string;
     callback open-data-folder();
     callback back-up-settings();
     callback restore-settings();
@@ -496,6 +498,8 @@ export component SettingsDialog inherits Dialog {
     callback release-focus();
     property <int> tab;
     property <string> proxy-error;
+    /// Custom picked, which saves nothing until an address is entered.
+    property <bool> proxy-custom;
     /// Room for the tallest tab, less the card's title, tabs and padding.
     property <length> tab-height: min(540px, root.height - 200px);
 
@@ -1294,6 +1298,22 @@ export component SettingsDialog inherits Dialog {
             label: @tr("Proxy");
             detail: root.proxy-error != "" ? root.proxy-error : root.proxy-detail;
             detail-room: root.proxy-detail;
+            PillGroup {
+                y: (parent.height - self.height) / 2;
+                height: self.preferred-height;
+                labels: [@tr("Windows"), @tr("Off"), @tr("Custom")];
+                current: root.proxy-custom ? 2 : root.proxy-mode;
+                picked(i) => {
+                    root.proxy-custom = i == 2;
+                    if i != 2 {
+                        root.proxy-error = root.set-proxy-mode(i);
+                    }
+                }
+            }
+        }
+
+        if root.proxy-custom || root.proxy-mode == 2: SettingRow {
+            label: @tr("Proxy address");
             AddressField {
                 y: (parent.height - self.height) / 2;
                 placeholder: root.proxy-address != "" ? root.proxy-address : "http://host:port";
@@ -1303,12 +1323,6 @@ export component SettingsDialog inherits Dialog {
                     root.proxy-error = root.set-proxy(text);
                     return root.proxy-error;
                 }
-            }
-            if root.proxy-address != "": PillButton {
-                y: (parent.height - self.height) / 2;
-                text: @tr("Clear");
-                small: true;
-                clicked => { root.proxy-error = root.set-proxy(""); }
             }
         }
 

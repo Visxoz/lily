@@ -99,9 +99,13 @@ impl<'a> Sink<'a> {
                 }
             }
             Sink::File {
-                at, total, done, ..
+                at,
+                total,
+                done,
+                cancel,
+                ..
             } => {
-                if *done || (*total > 0 && *at >= *total) {
+                if *done || (*total > 0 && *at >= *total) || cancel.is_cancelled() {
                     None
                 } else {
                     Some((*at, *total, false))
@@ -152,9 +156,13 @@ impl<'a> Sink<'a> {
                 file,
                 at: cur,
                 write_err,
+                cancel,
                 ..
             } => {
                 debug_assert_eq!(at, *cur);
+                if cancel.is_cancelled() {
+                    return true;
+                }
                 if let Err(e) = file.write_all(slice) {
                     *write_err = Some(e);
                     return true;
@@ -215,9 +223,13 @@ impl<'a> Sink<'a> {
                 file,
                 at: cur,
                 write_err,
+                cancel,
                 ..
             } => {
                 debug_assert_eq!(at, *cur);
+                if cancel.is_cancelled() {
+                    return None;
+                }
                 if let Err(e) = file.write_all(slice) {
                     *write_err = Some(e);
                     return None;
@@ -237,7 +249,7 @@ impl<'a> Sink<'a> {
                 }
                 Some(state.run_end(offset) > offset)
             }
-            Sink::File { at, .. } => Some(*at > offset),
+            Sink::File { at, cancel, .. } => (!cancel.is_cancelled()).then_some(*at > offset),
         }
     }
 
@@ -253,7 +265,7 @@ impl<'a> Sink<'a> {
     fn is_cancelled(&self) -> bool {
         match self {
             Sink::Memory(dl) => dl.lock().cancelled,
-            Sink::File { .. } => false,
+            Sink::File { cancel, .. } => cancel.is_cancelled(),
         }
     }
 
@@ -300,6 +312,7 @@ pub(super) fn fetch_to(
     mut source: Source,
     refresh: Refresh,
     file: &mut File,
+    cancel: Arc<crate::streams::sabr::Cancel>,
 ) -> Result<(), String> {
     check_host(&source.url)?;
     let head = std::mem::take(&mut source.head);
@@ -316,9 +329,14 @@ pub(super) fn fetch_to(
         total,
         done: false,
         write_err: None,
-        cancel: Arc::new(crate::streams::sabr::Cancel::default()),
+        cancel,
     };
-    drive_download(&mut sink, source, refresh, None)
+    let fetched = drive_download(&mut sink, source, refresh, None);
+    // Stopped short, so failed: the caller drops the partial file.
+    if sink.is_cancelled() {
+        return Err("download cancelled".into());
+    }
+    fetched
 }
 
 fn drive_download(
@@ -1302,14 +1320,25 @@ mod tests {
         let dir = scratch("fetch-to");
         let path = dir.join("out.audio");
         let bytes: Vec<u8> = (0..128 * 1024).map(|i| (i % 199) as u8).collect();
-        let src = Source {
-            head: bytes.clone(),
-            ..source(URL, bytes.len() as u64)
+        let fetch = |cancel| {
+            let src = Source {
+                head: bytes.clone(),
+                ..source(URL, bytes.len() as u64)
+            };
+            crate::settings::write_atomic_parts(&path, |file| {
+                fetch_to(src, refresh_to(URL, bytes.len() as u64), file, cancel)
+                    .map_err(io::Error::other)
+            })
         };
-        crate::settings::write_atomic_parts(&path, |file| {
-            fetch_to(src, refresh_to(URL, bytes.len() as u64), file).map_err(io::Error::other)
-        })
-        .unwrap();
+        let cancel = Arc::new(crate::streams::sabr::Cancel::default());
+        cancel.cancel();
+        assert!(fetch(cancel).is_err());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "a cancelled one leaves no file"
+        );
+        fetch(Arc::default()).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }

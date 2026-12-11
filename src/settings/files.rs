@@ -116,7 +116,7 @@ pub enum ReadJsonError {
 
 /// Reads a file the next save must never wipe blind: `None` when missing, a
 /// corrupt one renamed aside first, and an `Err` when it can't be read or moved.
-pub(super) fn read_or_set_aside<T: DeserializeOwned>(
+pub(crate) fn read_or_set_aside<T: DeserializeOwned>(
     path: &Path,
     max: u64,
     what: &str,
@@ -144,27 +144,27 @@ pub(super) fn read_or_set_aside<T: DeserializeOwned>(
 
 /// Keeps saves off a file a load found but couldn't read, so defaults never
 /// go over it.
-pub(super) struct SaveHold {
+pub(crate) struct SaveHold {
     held: AtomicBool,
     warned: AtomicBool,
 }
 
 impl SaveHold {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             held: AtomicBool::new(false),
             warned: AtomicBool::new(false),
         }
     }
 
-    pub(super) fn set(&self, held: bool) {
+    pub(crate) fn set(&self, held: bool) {
         self.held.store(held, Ordering::Relaxed);
         self.warned.store(false, Ordering::Relaxed);
     }
 
     /// Whether a save may go over `path`, read as the load read it: one gone
     /// or set aside lifts the hold, but one that reads now still wasn't loaded.
-    pub(super) fn allows<T: DeserializeOwned>(&self, path: &Path, max: u64, what: &str) -> bool {
+    pub(crate) fn allows<T: DeserializeOwned>(&self, path: &Path, max: u64, what: &str) -> bool {
         if !self.held.load(Ordering::Relaxed) {
             return true;
         }
@@ -383,6 +383,8 @@ pub static LOCAL_LIBRARY_SAVES: Saves = Saves::new();
 pub static VERSIONS_SAVES: Saves = Saves::new();
 pub static SONG_VERSIONS_SAVES: Saves = Saves::new();
 pub static LIBRARY_ARTISTS_SAVES: Saves = Saves::new();
+pub static SCROBBLES_SAVES: Saves = Saves::new();
+pub static LISTENS_SAVES: Saves = Saves::new();
 
 pub const MAX_ETAG_BYTES: usize = 4096;
 

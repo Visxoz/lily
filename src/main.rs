@@ -49,7 +49,8 @@ use slint::{
     },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    GetSystemMetrics, MB_ICONERROR, MB_OK, MessageBoxW, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos,
 };
 
 use crate::{app::App, settings::WindowGeometry};
@@ -226,6 +227,33 @@ fn with_exe_icon(attributes: WindowAttributes) -> WindowAttributes {
         .with_taskbar_icon(icon(None))
 }
 
+/// Says why Lily couldn't start, as the release build has no console to show it, then exits.
+fn start_failed(problem: &str, error: impl std::fmt::Display) -> ! {
+    log::error!("{problem}: {error}");
+    let text = match logger::file_path() {
+        Some(log) => format!(
+            "{problem}\n\n{}",
+            i18n::tr!("The details are in {}", log.display())
+        ),
+        None => problem.to_owned(),
+    };
+    let (text, caption) = (platform::wide(&text), platform::wide("Lily"));
+    // SAFETY: both strings are null-terminated and outlive the call; no owner window.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+    std::process::exit(1);
+}
+
+fn window_failed(error: slint::PlatformError) -> ! {
+    start_failed(i18n::tr!("Lily couldn't open its window."), error)
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if args
@@ -267,7 +295,7 @@ fn main() {
         .thread_name(logger::REQUEST_THREAD)
         .enable_all()
         .build()
-        .expect("Tokio runtime starts");
+        .unwrap_or_else(|e| start_failed(i18n::tr!("Lily couldn't start its background work."), e));
     http::set_runtime(runtime.handle().clone());
     audio_cache::set_budget(settings::mb_bytes(settings.audio_cache_mb));
     // Run every startup cache sweep sequentially on one blocking thread.
@@ -342,7 +370,7 @@ fn main() {
     {
         log::warn!("could not select the Skia renderer: {e}");
     }
-    let ui = AppWindow::new().expect("window opens");
+    let ui = AppWindow::new().unwrap_or_else(|e| window_failed(e));
     i18n::apply_to_ui();
     restore_geometry(&ui, settings.window);
 
@@ -352,7 +380,7 @@ fn main() {
     ui.window()
         .on_close_requested(move || close_app.close_requested());
 
-    ui.show().expect("window shows");
+    ui.show().unwrap_or_else(|e| window_failed(e));
     if hwnd(&ui.window().window_handle()).is_some() {
         app.attach_window();
     }
@@ -368,7 +396,7 @@ fn main() {
     });
     let _soak = app.soak();
 
-    slint::run_event_loop_until_quit().expect("event loop runs");
+    slint::run_event_loop_until_quit().unwrap_or_else(|e| window_failed(e));
     drop(app);
     runtime.shutdown_timeout(Duration::from_millis(500));
     // A staged update starts only once this copy no longer holds the lock.

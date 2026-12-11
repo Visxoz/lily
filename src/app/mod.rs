@@ -57,7 +57,7 @@ use crate::{
 use artwork::RowArt;
 pub(crate) use now_playing::mini::window_attributes as mini_window_attributes;
 use playback::premium_state::PremiumShared;
-use preferences::proxy_detail;
+use preferences::{proxy_detail, proxy_mode};
 use state::{HistoryEntry, Playback, State};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -426,7 +426,9 @@ impl App {
                 scrobbler: account::scrobble::Scrobbler::load(),
                 downloads: Downloads::load(),
                 download_queue: VecDeque::new(),
-                downloading: false,
+                downloading: None,
+                download_total: 0,
+                download_page: None,
                 removing_downloads: 0,
                 library: Vec::new(),
                 library_edits: HashSet::new(),
@@ -575,8 +577,9 @@ impl App {
         ui.set_block_ai(app.state.borrow().settings.block_ai);
         ui.set_animated_art(app.state.borrow().settings.animated_art);
         ui.set_spotify_signed_in(app.motion.spotify_signed_in());
-        let proxy = crate::http::proxy_in_use();
-        ui.set_proxy_detail(proxy_detail(proxy.is_some(), false).into());
+        let (proxy, off) = (crate::http::proxy_in_use(), crate::http::proxy_off());
+        ui.set_proxy_mode(proxy_mode(off, proxy.is_some()));
+        ui.set_proxy_detail(proxy_detail(off, proxy.is_some(), false).into());
         ui.set_proxy_address(proxy.unwrap_or_default().into());
         app.show_folders();
         app.show_blocked();
@@ -689,7 +692,7 @@ impl App {
                     // minter's WebView2 goes now rather than after its own idle.
                     let resolving = ui.get_np_loading() || {
                         let state = app.state.borrow();
-                        state.downloading || !state.playback.prefetching.is_empty()
+                        state.downloading.is_some() || !state.playback.prefetching.is_empty()
                     };
                     if !playing && !resolving {
                         crate::streams::evict_po_tokens();

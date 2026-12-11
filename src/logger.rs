@@ -1,13 +1,27 @@
 use std::{
+    fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     panic::PanicHookInfo,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
     time::Duration,
 };
 
 use log::{LevelFilter, Log, Metadata, Record};
+use windows_sys::Win32::{
+    Foundation::HMODULE,
+    System::{
+        Diagnostics::Debug::{
+            EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, LPTOP_LEVEL_EXCEPTION_FILTER,
+            SetUnhandledExceptionFilter,
+        },
+        LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleFileNameW, GetModuleHandleExW,
+        },
+    },
+};
 
 const DEFAULT_LEVEL: LevelFilter = if cfg!(debug_assertions) {
     LevelFilter::Debug
@@ -84,34 +98,131 @@ fn on_panic(info: &PanicHookInfo) {
         "[PANIC] thread '{}' at {at}: {message}",
         thread.name().unwrap_or("unnamed")
     );
-    // Tried rather than waited on, as a panic while this thread writes holds
-    // the lock already; another thread's write takes well under this.
     let line = stamp(&line);
+    with_sink_tried(|sink| write(sink, &line));
+}
+
+/// Tried rather than waited on, as a panic or crash while this thread writes
+/// holds the lock already; another thread's write takes well under this.
+fn with_sink_tried(then: impl FnOnce(MutexGuard<Option<Sink>>)) {
     for _ in 0..100 {
         match FILE.try_lock() {
-            Ok(sink) => return write(sink, &line),
-            Err(TryLockError::Poisoned(e)) => return write(e.into_inner(), &line),
+            Ok(sink) => return then(sink),
+            Err(TryLockError::Poisoned(e)) => return then(e.into_inner()),
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
         }
+    }
+}
+
+/// Whatever filter was there before ours, handed the crash after it's logged.
+static PREVIOUS_FILTER: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
+
+/// Logs native crashes (access violations and the like) that skip the panic hook.
+fn catch_crashes() {
+    // SAFETY: `on_crash` has the signature Windows calls and lives for the whole run.
+    let previous = unsafe { SetUnhandledExceptionFilter(Some(on_crash)) };
+    let _ = PREVIOUS_FILTER.set(previous);
+}
+
+/// A line built on the stack, as the heap may be what broke.
+struct StackLine {
+    buf: [u8; 512],
+    len: usize,
+}
+
+impl std::fmt::Write for StackLine {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        // Cut short rather than failed, so the start still gets logged.
+        let n = s.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// Appends the exception code and the faulting module and offset to the log
+/// without touching the heap, then lets Windows carry on as it would.
+unsafe extern "system" fn on_crash(info: *const EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: Windows hands the filter valid pointers for the length of the call.
+    let record = unsafe { &*(*info).ExceptionRecord };
+    let at = record.ExceptionAddress;
+    let mut module: HMODULE = std::ptr::null_mut();
+    let mut path = [0u16; 260];
+    // SAFETY: `at` is only looked up, never read; `module` and `path` outlive
+    // the calls, and the length passed is `path`'s own.
+    let len = unsafe {
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        if GetModuleHandleExW(flags, at.cast(), &mut module) != 0 {
+            GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) as usize
+        } else {
+            0
+        }
+    };
+    let name = path[..len.min(path.len())]
+        .rsplit(|&c| c == u16::from(b'\\'))
+        .next()
+        .unwrap_or_default();
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let mut line = StackLine {
+        buf: [0; 512],
+        len: 0,
+    };
+    let _ = write!(
+        line,
+        "{}-{:02}-{:02} {:02}:{:02}:{:02} [CRASH] exception {:#010x} in ",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        record.ExceptionCode as u32,
+    );
+    if name.is_empty() {
+        let _ = line.write_str("an unknown module");
+    }
+    for c in char::decode_utf16(name.iter().copied()) {
+        let _ = line.write_char(c.unwrap_or('?'));
+    }
+    let _ = write!(
+        line,
+        "+{:#x}\r\n",
+        (at as usize).wrapping_sub(module as usize)
+    );
+    with_sink_tried(|mut sink| {
+        if let Some(sink) = sink.as_mut()
+            && sink.file.write_all(&line.buf[..line.len]).is_ok()
+        {
+            sink.written += line.len as u64;
+        }
+    });
+    match PREVIOUS_FILTER.get().copied().flatten() {
+        // SAFETY: it was the process's filter before ours, so takes the same pointers.
+        Some(previous) => unsafe { previous(info) },
+        None => EXCEPTION_CONTINUE_SEARCH,
     }
 }
 
 /// Starts the release build's log file in the data folder; called once this
 /// copy holds the single-instance lock, so a second launch never rotates it.
 pub fn open_file() {
-    if cfg!(debug_assertions) {
+    let Some(path) = file_path() else {
         return;
-    }
-    match open(
-        &crate::settings::data_dir().join("lily.log"),
-        MAX_FILE_BYTES,
-    ) {
+    };
+    match open(&path, MAX_FILE_BYTES) {
         Ok(sink) => {
             *FILE.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
             to_file(concat!("Lily ", env!("CARGO_PKG_VERSION"), " started"));
+            catch_crashes();
         }
         Err(e) => log::warn!("could not open the log file: {e}"),
     }
+}
+
+/// The release build's log file; debug builds keep none.
+pub fn file_path() -> Option<PathBuf> {
+    (!cfg!(debug_assertions)).then(|| crate::settings::data_dir().join("lily.log"))
 }
 
 /// Opens `path` to append to, first moving it aside once `limit` long.
@@ -222,6 +333,20 @@ mod tests {
             "https://music.youtube.com"
         );
         assert_eq!(redact("no links here"), "no links here");
+    }
+
+    #[test]
+    fn a_crash_line_is_cut_short_not_lost() {
+        let mut line = StackLine {
+            buf: [0; 512],
+            len: 0,
+        };
+        let _ = write!(line, "[CRASH] exception {:#010x} in ", 0xC000_0005_u32);
+        assert_eq!(&line.buf[..line.len], b"[CRASH] exception 0xc0000005 in ");
+        for _ in 0..100 {
+            let _ = line.write_str("lily.exe");
+        }
+        assert_eq!(line.len, 512, "full, without overrunning");
     }
 
     #[test]
