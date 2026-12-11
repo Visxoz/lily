@@ -332,8 +332,8 @@ component BlockedSongList {
 /// them, scrolling should the window be too short for its rows.
 component Tab {
     ScrollView {
-        // Into the card's margin, so the scroll bar clears the rows.
-        width: root.width + 14px;
+        // Into the card's 28px margin, so the scroll bar sits well clear of the rows.
+        width: root.width + 22px;
         height: root.height;
         content-width: self.visible-width;
         content-height: rows.preferred-height;
