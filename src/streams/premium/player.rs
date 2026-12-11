@@ -3,7 +3,9 @@
 
 use std::{
     fmt,
+    fs::File,
     hash::{DefaultHasher, Hash, Hasher},
+    io::BufReader,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -13,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rquickjs::{Context, Function, Object, Runtime, Value};
+use rquickjs::{Context, Ctx, Function, Object, Runtime, Value};
 use serde::{Deserialize, Serialize};
 
 use super::{WEB_USER_AGENT, diag, trim};
@@ -27,8 +29,9 @@ const QUICKJS_STACK: usize = 1024 * 1024;
 /// A solve takes under 2 MB, so a broken player fails instead of bloating.
 const QUICKJS_MEMORY: usize = 32 * 1024 * 1024;
 const QUICKJS_TIME: Duration = Duration::from_secs(2);
-/// Drops the warmed QuickJS runtime after 5 minutes of quiet.
-const QUICKJS_IDLE: Duration = Duration::from_secs(5 * 60);
+// Drops the warmed QuickJS runtime after 30 seconds of quiet.
+const QUICKJS_IDLE: Duration = Duration::from_secs(30);
+const QUICKJS_GC_THRESHOLD: usize = 256 * 1024;
 const LOAD_BACKOFF: Duration = Duration::from_secs(10 * 60);
 /// How often the held player is checked against YouTube's current one.
 const PLAYER_RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
@@ -311,6 +314,8 @@ struct PlayerCache {
     unreadable: Mutex<UnreadableIds>,
 }
 
+static PLAYER_CACHE: OnceLock<PlayerCache> = OnceLock::new();
+
 impl PlayerCache {
     fn new() -> Self {
         Self::with_unreadable_path(unreadable_path())
@@ -332,8 +337,13 @@ impl PlayerCache {
     }
 
     fn shared() -> &'static Self {
-        static CACHE: OnceLock<PlayerCache> = OnceLock::new();
-        CACHE.get_or_init(Self::new)
+        PLAYER_CACHE.get_or_init(Self::new)
+    }
+
+    fn evict(&self) {
+        if let Ok(mut slot) = self.player.try_lock() {
+            *slot = None;
+        }
     }
 
     fn suspect(&self) {
@@ -397,13 +407,10 @@ impl PlayerCache {
         }
     }
 
-    async fn get_with(&'static self, speculative: bool) -> Result<Arc<Player>, FetchError> {
+    async fn get(&'static self) -> Result<Arc<Player>, FetchError> {
         let mut slot = self.player.lock().await;
         if let Some(player) = slot.as_ref() {
-            let skip_metered = speculative
-                && !self.suspect.load(Ordering::Relaxed)
-                && crate::platform::network::metered();
-            if !skip_metered && self.take_check(Instant::now()) {
+            if self.take_check(Instant::now()) {
                 self.check_behind(player, false);
             }
             return Ok(Arc::clone(player));
@@ -419,21 +426,10 @@ impl PlayerCache {
             let due = self.load_from_disk_timing(saved.checked_at, now, super::unix_secs());
             let saved = Arc::new(saved);
             *slot = Some(Arc::clone(&saved));
-            let skip_metered = speculative
-                && !self.suspect.load(Ordering::Relaxed)
-                && crate::platform::network::metered();
-            if due && !skip_metered && self.take_check(now) {
+            if due && self.take_check(now) {
                 self.check_behind(&saved, true);
             }
             return Ok(saved);
-        }
-        if speculative
-            && !self.suspect.load(Ordering::Relaxed)
-            && crate::platform::network::metered()
-        {
-            return Err(FetchError::from(
-                "skipping player warm-up on a metered connection",
-            ));
         }
         match self.fetch_current().await {
             Ok(player) => {
@@ -456,6 +452,19 @@ impl PlayerCache {
                 }
                 Err(e)
             }
+        }
+    }
+
+    // Updates the cached player only if the slot wasn't evicted while rechecking.
+    async fn replace_if_loaded(&self, player: Player, require_same_id: bool) {
+        let mut slot = self.player.lock().await;
+        let should_replace = if require_same_id {
+            slot.as_ref().is_some_and(|p| p.id == player.id)
+        } else {
+            slot.is_some()
+        };
+        if should_replace {
+            *slot = Some(Arc::new(player));
         }
     }
 
@@ -483,10 +492,7 @@ impl PlayerCache {
                 let mut updated = held.clone();
                 apply_etag_update(&mut updated, etag, true, super::unix_secs());
                 save_player(&updated);
-                let mut slot = self.player.lock().await;
-                if slot.as_ref().is_none_or(|p| p.id == updated.id) {
-                    *slot = Some(Arc::new(updated));
-                }
+                self.replace_if_loaded(updated, true).await;
                 return Ok(());
             }
             IframeVersion::Modified { id, etag } => (id, etag),
@@ -495,10 +501,7 @@ impl PlayerCache {
             let mut updated = held.clone();
             apply_etag_update(&mut updated, etag, false, super::unix_secs());
             save_player(&updated);
-            let mut slot = self.player.lock().await;
-            if slot.as_ref().is_none_or(|p| p.id == updated.id) {
-                *slot = Some(Arc::new(updated));
-            }
+            self.replace_if_loaded(updated, true).await;
             log::debug!("the Premium player {id} is still current");
             return Ok(());
         }
@@ -509,7 +512,7 @@ impl PlayerCache {
         match load_player_fetch(id.clone(), etag).await {
             Ok(player) => {
                 diag(format!("player {} replaces {}", player.id, held.id));
-                *self.player.lock().await = Some(Arc::new(player));
+                self.replace_if_loaded(player, false).await;
                 Ok(())
             }
             Err(LoadFetchError::Unreadable(msg)) => {
@@ -523,12 +526,14 @@ impl PlayerCache {
 
 /// The cached trimmed player, loaded from `player.json` or fetched on demand.
 pub(crate) async fn cached_player() -> Result<Arc<Player>, FetchError> {
-    PlayerCache::shared().get_with(false).await
+    PlayerCache::shared().get().await
 }
 
-/// Speculative warm-up variant that skips network fetches on metered connections.
-pub async fn prepare_player() -> Result<Arc<Player>, FetchError> {
-    PlayerCache::shared().get_with(true).await
+// Clears the cached trimmed player so it reloads lazily from disk next time.
+pub fn evict_player() {
+    if let Some(cache) = PLAYER_CACHE.get() {
+        cache.evict();
+    }
 }
 
 /// Marks the cached player suspect so it gets rechecked sooner.
@@ -539,8 +544,10 @@ pub(crate) fn suspect_player() {
 /// The player last cut down and checked, whatever its version. Read off
 /// Tokio's workers, as a sleeping disk can take a while.
 pub async fn saved_player() -> Option<Player> {
-    let read =
-        || -> Option<Player> { serde_json::from_slice(&std::fs::read(cache_path()).ok()?).ok() };
+    let read = || -> Option<Player> {
+        let file = File::open(cache_path()).ok()?;
+        serde_json::from_reader(BufReader::new(file)).ok()
+    };
     tokio::task::spawn_blocking(read).await.ok()?
 }
 
@@ -567,7 +574,10 @@ async fn load_player_fetch(
     })?;
     let (code, trimmed) = tokio::task::spawn_blocking(move || {
         let started = Instant::now();
-        trim::trim(&source).map(|code| (Arc::<str>::from(code), started.elapsed()))
+        let result = trim::trim(&source).map(|code| (Arc::<str>::from(code), started.elapsed()));
+        drop(source);
+        crate::platform::trim_heap();
+        result
     })
     .await
     .map_err(|e| LoadFetchError::Unreadable(e.to_string()))?
@@ -734,36 +744,41 @@ fn solver_loop(
     limit: Duration,
     #[cfg(test)] running: Arc<(Mutex<bool>, std::sync::Condvar)>,
 ) {
+    let try_exit = |rx: &mpsc::Receiver<SolverMsg>| -> Option<SolverMsg> {
+        // Drain under the sender lock so a racing job is never dropped on exit.
+        let mut slot = lock(&tx_slot);
+        if let Ok(msg) = rx.try_recv() {
+            return Some(msg);
+        }
+        *slot = None;
+        #[cfg(test)]
+        {
+            *lock(&running.0) = false;
+            running.1.notify_all();
+        }
+        None
+    };
     let mut warmed: Option<Warmed> = None;
+    let mut pending: Option<SolverMsg> = None;
     loop {
-        let msg = match rx.recv_timeout(idle) {
-            Ok(msg) => msg,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Drain under the sender lock so a racing job is never dropped on exit.
-                let mut slot = lock(&tx_slot);
-                if let Ok(msg) = rx.try_recv() {
-                    drop(slot);
-                    msg
-                } else {
-                    *slot = None;
+        let msg = match pending.take() {
+            Some(msg) => msg,
+            None => match rx.recv_timeout(idle) {
+                Ok(msg) => msg,
+                Err(mpsc::RecvTimeoutError::Timeout) => match try_exit(&rx) {
+                    Some(msg) => msg,
+                    None => break,
+                },
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
                     #[cfg(test)]
                     {
+                        let _slot = lock(&tx_slot);
                         *lock(&running.0) = false;
                         running.1.notify_all();
                     }
-                    drop(slot);
                     break;
                 }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                #[cfg(test)]
-                {
-                    let _slot = lock(&tx_slot);
-                    *lock(&running.0) = false;
-                    running.1.notify_all();
-                }
-                break;
-            }
+            },
         };
         match msg {
             SolverMsg::Solve(job) => {
@@ -777,9 +792,27 @@ fn solver_loop(
                 let _ = job.reply.send(answer);
             }
             SolverMsg::Evict => {
-                warmed = None;
+                if warmed.take().is_some() {
+                    crate::platform::trim_heap();
+                }
+                match try_exit(&rx) {
+                    Some(next) => pending = Some(next),
+                    None => break,
+                }
             }
         }
+    }
+    // Hand freed QuickJS heap pages back to Windows once the warmed runtime drops on exit.
+    if warmed.take().is_some() {
+        crate::platform::trim_heap();
+    }
+}
+
+fn format_js_error(ctx: &Ctx<'_>, e: rquickjs::Error) -> String {
+    let exception = ctx.catch();
+    match exception.as_exception().and_then(|x| x.message()) {
+        Some(message) => format!("solver failed: {message}"),
+        None => format!("solver failed: {e}"),
     }
 }
 
@@ -819,35 +852,42 @@ fn solve_warmed(
             .runtime
             .set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
         let _disarm = Disarm(&state.runtime);
-        state.context.with(|ctx| {
-            let fail = |e: rquickjs::Error| {
-                let exception = ctx.catch();
-                match exception.as_exception().and_then(|x| x.message()) {
-                    Some(message) => format!("solver failed: {message}"),
-                    None => format!("solver failed: {e}"),
-                }
-            };
-            if cold {
+        let init = if cold {
+            let res = state.context.with(|ctx| {
+                let fail = |e: rquickjs::Error| format_js_error(&ctx, e);
                 ctx.globals()
                     .set("__code", state.code.as_ref())
                     .map_err(fail)?;
                 ctx.eval::<(), _>(
                     "globalThis.__s = {n: null, sig: null}; Function('_result', __code)(__s); delete globalThis.__code;",
                 )
-                .map_err(fail)?;
+                .map_err(fail)
+            });
+            if res.is_ok() {
+                // Reclaim cyclic compile garbage and undo QuickJS's GC threshold ratchet.
+                state.runtime.run_gc();
+                state.runtime.set_gc_threshold(QUICKJS_GC_THRESHOLD);
             }
-            let solvers: Object = ctx.globals().get("__s").map_err(fail)?;
-            let call = |name: &str, input: &str| -> Result<String, String> {
-                let func: Function = solvers.get(name).map_err(fail)?;
-                let value: Value = func.call((input,)).map_err(fail)?;
-                value
-                    .into_string()
-                    .and_then(|s| s.to_string().ok())
-                    .ok_or_else(|| format!("solver failed: {name} gave no string"))
-            };
-            let solved_n = n.map(|v| call("n", v)).transpose()?;
-            let solved_sig = sig.map(|v| call("sig", v)).transpose()?;
-            Ok((solved_n, solved_sig))
+            res
+        } else {
+            Ok(())
+        };
+        init.and_then(|()| {
+            state.context.with(|ctx| {
+                let fail = |e: rquickjs::Error| format_js_error(&ctx, e);
+                let solvers: Object = ctx.globals().get("__s").map_err(fail)?;
+                let call = |name: &str, input: &str| -> Result<String, String> {
+                    let func: Function = solvers.get(name).map_err(fail)?;
+                    let value: Value = func.call((input,)).map_err(fail)?;
+                    value
+                        .into_string()
+                        .and_then(|s| s.to_string().ok())
+                        .ok_or_else(|| format!("solver failed: {name} gave no string"))
+                };
+                let solved_n = n.map(|v| call("n", v)).transpose()?;
+                let solved_sig = sig.map(|v| call("sig", v)).transpose()?;
+                Ok((solved_n, solved_sig))
+            })
         })
     };
     if answer.is_err() {
@@ -870,10 +910,23 @@ pub fn evict_solver() {
 }
 
 impl Player {
-    /// Checks both unscrambling functions change their inputs before trusting a player.
+    // Exposes player cache eviction through the already re-exported `Player` type.
+    pub fn evict_cache() {
+        evict_player();
+    }
+
+    // Checks both unscrambling functions on a one-shot runtime so the global solver stays cold.
     pub(crate) fn verify(&self) -> Result<(), String> {
-        let (n, sig) = self.solve(CHECK_N, Some(CHECK_SIG))?;
-        if n == CHECK_N {
+        let mut local = None;
+        let (n, sig) = solve_warmed(
+            &mut local,
+            Arc::clone(&self.code),
+            Some(CHECK_N),
+            Some(CHECK_SIG),
+            QUICKJS_TIME,
+        )?;
+        drop(local);
+        if n.as_deref() == Some(CHECK_N) {
             return Err("the player's n function did nothing".into());
         }
         if sig.as_deref() == Some(CHECK_SIG) {
@@ -887,6 +940,7 @@ impl Player {
         runner().solve(Arc::clone(&self.code), n, sig)
     }
 
+    #[cfg(test)]
     pub fn solve(&self, n: &str, sig: Option<&str>) -> Result<(String, Option<String>), String> {
         let (solved_n, solved_sig) = self.solve_parts(Some(n), sig)?;
         Ok((solved_n.unwrap_or_default(), solved_sig))
@@ -1087,6 +1141,72 @@ mod tests {
         fresh.evict();
         assert!(lock(&fresh.tx).is_none(), "evict never spawns a thread");
         evict_solver();
+    }
+
+    #[test]
+    fn evict_exits_solver_thread_and_clears_player_cache() {
+        let runner = Runner::new(Duration::from_secs(60), Duration::from_secs(2));
+        let script: Arc<str> = Arc::from("_result.n = function(x) { return x + '!'; };");
+        assert_eq!(
+            runner
+                .solve(Arc::clone(&script), Some("a"), None)
+                .unwrap()
+                .0
+                .as_deref(),
+            Some("a!")
+        );
+        runner.evict();
+        assert!(
+            runner.wait_for_idle_exit(Duration::from_secs(5)),
+            "evict exits solver thread without waiting for idle"
+        );
+        assert!(lock(&runner.tx).is_none());
+        assert_eq!(
+            runner.solve(script, Some("b"), None).unwrap().0.as_deref(),
+            Some("b!")
+        );
+        runner.evict();
+        assert!(runner.wait_for_idle_exit(Duration::from_secs(5)));
+
+        let cache = PlayerCache::with_unreadable_path(
+            std::env::temp_dir().join(format!("lily-evict-test-{}.json", std::process::id())),
+        );
+        *cache.player.try_lock().unwrap() = Some(Arc::new(Player {
+            id: "test".into(),
+            sts: 1,
+            code: Arc::from(""),
+            checked_at: None,
+            iframe_etag: None,
+        }));
+        cache.evict();
+        assert!(cache.player.try_lock().unwrap().is_none());
+
+        // Background rechecks must never repopulate an evicted slot.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let make = |id: &str, checked_at| Player {
+            id: id.into(),
+            sts: 1,
+            code: Arc::from(""),
+            checked_at: Some(checked_at),
+            iframe_etag: None,
+        };
+        rt.block_on(async {
+            cache.replace_if_loaded(make("test", 10), true).await;
+            assert!(cache.player.lock().await.is_none());
+            cache.replace_if_loaded(make("newer", 20), false).await;
+            assert!(cache.player.lock().await.is_none());
+
+            *cache.player.lock().await = Some(Arc::new(make("test", 1)));
+            cache.replace_if_loaded(make("other", 2), true).await;
+            assert_eq!(cache.player.lock().await.as_ref().unwrap().id, "test");
+            cache.replace_if_loaded(make("test", 3), true).await;
+            assert_eq!(
+                cache.player.lock().await.as_ref().unwrap().checked_at,
+                Some(3)
+            );
+            cache.replace_if_loaded(make("newer", 4), false).await;
+            assert_eq!(cache.player.lock().await.as_ref().unwrap().id, "newer");
+        });
     }
 
     #[test]

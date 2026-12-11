@@ -104,10 +104,49 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
     /// Empties the cache and frees arena storage.
     pub fn clear(&mut self) {
         self.slots.clear();
+        self.slots.shrink_to_fit();
         self.index.clear();
+        self.index.shrink_to_fit();
         self.head = None;
         self.tail = None;
         self.free_head = None;
+    }
+
+    // Compacts free arena holes and releases spare slot and map capacity.
+    pub fn shrink_to_fit(&mut self) {
+        if self.index.is_empty() {
+            self.clear();
+            return;
+        }
+        if self.slots.len() > self.index.len() {
+            let mut compact = Vec::with_capacity(self.index.len());
+            let mut cursor = self.head;
+            while let Some(idx) = cursor {
+                let next = self.slots[idx].next;
+                if let Some((k, v)) = self.slots[idx].entry.take() {
+                    let new_idx = compact.len();
+                    if let Some(pos) = self.index.get_mut(&k) {
+                        *pos = new_idx;
+                    }
+                    let prev = new_idx.checked_sub(1);
+                    compact.push(Slot {
+                        entry: Some((k, v)),
+                        prev,
+                        next: None,
+                    });
+                    if let Some(p) = prev {
+                        compact[p].next = Some(new_idx);
+                    }
+                }
+                cursor = next;
+            }
+            self.head = (!compact.is_empty()).then_some(0);
+            self.tail = compact.len().checked_sub(1);
+            self.free_head = None;
+            self.slots = compact;
+        }
+        self.slots.shrink_to_fit();
+        self.index.shrink_to_fit();
     }
 
     /// Keeps only entries where `keep(k, v)` is true, preserving recency order.
@@ -254,10 +293,15 @@ mod tests {
         }
         cache.set(1, 99);
         cache.retain(|&k, &v| k != 0 && v != 20);
+        cache.shrink_to_fit();
+        assert_eq!(cache.slots.len(), 2);
         let keys: Vec<_> = cache.iter().map(|(&k, &v)| (k, v)).collect();
         assert_eq!(keys, vec![(3, 30), (1, 99)]);
+        assert_eq!(cache.get(&3), Some(&30));
         cache.clear();
         assert!(cache.is_empty());
+        assert_eq!(cache.slots.capacity(), 0);
+        assert_eq!(cache.index.capacity(), 0);
         assert_eq!(cache.iter().count(), 0);
     }
 }

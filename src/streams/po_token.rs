@@ -73,7 +73,7 @@ const PRELUDE: &str = "const within = (p, ms) => Promise.race([p, new Promise((_
 
 const MARGIN: Duration = Duration::from_secs(10 * 60);
 const MIN_LIFETIME: Duration = Duration::from_secs(60);
-const IDLE: Duration = Duration::from_secs(5 * 60);
+const IDLE: Duration = Duration::from_secs(45);
 const COOL_OFF: Duration = Duration::from_secs(60);
 const MAX_COOL_OFF: Duration = Duration::from_secs(15 * 60);
 const TRIAL: Duration = Duration::from_secs(10 * 60);
@@ -86,7 +86,7 @@ const MAX_CACHED_INTERPRETERS: usize = 4;
 #[derive(Debug, Clone)]
 pub(crate) struct MintedToken {
     pub value: String,
-    pub user_agent: String,
+    pub user_agent: Arc<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +224,6 @@ fn unescape(literal: &str) -> Option<String> {
     Some(out)
 }
 
-#[derive(Clone)]
 struct Interpreter {
     url: Url,
     script: String,
@@ -232,7 +231,6 @@ struct Interpreter {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InterpreterSource {
-    Memory,
     Disk,
     Network,
 }
@@ -315,7 +313,7 @@ fn prune_cached_interpreters(dir: &Path) {
 }
 
 /// Cached Chromium UA reported by the hidden WebView2.
-static WEBVIEW_UA: OnceLock<String> = OnceLock::new();
+static WEBVIEW_UA: OnceLock<Arc<str>> = OnceLock::new();
 
 struct HostWindow(NonZeroIsize);
 
@@ -386,7 +384,7 @@ struct BotGuardRuntime {
     wake: Arc<WakeEvent>,
     next_id: AtomicU64,
     terminated: Arc<AtomicBool>,
-    user_agent: String,
+    user_agent: Arc<str>,
 }
 
 impl Drop for BotGuardRuntime {
@@ -438,7 +436,14 @@ impl BotGuardRuntime {
                 log::debug!("BotGuard WebView2 failed to start: {e}");
                 BotGuardError::Vm
             })?;
-        let _ = WEBVIEW_UA.set(user_agent.clone());
+        let user_agent: Arc<str> = Arc::from(user_agent);
+        let user_agent = match WEBVIEW_UA.get() {
+            Some(known) if known.as_ref() == user_agent.as_ref() => Arc::clone(known),
+            _ => {
+                let _ = WEBVIEW_UA.set(Arc::clone(&user_agent));
+                user_agent
+            }
+        };
         let mut guard = guard;
         guard.armed = false;
         Ok(Self {
@@ -1143,11 +1148,16 @@ struct Minter {
 
 type BuildResult = Result<Arc<Minter>, BotGuardError>;
 
+struct InFlightBuild {
+    rx: watch::Receiver<Option<BuildResult>>,
+    abort: tokio::task::AbortHandle,
+    seq: u64,
+}
+
 struct State {
     tokens: LruCache<String, (MintedToken, Instant)>,
     minter: Option<Arc<Minter>>,
-    interpreter: Option<Interpreter>,
-    building: Option<watch::Receiver<Option<BuildResult>>>,
+    building: Option<InFlightBuild>,
     failed: Option<(Instant, BotGuardError)>,
     failures: u32,
     closing: Option<tokio::task::JoinHandle<()>>,
@@ -1155,6 +1165,8 @@ struct State {
     idle_seq: u64,
     /// Bumped by `discard`, so an in-flight mint keeps nothing.
     generation: u64,
+    // Bumped by `evict` and `discard` so cancelled in-flight builds never repopulate the cache.
+    evict_seq: u64,
 }
 
 impl Default for State {
@@ -1162,13 +1174,13 @@ impl Default for State {
         Self {
             tokens: LruCache::new(KEPT),
             minter: None,
-            interpreter: None,
             building: None,
             failed: None,
             failures: 0,
             closing: None,
             idle_seq: 0,
             generation: 0,
+            evict_seq: 0,
         }
     }
 }
@@ -1189,6 +1201,15 @@ impl State {
             handle.abort();
         }
         self.minter = None;
+    }
+
+    // Closes any live minter and cancels any in-flight build so it can't repopulate later.
+    fn evict(&mut self) {
+        self.evict_seq = self.evict_seq.wrapping_add(1);
+        if let Some(build) = self.building.take() {
+            build.abort.abort();
+        }
+        self.close();
     }
 
     fn close_if_idle(&mut self, seq: u64) -> bool {
@@ -1214,6 +1235,16 @@ impl State {
         Ok(())
     }
 
+    fn ready_for(&self, video_id: &str, now: Instant) -> bool {
+        self.tokens
+            .peek(video_id)
+            .is_some_and(|(_, exp)| *exp > now)
+            || self
+                .minter
+                .as_ref()
+                .is_some_and(|m| m.expires > now && !m.runtime.has_terminated())
+    }
+
     fn discard(&mut self, now: Instant) {
         self.generation += 1;
         self.tokens.clear();
@@ -1222,7 +1253,7 @@ impl State {
         {
             self.fail(BotGuardError::Refused, now);
         }
-        self.close();
+        self.evict();
     }
 
     fn cache_token(&mut self, video_id: &str, token: MintedToken, expires: Instant, now: Instant) {
@@ -1255,7 +1286,6 @@ fn parse_integrity(body: &str) -> Result<(String, Duration), BotGuardError> {
 
 async fn fetch_challenge(
     user_agent: &str,
-    cached: Option<&Interpreter>,
 ) -> Result<(Challenge, Interpreter, InterpreterSource), BotGuardError> {
     let req = crate::http::client()
         .get(CHALLENGE_URL)
@@ -1264,11 +1294,6 @@ async fn fetch_challenge(
         .header(reqwest::header::COOKIE, CONSENT_COOKIE);
     let html = crate::http::text(req, "BotGuard challenge failed").await?;
     let challenge = Challenge::parse(&html).ok_or(BotGuardError::Page)?;
-    if let Some(cached) = cached
-        && cached.url == challenge.interpreter
-    {
-        return Ok((challenge, cached.clone(), InterpreterSource::Memory));
-    }
     let dir = interpreter_cache_dir();
     let url = challenge.interpreter.clone();
     let disk = tokio::task::spawn_blocking(move || read_cached_interpreter(&dir, &url))
@@ -1342,23 +1367,20 @@ async fn fetch_integrity_token(
     parse_integrity(&text)
 }
 
-async fn build_minter(cached: Option<Interpreter>) -> Result<(Minter, Interpreter), BotGuardError> {
+async fn build_minter() -> Result<Minter, BotGuardError> {
     let started = Instant::now();
     let (runtime, fetched) = if let Some(known_ua) = WEBVIEW_UA.get() {
-        let (rt, page) = tokio::join!(
-            BotGuardRuntime::start(),
-            fetch_challenge(known_ua, cached.as_ref())
-        );
+        let (rt, page) = tokio::join!(BotGuardRuntime::start(), fetch_challenge(known_ua));
         let runtime = rt?;
-        let fetched = if runtime.user_agent == *known_ua {
+        let fetched = if runtime.user_agent.as_ref() == known_ua.as_ref() {
             page?
         } else {
-            fetch_challenge(&runtime.user_agent, cached.as_ref()).await?
+            fetch_challenge(&runtime.user_agent).await?
         };
         (runtime, fetched)
     } else {
         let runtime = BotGuardRuntime::start().await?;
-        let fetched = fetch_challenge(&runtime.user_agent, cached.as_ref()).await?;
+        let fetched = fetch_challenge(&runtime.user_agent).await?;
         (runtime, fetched)
     };
     let (challenge, mut interpreter, source) = fetched;
@@ -1402,15 +1424,14 @@ async fn build_minter(cached: Option<Interpreter>) -> Result<(Minter, Interprete
         started.elapsed().as_millis(),
         lifetime.as_secs()
     );
-    Ok((
-        Minter {
-            runtime,
-            built: started,
-            expires: started + usable,
-        },
-        interpreter,
-    ))
+    Ok(Minter {
+        runtime,
+        built: started,
+        expires: started + usable,
+    })
 }
+
+static SHARED: OnceLock<PoTokens> = OnceLock::new();
 
 struct PoTokens {
     state: Mutex<State>,
@@ -1418,7 +1439,6 @@ struct PoTokens {
 
 impl PoTokens {
     fn shared() -> &'static Self {
-        static SHARED: OnceLock<PoTokens> = OnceLock::new();
         SHARED.get_or_init(|| Self {
             state: Mutex::new(State::default()),
         })
@@ -1443,6 +1463,16 @@ impl PoTokens {
         }));
     }
 
+    fn existing_minter(&self) -> Option<Arc<Minter>> {
+        let state = self.lock();
+        let now = Instant::now();
+        state
+            .minter
+            .as_ref()
+            .filter(|m| m.expires > now && !m.runtime.has_terminated())
+            .cloned()
+    }
+
     async fn live_minter(&'static self) -> Result<Arc<Minter>, BotGuardError> {
         let mut rx = {
             let mut state = self.lock();
@@ -1455,37 +1485,48 @@ impl PoTokens {
             }
             state.close();
             state.available(None, now)?;
-            if let Some(rx) = &state.building {
-                rx.clone()
+            if let Some(build) = &state.building {
+                build.rx.clone()
             } else {
-                let cached = state.interpreter.clone();
                 let (tx, rx) = watch::channel(None);
-                state.building = Some(rx.clone());
-                tokio::spawn(async move {
-                    let built = match tokio::time::timeout(BUILD_LIMIT, build_minter(cached)).await
-                    {
-                        Ok(Ok((minter, interpreter))) => Ok((Arc::new(minter), interpreter)),
+                let seq = state.evict_seq;
+                let handle = tokio::spawn(async move {
+                    let built = match tokio::time::timeout(BUILD_LIMIT, build_minter()).await {
+                        Ok(Ok(minter)) => Ok(Arc::new(minter)),
                         Ok(Err(e)) => Err(e),
                         Err(_) => Err(BotGuardError::TimedOut),
                     };
+                    let mut stale_minter = None;
                     let outcome = {
                         let mut state = self.lock();
-                        state.building = None;
-                        match built {
-                            Ok((minter, interpreter)) => {
-                                state.minter = Some(Arc::clone(&minter));
-                                state.interpreter = Some(interpreter);
-                                state.failed = None;
-                                self.schedule_idle(&mut state);
-                                Ok(minter)
+                        if state.evict_seq != seq {
+                            stale_minter = built.ok();
+                            Err(BotGuardError::Vm)
+                        } else {
+                            if state.building.as_ref().is_some_and(|b| b.seq == seq) {
+                                state.building = None;
                             }
-                            Err(e) => {
-                                state.fail(e.clone(), Instant::now());
-                                Err(e)
+                            match built {
+                                Ok(minter) => {
+                                    state.minter = Some(Arc::clone(&minter));
+                                    state.failed = None;
+                                    self.schedule_idle(&mut state);
+                                    Ok(minter)
+                                }
+                                Err(e) => {
+                                    state.fail(e.clone(), Instant::now());
+                                    Err(e)
+                                }
                             }
                         }
                     };
+                    drop(stale_minter);
                     let _ = tx.send(Some(outcome));
+                });
+                state.building = Some(InFlightBuild {
+                    rx: rx.clone(),
+                    abort: handle.abort_handle(),
+                    seq,
                 });
                 rx
             }
@@ -1508,7 +1549,11 @@ impl PoTokens {
         }
     }
 
-    async fn mint_token(&'static self, video_id: &str) -> Result<MintedToken, BotGuardError> {
+    async fn mint_token(
+        &'static self,
+        video_id: &str,
+        cold_start: bool,
+    ) -> Result<MintedToken, BotGuardError> {
         for retrying in [false, true] {
             if let Some(token) = {
                 let mut state = self.lock();
@@ -1524,7 +1569,11 @@ impl PoTokens {
             } {
                 return Ok(token);
             }
-            let minter = self.live_minter().await?;
+            let minter = if cold_start {
+                self.live_minter().await?
+            } else {
+                self.existing_minter().ok_or(BotGuardError::Vm)?
+            };
             let generation = self.lock().generation;
             let minted = tokio::time::timeout(MINT_LIMIT, minter.runtime.mint(video_id)).await;
             match minted {
@@ -1539,13 +1588,14 @@ impl PoTokens {
                     }
                     let token = MintedToken {
                         value,
-                        user_agent: minter.runtime.user_agent.clone(),
+                        user_agent: Arc::clone(&minter.runtime.user_agent),
                     };
                     state.cache_token(video_id, token.clone(), minter.expires, now);
                     self.schedule_idle(&mut state);
                     return Ok(token);
                 }
                 Ok(Err(err)) => {
+                    let terminated = minter.runtime.has_terminated();
                     let retry = {
                         let mut state = self.lock();
                         let current = state
@@ -1555,10 +1605,11 @@ impl PoTokens {
                         if current {
                             state.close();
                         }
-                        if !retrying && minter.runtime.has_terminated() {
+                        if cold_start && !retrying && terminated {
                             true
                         } else {
-                            if current {
+                            // Don't poison global cool-off if a speculative hover hit an exited WebView2.
+                            if should_record_mint_failure(current, cold_start, terminated) {
                                 state.fail(err.clone(), Instant::now());
                             }
                             false
@@ -1586,8 +1637,31 @@ impl PoTokens {
     }
 }
 
+fn should_record_mint_failure(current: bool, cold_start: bool, terminated: bool) -> bool {
+    current && (cold_start || !terminated)
+}
+
 pub(crate) async fn token(video_id: &str) -> Result<MintedToken, BotGuardError> {
-    PoTokens::shared().mint_token(video_id).await
+    PoTokens::shared().mint_token(video_id, true).await
+}
+
+// Mints using only an already-cached token or live minter, never cold-starting WebView2.
+pub(crate) async fn warm_token(video_id: &str) -> Result<MintedToken, BotGuardError> {
+    PoTokens::shared().mint_token(video_id, false).await
+}
+
+// True when a cached token or live minter is ready so hover will not cold-start WebView2.
+pub(crate) fn ready_for(video_id: &str) -> bool {
+    SHARED
+        .get()
+        .is_some_and(|po| po.lock().ready_for(video_id, Instant::now()))
+}
+
+// Closes the WebView2 minter and aborts any in-flight build while keeping cached tokens.
+pub(crate) fn evict() {
+    if let Some(po) = SHARED.get() {
+        po.lock().evict();
+    }
 }
 
 pub(crate) fn available(video_id: Option<&str>) -> Result<(), BotGuardError> {
@@ -1705,14 +1779,20 @@ mod tests {
         assert_eq!(state.available(None, t), Err(BotGuardError::Vm));
         assert!(state.available(None, t + COOL_OFF).is_ok());
 
-        // Cached token bypasses cool-off until it lapses.
+        // Cached token bypasses cool-off until it lapses and counts as ready without a minter.
         let tok = MintedToken {
             value: "tok".into(),
             user_agent: "ua".into(),
         };
         state.cache_token("vid1", tok.clone(), t + Duration::from_secs(300), t);
         assert!(state.available(Some("vid1"), t).is_ok());
+        assert!(state.ready_for("vid1", t));
+        assert!(!state.ready_for("vid2", t));
         assert_eq!(state.available(Some("vid2"), t), Err(BotGuardError::Vm));
+
+        // Closing the minter keeps already-minted tokens cached.
+        state.close();
+        assert!(state.ready_for("vid1", t));
 
         // Cache evicts the oldest entry once full (`vid1` is entry 0).
         for i in 1..KEPT {
@@ -1850,5 +1930,41 @@ mod tests {
         assert_eq!(err, Err(BotGuardError::Vm));
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evict_and_discard_abort_in_flight_builds_and_warm_termination_skips_cool_off() {
+        assert!(!should_record_mint_failure(true, false, true));
+        assert!(should_record_mint_failure(true, false, false));
+        assert!(should_record_mint_failure(true, true, true));
+        assert!(!should_record_mint_failure(false, true, false));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut state = State::default();
+            let (_tx, rx) = watch::channel(None);
+            let handle = tokio::spawn(std::future::pending::<()>());
+            state.building = Some(InFlightBuild {
+                rx,
+                abort: handle.abort_handle(),
+                seq: state.evict_seq,
+            });
+            state.evict();
+            assert_eq!(state.evict_seq, 1);
+            assert!(state.building.is_none());
+            assert!(handle.await.unwrap_err().is_cancelled());
+
+            let (_tx, rx) = watch::channel(None);
+            let handle2 = tokio::spawn(std::future::pending::<()>());
+            state.building = Some(InFlightBuild {
+                rx,
+                abort: handle2.abort_handle(),
+                seq: state.evict_seq,
+            });
+            state.discard(Instant::now());
+            assert_eq!(state.evict_seq, 2);
+            assert!(state.building.is_none());
+            assert!(handle2.await.unwrap_err().is_cancelled());
+        });
     }
 }

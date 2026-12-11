@@ -307,6 +307,26 @@ pub async fn resolve(
     max_kbps: Option<u64>,
     itag: Option<u32>,
 ) -> Result<ResolvedStream, FetchError> {
+    resolve_inner(video_id, visitor_data, max_kbps, itag, true).await
+}
+
+// Speculative hover resolve that skips BotGuard unless a token or minter is already warm.
+pub(crate) async fn resolve_speculative(
+    video_id: &str,
+    visitor_data: &str,
+    max_kbps: Option<u64>,
+    itag: Option<u32>,
+) -> Result<ResolvedStream, FetchError> {
+    resolve_inner(video_id, visitor_data, max_kbps, itag, false).await
+}
+
+async fn resolve_inner(
+    video_id: &str,
+    visitor_data: &str,
+    max_kbps: Option<u64>,
+    itag: Option<u32>,
+    cold_botguard: bool,
+) -> Result<ResolvedStream, FetchError> {
     let now = Instant::now();
     let (open, later) = {
         let cut = lock(&CUT_OFF);
@@ -314,8 +334,10 @@ pub async fn resolve(
         let order = clients(&cut, &*failed, now);
         split(&order, &cut)
     };
-    let token_first = lock(&TOKEN_FIRST_SINCE)
-        .is_some_and(|since| now.saturating_duration_since(since) < DEMOTED_FOR);
+    let can_token = cold_botguard || po_token::ready_for(video_id);
+    let token_first = can_token
+        && lock(&TOKEN_FIRST_SINCE)
+            .is_some_and(|since| now.saturating_duration_since(since) < DEMOTED_FOR);
     let outcome = in_stages(
         &open,
         &later,
@@ -340,13 +362,20 @@ pub async fn resolve(
             }
             Ok(stream)
         },
-        || async move { resolve_token(video_id, visitor_data, max_kbps, itag, false).await },
+        || async move {
+            if !can_token {
+                return Err(FetchError::from("no playable audio stream"));
+            }
+            resolve_token_inner(video_id, visitor_data, max_kbps, itag, false, cold_botguard).await
+        },
     )
     .await?;
-    match outcome.token_first {
-        Some(true) => *lock(&TOKEN_FIRST_SINCE) = Some(Instant::now()),
-        Some(false) => *lock(&TOKEN_FIRST_SINCE) = None,
-        None => {}
+    if cold_botguard {
+        match outcome.token_first {
+            Some(true) => *lock(&TOKEN_FIRST_SINCE) = Some(Instant::now()),
+            Some(false) => *lock(&TOKEN_FIRST_SINCE) = None,
+            None => {}
+        }
     }
     Ok(outcome.stream)
 }
@@ -556,12 +585,30 @@ pub(crate) async fn resolve_token(
     itag: Option<u32>,
     sabr_only: bool,
 ) -> Result<ResolvedStream, FetchError> {
+    resolve_token_inner(video_id, visitor_data, max_kbps, itag, sabr_only, true).await
+}
+
+async fn resolve_token_inner(
+    video_id: &str,
+    visitor_data: &str,
+    max_kbps: Option<u64>,
+    itag: Option<u32>,
+    sabr_only: bool,
+    cold_botguard: bool,
+) -> Result<ResolvedStream, FetchError> {
+    if !cold_botguard && !po_token::ready_for(video_id) {
+        return Err(FetchError::from("no playable audio stream"));
+    }
     po_token::available(Some(video_id)).map_err(botguard_error)?;
     // Mint in the background so a fast player error returns without waiting 30 s.
     let token_id = video_id.to_owned();
-    let mut token_task = AbortOnDrop(tokio::spawn(
-        async move { po_token::token(&token_id).await },
-    ));
+    let mut token_task = AbortOnDrop(tokio::spawn(async move {
+        if cold_botguard {
+            po_token::token(&token_id).await
+        } else {
+            po_token::warm_token(&token_id).await
+        }
+    }));
     let player = premium::cached_player().await?;
     let response = premium::web_remix_player(video_id, visitor_data, player.sts).await?;
     let sabr_config = response.sabr_config();
@@ -676,6 +723,16 @@ pub async fn loudness(video_id: &str, visitor_data: &str) -> Result<Option<f32>,
 /// Drops the warmed QuickJS solver context when paused or minimised.
 pub fn evict_solver() {
     premium::evict_solver();
+}
+
+// Closes the idle BotGuard WebView2 minter while keeping minted PO tokens.
+pub fn evict_po_tokens() {
+    po_token::evict();
+}
+
+// Drops the cached trimmed player so it reloads lazily from disk when needed.
+pub fn evict_player() {
+    premium::Player::evict_cache();
 }
 
 /// `Err` when the request failed, `Ok(Err)` when its answer had no stream.
@@ -1133,25 +1190,24 @@ mod tests {
 
     /// Fetches a range past the first megabyte, which a cut-off URL refuses.
     async fn probe_past_head(stream: &ResolvedStream) -> Result<(), String> {
-        let (url, headers) = (stream.url.clone(), stream.headers.clone());
-        tokio::task::spawn_blocking(move || {
-            let mut request = crate::http::blocking_client()
-                .get(&url)
-                .header(reqwest::header::RANGE, "bytes=1048576-1114111");
-            for (name, value) in &headers {
-                request = request.header(name, value);
-            }
-            let response = request
-                .send()
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| format!("refused past the first megabyte ({})", e.without_url()))?;
-            let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-            let bytes = response.bytes().map_err(|e| e.without_url().to_string())?;
-            (partial && !bytes.is_empty())
-                .then_some(())
-                .ok_or_else(|| "sent nothing past the first megabyte".to_owned())
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        let mut request = crate::http::blocking_client()
+            .get(&stream.url)
+            .header(reqwest::header::RANGE, "bytes=1048576-1114111");
+        for (name, value) in &stream.headers {
+            request = request.header(name, value);
+        }
+        let response = request
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| format!("refused past the first megabyte ({})", e.without_url()))?;
+        let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
+        (partial && !bytes.is_empty())
+            .then_some(())
+            .ok_or_else(|| "sent nothing past the first megabyte".to_owned())
     }
 }

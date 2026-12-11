@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt, io,
+    ops::Bound,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -24,7 +25,10 @@ use crate::proto::{
 /// No part of a song comes near this, so a larger one means a broken answer.
 pub const MAX_PART: usize = 2 << 20;
 /// Cap on boundary-segment remainder bytes carried into the next range call.
-const MAX_BUFFERED: usize = 512 << 10;
+const MAX_BUFFERED: usize = 256 << 10;
+const UMP_SHRINK_CAP: usize = 512 << 10;
+const UMP_KEEP_CAP: usize = 256 << 10;
+const MAX_SEGMENTS: usize = 4096;
 const LEAD_MS: i64 = 2000;
 const MAX_STALLS: u32 = 3;
 const MAX_RESTARTS: u32 = 6;
@@ -170,7 +174,13 @@ impl UmpReader {
         if self.start == self.buffer.len() {
             self.buffer.clear();
             self.start = 0;
-        } else if self.start > 0 && self.start >= self.buffer.len() / 2 {
+            if self.buffer.capacity() > UMP_SHRINK_CAP {
+                self.buffer.shrink_to(UMP_KEEP_CAP.max(data.len()));
+            }
+        } else if self.start > 0
+            && (self.start >= self.buffer.len() / 2
+                || self.buffer.len().saturating_add(data.len()) > self.buffer.capacity())
+        {
             self.buffer.drain(..self.start);
             self.start = 0;
         }
@@ -435,7 +445,6 @@ impl SabrContexts {
 
 #[derive(Clone, Copy)]
 struct Segment {
-    start: i64,
     length: i64,
     start_ms: i64,
 }
@@ -466,8 +475,17 @@ impl Leftover {
         }
         let offset = self.cursor + (at - self.start) as usize;
         let count = (end.min(self.end()) - at) as usize;
-        let slice = self.data[offset..offset + count].to_vec();
-        self.cursor = offset + count;
+        let slice = if offset + count == self.data.len() {
+            let mut moved = std::mem::take(&mut self.data);
+            if offset > 0 {
+                moved.drain(..offset);
+            }
+            self.cursor = 0;
+            moved
+        } else {
+            self.cursor = offset + count;
+            self.data[offset..offset + count].to_vec()
+        };
         self.start = at + count as i64;
         Some(slice)
     }
@@ -486,13 +504,23 @@ struct SessionState {
     cookie: Option<Vec<u8>>,
     contexts: SabrContexts,
     requests: u64,
-    segments: HashMap<i64, Segment>,
+    segments: BTreeMap<i64, Segment>,
     init_length: Option<i64>,
     token: Option<Vec<u8>>,
     leftover: Option<Leftover>,
     continuation: Option<Continuation>,
     /// Bumped per `fetch_range` so a superseded seek cannot clobber newer state.
     delivery_id: u64,
+}
+
+impl SessionState {
+    fn record_segment(&mut self, start: i64, length: i64, start_ms: i64) {
+        if self.segments.len() >= MAX_SEGMENTS && !self.segments.contains_key(&start) {
+            // Drop the oldest byte offset first so a newly inserted seek target stays cached.
+            self.segments.pop_first();
+        }
+        self.segments.insert(start, Segment { length, start_ms });
+    }
 }
 
 #[derive(Default)]
@@ -576,7 +604,7 @@ impl SabrSession {
                 cookie: None,
                 contexts: SabrContexts::default(),
                 requests: 0,
-                segments: HashMap::new(),
+                segments: BTreeMap::new(),
                 init_length: None,
                 token: None,
                 leftover: None,
@@ -860,15 +888,8 @@ impl SabrSession {
                             let mut state = self.lock();
                             if header.is_init {
                                 state.init_length = Some(header.length);
-                            } else if let Some(seq) = header.sequence {
-                                state.segments.insert(
-                                    seq,
-                                    Segment {
-                                        start: header.start,
-                                        length: header.length,
-                                        start_ms: header.start_ms,
-                                    },
-                                );
+                            } else if header.sequence.is_some() {
+                                state.record_segment(header.start, header.length, header.start_ms);
                             }
                         }
                         if !header.is_init && header.start > *at {
@@ -1056,27 +1077,26 @@ impl SabrSession {
         if offset <= 0 {
             return 0;
         }
-        let (before, after, duration_ms) = {
+        let (after, duration_ms) = {
             let state = self.lock();
-            let mut before: Option<Segment> = None;
-            let mut after: Option<Segment> = None;
-            for &seg in state.segments.values() {
-                if seg.start <= offset {
-                    if before.is_none_or(|b| seg.start > b.start) {
-                        before = Some(seg);
-                    }
-                } else if after.is_none_or(|a| seg.start < a.start) {
-                    after = Some(seg);
-                }
+            if let Some((&start, &seg)) = state.segments.range(..=offset).next_back()
+                && offset < start.saturating_add(seg.length)
+            {
+                return seg.start_ms;
             }
-            (before, after, state.details.duration_ms)
+            let after = state
+                .segments
+                .range((Bound::Excluded(offset), Bound::Unbounded))
+                .next()
+                .map(|(&start, &seg)| (start, seg));
+            (after, state.details.duration_ms)
         };
-        if let Some(seg) = before.filter(|s| offset < s.start.saturating_add(s.length)) {
-            return seg.start_ms;
-        }
         let length = self.length.max(1);
         let ms_of = |bytes: i64| ((bytes as i128 * duration_ms as i128) / length as i128) as i64;
-        let guess = after.map_or_else(|| ms_of(offset), |s| s.start_ms - ms_of(s.start - offset));
+        let guess = after.map_or_else(
+            || ms_of(offset),
+            |(start, seg)| seg.start_ms - ms_of(start - offset),
+        );
         (guess - LEAD_MS).max(0)
     }
 
@@ -1123,14 +1143,14 @@ fn live_transport(
         return Err(SabrError::Malformed);
     }
     for hop in 0..=MAX_REDIRECTS {
-        let response = crate::http::googlevideo_client()
+        let request = crate::http::googlevideo_client()
             .post(current.as_str())
             .header(CONTENT_TYPE, "application/x-protobuf")
             .header(ACCEPT, "application/vnd.yt-ump")
             .header(ACCEPT_ENCODING, "identity")
             .header(USER_AGENT, user_agent)
-            .body(body.clone())
-            .send()
+            .body(body.clone());
+        let response = crate::http::send_sync(request)
             .map_err(|e| SabrError::Io(io::Error::other(e.without_url().to_string())))?;
         let status = response.status().as_u16();
         // Follow only POST-preserving redirects within `googlevideo.com`.
@@ -1674,22 +1694,8 @@ mod tests {
         );
         {
             let mut state = session.lock();
-            state.segments.insert(
-                1,
-                Segment {
-                    start: 1000,
-                    length: 2000,
-                    start_ms: 1500,
-                },
-            );
-            state.segments.insert(
-                3,
-                Segment {
-                    start: 6000,
-                    length: 2000,
-                    start_ms: 6000,
-                },
-            );
+            state.record_segment(1000, 2000, 1500);
+            state.record_segment(6000, 2000, 6000);
         }
         assert_eq!(session.start_ms(0), 0);
         assert_eq!(session.start_ms(2000), 1500, "inside segment 1");
@@ -2006,6 +2012,84 @@ mod tests {
         assert_eq!(leftover.take(107, 120), Some(b"789".to_vec()));
         assert!(leftover.is_empty());
         assert_eq!(leftover.take(110, 120), None);
+
+        // Full consumption moves the buffer out without reallocating or copying.
+        let full = b"abcdefghij".to_vec();
+        let full_ptr = full.as_ptr();
+        let mut leftover = Leftover {
+            start: 0,
+            data: full,
+            cursor: 0,
+        };
+        let moved = leftover.take(0, 10).unwrap();
+        assert_eq!(moved.as_ptr(), full_ptr);
+        assert!(leftover.is_empty());
+    }
+
+    #[test]
+    fn ump_reader_compacts_before_growing_and_shrinks_oversized_empty_buffer() {
+        let mut reader = UmpReader {
+            buffer: Vec::with_capacity(64),
+            start: 0,
+        };
+        reader.buffer.extend_from_slice(&[0u8; 56]);
+        reader.start = 24;
+        let ptr = reader.buffer.as_ptr();
+        // Consumed prefix < len/2, but appending 16 bytes would exceed cap=64 without compaction.
+        reader.append(&[1u8; 16]);
+        assert_eq!(reader.start, 0);
+        assert_eq!(reader.buffer.len(), 48);
+        assert_eq!(reader.buffer.capacity(), 64);
+        assert_eq!(reader.buffer.as_ptr(), ptr);
+
+        // Once drained, an oversized buffer shrinks back down toward 256 KiB.
+        let mut huge = UmpReader {
+            buffer: Vec::with_capacity(UMP_SHRINK_CAP + 64 * 1024),
+            start: 0,
+        };
+        huge.append(&[7u8; 16]);
+        assert!(huge.buffer.capacity() <= UMP_SHRINK_CAP);
+    }
+
+    #[test]
+    fn session_segments_caps_at_4096_and_supports_backward_seeks() {
+        let session = SabrSession::with_transport(
+            "https://rr1.googlevideo.com/videoplayback".into(),
+            251,
+            1_000_000,
+            "ua".into(),
+            details(),
+            Box::new(|_, _, _| panic!("unused")),
+            TokenHooks {
+                token: Box::new(|_, _| None),
+                discard: Box::new(|| {}),
+            },
+            Box::new(|_| Err(SabrError::Refused)),
+        );
+        {
+            let mut state = session.lock();
+            for seq in 0..(MAX_SEGMENTS as i64 + 32) {
+                state.record_segment(seq * 100, 100, seq * 1000);
+            }
+            assert_eq!(state.segments.len(), MAX_SEGMENTS);
+            assert!(!state.segments.contains_key(&0));
+            assert!(
+                state
+                    .segments
+                    .contains_key(&((MAX_SEGMENTS as i64 + 31) * 100))
+            );
+        }
+        // Backward seeks past 256 segments still resolve directly in O(log n).
+        assert_eq!(session.start_ms(500 * 100 + 50), 500 * 1000);
+
+        // Inserting an earlier seek target when full evicts the oldest key rather than the new one.
+        {
+            let mut state = session.lock();
+            state.record_segment(0, 100, 0);
+            assert_eq!(state.segments.len(), MAX_SEGMENTS);
+            assert!(state.segments.contains_key(&0));
+        }
+        assert_eq!(session.start_ms(50), 0);
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub(crate) fn send_query_ranged(
     url: &str,
     headers: &[(String, String)],
     range: &str,
-) -> Result<reqwest::blocking::Response, Box<dyn std::error::Error>> {
+) -> Result<crate::http::SyncResponse, Box<dyn std::error::Error>> {
     let mut current = url.to_owned();
     for hop in 0..=MAX_REDIRECTS {
         let mut request = crate::http::googlevideo_client().get(&current);
@@ -87,7 +87,7 @@ pub(crate) fn send_query_ranged(
                 request = request.header(name, value);
             }
         }
-        let response = request.send().map_err(reqwest::Error::without_url)?;
+        let response = crate::http::send_sync(request).map_err(reqwest::Error::without_url)?;
         if response.status().is_redirection() {
             if hop == MAX_REDIRECTS {
                 return Err("too many redirects".into());
@@ -143,9 +143,8 @@ pub(super) fn first_bytes(url: &str, headers: &[(String, String)]) -> Result<Vec
                 request = request.header(name, value);
             }
         }
-        let response = request
-            .send()
-            .and_then(|r| r.error_for_status())
+        let response = crate::http::send_sync(request)
+            .and_then(crate::http::SyncResponse::error_for_status)
             .map_err(|e| e.without_url().to_string())?;
         (response, false)
     };

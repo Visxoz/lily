@@ -22,7 +22,6 @@ use crate::{
 
 #[cfg(test)]
 pub use player::load_current;
-pub use player::prepare_player;
 pub use player::{LoadError, Player, current_version, evict_solver, load_player, saved_player};
 pub(crate) use player::{cached_player, suspect_player};
 
