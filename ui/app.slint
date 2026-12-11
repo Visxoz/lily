@@ -12,7 +12,7 @@ import { ImportDialog, ImportItem, PlaylistImport } from "dialogs/playlist-impor
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
 import { ReplayCardWindow, ReplayStory, ReplayStoryDialog, StoryRow } from "dialogs/replay-story.slint";
 import { SelfTest, SelfTestDialog, SelfTestRow } from "dialogs/self-test.slint";
-import { AnimatedArtDialog, BlockAiDialog, BlockedSongItem, RemoveBeatModelDialog, SettingsDialog, SettingsExtras } from "dialogs/settings.slint";
+import { AnimatedArtDialog, BlockAiDialog, BlockedSongItem, HotkeyRow, RemoveBeatModelDialog, SettingsDialog, SettingsExtras } from "dialogs/settings.slint";
 import { SignInDialog } from "dialogs/sign-in.slint";
 import { VersionsDialog } from "dialogs/versions.slint";
 import { LyricLine, LyricsClock, LyricsExtras, LyricWord } from "panel/lyrics.slint";
@@ -48,6 +48,7 @@ export {
     CreditsDialogState,
     FolderChoice,
     FolderDialogState,
+    HotkeyRow,
     LocalMatchChoice,
     LocalMatchState,
     PageHeaderState,
@@ -477,6 +478,10 @@ export component AppWindow inherits Window {
             root.show-audio-cache();
         } else {
             keys.focus();
+            // Here, as the dialog itself may already be gone.
+            if SettingsExtras.hotkey-capturing >= 0 {
+                SettingsExtras.capture-hotkey(-1);
+            }
         }
     }
 

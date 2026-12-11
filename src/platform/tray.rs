@@ -30,7 +30,7 @@ use windows_sys::{
                 MF_SEPARATOR, MF_STRING, PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW,
                 RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
                 TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_COPYDATA,
-                WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP,
+                WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP,
                 WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
             },
         },
@@ -38,8 +38,11 @@ use windows_sys::{
     core::GUID,
 };
 
-use super::single_instance;
+use super::{hotkeys::Command, single_instance};
 use crate::i18n::tr;
+
+/// A volume hotkey's step, out of 1.
+const VOLUME_STEP: f32 = 0.05;
 
 /// Windows' Battery Saver status GUID.
 const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xe00958c0_c213_4ace_ac77_fecced2eeea5);
@@ -64,6 +67,10 @@ pub enum Action {
     PlayPause,
     Next,
     Previous,
+    /// A global hotkey's step up or down.
+    Volume(f32),
+    /// The show/hide hotkey, which brings a buried window up rather than hiding it.
+    ShowHide,
     Quit,
     /// A Windows setting changed, light or dark mode among them.
     SettingChanged,
@@ -235,6 +242,20 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
                 return 0;
             }
+            WM_HOTKEY => {
+                let action = Command::at(wparam).map(|command| match command {
+                    Command::PlayPause => Action::PlayPause,
+                    Command::Next => Action::Next,
+                    Command::Previous => Action::Previous,
+                    Command::VolumeUp => Action::Volume(VOLUME_STEP),
+                    Command::VolumeDown => Action::Volume(-VOLUME_STEP),
+                    Command::ShowHide => Action::ShowHide,
+                });
+                if let Some(action) = action {
+                    handler.defer(action);
+                }
+                return 0;
+            }
             // Broadcast to top-level windows, so this one hears it even hidden.
             WM_SETTINGCHANGE => handler.defer(Action::SettingChanged),
             WM_POWERBROADCAST if wparam == PBT_POWERSETTINGCHANGE as usize => {
@@ -329,6 +350,11 @@ impl Tray {
             added: Cell::new(false),
         })));
         Some(Self { hwnd, power_notify })
+    }
+
+    /// Where global hotkeys go, as it lives as long as the app.
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
     }
 
     pub fn set_visible(&self, visible: bool) {

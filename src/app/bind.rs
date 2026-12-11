@@ -393,6 +393,10 @@ impl App {
         on!(prefs.on_unblock_song, |app, index| app
             .unblock_song_at(index as usize));
         on!(prefs.on_open_self_test, |app| app.open_self_test());
+        on!(prefs.on_capture_hotkey, |app, index| app
+            .capture_hotkey(index));
+        on!(prefs.on_set_hotkey, |app, index, on| app
+            .set_hotkey_on(index, on));
         let locale = ui.global::<LocalePicker>();
         on!(locale.on_search, |app, query| app.search_locale(&query));
         on!(locale.on_pick, |app, code| app.pick_locale(&code));

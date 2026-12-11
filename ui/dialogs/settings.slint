@@ -15,6 +15,16 @@ export struct BlockedSongItem {
     artists: string,
 }
 
+/// One global hotkey under Settings > Appearance > Global shortcuts.
+export struct HotkeyRow {
+    name: string,
+    /// Empty while unbound.
+    keys: string,
+    on: bool,
+    /// Why the keys weren't taken, or nothing.
+    note: string,
+}
+
 /// Settings fields and callbacks added alongside the base `AppWindow` properties.
 export global SettingsExtras {
     in property <string> beat-model-size;
@@ -38,6 +48,10 @@ export global SettingsExtras {
     in property <int> crossfade-curve;
     in property <[BlockedSongItem]> blocked-songs;
     in property <string> version;
+    /// Empty without the tray's window, which holds them.
+    in property <[HotkeyRow]> hotkeys;
+    /// The row recording keys, or -1.
+    in property <int> hotkey-capturing: -1;
 
     callback install-beat-model();
     callback cancel-beat-model-install();
@@ -55,6 +69,9 @@ export global SettingsExtras {
     callback set-crossfade-curve(index: int);
     callback unblock-song(index: int);
     callback open-self-test();
+    /// -1 stops recording.
+    callback capture-hotkey(index: int);
+    callback set-hotkey(index: int, on: bool);
 }
 
 component Swatch inherits Rectangle {
@@ -506,6 +523,9 @@ export component SettingsDialog inherits Dialog {
     changed tab => {
         root.proxy-error = "";
         root.release-focus();
+        if SettingsExtras.hotkey-capturing >= 0 {
+            SettingsExtras.capture-hotkey(-1);
+        }
     }
 
     title: @tr("Settings");
@@ -1142,6 +1162,31 @@ export component SettingsDialog inherits Dialog {
             detail: @tr("Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.");
             checked: root.close-to-tray;
             toggled(v) => { root.set-close-to-tray(v); }
+        }
+
+        if SettingsExtras.hotkeys.length > 0: SectionHeading {
+            title: @tr("Global shortcuts");
+        }
+
+        for row[i] in SettingsExtras.hotkeys: SettingRow {
+            property <bool> capturing: SettingsExtras.hotkey-capturing == i;
+            label: row.name;
+            detail: self.capturing ? @tr("Press the keys, or Esc to cancel.")
+                : row.note != "" ? row.note
+                : row.keys != "" ? row.keys : @tr("Works even while Lily isn't in front.");
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: parent.capturing ? @tr("Cancel") : row.keys != "" ? @tr("Change") : @tr("Set keys");
+                small: true;
+                accessible-label: @tr("Keys for {}", row.name);
+                clicked => { SettingsExtras.capture-hotkey(parent.capturing ? -1 : i); }
+            }
+
+            Toggle {
+                y: (parent.height - self.height) / 2;
+                checked: row.on;
+                toggled(v) => { SettingsExtras.set-hotkey(i, v); }
+            }
         }
     }
 

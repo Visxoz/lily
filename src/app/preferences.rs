@@ -813,6 +813,9 @@ impl App {
         if new.close_to_tray != old.close_to_tray {
             self.set_close_to_tray(new.close_to_tray);
         }
+        if new.hotkeys != old.hotkeys {
+            self.apply_hotkeys();
+        }
         if new.transition() != old.transition() {
             self.change_transition(|_| ());
         }

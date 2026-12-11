@@ -1,7 +1,8 @@
-//! Windows integration: the tray icon, media overlay, single instance, jump
-//! list, file dialogs, network changes and DPAPI-encrypted storage.
+//! Windows integration: the tray icon, global hotkeys, media overlay, single
+//! instance, jump list, file dialogs, network changes and DPAPI-encrypted storage.
 
 pub mod file_dialog;
+pub mod hotkeys;
 pub mod jump_list;
 pub mod media_controls;
 pub mod media_foundation;

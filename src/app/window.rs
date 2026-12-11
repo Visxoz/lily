@@ -106,7 +106,17 @@ impl App {
     fn tray_action(self: &Rc<Self>, action: Action) {
         match action {
             Action::Toggle if is_shown(&self.ui()) => self.hide_to_tray(),
-            Action::Toggle | Action::Show => self.show_window(),
+            Action::ShowHide if self.in_front() => {
+                if self.state.borrow().settings.close_to_tray {
+                    self.hide_to_tray();
+                } else {
+                    // No tray icon to come back from, so just minimise.
+                    self.ui()
+                        .window()
+                        .with_winit_window(|window| window.set_minimized(true));
+                }
+            }
+            Action::Toggle | Action::ShowHide | Action::Show => self.show_window(),
             Action::Launch(command) => {
                 self.show_window();
                 self.launch(command);
@@ -115,6 +125,10 @@ impl App {
             Action::PlayPause => self.toggle_play(),
             Action::Next => self.skip(),
             Action::Previous => self.previous(),
+            Action::Volume(step) => {
+                let volume = self.state.borrow().settings.volume + step;
+                self.set_volume(volume.clamp(0.0, 1.0));
+            }
             Action::Quit | Action::EndSession => self.quit(),
             Action::SettingChanged => self.follow_system_look(),
             Action::PowerChanged => self.power_changed(),

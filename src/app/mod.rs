@@ -7,6 +7,7 @@ mod bind;
 mod browse;
 mod dialogs;
 mod headphones;
+mod hotkeys;
 mod library;
 mod now_playing;
 mod playback;
@@ -564,6 +565,7 @@ impl App {
         });
         app.bind(ui);
         app.attach_tray();
+        app.apply_hotkeys();
         let languages: Vec<SharedString> = i18n::choices().into_iter().map(s).collect();
         ui.set_languages(ModelRc::new(VecModel::from(languages)));
         // As read at startup, which a change waits for.
@@ -1115,6 +1117,7 @@ impl App {
         // Windows would leave the icon until the pointer passes over it.
         if let Some(tray) = self.tray.get() {
             tray.set_visible(false);
+            crate::platform::hotkeys::unregister(tray.hwnd());
         }
         self.persist();
         self.presence.shutdown();

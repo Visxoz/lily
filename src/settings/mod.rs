@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-use crate::i18n::tr;
+use crate::{
+    i18n::tr,
+    platform::hotkeys::{self, Command, Hotkey, Hotkeys},
+};
 
 mod account;
 pub mod automix;
@@ -661,6 +664,9 @@ pub struct Settings {
     pub audio_cache_mb: u32,
     /// Closing the window leaves the app playing in the tray.
     pub close_to_tray: bool,
+    /// System-wide shortcuts, kept by command name as virtual key and `MOD_*` flags.
+    #[serde(serialize_with = "write_hotkeys", deserialize_with = "read_hotkeys")]
+    pub hotkeys: Hotkeys,
     pub check_updates: bool,
     pub equaliser: bool,
     /// Each band's gain in dB, kept while the equaliser is off.
@@ -862,6 +868,30 @@ fn sponsor_block_categories<'de, D: serde::Deserializer<'de>>(
     Ok(out)
 }
 
+fn write_hotkeys<S: serde::Serializer>(keys: &Hotkeys, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_map(
+        Command::ALL
+            .iter()
+            .zip(keys)
+            .filter(|(_, key)| key.is_set()),
+    )
+}
+
+/// Unknown commands, keys that won't register and a second claim on the same keys drop alone.
+fn read_hotkeys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Hotkeys, D::Error> {
+    let mut keys = Hotkeys::default();
+    read_map_each::<Hotkey, _>(d, |name, key| {
+        let name = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&name);
+        if let Ok(command) = Command::deserialize(name)
+            && key.valid()
+            && hotkeys::clash(&keys, command, key).is_none()
+        {
+            keys[command as usize] = key;
+        }
+    })?;
+    Ok(keys)
+}
+
 /// A size Settings doesn't offer, as from a hand edit, is the default.
 fn audio_cache_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let mb = u32::deserialize(d)?;
@@ -1034,6 +1064,7 @@ impl Default for Settings {
             speed: 1.0,
             audio_cache_mb: DEFAULT_AUDIO_CACHE_MB,
             close_to_tray: true,
+            hotkeys: Hotkeys::default(),
             check_updates: true,
             equaliser: false,
             equaliser_gains: Default::default(),
@@ -1778,6 +1809,37 @@ mod tests {
         let json = serde_json::to_string(&system).unwrap();
         assert!(json.contains(r#""look":"system""#));
         assert_eq!(look(&json), Look::System);
+    }
+
+    #[test]
+    fn hotkeys_save_by_name_and_drop_bad_entries() {
+        let mut settings = Settings::default();
+        settings.hotkeys[Command::VolumeUp as usize] = Hotkey {
+            key: 0x26,
+            modifiers: 3,
+            on: true,
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains(r#""hotkeys":{"volume_up":{"key":38,"modifiers":3,"on":true}}"#));
+        assert_eq!(Settings::parse(json.as_bytes()).hotkeys, settings.hotkeys);
+
+        let parsed = Settings::parse(
+            br#"{"hotkeys":{
+                "next":{"key":80,"modifiers":2,"on":true},
+                "previous":{"key":80,"modifiers":2,"on":true},
+                "play_pause":{"key":80,"modifiers":0,"on":true},
+                "show_hide":{"key":124,"modifiers":0,"on":false},
+                "volume_down":"nonsense",
+                "dance":{"key":81,"modifiers":2,"on":true}
+            },"volume":0.5}"#,
+        );
+        let keys = parsed.hotkeys;
+        assert_eq!(keys[Command::Next as usize].key, 80);
+        assert!(!keys[Command::Previous as usize].is_set());
+        assert!(!keys[Command::PlayPause as usize].is_set());
+        assert_eq!(keys[Command::ShowHide as usize].key, 124);
+        assert!(!keys[Command::VolumeDown as usize].is_set());
+        assert_eq!(parsed.volume, 0.5);
     }
 
     fn round_trip(settings: &Settings) -> Settings {
