@@ -3194,7 +3194,10 @@ mod tests {
 
     #[test]
     fn a_loop_holds_off_the_next_track() {
-        for transition in [Transition::Gapless, Transition::Crossfade(1.0)] {
+        for transition in [
+            Transition::Gapless,
+            Transition::Crossfade(1.0, FadeCurve::EqualPower),
+        ] {
             let (a, first) = track("loop-next-a", 42, 10.0);
             let (b, _) = track("loop-next-b", 43, 5.0);
             let mut run = Run::new(&a);

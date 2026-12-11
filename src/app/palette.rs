@@ -303,7 +303,7 @@ impl App {
         add(tr!("Repeat"), "", icons.get_repeat(), "repeat", "");
         // As the player bar offers it.
         if has_track && signed_in && !api.get_playing_local() {
-            let (title, icon) = if api.get_playing_rating() == 1 {
+            let (title, icon) = if self.playing_rating() == crate::api::Rating::Like {
                 (tr!("Remove from liked songs"), icons.get_thumb_up_filled())
             } else {
                 (tr!("Like"), icons.get_thumb_up())

@@ -94,8 +94,7 @@ impl App {
         }));
         mini.on_like(action(|app| {
             if let Some(id) = app.playing_id() {
-                app.rate(id, Rating::Like);
-                app.sync_mini();
+                app.rate(id, Rating::Like, app.playing_rating());
             }
         }));
         mini.on_dismiss(action(|app| app.toggle_mini_player()));
@@ -226,7 +225,7 @@ impl App {
         mini.set_playing(api.get_is_playing());
         mini.set_volume(ui.get_volume());
         mini.set_muted(ui.get_muted());
-        mini.set_rating(api.get_playing_rating());
+        mini.set_rating(self.playing_rating().index());
         // As the player bar shows its rating buttons.
         mini.set_can_rate(
             ui.get_rating_buttons() && api.get_signed_in() && !api.get_playing_local(),

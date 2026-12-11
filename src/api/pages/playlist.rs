@@ -510,7 +510,7 @@ pub(super) async fn all_tracks(q: &Query, id: &str, limit: usize) -> Result<Vec<
 /// Every song as the account sees the playlist, or an error rather than part
 /// of it. Liked music can outgrow YouTube's 5000-song cap, so this goes past it.
 pub(super) async fn whole_playlist(q: &Query, id: &str) -> Result<Vec<Track>> {
-    match fetch_tracks(&q.clone().signed_in(), id, 50_000).await? {
+    match fetch_tracks(&q.clone().signed_in(), id, cap_for(id).min(50_000)).await? {
         (tracks, true) => Ok(tracks),
         _ => Err(tr!("Could not load the whole playlist").to_owned()),
     }

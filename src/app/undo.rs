@@ -23,7 +23,10 @@ pub(super) enum Edit {
     Queue(Taken<Track>),
     Songs(Removed),
     /// `was`, the session's rating before, for putting back.
-    Unlike { id: String, was: Option<Rating> },
+    Unlike {
+        id: String,
+        was: Option<Rating>,
+    },
     Delete(Deleted),
 }
 

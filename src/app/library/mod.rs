@@ -240,6 +240,15 @@ impl App {
         self.state.borrow().queue.current().map(|t| t.id.clone())
     }
 
+    /// The playing song's rating as its row shows it: this session's, else its list's.
+    pub(super) fn playing_rating(&self) -> Rating {
+        let state = self.state.borrow();
+        let rated = (state.queue.current()).and_then(|t| state.ratings.get(&t.id).copied());
+        rated.unwrap_or_else(|| {
+            Rating::from_index(self.ui().global::<ApiGlobal>().get_playing_rating())
+        })
+    }
+
     /// Records `id`'s rating, or forgets it for `None`, and redraws what shows it.
     fn set_rating(&self, id: &str, rating: Option<Rating>) {
         let changed = {
@@ -258,6 +267,7 @@ impl App {
         let ui = self.ui();
         let global = ui.global::<ApiGlobal>();
         global.set_ratings_revision(global.get_ratings_revision().wrapping_add(1));
+        self.sync_mini();
     }
 
     /// Forgets every rating, as they were another account's.
@@ -311,8 +321,12 @@ impl App {
                     let state = app.state.borrow();
                     let listed = state.queue.current().map(|t| t.rating);
                     (
-                        // Only kept when its list was wrong, so the map stays small.
-                        listed != Some(rating) || state.ratings.contains_key(&id),
+                        // Only kept when its list was wrong, so the map stays small;
+                        // never over an unlike YouTube hasn't heard of yet.
+                        (listed != Some(rating) || state.ratings.contains_key(&id))
+                            && !(app.undo.borrow().as_ref()).is_some_and(
+                                |edit| matches!(edit, Edit::Unlike { id: held, .. } if *held == id),
+                            ),
                         rating == Rating::Dislike
                             && state.settings.skip_disliked
                             && state.playback.picked != id,
@@ -351,6 +365,7 @@ impl App {
         };
         // YouTube never heard of an unlike still held, so this rating replaces it.
         let unliked = |edit: &Edit| matches!(edit, Edit::Unlike { id: held, .. } if *held == id);
+        let mut held = None;
         if rating != Rating::None
             && let Some(Edit::Unlike { was, .. }) = self.take_undo_if(unliked)
         {
@@ -361,12 +376,14 @@ impl App {
                 return self.put_back_like(&id, was);
             }
             self.drop_toast_action();
+            held = Some(was);
         }
         let undo = {
             let mut state = self.state.borrow_mut();
             // A lookup on its way would show the old rating.
             state.rating_generation += 1;
-            state.ratings.get(&id).copied()
+            // A refusal puts back what YouTube still has, not the held unlike.
+            held.unwrap_or_else(|| state.ratings.get(&id).copied())
         };
         self.set_rating(&id, Some(rating));
         if rating == Rating::Dislike {
@@ -392,8 +409,8 @@ impl App {
                         (Rating::Like, _) => tr!("Added to your liked songs"),
                         (Rating::Dislike, _) => tr!("Disliked"),
                         (Rating::None, Rating::Dislike) => tr!("Dislike removed"),
-                        (Rating::None, Rating::None) => tr!("Rating removed"),
-                        (Rating::None, _) => tr!("Removed from your liked songs"),
+                        // An unlike waits behind its Undo instead.
+                        (Rating::None, _) => tr!("Rating removed"),
                     });
                 }
                 Err(e) => {

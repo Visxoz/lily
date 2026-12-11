@@ -278,7 +278,9 @@ mod tests {
         }
         assert_eq!(
             parse(&["lily://open?url=https://music.youtube.com/playlist?list=PLx"]),
-            Some(Command::Play(Some(Link::Page(Route::Playlist("PLx".into())))))
+            Some(Command::Play(Some(Link::Page(Route::Playlist(
+                "PLx".into()
+            )))))
         );
         assert_eq!(parse(&["lily://show"]), Some(Command::Show));
         assert_eq!(parse(&["lily://show/"]), Some(Command::Show));
