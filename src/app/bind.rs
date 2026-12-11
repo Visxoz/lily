@@ -366,6 +366,10 @@ impl App {
             .set_hides_podcasts(on));
         on!(prefs.on_set_explicit_filter, |app, index| app
             .set_explicit_filter(index));
+        on!(prefs.on_set_crossfade_curve, |app, index| app
+            .change_transition(
+                |s| s.crossfade_curve = crate::audio::FadeCurve::from_index(index)
+            ));
         on!(prefs.on_unblock_song, |app, index| app
             .unblock_song_at(index as usize));
         on!(prefs.on_open_self_test, |app| app.open_self_test());

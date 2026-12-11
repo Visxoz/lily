@@ -24,7 +24,7 @@ use super::{
     tone::{Tone, ToneMeter},
 };
 use crate::audio::{
-    AutomixKey, AutomixStore, Opening, PlayerEvent, SILENCE_TRIM_SECS, Sung, Transition,
+    AutomixKey, AutomixStore, FadeCurve, Opening, PlayerEvent, SILENCE_TRIM_SECS, Sung, Transition,
     decode::{Decoded, Decoder},
     loudness_gain,
     output::{Output, Warp},
@@ -36,6 +36,8 @@ use crate::audio::{
 pub(super) const LOW_WATER_SECS: f64 = 1.0;
 /// Skip fade duration: long enough not to click, short enough to feel snappy.
 const SKIP_FADE_SECS: f64 = 0.4;
+/// A seek's fade, and the shortest any skip fade ramps the new audio in over.
+pub(super) const SEEK_FADE_SECS: f64 = 0.01;
 /// Frames downmixed to mono at a time so meter, tone, and beat mel share one L1-hot pass.
 const MONO_CHUNK_FRAMES: usize = 8_192;
 const HELD_BLOCK_SAMPLES: usize = 4_096;
@@ -820,6 +822,7 @@ pub(super) struct Next {
     pub(super) ready: Option<Opened>,
     hold: usize,
     fade: usize,
+    curve: FadeCurve,
     // Output speed the intro was scanned at, so pending speed changes can't taint it.
     speed: f64,
     pub(super) is_automix: bool,
@@ -1036,6 +1039,31 @@ impl Fade {
             .mix(&mut samples[..n_samples], &self.old_buf, self.old_gain);
         self.mixed_frames += n_frames;
     }
+}
+
+/// Cuts the queue to its next `secs` (short of any queued track), fades that out
+/// and counts time on from `base_secs`; false when there was nothing to fade.
+pub(super) fn fade_queue(output: &mut Output, secs: f64, base_secs: f64) -> bool {
+    let channels = output.channels.max(1);
+    let before = (output.switch_at).map_or(u64::MAX, |at| at.saturating_sub(output.frames_played));
+    let frames = (output.samples.len() / channels)
+        .min(samples_in(secs, output.rate, 1))
+        .min(before.try_into().unwrap_or(usize::MAX));
+    if frames == 0 {
+        return false;
+    }
+    output.samples.truncate(frames * channels);
+    let faded = output.samples.make_contiguous().chunks_exact_mut(channels);
+    for (i, frame) in faded.enumerate() {
+        let gain = equal_power(i as f32 / frames as f32).1;
+        frame.iter_mut().for_each(|sample| *sample *= gain);
+    }
+    output.switch_at = None;
+    output.warp = None;
+    output.next_warp = None;
+    output.base_secs = base_secs;
+    output.frames_played = 0;
+    true
 }
 
 /// Interleaved samples in `secs` of audio, in whole frames.
@@ -1269,9 +1297,9 @@ impl Engine {
         };
         let played = |secs: f64| samples_in(secs / speed, rate, channels);
         let hold = played(transition.hold_secs());
-        let fade = match transition {
-            Transition::Crossfade(secs) => played(secs),
-            Transition::Gapless | Transition::Automix => 0,
+        let (fade, curve) = match transition {
+            Transition::Crossfade(secs, curve) => (played(secs), curve),
+            Transition::Gapless | Transition::Automix => (0, FadeCurve::EqualPower),
         };
         let tracker = (transition == Transition::Automix)
             .then(|| self.beat_tracker.clone())
@@ -1323,6 +1351,7 @@ impl Engine {
             ready: None,
             hold,
             fade,
+            curve,
             speed,
             is_automix: transition == Transition::Automix,
             sung,
@@ -1690,6 +1719,7 @@ impl Engine {
             download,
             loudness,
             fade,
+            curve,
             is_automix,
             sung,
             cache_key,
@@ -1783,7 +1813,7 @@ impl Engine {
                 }
                 let held_frames = self.held.len() / channels;
                 let frames = held_frames.min(fade / channels);
-                (frames, Style::CROSSFADE, None, held_frames - frames, None)
+                (frames, Style::Fade(curve), None, held_frames - frames, None)
             } else {
                 (0, Style::CROSSFADE, None, held_frames, None)
             };
@@ -2332,29 +2362,7 @@ impl Engine {
     }
 
     pub(super) fn fade_out(&mut self) {
-        let faded = {
-            let mut output = self.shared.output.lock().unwrap();
-            let channels = output.channels.max(1);
-            let before =
-                (output.switch_at).map_or(u64::MAX, |at| at.saturating_sub(output.frames_played));
-            let frames = (output.samples.len() / channels)
-                .min(samples_in(SKIP_FADE_SECS, output.rate, 1))
-                .min(before.try_into().unwrap_or(usize::MAX));
-            if frames > 0 {
-                output.samples.truncate(frames * channels);
-                let faded = output.samples.make_contiguous().chunks_exact_mut(channels);
-                for (i, frame) in faded.enumerate() {
-                    let gain = equal_power(i as f32 / frames as f32).1;
-                    frame.iter_mut().for_each(|sample| *sample *= gain);
-                }
-                output.switch_at = None;
-                output.warp = None;
-                output.next_warp = None;
-                output.base_secs = 0.0;
-                output.frames_played = 0;
-            }
-            frames > 0
-        };
+        let faded = fade_queue(&mut self.shared.output.lock().unwrap(), SKIP_FADE_SECS, 0.0);
         if faded {
             let had_beats = self.beats_pending()
                 || self
@@ -2384,6 +2392,11 @@ impl Engine {
             output.reset(start);
         } else {
             tail.extend(output.samples.drain(..));
+            // A tail the device mostly played still gets a full ramp in, padded with silence.
+            tail.resize(
+                tail.len().max(samples_in(SEEK_FADE_SECS, rate, channels)),
+                0.0,
+            );
             output.base_secs = start;
             output.frames_played = 0;
             output.gain /= old_gain;
@@ -2715,7 +2728,12 @@ mod tests {
 
     #[test]
     fn crossfades_over_the_length_set() {
-        plays_through("crossfade", Transition::Crossfade(1.0), 15.0, 8_000);
+        plays_through(
+            "crossfade",
+            Transition::Crossfade(1.0, FadeCurve::EqualPower),
+            15.0,
+            8_000,
+        );
     }
 
     #[test]
@@ -2766,7 +2784,11 @@ mod tests {
 
     #[test]
     fn undoing_a_crossfade_plays_the_first_track_out() {
-        undoes("undo-crossfade", Transition::Crossfade(1.0), false);
+        undoes(
+            "undo-crossfade",
+            Transition::Crossfade(1.0, FadeCurve::EqualPower),
+            false,
+        );
     }
 
     #[test]
@@ -3139,8 +3161,39 @@ mod tests {
     }
 
     #[test]
+    fn a_seek_fades_across_rather_than_clicking() {
+        let step = std::f64::consts::TAU * 110.0 / 8_000.0;
+        let sine: Vec<f32> = (0..40_000)
+            .map(|i| (0.5 * (i as f64 * step).sin()) as f32)
+            .collect();
+        let (a, _) = written("seek-declick", &sine, 1);
+        // The device may eat most of the 80-frame tail before the new audio comes.
+        for eaten in [0, 76] {
+            let mut run = Run::new(&a);
+            run.play(|_, heard| heard >= 8_080);
+            run.engine.seek(3.0);
+            let from = position(&run);
+            // A coarse seek lands on the packet before.
+            assert!((2.5..=3.0).contains(&from), "at {from}");
+            let mut early = vec![0.0; eaten];
+            fill(&run.shared, &mut early, 8_000);
+            run.heard.extend(&early);
+            run.play(|_, heard| heard >= 16_000);
+            // This sine moves at most 0.04 a sample; a hard cut here jumps about 0.3.
+            let worst = (run.heard.windows(2)).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
+            assert!(worst < 0.1, "jumped by {worst} with {eaten} eaten");
+            // Time restarts as the new audio lands, after whatever was eaten.
+            assert!((position(&run) - (from + 7_920.0 / 8_000.0)).abs() < NEAR_SECS);
+        }
+        let _ = std::fs::remove_file(a);
+    }
+
+    #[test]
     fn moves_on_and_seeks_in_song_time_at_a_speed() {
-        for transition in [Transition::Gapless, Transition::Crossfade(1.0)] {
+        for transition in [
+            Transition::Gapless,
+            Transition::Crossfade(1.0, FadeCurve::EqualPower),
+        ] {
             let (a, _) = track("speed-a", 9, 10.0);
             let (b, _) = track("speed-b", 10, 5.0);
             let mut run = Run::new(&a);
@@ -3199,7 +3252,7 @@ mod tests {
         let (a, _) = track("speed-change-a", 11, 10.0);
         let (b, _) = track("speed-change-b", 12, 5.0);
         let mut run = Run::new(&a);
-        run.queue(&b, Transition::Crossfade(1.0), None);
+        run.queue(&b, Transition::Crossfade(1.0, FadeCurve::EqualPower), None);
         run.play(|_, heard| heard >= 16_000);
         let at = position(&run);
         run.engine.set_speed(1.5);
@@ -3216,7 +3269,10 @@ mod tests {
 
     #[test]
     fn a_new_speed_waits_for_a_blend_heard() {
-        for transition in [Transition::Crossfade(1.0), Transition::Automix] {
+        for transition in [
+            Transition::Crossfade(1.0, FadeCurve::EqualPower),
+            Transition::Automix,
+        ] {
             let (a, _) = track("speed-heard-a", 13, 10.0);
             let (b, _) = track("speed-heard-b", 14, 5.0);
             let mut plain = Run::new(&a);
@@ -3708,7 +3764,7 @@ mod tests {
         assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
 
         let mut run = run_loaded(&s, 0.0, true);
-        run.queue(&a, Transition::Crossfade(1.0), None);
+        run.queue(&a, Transition::Crossfade(1.0, FadeCurve::EqualPower), None);
         run.play(|_, _| false);
         let _ = (std::fs::remove_file(s), std::fs::remove_file(a));
         assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);

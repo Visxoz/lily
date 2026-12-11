@@ -558,9 +558,10 @@ mod tests {
             Transition::Gapless,
             "repeat-one loops gapless rather than Automixing into itself"
         );
+        let crossfade = Transition::Crossfade(4.0, crate::audio::FadeCurve::Smooth);
         assert_eq!(
-            transition_for(Transition::Crossfade(4.0), Some(&song), Some(&song)),
-            Transition::Crossfade(4.0),
+            transition_for(crossfade, Some(&song), Some(&song)),
+            crossfade,
             "explicit crossfade setting still applies on repeat-one"
         );
         assert_eq!(

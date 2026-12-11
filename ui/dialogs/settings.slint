@@ -31,6 +31,8 @@ export global SettingsExtras {
     in property <bool> hides-podcasts;
     /// 0 Off, 1 Skip, 2 Hide.
     in property <int> explicit-filter;
+    /// 0 Equal power, 1 Linear, 2 Smooth.
+    in property <int> crossfade-curve;
     in property <[BlockedSongItem]> blocked-songs;
     in property <string> version;
 
@@ -45,6 +47,7 @@ export global SettingsExtras {
     callback set-library-layout(index: int);
     callback set-hides-podcasts(value: bool);
     callback set-explicit-filter(index: int);
+    callback set-crossfade-curve(index: int);
     callback unblock-song(index: int);
     callback open-self-test();
 }
@@ -613,6 +616,18 @@ export component SettingsDialog inherits Dialog {
                 y: (parent.height - self.height) / 2;
                 checked: root.crossfade;
                 toggled(v) => { root.set-crossfade(v); }
+            }
+        }
+
+        if !root.automix && root.crossfade: SettingRow {
+            label: @tr("Crossfade curve");
+            detail: @tr("How one song's volume gives way to the next's.");
+            ChoiceButton {
+                text: self.choices[self.current];
+                choices: [@tr("Equal power"), @tr("Linear"), @tr("Smooth")];
+                current: SettingsExtras.crossfade-curve;
+                menu-width: 140px;
+                picked(i) => { SettingsExtras.set-crossfade-curve(i); }
             }
         }
 

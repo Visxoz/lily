@@ -145,6 +145,7 @@ impl App {
         prefs.set_library_layout(settings.library_layout.index());
         prefs.set_hides_podcasts(settings.hides_podcasts);
         prefs.set_explicit_filter(settings.explicit_filter.index());
+        prefs.set_crossfade_curve(settings.crossfade_curve.index());
     }
 
     /// Lists the music folders, and lets their files be read; run as they change.

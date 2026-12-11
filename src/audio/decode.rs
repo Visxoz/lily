@@ -5,6 +5,7 @@ use super::{
     opus::{self, OpusDecoder},
     stretch::Stretch,
 };
+use std::io::{Read, Seek, SeekFrom};
 use symphonia::core::{
     codecs::audio::{
         AudioDecoder, AudioDecoderOptions,
@@ -57,7 +58,17 @@ pub enum Decoded {
 }
 
 impl Decoder {
-    pub fn open(reader: impl MediaSource + 'static, mime: &str) -> Result<Self, String> {
+    pub fn open(mut reader: impl MediaSource + 'static, mime: &str) -> Result<Self, String> {
+        // Symphonia's MP4 reader ignores edit lists, so read the head first ourselves.
+        let edit = if reader.is_seekable() && !mime.contains("webm") {
+            let edit = edit_list(&mut reader);
+            reader
+                .seek(SeekFrom::Start(0))
+                .map_err(|e| format!("unreadable stream: {e}"))?;
+            edit
+        } else {
+            None
+        };
         let mut hint = Hint::new();
         hint.mime_type(mime.split(';').next().unwrap_or(mime).trim());
         let mss = MediaSourceStream::new(Box::new(reader), Default::default());
@@ -110,17 +121,24 @@ impl Decoder {
                 return Err(format!("unsupported sample rate: {rate} Hz"));
             }
             // Only AAC: MP3 and Vorbis decoders trim themselves. `num_frames` is
-            // only set when timestamps count frames.
-            let keep = num_frames
-                .filter(|_| params.codec == CODEC_ID_AAC)
-                .and_then(|total| {
+            // only set when timestamps count frames, as the edit's timescale must.
+            let keep = (params.codec == CODEC_ID_AAC)
+                .then(|| {
                     let stated = delay
                         .zip(padding)
                         .map(|(d, p)| (u64::from(d), u64::from(p)));
-                    stated
-                        .or_else(|| itunes_gap(&mut *format, total))
-                        .and_then(|(delay, padding)| real_span(delay, padding, total))
-                });
+                    num_frames
+                        .and_then(|total| {
+                            stated
+                                .or_else(|| itunes_gap(&mut *format, total))
+                                .and_then(|(delay, padding)| real_span(delay, padding, total))
+                        })
+                        .or_else(|| {
+                            edit.filter(|e| e.track == track_id && e.timescale == rate)?
+                                .span(num_frames)
+                        })
+                })
+                .flatten();
             (
                 Codec::Symphonia {
                     decoder,
@@ -324,6 +342,170 @@ fn parse_smpb(smpb: &str, total: u64) -> Option<(u64, u64)> {
     (delay.checked_add(padding)?.checked_add(length)? == total).then_some((delay, padding))
 }
 
+/// An MP4 track's edit: where its real audio starts and, if stated, how long
+/// it runs, in the track's own timescale.
+#[derive(Debug, PartialEq)]
+struct Edit {
+    track: u32,
+    timescale: u32,
+    start: u64,
+    length: Option<u64>,
+}
+
+impl Edit {
+    /// As packet timestamps `start..end`, cut to the track's `total` frames when known.
+    fn span(&self, total: Option<u64>) -> Option<(u64, u64)> {
+        let end = self
+            .length
+            .map_or(u64::MAX, |l| self.start.saturating_add(l));
+        let end = total.map_or(end, |t| end.min(t));
+        (self.start < end).then_some((self.start, end))
+    }
+}
+
+/// The first track's edit from an MP4's head, stopping at its media so this
+/// never reads further than the demuxer is about to anyway.
+fn edit_list(r: &mut (impl Read + Seek)) -> Option<Edit> {
+    let (kind, mut end) = next_box(r, u64::MAX)?;
+    if kind != *b"ftyp" {
+        return None;
+    }
+    let moov = loop {
+        r.seek(SeekFrom::Start(end)).ok()?;
+        let (kind, box_end) = next_box(r, u64::MAX)?;
+        match &kind {
+            b"moov" => break box_end,
+            b"mdat" | b"moof" => return None,
+            _ => end = box_end,
+        }
+    };
+    let (mut movie_scale, mut trak) = (None, None);
+    while let Some((kind, end)) = next_box(r, moov) {
+        match &kind {
+            b"mvhd" => movie_scale = after_times(&leaf(r, end)?),
+            b"trak" if trak.is_none() => trak = track_edit(r, end),
+            _ => {}
+        }
+        r.seek(SeekFrom::Start(end)).ok()?;
+    }
+    let (track, timescale, start, duration) = trak?;
+    // A zero duration runs to the end, as fragmented files tend to say.
+    let length = match duration {
+        0 => None,
+        d => {
+            let movie = u128::from(movie_scale.filter(|&s| s > 0)?);
+            let scaled = (u128::from(d) * u128::from(timescale) + movie / 2) / movie;
+            Some(u64::try_from(scaled).ok()?)
+        }
+    };
+    Some(Edit {
+        track,
+        timescale,
+        start,
+        length,
+    })
+}
+
+/// A trak's id, media timescale and single real edit (start, movie-time duration).
+fn track_edit(r: &mut (impl Read + Seek), end: u64) -> Option<(u32, u32, u64, u64)> {
+    let (mut id, mut timescale, mut edit) = (None, None, None);
+    while let Some((kind, child)) = next_box(r, end) {
+        match &kind {
+            b"tkhd" => id = after_times(&leaf(r, child)?),
+            b"edts" => edit = find(r, child, b"elst").and_then(|e| first_edit(&leaf(r, e)?)),
+            b"mdia" => timescale = find(r, child, b"mdhd").and_then(|e| after_times(&leaf(r, e)?)),
+            _ => {}
+        }
+        r.seek(SeekFrom::Start(child)).ok()?;
+    }
+    let (start, duration) = edit?;
+    Some((id?, timescale?, start, duration))
+}
+
+/// The next box before `end`: its type and where it ends, with the reader at its body.
+fn next_box(r: &mut (impl Read + Seek), end: u64) -> Option<([u8; 4], u64)> {
+    let at = r.stream_position().ok()?;
+    if at.checked_add(8)? > end {
+        return None;
+    }
+    let mut head = [0; 8];
+    r.read_exact(&mut head).ok()?;
+    let (size, header) = match u32::from_be_bytes(be(&head, 0)?) {
+        0 => (end - at, 8),
+        1 => {
+            let mut wide = [0; 8];
+            r.read_exact(&mut wide).ok()?;
+            (u64::from_be_bytes(wide), 16)
+        }
+        n => (u64::from(n), 8),
+    };
+    let box_end = at.checked_add(size)?;
+    // Shorter than its own header would loop for ever.
+    (size >= header && box_end <= end).then_some((be(&head, 4)?, box_end))
+}
+
+/// Moves to the body of the first `kind` box before `end`, returning where it ends.
+fn find(r: &mut (impl Read + Seek), end: u64, kind: &[u8; 4]) -> Option<u64> {
+    loop {
+        let (found, box_end) = next_box(r, end)?;
+        if found == *kind {
+            return Some(box_end);
+        }
+        r.seek(SeekFrom::Start(box_end)).ok()?;
+    }
+}
+
+/// A small box's body up to `end`; none past 4 KB, far more than a header box needs.
+fn leaf(r: &mut (impl Read + Seek), end: u64) -> Option<Vec<u8>> {
+    let len = end.checked_sub(r.stream_position().ok()?)?;
+    let mut body = vec![0; usize::try_from(len).ok().filter(|&n| n <= 4_096)?];
+    r.read_exact(&mut body).ok()?;
+    Some(body)
+}
+
+fn be<const N: usize>(b: &[u8], at: usize) -> Option<[u8; N]> {
+    b.get(at..at.checked_add(N)?)?.try_into().ok()
+}
+
+/// The u32 after a full box's creation and modification times: mvhd's and
+/// mdhd's timescale, or tkhd's track id.
+fn after_times(b: &[u8]) -> Option<u32> {
+    let at = if *b.first()? == 1 { 20 } else { 12 };
+    Some(u32::from_be_bytes(be(b, at)?))
+}
+
+/// An elst's one real edit as (media start, movie-time duration), past any
+/// empty ones; none for several, or a rate other than 1, which aren't a trim.
+fn first_edit(b: &[u8]) -> Option<(u64, u64)> {
+    let wide = *b.first()? == 1;
+    let size = if wide { 20 } else { 12 };
+    let count = u32::from_be_bytes(be(b, 4)?) as usize;
+    let mut found = None;
+    for i in 0..count {
+        let entry = b.get(8 + i * size..8 + (i + 1) * size)?;
+        let (duration, time) = if wide {
+            (
+                u64::from_be_bytes(be(entry, 0)?),
+                i64::from_be_bytes(be(entry, 8)?),
+            )
+        } else {
+            let duration = u32::from_be_bytes(be(entry, 0)?);
+            (
+                u64::from(duration),
+                i64::from(i32::from_be_bytes(be(entry, 4)?)),
+            )
+        };
+        if time == -1 {
+            continue;
+        }
+        if found.is_some() || entry[size - 4..] != [0, 1, 0, 0] {
+            return None;
+        }
+        found = Some((u64::try_from(time).ok()?, duration));
+    }
+    found
+}
+
 /// The frames of a packet at `pts` that fall inside `start..end`.
 fn kept(pts: i64, frames: usize, start: u64, end: u64) -> (usize, usize) {
     let at = |edge: u64| (i128::from(edge) - i128::from(pts)).clamp(0, frames as i128) as usize;
@@ -381,6 +563,108 @@ mod tests {
         assert_eq!(kept(4_096, 1_024, 2_112, end), (0, 1_024));
         let last = (total - 1_024) as i64;
         assert_eq!(kept(last, 1_024, 2_112, end), (0, 1_024 - 448));
+    }
+
+    fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A full box's version and flags, then its creation and modification
+    /// times, then `value` (a timescale or track id).
+    fn timed(kind: &[u8; 4], wide: bool, value: u32) -> Vec<u8> {
+        let mut body = vec![u8::from(wide), 0, 0, 0];
+        body.resize(if wide { 20 } else { 12 }, 0);
+        body.extend_from_slice(&value.to_be_bytes());
+        body.extend_from_slice(&[0; 8]);
+        mp4_box(kind, &body)
+    }
+
+    fn elst(wide: bool, edits: &[(u64, i64, u16)]) -> Vec<u8> {
+        let mut body = vec![u8::from(wide), 0, 0, 0];
+        body.extend_from_slice(&(edits.len() as u32).to_be_bytes());
+        for &(duration, time, rate) in edits {
+            if wide {
+                body.extend_from_slice(&duration.to_be_bytes());
+                body.extend_from_slice(&time.to_be_bytes());
+            } else {
+                body.extend_from_slice(&(duration as u32).to_be_bytes());
+                body.extend_from_slice(&(time as i32).to_be_bytes());
+            }
+            body.extend_from_slice(&rate.to_be_bytes());
+            body.extend_from_slice(&[0, 0]);
+        }
+        mp4_box(b"elst", &body)
+    }
+
+    fn mp4(wide: bool, edits: &[(u64, i64, u16)]) -> Vec<u8> {
+        let mdia = mp4_box(b"mdia", &timed(b"mdhd", wide, 44_100));
+        let trak = [
+            timed(b"tkhd", wide, 1),
+            mp4_box(b"edts", &elst(wide, edits)),
+            mdia,
+        ]
+        .concat();
+        let moov = [timed(b"mvhd", wide, 1_000), mp4_box(b"trak", &trak)].concat();
+        [
+            mp4_box(b"ftyp", b"M4A \0\0\0\0"),
+            mp4_box(b"moov", &moov),
+            mp4_box(b"mdat", &[0; 16]),
+        ]
+        .concat()
+    }
+
+    fn read_edit(bytes: &[u8]) -> Option<Edit> {
+        edit_list(&mut std::io::Cursor::new(bytes))
+    }
+
+    #[test]
+    fn reads_an_mp4_edit_list() {
+        // An empty edit, then 2 s of audio past 2112 frames of priming.
+        let edits = [(500, -1, 1), (2_000, 2_112, 1)];
+        let want = Edit {
+            track: 1,
+            timescale: 44_100,
+            start: 2_112,
+            length: Some(88_200),
+        };
+        assert_eq!(read_edit(&mp4(false, &edits)), Some(want));
+        let wide = read_edit(&mp4(true, &[(0, 1_024, 1)])).unwrap();
+        assert_eq!((wide.start, wide.length), (1_024, None), "runs to the end");
+
+        // Two real edits or a changed rate aren't a trim; neither is a moov after the media.
+        assert_eq!(read_edit(&mp4(false, &[(9, 0, 1), (9, 9, 1)])), None);
+        assert_eq!(read_edit(&mp4(false, &[(9, 0, 2)])), None);
+        let bytes = mp4(false, &edits);
+        let moov_at = 16;
+        let late = [
+            &bytes[..moov_at],
+            &bytes[bytes.len() - 24..],
+            &bytes[moov_at..bytes.len() - 24],
+        ];
+        assert_eq!(read_edit(&late.concat()), None);
+        assert_eq!(read_edit(b"\x1aE\xdf\xa3 webm and more"), None);
+
+        // Cut anywhere, it reads nothing rather than panicking.
+        for len in 0..bytes.len() - 24 {
+            assert_eq!(read_edit(&bytes[..len]), None, "cut at {len}");
+        }
+    }
+
+    #[test]
+    fn spans_an_edit_in_packet_time() {
+        let edit = |length| Edit {
+            track: 1,
+            timescale: 44_100,
+            start: 2_112,
+            length,
+        };
+        assert_eq!(edit(Some(1_000)).span(Some(10_000)), Some((2_112, 3_112)));
+        assert_eq!(edit(Some(9_000)).span(Some(10_000)), Some((2_112, 10_000)));
+        assert_eq!(edit(None).span(None), Some((2_112, u64::MAX)));
+        assert_eq!(edit(None).span(Some(2_112)), None);
     }
 
     #[test]

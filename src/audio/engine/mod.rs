@@ -919,7 +919,16 @@ impl Engine {
                     track.decoder.set_speed(self.speed);
                     track.speed = self.speed;
                 }
-                output.reset(reached);
+                // What's playing fades out under the new spot rather than cutting off mid-wave.
+                let paused = self.shared.paused.load(Ordering::Relaxed);
+                if !paused && gapless::fade_queue(&mut output, gapless::SEEK_FADE_SECS, reached) {
+                    output.reverb.closing = false;
+                    let loudness =
+                        f32::from_bits(self.shared.loudness_gain.load(Ordering::Relaxed));
+                    self.skip = Some(Skip::Into(reached, loudness));
+                } else {
+                    output.reset(reached);
+                }
                 drop(output);
                 let next_dropped = respeed && self.next.take().is_some();
                 if had_beats || next_dropped {

@@ -17,7 +17,7 @@ use super::{
     stretch::{self, Stretch},
     tone::{Harmony, Key, Tone, harmony},
 };
-use crate::audio::Sung;
+use crate::audio::{FadeCurve, Sung};
 
 /// Outgoing end held back and analysed, matching the beat model's 30 s window.
 pub(in crate::audio) const TAIL_SECS: f64 = 30.0;
@@ -1819,13 +1819,21 @@ pub(super) struct Decks {
 /// How a blend is mixed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Style {
-    Blend { trade: Option<(usize, usize)> },
-    Sweep { skew: bool },
-    Echo { beat: usize },
+    Blend {
+        trade: Option<(usize, usize)>,
+    },
+    Sweep {
+        skew: bool,
+    },
+    Echo {
+        beat: usize,
+    },
+    /// A plain crossfade along this curve, for skips, fallbacks and the crossfade setting.
+    Fade(FadeCurve),
 }
 
 impl Style {
-    pub(super) const CROSSFADE: Self = Self::Blend { trade: None };
+    pub(super) const CROSSFADE: Self = Self::Fade(FadeCurve::EqualPower);
 }
 
 /// Planned blend of `frames` output frames starting at tail frame `start`.
@@ -2061,6 +2069,7 @@ pub(super) fn plan(
         Style::Sweep { skew: false } => "sweep",
         Style::Sweep { skew: true } => "skewed sweep",
         Style::Echo { .. } => "echo out",
+        Style::Fade(_) => "crossfade",
     };
     let voices_note = voices
         .longest(rate)
@@ -2501,6 +2510,21 @@ pub(super) fn equal_power(t: f32) -> (f32, f32) {
     (rise, fall.max(0.0))
 }
 
+/// A plain fade's (rise, fall) at `t` along `curve`.
+fn faded(curve: FadeCurve, t: f32) -> (f32, f32) {
+    match curve {
+        FadeCurve::EqualPower => equal_power(t),
+        FadeCurve::Linear => {
+            let t = t.clamp(0.0, 1.0);
+            (t, 1.0 - t)
+        }
+        FadeCurve::Smooth => {
+            let s = ease(t);
+            (s, 1.0 - s)
+        }
+    }
+}
+
 #[inline(always)]
 fn ease(s: f32) -> f32 {
     let s = s.clamp(0.0, 1.0);
@@ -2564,7 +2588,7 @@ pub(super) struct Mixer {
 }
 
 enum Styled {
-    Plain,
+    Plain(FadeCurve),
     Trade(Trade),
     Sweep(Sweep),
     Echo(Echo),
@@ -2574,7 +2598,8 @@ impl Mixer {
     pub(super) fn new(frames: usize, style: Style, rate: u32, channels: usize) -> Self {
         let rate_f64 = f64::from(rate);
         let style = match style {
-            Style::Blend { trade: None } => Styled::Plain,
+            Style::Blend { trade: None } => Styled::Plain(FadeCurve::EqualPower),
+            Style::Fade(curve) => Styled::Plain(curve),
             Style::Blend {
                 trade: Some((at, len)),
             } => Styled::Trade(Trade {
@@ -2630,13 +2655,13 @@ impl Mixer {
         self.mixed += count;
         let step = self.step;
         match &mut self.style {
-            Styled::Plain => {
+            Styled::Plain(curve) => {
                 for ((new_f, old_f), frame) in new
                     .chunks_exact_mut(self.channels)
                     .zip(old.chunks_exact(self.channels))
                     .zip(first..)
                 {
-                    let (fade_in, fade_out) = equal_power(frame as f32 * step);
+                    let (fade_in, fade_out) = faded(*curve, frame as f32 * step);
                     let fade_out = fade_out * old_gain;
                     for (sample, &old) in new_f.iter_mut().zip(old_f) {
                         *sample = *sample * fade_in + old * fade_out;
@@ -4584,7 +4609,7 @@ pub(super) mod tests {
 
     // --- Mixer tests (including Echo v2 seam fix) ---
 
-    const STYLES: [Style; 5] = [
+    const STYLES: [Style; 7] = [
         Style::CROSSFADE,
         Style::Blend {
             trade: Some((2_000, 500)),
@@ -4592,7 +4617,31 @@ pub(super) mod tests {
         Style::Sweep { skew: false },
         Style::Sweep { skew: true },
         Style::Echo { beat: 1_100 },
+        Style::Fade(FadeCurve::Linear),
+        Style::Fade(FadeCurve::Smooth),
     ];
+
+    #[test]
+    fn crossfade_curves_meet_halfway_and_keep_their_shape() {
+        for curve in [FadeCurve::EqualPower, FadeCurve::Linear, FadeCurve::Smooth] {
+            assert_eq!(faded(curve, 0.0), (0.0, 1.0), "{curve:?}");
+            assert!(faded(curve, 1.0).0 == 1.0 && faded(curve, 1.0).1.abs() < 1e-6);
+            let (rise, fall) = faded(curve, 0.5);
+            assert!((rise - fall).abs() < 1e-6, "{curve:?}");
+        }
+        // Equal power keeps the power whole; the others keep the level whole.
+        for t in [0.1, 0.3, 0.7] {
+            let (rise, fall) = faded(FadeCurve::EqualPower, t);
+            assert!((rise * rise + fall * fall - 1.0).abs() < 1e-5);
+            for curve in [FadeCurve::Linear, FadeCurve::Smooth] {
+                let (rise, fall) = faded(curve, t);
+                assert!((rise + fall - 1.0).abs() < 1e-6);
+            }
+        }
+        // The S-curve starts and ends gentler than a straight line.
+        assert!(faded(FadeCurve::Smooth, 0.1).0 < faded(FadeCurve::Linear, 0.1).0);
+        assert!(faded(FadeCurve::Smooth, 0.9).0 > faded(FadeCurve::Linear, 0.9).0);
+    }
 
     #[test]
     fn ends_every_style_on_incoming_and_matches_split_packets() {

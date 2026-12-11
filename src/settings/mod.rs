@@ -643,6 +643,7 @@ pub struct Settings {
     pub no_premium: bool,
     pub crossfade: bool,
     pub crossfade_secs: f32,
+    pub crossfade_curve: crate::audio::FadeCurve,
     /// Blends tracks by their sound, in place of the crossfade.
     pub automix: bool,
     /// A song chosen while another plays fades in over a moment, rather than cutting.
@@ -1015,6 +1016,7 @@ impl Default for Settings {
             crossfade: false,
             // Long enough to blend two songs, short enough to keep most of an ending.
             crossfade_secs: 6.0,
+            crossfade_curve: crate::audio::FadeCurve::EqualPower,
             automix: false,
             fade_on_skip: false,
             pause_on_unplug: true,
@@ -1424,7 +1426,7 @@ impl Settings {
         if self.automix {
             Transition::Automix
         } else if self.crossfade {
-            Transition::Crossfade(f64::from(self.crossfade_secs))
+            Transition::Crossfade(f64::from(self.crossfade_secs), self.crossfade_curve)
         } else {
             Transition::Gapless
         }

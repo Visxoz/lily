@@ -51,10 +51,36 @@ const SILENCE_TRIM_SECS: f64 = 4.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Transition {
     Gapless,
-    /// A fade of this many seconds.
-    Crossfade(f64),
+    /// A fade of this many seconds, along this curve.
+    Crossfade(f64, FadeCurve),
     /// A blend planned from both tracks' sound (`engine::automix`).
     Automix,
+}
+
+/// How a plain crossfade trades one track's level for the other's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FadeCurve {
+    /// Keeps the sum about as loud throughout.
+    #[default]
+    EqualPower,
+    Linear,
+    /// Eases in and out, an S-curve.
+    Smooth,
+}
+
+impl FadeCurve {
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_index(i: i32) -> Self {
+        match i {
+            1 => Self::Linear,
+            2 => Self::Smooth,
+            _ => Self::EqualPower,
+        }
+    }
 }
 
 impl Transition {
@@ -66,7 +92,7 @@ impl Transition {
     pub fn hold_secs(self) -> f64 {
         match self {
             Self::Gapless => 0.0,
-            Self::Crossfade(secs) => secs + SILENCE_TRIM_SECS,
+            Self::Crossfade(secs, _) => secs + SILENCE_TRIM_SECS,
             Self::Automix => engine::AUTOMIX_TAIL_SECS + SILENCE_TRIM_SECS,
         }
     }
