@@ -1,10 +1,12 @@
 //! Listening history exports from Spotify, Google Takeout and Last.fm,
 //! read into deduplicated songs and timestamped plays for Replay import.
 
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{collections::HashMap, path::Path};
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{
+    Deserialize, Serialize,
+    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 
 use super::import::ImportRow;
 use crate::i18n::tr;
@@ -130,30 +132,36 @@ impl ListeningHistory {
 
     /// Reads a Spotify or Google Takeout JSON file from disk into this history.
     pub fn read_file(&mut self, path: &Path) -> crate::api::Result<bool> {
-        let mut data = Vec::new();
-        File::open(path)
-            .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut data))
-            .map_err(|e| tr!("Couldn't read the file: {}", e))?;
-        if data.len() as u64 > MAX_FILE {
-            return Err(tr!("That file is too large to read as listening history.").to_owned());
-        }
-        Ok(self.read(&data))
+        let parsed: ParsedHistory = match crate::settings::try_read_json_within(path, MAX_FILE) {
+            Ok(parsed) => parsed,
+            Err(crate::settings::ReadJsonError::Io(e)) => {
+                return Err(tr!("Couldn't read the file: {}", e));
+            }
+            Err(crate::settings::ReadJsonError::TooLarge) => {
+                return Err(tr!("That file is too large to read as listening history.").to_owned());
+            }
+            Err(crate::settings::ReadJsonError::Invalid(_)) => return Ok(false),
+        };
+        Ok(self.apply_parsed(parsed))
     }
 
-    /// Adds a Spotify or Google Takeout JSON file's plays; false for any other file or mixed source.
-    pub fn read(&mut self, data: &[u8]) -> bool {
-        let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-        let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(data) else {
-            return false;
-        };
-        let Some(found) = entries.iter().find_map(detect_source) else {
+    #[cfg(test)]
+    pub fn read(&mut self, mut data: &[u8]) -> bool {
+        if let Some(rest) = data.strip_prefix(b"\xEF\xBB\xBF") {
+            data = rest;
+        }
+        serde_json::from_slice::<ParsedHistory>(data).is_ok_and(|parsed| self.apply_parsed(parsed))
+    }
+
+    // Validates the streamed history's source and appends its parsed plays into this history.
+    fn apply_parsed(&mut self, parsed: ParsedHistory) -> bool {
+        let Some(found) = parsed.found else {
             return false;
         };
         if self.source.is_some_and(|existing| existing != found) {
             return false;
         }
-        let is_extended =
-            found == HistorySource::Spotify && entries.iter().any(|e| e.get("ms_played").is_some());
+        let is_extended = found == HistorySource::Spotify && parsed.any_extended;
         if self
             .extended
             .is_some_and(|existing| existing != is_extended)
@@ -164,52 +172,23 @@ impl ListeningHistory {
         self.extended = Some(is_extended);
 
         if found == HistorySource::Spotify {
-            for entry in &entries {
-                if let Some((row, at, secs)) = spotify_play(entry) {
-                    self.append_row(row, at, Some(secs));
-                }
+            for (row, at, secs) in parsed.spotify {
+                self.append_row(row, at, Some(secs));
             }
             return true;
         }
 
-        // Google Takeout: keep YouTube Music entries only, skipping regular YouTube videos.
-        let watched: Vec<&Value> = entries
-            .iter()
-            .filter(|e| {
-                e.get("header").and_then(Value::as_str) == Some("YouTube Music")
-                    && e.get("titleUrl")
-                        .and_then(Value::as_str)
-                        .is_some_and(|u| u.contains("watch?v="))
-            })
-            .collect();
-        let raw_titles: Vec<&str> = watched
-            .iter()
-            .filter_map(|e| e.get("title").and_then(Value::as_str))
-            .collect();
+        // Google Takeout: strip the localised wrapper wording and record valid plays.
+        let raw_titles: Vec<&str> = parsed.takeout.iter().map(|e| e.title.as_str()).collect();
         let (prefix_chars, suffix_chars) = Self::wording(&raw_titles);
-        for entry in watched {
-            let Some(title) = entry.get("title").and_then(Value::as_str) else {
+        for entry in &parsed.takeout {
+            let Some(clean_title) = strip_chars(&entry.title, prefix_chars, suffix_chars) else {
                 continue;
             };
-            let Some(clean_title) = strip_chars(title, prefix_chars, suffix_chars) else {
+            let Some((artist, at)) = &entry.details else {
                 continue;
             };
-            let Some(at) = entry
-                .get("time")
-                .and_then(Value::as_str)
-                .and_then(parse_iso_timestamp)
-            else {
-                continue;
-            };
-            let channel = entry
-                .get("subtitles")
-                .and_then(Value::as_array)
-                .and_then(|subs| subs.first())
-                .and_then(|s| s.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let artist = channel.strip_suffix(" - Topic").unwrap_or(channel);
-            self.append(clean_title, artist, "", at);
+            self.append(clean_title, artist, "", *at);
         }
         true
     }
@@ -304,58 +283,395 @@ impl ListeningHistory {
     }
 }
 
-fn detect_source(entry: &Value) -> Option<HistorySource> {
-    if entry.get("ms_played").is_some() || entry.get("msPlayed").is_some() {
+struct TakeoutEntry {
+    title: String,
+    details: Option<(String, i64)>,
+}
+
+// Holds only the extracted fields needed from a streamed listening history array.
+#[derive(Default)]
+struct ParsedHistory {
+    found: Option<HistorySource>,
+    any_extended: bool,
+    spotify: Vec<(ImportRow, i64, f64)>,
+    takeout: Vec<TakeoutEntry>,
+}
+
+impl<'de> Deserialize<'de> for ParsedHistory {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ArrayVisitor;
+
+        impl<'de> Visitor<'de> for ArrayVisitor {
+            type Value = ParsedHistory;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a listening history JSON array")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = ParsedHistory::default();
+                while let Some(entry) = seq.next_element::<RawEntry>()? {
+                    if out.found.is_none() {
+                        out.found = detect_source(&entry);
+                    }
+                    if entry.has_ms_played {
+                        out.any_extended = true;
+                    }
+                    if entry.has_ms_played || entry.has_ms_played_yearly {
+                        if let Some(play) = spotify_play(&entry) {
+                            out.spotify.push(play);
+                        }
+                    } else if entry.header.as_deref() == Some("YouTube Music")
+                        && entry
+                            .title_url
+                            .as_deref()
+                            .is_some_and(|u| u.contains("watch?v="))
+                        && let Some(title) = entry.title
+                    {
+                        let details =
+                            entry
+                                .time
+                                .as_deref()
+                                .and_then(parse_iso_timestamp)
+                                .map(|at| {
+                                    let channel =
+                                        entry.first_subtitle.as_deref().unwrap_or_default();
+                                    let artist = channel
+                                        .strip_suffix(" - Topic")
+                                        .unwrap_or(channel)
+                                        .to_owned();
+                                    (artist, at)
+                                });
+                        out.takeout.push(TakeoutEntry { title, details });
+                    }
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_seq(ArrayVisitor)
+    }
+}
+
+// Skips mismatched JSON value kinds cleanly so tolerant streaming matches Value lookups.
+macro_rules! ignore_json_kinds {
+    ($de:lifetime, $default:expr; $($kind:ident),+ $(,)?) => {
+        $(ignore_json_kinds!(@one $de, $default, $kind);)+
+    };
+    (@one $de:lifetime, $default:expr, bool) => {
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok($default) }
+    };
+    (@one $de:lifetime, $default:expr, nums) => {
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok($default) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok($default) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok($default) }
+    };
+    (@one $de:lifetime, $default:expr, str) => {
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok($default) }
+    };
+    (@one $de:lifetime, $default:expr, unit) => {
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok($default) }
+    };
+    (@one $de:lifetime, $default:expr, seq) => {
+        fn visit_seq<A: SeqAccess<$de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok($default)
+        }
+    };
+    (@one $de:lifetime, $default:expr, map) => {
+        fn visit_map<A: MapAccess<$de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok($default)
+        }
+    };
+}
+
+struct OptStr(Option<String>);
+
+impl<'de> Deserialize<'de> for OptStr {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = OptStr;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(OptStr(Some(v.to_owned())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(OptStr(Some(v)))
+            }
+            ignore_json_kinds!('de, OptStr(None); bool, nums, unit, seq, map);
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct OptF64(Option<f64>);
+
+impl<'de> Deserialize<'de> for OptF64 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = OptF64;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(OptF64(Some(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(OptF64(Some(v as f64)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(OptF64(Some(v as f64)))
+            }
+            ignore_json_kinds!('de, OptF64(None); bool, str, unit, seq, map);
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct SubtitleName(Option<String>);
+
+impl<'de> Deserialize<'de> for SubtitleName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum SubField {
+            Name,
+            Ignore,
+        }
+        impl<'de> Deserialize<'de> for SubField {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct F;
+                impl Visitor<'_> for F {
+                    type Value = SubField;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a field name")
+                    }
+                    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(if v == "name" {
+                            SubField::Name
+                        } else {
+                            SubField::Ignore
+                        })
+                    }
+                }
+                d.deserialize_identifier(F)
+            }
+        }
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = SubtitleName;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut name = None;
+                while let Some(field) = map.next_key::<SubField>()? {
+                    match field {
+                        SubField::Name => name = map.next_value::<OptStr>()?.0,
+                        SubField::Ignore => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(SubtitleName(name))
+            }
+            ignore_json_kinds!('de, SubtitleName(None); bool, nums, str, unit, seq);
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct FirstSubtitleName(Option<String>);
+
+impl<'de> Deserialize<'de> for FirstSubtitleName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FirstSubtitleName;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let Some(first) = seq.next_element::<SubtitleName>()? else {
+                    return Ok(FirstSubtitleName(None));
+                };
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(FirstSubtitleName(first.0))
+            }
+            ignore_json_kinds!('de, FirstSubtitleName(None); bool, nums, str, unit, map);
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct RawEntry {
+    has_ms_played: bool,
+    has_ms_played_yearly: bool,
+    has_header: bool,
+    has_time: bool,
+    ms_played: Option<f64>,
+    ts: Option<String>,
+    track_name_ext: Option<String>,
+    artist_name_ext: Option<String>,
+    album_name_ext: Option<String>,
+    ms_played_yearly: Option<f64>,
+    end_time: Option<String>,
+    track_name: Option<String>,
+    artist_name: Option<String>,
+    header: Option<String>,
+    time: Option<String>,
+    title: Option<String>,
+    title_url: Option<String>,
+    first_subtitle: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for RawEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum Field {
+            MsPlayed,
+            Ts,
+            TrackNameExt,
+            ArtistNameExt,
+            AlbumNameExt,
+            MsPlayedYearly,
+            EndTime,
+            TrackName,
+            ArtistName,
+            Header,
+            Time,
+            Title,
+            TitleUrl,
+            Subtitles,
+            Ignore,
+        }
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct F;
+                impl Visitor<'_> for F {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a history field name")
+                    }
+                    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            "ms_played" => Field::MsPlayed,
+                            "ts" => Field::Ts,
+                            "master_metadata_track_name" => Field::TrackNameExt,
+                            "master_metadata_album_artist_name" => Field::ArtistNameExt,
+                            "master_metadata_album_album_name" => Field::AlbumNameExt,
+                            "msPlayed" => Field::MsPlayedYearly,
+                            "endTime" => Field::EndTime,
+                            "trackName" => Field::TrackName,
+                            "artistName" => Field::ArtistName,
+                            "header" => Field::Header,
+                            "time" => Field::Time,
+                            "title" => Field::Title,
+                            "titleUrl" => Field::TitleUrl,
+                            "subtitles" => Field::Subtitles,
+                            _ => Field::Ignore,
+                        })
+                    }
+                }
+                d.deserialize_identifier(F)
+            }
+        }
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = RawEntry;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a history entry")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut e = RawEntry::default();
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::MsPlayed => {
+                            e.has_ms_played = true;
+                            e.ms_played = map.next_value::<OptF64>()?.0;
+                        }
+                        Field::Ts => e.ts = map.next_value::<OptStr>()?.0,
+                        Field::TrackNameExt => e.track_name_ext = map.next_value::<OptStr>()?.0,
+                        Field::ArtistNameExt => e.artist_name_ext = map.next_value::<OptStr>()?.0,
+                        Field::AlbumNameExt => e.album_name_ext = map.next_value::<OptStr>()?.0,
+                        Field::MsPlayedYearly => {
+                            e.has_ms_played_yearly = true;
+                            e.ms_played_yearly = map.next_value::<OptF64>()?.0;
+                        }
+                        Field::EndTime => e.end_time = map.next_value::<OptStr>()?.0,
+                        Field::TrackName => e.track_name = map.next_value::<OptStr>()?.0,
+                        Field::ArtistName => e.artist_name = map.next_value::<OptStr>()?.0,
+                        Field::Header => {
+                            e.has_header = true;
+                            e.header = map.next_value::<OptStr>()?.0;
+                        }
+                        Field::Time => {
+                            e.has_time = true;
+                            e.time = map.next_value::<OptStr>()?.0;
+                        }
+                        Field::Title => e.title = map.next_value::<OptStr>()?.0,
+                        Field::TitleUrl => e.title_url = map.next_value::<OptStr>()?.0,
+                        Field::Subtitles => {
+                            e.first_subtitle = map.next_value::<FirstSubtitleName>()?.0;
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(e)
+            }
+            ignore_json_kinds!('de, RawEntry::default(); bool, nums, str, unit, seq);
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn detect_source(entry: &RawEntry) -> Option<HistorySource> {
+    if entry.has_ms_played || entry.has_ms_played_yearly {
         return Some(HistorySource::Spotify);
     }
-    if entry.get("header").is_some() && entry.get("time").is_some() {
+    if entry.has_header && entry.has_time {
         return Some(HistorySource::Takeout);
     }
     None
 }
 
-fn spotify_play(entry: &Value) -> Option<(ImportRow, i64, f64)> {
-    let extended = entry.get("ms_played").is_some();
-    let title = entry
-        .get(if extended {
-            "master_metadata_track_name"
-        } else {
-            "trackName"
-        })
-        .and_then(Value::as_str)?
-        .trim();
-    let artist = entry
-        .get(if extended {
-            "master_metadata_album_artist_name"
-        } else {
-            "artistName"
-        })
-        .and_then(Value::as_str)?
-        .trim();
+fn spotify_play(entry: &RawEntry) -> Option<(ImportRow, i64, f64)> {
+    let extended = entry.has_ms_played;
+    let title = if extended {
+        entry.track_name_ext.as_deref()?
+    } else {
+        entry.track_name.as_deref()?
+    }
+    .trim();
+    let artist = if extended {
+        entry.artist_name_ext.as_deref()?
+    } else {
+        entry.artist_name.as_deref()?
+    }
+    .trim();
     let album = if extended {
-        entry
-            .get("master_metadata_album_album_name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
+        entry.album_name_ext.as_deref().unwrap_or_default().trim()
     } else {
         ""
     };
-    let ms = entry
-        .get(if extended { "ms_played" } else { "msPlayed" })
-        .and_then(Value::as_f64)?;
+    let ms = if extended {
+        entry.ms_played?
+    } else {
+        entry.ms_played_yearly?
+    };
     let seconds = ms / 1000.0;
     if !(COUNTED_SECS..86_400.0).contains(&seconds) {
         return None;
     }
     let end = if extended {
-        entry
-            .get("ts")
-            .and_then(Value::as_str)
-            .and_then(parse_iso_timestamp)?
+        parse_iso_timestamp(entry.ts.as_deref()?)?
     } else {
-        let raw = entry.get("endTime").and_then(Value::as_str)?;
-        parse_spotify_yearly_time(raw)?
+        parse_spotify_yearly_time(entry.end_time.as_deref()?)?
     };
     let row = ImportRow::checked(
         title.to_owned(),

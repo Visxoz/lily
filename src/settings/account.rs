@@ -251,7 +251,7 @@ mod tests {
                     title: track.title.clone(),
                     subtitle: "Song".into(),
                     thumb: None,
-                    track: Some(track.clone()),
+                    track: Some(Box::new(track.clone())),
                 }],
                 layout: CardLayout::Carousel,
             },
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(title, "Listen again");
         assert_eq!(*layout, CardLayout::Carousel);
         assert_eq!(cards[0].kind, CardKind::Song);
-        assert!(cards[0].track.as_ref().is_some_and(|t| t.video));
+        assert!(cards[0].track.as_deref().is_some_and(|t| t.video));
         assert!(matches!(
             &back[1],
             Section::Tracks {

@@ -89,6 +89,11 @@ impl SegmentCategory {
         self == Self::MusicOfftopic
     }
 
+    // One bit per category so cached entries store `asked` in a single byte.
+    pub const fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+
     /// Categories that apply to `track`: music videos and podcast episodes only.
     pub fn applicable(track: &Track, enabled: &HashSet<Self>) -> HashSet<Self> {
         if !(track.video || track.is_episode())
@@ -282,12 +287,78 @@ pub async fn fetch(
     parse_segments(&bytes, video_id)
 }
 
+// Compact 1-byte bitmask of `SegmentCategory` that serialises as a JSON array.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CategoryMask(u8);
+
+impl CategoryMask {
+    pub fn from_set(categories: &HashSet<SegmentCategory>) -> Self {
+        let mut bits = 0u8;
+        for &cat in categories {
+            bits |= cat.bit();
+        }
+        Self(bits)
+    }
+
+    pub const fn contains(self, category: SegmentCategory) -> bool {
+        (self.0 & category.bit()) != 0
+    }
+
+    pub const fn insert(&mut self, category: SegmentCategory) {
+        self.0 |= category.bit();
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl Serialize for CategoryMask {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.count_ones() as usize))?;
+        for cat in SegmentCategory::ALL {
+            if self.contains(cat) {
+                seq.serialize_element(&cat)?;
+            }
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for CategoryMask {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MaskVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MaskVisitor {
+            type Value = CategoryMask;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array of SponsorBlock categories")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut mask = CategoryMask::default();
+                while let Some(cat) = seq.next_element::<SegmentCategory>()? {
+                    mask.insert(cat);
+                }
+                Ok(mask)
+            }
+        }
+
+        deserializer.deserialize_seq(MaskVisitor)
+    }
+}
+
 /// One cached video's segments and which categories were asked for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SegmentEntry {
     /// Unix epoch seconds when fetched.
     pub fetched: u64,
-    pub asked: HashSet<SegmentCategory>,
+    pub asked: CategoryMask,
     pub segments: Vec<SkipSegment>,
 }
 
@@ -344,7 +415,11 @@ impl SegmentMemory {
         if !downloaded && Self::is_stale(entry, now) {
             return wanted.clone();
         }
-        wanted.difference(&entry.asked).copied().collect()
+        wanted
+            .iter()
+            .copied()
+            .filter(|&c| !entry.asked.contains(c))
+            .collect()
     }
 
     /// True if missing, short of any wanted category, or past the 7-day TTL.
@@ -370,21 +445,20 @@ impl SegmentMemory {
         now: u64,
         is_downloaded: impl Fn(&str) -> bool,
     ) {
+        let fetched_mask = CategoryMask::from_set(&fetched_cats);
         let entry = match self.entries.get(&id) {
             Some(old) if downloaded || !Self::is_stale(old, now) => {
                 let mut segments: Vec<SkipSegment> = old
                     .segments
                     .iter()
-                    .filter(|s| !fetched_cats.contains(&s.category))
+                    .filter(|s| !fetched_mask.contains(s.category))
                     .cloned()
                     .collect();
                 segments.extend(new_segments);
                 segments.sort_by(|a, b| a.start.total_cmp(&b.start));
-                let mut asked = old.asked.clone();
-                asked.extend(fetched_cats);
                 SegmentEntry {
                     fetched: old.fetched.min(now),
-                    asked,
+                    asked: old.asked.union(fetched_mask),
                     segments,
                 }
             }
@@ -392,7 +466,7 @@ impl SegmentMemory {
                 new_segments.sort_by(|a, b| a.start.total_cmp(&b.start));
                 SegmentEntry {
                     fetched: now,
-                    asked: fetched_cats,
+                    asked: fetched_mask,
                     segments: new_segments,
                 }
             }
@@ -670,7 +744,7 @@ mod tests {
         let wanted = HashSet::from([SegmentCategory::MusicOfftopic]);
         let entry = |fetched: u64| SegmentEntry {
             fetched,
-            asked: wanted.clone(),
+            asked: CategoryMask::from_set(&wanted),
             segments: vec![SkipSegment {
                 category: SegmentCategory::MusicOfftopic,
                 start: 1.0,
@@ -768,7 +842,7 @@ mod tests {
         );
         let entry = mem.get("ep1").unwrap();
         assert_eq!(entry.fetched, 1_000, "preserves earlier category expiry");
-        assert_eq!(entry.asked, both);
+        assert_eq!(entry.asked, CategoryMask::from_set(&both));
         assert_eq!(
             entry.segments,
             vec![
@@ -819,10 +893,21 @@ mod tests {
         );
         let replaced = mem.get("ep1").unwrap();
         assert_eq!(replaced.fetched, expired);
-        assert_eq!(replaced.asked, sponsor);
+        assert_eq!(replaced.asked, CategoryMask::from_set(&sponsor));
         assert_eq!(
             replaced.segments,
             vec![seg(SegmentCategory::Sponsor, 50.0, 60.0)]
         );
+    }
+
+    #[test]
+    fn category_mask_is_one_byte_and_keeps_json_array_format() {
+        assert_eq!(std::mem::size_of::<CategoryMask>(), 1);
+        let set = HashSet::from([SegmentCategory::Sponsor, SegmentCategory::MusicOfftopic]);
+        let mask = CategoryMask::from_set(&set);
+        let json = serde_json::to_string(&mask).unwrap();
+        assert_eq!(json, r#"["music_offtopic","sponsor"]"#);
+        let parsed: CategoryMask = serde_json::from_str(r#"["sponsor","music_offtopic"]"#).unwrap();
+        assert_eq!(parsed, mask);
     }
 }

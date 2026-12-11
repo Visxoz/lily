@@ -35,8 +35,7 @@ pub fn leave_out_matching(
 
 /// Saved as the list alone, oldest first; the sets are made from it, so
 /// checking a song is a lookup per artist.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(from = "Vec<serde_json::Value>")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Blocked {
     artists: Vec<ArtistRef>,
     ids: HashSet<String>,
@@ -51,16 +50,37 @@ pub struct Blocked {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed(Arc<[u64]>);
 
+// Collects hashed artist names straight into a sorted `Listed` without staging strings.
+#[derive(Default)]
+pub struct ListedBuilder(Vec<u64>);
+
+impl ListedBuilder {
+    pub fn push(&mut self, name: &str) {
+        self.0.push(name_key(name));
+    }
+
+    pub fn finish(mut self) -> Listed {
+        self.0.sort_unstable();
+        self.0.dedup();
+        Listed(self.0.into())
+    }
+}
+
 impl<'a> FromIterator<&'a str> for Listed {
     fn from_iter<I: IntoIterator<Item = &'a str>>(names: I) -> Self {
-        let mut keys: Vec<u64> = names.into_iter().map(name_key).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        Self(keys.into())
+        let mut builder = Self::builder();
+        for name in names {
+            builder.push(name);
+        }
+        builder.finish()
     }
 }
 
 impl Listed {
+    pub fn builder() -> ListedBuilder {
+        ListedBuilder::default()
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -99,9 +119,11 @@ impl Serialize for Blocked {
     }
 }
 
-impl From<Vec<serde_json::Value>> for Blocked {
-    fn from(stored: Vec<serde_json::Value>) -> Self {
-        super::each_read(stored).collect()
+impl<'de> Deserialize<'de> for Blocked {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut artists = Vec::new();
+        super::read_seq_each(deserializer, |artist| artists.push(artist))?;
+        Ok(artists.into_iter().collect())
     }
 }
 
@@ -119,6 +141,7 @@ impl Blocked {
         self.listed.clone()
     }
 
+    #[cfg(test)]
     pub fn is_listed(&self) -> bool {
         self.listed.is_some()
     }
@@ -286,8 +309,7 @@ impl From<&Track> for BlockedSong {
 }
 
 /// Songs that play only when chosen, oldest first; `ids` keeps lookups O(1).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(from = "Vec<serde_json::Value>")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockedSongs {
     songs: Vec<BlockedSong>,
     ids: HashSet<String>,
@@ -312,9 +334,11 @@ impl Serialize for BlockedSongs {
     }
 }
 
-impl From<Vec<serde_json::Value>> for BlockedSongs {
-    fn from(stored: Vec<serde_json::Value>) -> Self {
-        super::each_read(stored).collect()
+impl<'de> Deserialize<'de> for BlockedSongs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut songs = Vec::new();
+        super::read_seq_each(deserializer, |song| songs.push(song))?;
+        Ok(songs.into_iter().collect())
     }
 }
 

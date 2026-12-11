@@ -54,6 +54,30 @@ pub struct LocalMatches {
     saved: u64,
 }
 
+impl<'de> Deserialize<'de> for LocalMatches {
+    // Streams overrides entry by entry so a bad line drops only itself.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut overrides = HashMap::new();
+        super::read_map_each::<MatchOverride, _>(deserializer, |file, entry| {
+            let key = normalise_path(&file);
+            if key.is_empty() {
+                return;
+            }
+            if let MatchOverride::Matched(matched) = &entry
+                && !crate::api::is_video_id(&matched.video_id)
+            {
+                return;
+            }
+            overrides.insert(key, entry);
+        })?;
+        Ok(Self {
+            overrides,
+            revision: 0,
+            saved: 0,
+        })
+    }
+}
+
 impl LocalMatches {
     pub fn load() -> Self {
         Self::load_from(&matches_path())
@@ -61,29 +85,7 @@ impl LocalMatches {
 
     /// Reads valid overrides entry by entry so a bad line never drops the rest.
     pub fn load_from(path: &Path) -> Self {
-        let raw: HashMap<String, serde_json::Value> =
-            read_json_within(path, MAX_FILE_BYTES).unwrap_or_default();
-        let overrides = raw
-            .into_iter()
-            .filter_map(|(file, value)| {
-                let key = normalise_path(&file);
-                if key.is_empty() {
-                    return None;
-                }
-                let entry: MatchOverride = serde_json::from_value(value).ok()?;
-                if let MatchOverride::Matched(matched) = &entry
-                    && !crate::api::is_video_id(&matched.video_id)
-                {
-                    return None;
-                }
-                Some((key, entry))
-            })
-            .collect();
-        Self {
-            overrides,
-            revision: 0,
-            saved: 0,
-        }
+        read_json_within(path, MAX_FILE_BYTES).unwrap_or_default()
     }
 
     pub fn get(&self, path: &str) -> Option<&MatchOverride> {

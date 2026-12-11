@@ -4,7 +4,7 @@ use std::{collections::VecDeque, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{EPISODES_SAVES, data_dir, each_read, read_json_within};
+use super::{EPISODES_SAVES, data_dir, deserialize_each_vec, read_json_within};
 use crate::audio::{MAX_SPEED, MIN_SPEED};
 
 const PLACES_LIMIT: usize = 200;
@@ -49,12 +49,12 @@ pub struct Episodes {
 
 #[derive(Default, Deserialize)]
 struct Stored {
-    #[serde(default)]
-    places: Vec<serde_json::Value>,
-    #[serde(default)]
-    speeds: Vec<serde_json::Value>,
-    #[serde(default)]
-    listened: Vec<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_each_vec")]
+    places: Vec<PlaceEntry>,
+    #[serde(default, deserialize_with = "deserialize_each_vec")]
+    speeds: Vec<Kept<f32>>,
+    #[serde(default, deserialize_with = "deserialize_each_vec")]
+    listened: Vec<String>,
 }
 
 fn episodes_path() -> PathBuf {
@@ -151,22 +151,19 @@ impl Episodes {
 
     fn from_stored(stored: Stored) -> Self {
         let mut episodes = Self::default();
-        let places: Vec<PlaceEntry> = each_read(stored.places).collect();
-        for PlaceEntry { id, value, length } in places.into_iter().rev() {
+        for PlaceEntry { id, value, length } in stored.places.into_iter().rev() {
             if value.is_finite() && value >= START_SECS {
                 let len = length.filter(|l| l.is_finite() && *l > 0.0);
                 set_place(&mut episodes.places, &id, Some((value, len)));
             }
         }
-        let speeds: Vec<Kept<f32>> = each_read(stored.speeds).collect();
-        for Kept { id, value } in speeds.into_iter().rev() {
+        for Kept { id, value } in stored.speeds.into_iter().rev() {
             if value.is_finite() {
                 let speed = value.clamp(MIN_SPEED, MAX_SPEED);
                 set(&mut episodes.speeds, &id, Some(speed), SPEEDS_LIMIT);
             }
         }
-        let listened: Vec<String> = each_read(stored.listened).collect();
-        for id in listened.into_iter().rev() {
+        for id in stored.listened.into_iter().rev() {
             if !id.is_empty() {
                 set_listened_entry(&mut episodes.listened, &id, true);
             }

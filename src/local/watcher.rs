@@ -77,6 +77,7 @@ pub fn watch(folders: &[PathBuf], changed: impl Fn() + Send + 'static) -> Option
     let waiting = Arc::clone(&stop);
     let spawned = std::thread::Builder::new()
         .name("folder-watch".into())
+        .stack_size(256 * 1024)
         .spawn(move || wait_for_changes(waiting.0, &roots, changed));
     if let Err(e) = spawned {
         log::warn!("could not watch the music folders: {e}");

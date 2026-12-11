@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use super::{data_dir, partial, prune, read_json, touch, write_atomic};
-use crate::api::{Header, Page, Route, Section};
+use crate::api::{Header, Page, Route, Section, Track};
 
 /// Past this, those opened longest ago go: some 200 pages at their largest.
 const BUDGET: u64 = 50_000_000;
@@ -122,21 +122,161 @@ fn unkept(header: &mut Option<Header>) {
     }
 }
 
+// Compares two headers ignoring fields stripped from editable own playlists.
+fn header_alike(a: &Header, b: &Header) -> bool {
+    let Header {
+        label: la,
+        title: ta,
+        subtitle: sa,
+        meta: ma,
+        description: da,
+        thumb: tha,
+        round: ra,
+        banner: ba,
+        shuffle_playlist: spa,
+        radio_id: ria,
+        count: ca,
+        editable: ea,
+        privacy: pa,
+        saved: sva,
+        save_id: sia,
+        subscribed: suba,
+        channel_id: cha,
+        artist_id: aa,
+    } = a;
+    let Header {
+        label: lb,
+        title: tb,
+        subtitle: sb,
+        meta: mb,
+        description: db,
+        thumb: thb,
+        round: rb,
+        banner: bb,
+        shuffle_playlist: spb,
+        radio_id: rib,
+        count: cb,
+        editable: eb,
+        privacy: pb,
+        saved: svb,
+        save_id: sib,
+        subscribed: subb,
+        channel_id: chb,
+        artist_id: ab,
+    } = b;
+    let saved_a = (*sva).filter(|_| !*ea);
+    let saved_b = (*svb).filter(|_| !*eb);
+    let save_id_a = sia.as_deref().filter(|_| !*ea);
+    let save_id_b = sib.as_deref().filter(|_| !*eb);
+    la == lb
+        && ta == tb
+        && sa == sb
+        && ma == mb
+        && da == db
+        && tha == thb
+        && ra == rb
+        && ba == bb
+        && spa == spb
+        && ria == rib
+        && ca == cb
+        && pa == pb
+        && saved_a == saved_b
+        && save_id_a == save_id_b
+        && suba == subb
+        && cha == chb
+        && aa == ab
+}
+
+// Compares every kept track field without cloning, ignoring `set_video_id`.
+fn track_alike(a: &Track, b: &Track) -> bool {
+    let Track {
+        id: ia,
+        title: ta,
+        artists: ara,
+        album: ala,
+        duration: da,
+        thumb: tha,
+        track_nr: nra,
+        video: va,
+        upload: ua,
+        explicit: exa,
+        episode: epa,
+        set_video_id: _,
+    } = a;
+    let Track {
+        id: ib,
+        title: tb,
+        artists: arb,
+        album: alb,
+        duration: db,
+        thumb: thb,
+        track_nr: nrb,
+        video: vb,
+        upload: ub,
+        explicit: exb,
+        episode: epb,
+        set_video_id: _,
+    } = b;
+    ia == ib
+        && ta == tb
+        && ara == arb
+        && ala == alb
+        && da == db
+        && tha == thb
+        && nra == nrb
+        && va == vb
+        && ua == ub
+        && exa == exb
+        && epa == epb
+}
+
+fn section_alike(a: &Section, b: &Section) -> bool {
+    match (a, b) {
+        (
+            Section::Tracks {
+                title: ta,
+                tracks: tra,
+                mode: ma,
+                numbered: na,
+            },
+            Section::Tracks {
+                title: tb,
+                tracks: trb,
+                mode: mb,
+                numbered: nb,
+            },
+        ) => {
+            ta == tb
+                && ma == mb
+                && na == nb
+                && tra.len() == trb.len()
+                && tra.iter().zip(trb).all(|(x, y)| track_alike(x, y))
+        }
+        (
+            Section::Cards {
+                title: ta,
+                cards: ca,
+                layout: la,
+            },
+            Section::Cards {
+                title: tb,
+                cards: cb,
+                layout: lb,
+            },
+        ) => ta == tb && la == lb && ca == cb,
+        _ => false,
+    }
+}
+
 /// Whether two copies of a page differ only in what isn't kept, so a fresh
 /// one shows just as the disk's did.
 pub fn kept_alike(a: (&Option<Header>, &[Section]), b: (&Option<Header>, &[Section])) -> bool {
-    let kept = |(header, sections): (&Option<Header>, &[Section])| {
-        let mut header = header.clone();
-        unkept(&mut header);
-        let mut sections = sections.to_vec();
-        for section in &mut sections {
-            if let Section::Tracks { tracks, .. } = section {
-                tracks.iter_mut().for_each(|t| t.set_video_id = None);
-            }
-        }
-        (header, sections)
+    let headers = match (a.0, b.0) {
+        (Some(ha), Some(hb)) => header_alike(ha, hb),
+        (None, None) => true,
+        _ => false,
     };
-    kept(a) == kept(b)
+    headers && a.1.len() == b.1.len() && a.1.iter().zip(b.1).all(|(sa, sb)| section_alike(sa, sb))
 }
 
 /// Saves are numbered on the UI thread, so a late one never undoes a newer
@@ -147,8 +287,8 @@ struct Order {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
-/// Held only for a moment, as the UI thread takes it.
-static ASKED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+// Maps page filename to (latest ticket, in-flight count) so finished entries prune cleanly.
+static ASKED: LazyLock<Mutex<HashMap<String, (u64, u32)>>> = LazyLock::new(Default::default);
 /// Held through each save, so they reach the disk one at a time. Taken
 /// before `ASKED` wherever both are.
 static ORDER: LazyLock<Mutex<Order>> = LazyLock::new(|| {
@@ -220,11 +360,15 @@ pub fn worth_saving(page: &Page) -> bool {
     page.more.is_none() && tracks <= MOST_SONGS
 }
 
-/// Numbers a save of `route`'s page, in the order asked.
+// Numbers a save of `route` while holding `ASKED` so `remove_in` can't race it.
 pub fn page_ticket(route: &Route) -> u64 {
+    let name = file_name(route);
+    let mut asked = lock(&ASKED);
     let ticket = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
-    if let Some(name) = file_name(route) {
-        lock(&ASKED).insert(name, ticket);
+    if let Some(name) = name {
+        let entry = asked.entry(name).or_insert((0, 0));
+        entry.0 = ticket;
+        entry.1 += 1;
     }
     ticket
 }
@@ -284,7 +428,7 @@ fn load_in(
         return None;
     }
     let order = lock(&ORDER);
-    let pending = lock(&ASKED).get(&name) > order.done.get(&name);
+    let pending = lock(&ASKED).get(&name).map(|&(t, _)| t) > order.done.get(&name).copied();
     drop(order);
     if pending {
         return None;
@@ -317,15 +461,45 @@ fn save_in(dir: &Path, route: &Route, page: Option<Page>, ticket: u64, opts: Sav
         .and_then(|page| serde_json::to_vec(&Kept::from_page(page, &opts)).ok())
         .filter(|json| json.len() <= LARGEST);
     let mut order = lock(&ORDER);
+    if ticket <= order.dropped {
+        return;
+    }
+    // Drops tracking entries once the last in-flight ticket for this page finishes.
+    let finish = |order: &mut Order| {
+        let mut asked = lock(&ASKED);
+        let prune_entry = match asked.get_mut(&name) {
+            Some((_, in_flight)) => {
+                *in_flight = in_flight.saturating_sub(1);
+                *in_flight == 0
+            }
+            None => true,
+        };
+        if prune_entry {
+            asked.remove(&name);
+            order.done.remove(&name);
+            let asked_cap = asked.capacity();
+            if asked_cap > 64 && asked.len().saturating_mul(4) <= asked_cap {
+                asked.shrink_to_fit();
+            }
+            let done_cap = order.done.capacity();
+            if done_cap > 64 && order.done.len().saturating_mul(4) <= done_cap {
+                order.done.shrink_to_fit();
+            }
+        }
+    };
     // A newer one is on its way.
-    let superseded = lock(&ASKED).get(&name).is_some_and(|&asked| asked > ticket);
-    if ticket <= order.dropped || superseded {
+    let superseded = lock(&ASKED)
+        .get(&name)
+        .is_some_and(|&(asked, _)| asked > ticket);
+    if superseded {
+        finish(&mut order);
         return;
     }
     let path = dir.join(&name);
-    order.done.insert(name, ticket);
+    order.done.insert(name.clone(), ticket);
     let Some(json) = json else {
         let _ = fs::remove_file(&path);
+        finish(&mut order);
         return;
     };
     let added = match fs::read(&path) {
@@ -338,10 +512,14 @@ fn save_in(dir: &Path, route: &Route, page: Option<Page>, ticket: u64, opts: Sav
                         && k.region.as_deref() == opts.region
                 }) =>
         {
+            finish(&mut order);
             return;
         }
         // Unchanged refreshes carry a newer `fetched_at`, so they rewrite the envelope.
-        Ok(saved) if saved == json => return,
+        Ok(saved) if saved == json => {
+            finish(&mut order);
+            return;
+        }
         Ok(_) => false,
         Err(_) => true,
     };
@@ -352,15 +530,20 @@ fn save_in(dir: &Path, route: &Route, page: Option<Page>, ticket: u64, opts: Sav
     } else if added {
         prune(dir, BUDGET, None, |p| fs::remove_file(p).is_ok(), is_page);
     }
+    finish(&mut order);
 }
 
 /// Deleted off the UI thread, renamed aside first, else marked stale so
 /// none loads until they are gone.
 fn remove_in(dir: &Path) {
     let mut order = lock(&ORDER);
-    order.dropped = NEXT.load(Ordering::Relaxed);
     order.done.clear();
-    lock(&ASKED).clear();
+    order.done.shrink_to_fit();
+    let mut asked = lock(&ASKED);
+    order.dropped = NEXT.load(Ordering::Relaxed);
+    asked.clear();
+    asked.shrink_to_fit();
+    drop(asked);
     let old = partial(dir, "old");
     if fs::rename(dir, &old).is_ok() {
         // Any stale pages went with it.
@@ -417,7 +600,7 @@ fn sweep_in(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{QueueMode, Track};
+    use crate::api::QueueMode;
 
     fn page(title: &str, songs: usize) -> Page {
         let track = Track {

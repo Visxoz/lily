@@ -41,15 +41,12 @@ impl Serialize for AutomixMemory {
 impl<'de> Deserialize<'de> for AutomixMemory {
     /// Decodes each entry individually so one damaged record drops only itself.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = HashMap::<String, serde_json::Value>::deserialize(deserializer)?;
-        let mut files = HashMap::with_capacity(raw.len().min(Self::LIMIT));
-        for (key, value) in raw {
-            if let Ok(entry) = serde_json::from_value::<Entry>(value)
-                && entry.bytes > 0
-            {
+        let mut files = HashMap::new();
+        super::read_map_each::<Entry, _>(deserializer, |key, entry| {
+            if entry.bytes > 0 {
                 files.insert(key, entry);
             }
-        }
+        })?;
         if files.len() > Self::LIMIT {
             let mut order: Vec<(u64, String)> =
                 files.iter().map(|(k, e)| (e.used, k.clone())).collect();

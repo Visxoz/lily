@@ -38,14 +38,12 @@ impl Serialize for Versions {
 
 impl<'de> Deserialize<'de> for Versions {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = HashMap::<String, serde_json::Value>::deserialize(deserializer)?;
-        let mut picks: HashMap<String, Pick> = raw
-            .into_iter()
-            .filter_map(|(id, value)| {
-                let pick: Pick = serde_json::from_value(value).ok()?;
-                (!id.is_empty() && pick.version.id != id).then_some((id, pick))
-            })
-            .collect();
+        let mut picks = HashMap::new();
+        super::read_map_each::<Pick, _>(deserializer, |id, pick| {
+            if !id.is_empty() && pick.version.id != id {
+                picks.insert(id, pick);
+            }
+        })?;
         if picks.len() > LIMIT {
             let mut by_age: Vec<(i64, String)> =
                 picks.iter().map(|(k, v)| (v.picked, k.clone())).collect();

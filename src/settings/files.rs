@@ -4,7 +4,7 @@
 
 use std::{
     fs::File,
-    io::{self, Read},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, PoisonError,
@@ -74,40 +74,97 @@ pub fn write_atomic_parts(
     result
 }
 
-/// A temporary file beside `path`, its own for each write.
+// Builds a unique temp path next to `path` tagged with PID so other processes can't collide.
 pub fn partial(path: &Path, extension: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    path.with_extension(format!("{n}.{extension}"))
+    path.with_extension(format!("{}-{n}.{extension}", std::process::id()))
+}
+
+// Tells I/O failures apart from oversized or corrupt JSON so healthy files aren't moved aside.
+#[derive(Debug)]
+pub enum ReadJsonError {
+    Io(io::Error),
+    TooLarge,
+    Invalid(serde_json::Error),
+}
+
+// Streams JSON from `path` up to `max` bytes without buffering the raw file twice.
+pub fn try_read_json_within<T: DeserializeOwned>(
+    path: &Path,
+    max: u64,
+) -> Result<T, ReadJsonError> {
+    let file = File::open(path).map_err(ReadJsonError::Io)?;
+    if file.metadata().map_err(ReadJsonError::Io)?.len() > max {
+        return Err(ReadJsonError::TooLarge);
+    }
+    let mut reader = BufReader::new(file.take(max.saturating_add(1)));
+    let buf = reader.fill_buf().map_err(ReadJsonError::Io)?;
+    if buf.starts_with(b"\xEF\xBB\xBF") {
+        reader.consume(3);
+    }
+    match serde_json::from_reader(&mut reader) {
+        Ok(value) => {
+            if reader.get_ref().limit() == 0 {
+                Err(ReadJsonError::TooLarge)
+            } else {
+                Ok(value)
+            }
+        }
+        Err(err) if err.is_io() => Err(ReadJsonError::Io(err.into())),
+        Err(_) if reader.get_ref().limit() == 0 => Err(ReadJsonError::TooLarge),
+        Err(err) => Err(ReadJsonError::Invalid(err)),
+    }
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    let file = File::open(path).ok()?;
+    serde_json::from_reader(BufReader::new(file)).ok()
 }
 
-/// `read_json`, but `None` for a file over `max` bytes, as one that large
-/// isn't ours.
+// Same as `read_json`, returning `None` for files larger than `max` bytes.
 pub(crate) fn read_json_within<T: DeserializeOwned>(path: &Path, max: u64) -> Option<T> {
-    let mut json = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(max + 1)
-        .read_to_end(&mut json)
-        .ok()?;
-    (json.len() as u64 <= max)
-        .then(|| serde_json::from_slice(&json).ok())
-        .flatten()
+    try_read_json_within(path, max).ok()
 }
 
-/// Returns whether it was saved; `what` names it in the warning.
-pub(crate) fn save_json(path: &Path, value: &impl Serialize, what: &str) -> bool {
-    let written = serde_json::to_vec(value)
-        .map_err(io::Error::other)
-        .and_then(|json| write_atomic(path, &json));
+pub(super) fn try_write_json<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    pretty: bool,
+) -> io::Result<()> {
+    write_atomic_parts(path, |file| {
+        let mut writer = BufWriter::new(file);
+        let written = if pretty {
+            serde_json::to_writer_pretty(&mut writer, value)
+        } else {
+            serde_json::to_writer(&mut writer, value)
+        };
+        written.map_err(io::Error::other)?;
+        writer.flush()
+    })
+}
+
+// Writes compact JSON atomically via a buffered temp file and logs a warning if it fails.
+pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T, what: &str) -> bool {
+    let written = try_write_json(path, value, false);
     if let Err(e) = &written {
         log::warn!("could not save {what}: {e}");
     }
     written.is_ok()
+}
+
+// Writes pretty JSON atomically via a buffered temp file and logs a warning if it fails.
+pub fn write_json_pretty<T: Serialize + ?Sized>(path: &Path, value: &T, what: &str) -> bool {
+    let written = try_write_json(path, value, true);
+    if let Err(e) = &written {
+        log::warn!("could not save {what}: {e}");
+    }
+    written.is_ok()
+}
+
+/// Returns whether it was saved; `what` names it in the warning.
+pub(crate) fn save_json(path: &Path, value: &impl Serialize, what: &str) -> bool {
+    write_json(path, value, what)
 }
 
 /// Deletes through `remove` the files in `dir` that `counts` takes, first any

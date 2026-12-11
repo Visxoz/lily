@@ -1,14 +1,14 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::RandomState},
-    fs::File,
     hash::{BuildHasher, Hasher},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use crate::i18n::tr;
@@ -42,9 +42,10 @@ pub use blocked::{Blocked, BlockedSongs, ExplicitFilter, Listed, leave_out_match
 pub use episodes::Episodes;
 pub use files::{
     AUTOMIX_SAVES, EPISODES_SAVES, HISTORY_SAVES, LIBRARY_ARTISTS_SAVES, LOCAL_LIBRARY_SAVES,
-    LOCAL_MATCHES_SAVES, LYRICS_PICKS_SAVES, SEGMENTS_SAVES, SESSION_SAVES, SONG_VERSIONS_SAVES,
-    VERSIONS_SAVES, data_dir, etag_is_valid, move_data_dir, partial, prune, read_etag,
-    remove_old_cookie, touch, write_atomic, write_atomic_parts, write_etag,
+    LOCAL_MATCHES_SAVES, LYRICS_PICKS_SAVES, ReadJsonError, SEGMENTS_SAVES, SESSION_SAVES,
+    SONG_VERSIONS_SAVES, VERSIONS_SAVES, data_dir, etag_is_valid, move_data_dir, partial, prune,
+    read_etag, remove_old_cookie, touch, try_read_json_within, write_atomic, write_atomic_parts,
+    write_etag, write_json_pretty,
 };
 pub(crate) use files::{read_json, read_json_within, save_json};
 pub use history::History;
@@ -77,12 +78,13 @@ struct Backup<S> {
     settings: S,
 }
 
-/// A settings file's fields, each read on its own.
-pub type Fields = serde_json::Map<String, serde_json::Value>;
+// Raw top-level JSON fields kept unparsed so each setting streams straight from its slice.
+pub type Fields = HashMap<String, Box<RawValue>>;
 
 const BACKUP_APP: &str = "Lily";
 const BACKUP_VERSION: u32 = 1;
 const BACKUP_MAX: u64 = 1_000_000;
+const SETTINGS_MAX: u64 = 16 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowGeometry {
@@ -263,13 +265,160 @@ pub const fn mb_bytes(mb: u32) -> u64 {
     mb as u64 * 1_000_000
 }
 
-/// A saved list's entries that read, one by one, so one that won't loses only itself.
-fn each_read<T: serde::de::DeserializeOwned>(
-    stored: Vec<serde_json::Value>,
-) -> impl Iterator<Item = T> {
-    stored
-        .into_iter()
-        .filter_map(|entry| serde_json::from_value(entry).ok())
+// Deserializes Settings directly from raw JSON field slices with zero Value round-trips.
+fn deserialize_fields<'de, I>(entries: I) -> Result<Settings, serde_json::Error>
+where
+    I: IntoIterator<Item = (&'de str, &'de str)>,
+{
+    struct RawMap<I>(I);
+
+    struct RawAccess<'de, I> {
+        iter: I,
+        value: Option<&'de str>,
+    }
+
+    impl<'de, I> serde::de::MapAccess<'de> for RawAccess<'de, I>
+    where
+        I: Iterator<Item = (&'de str, &'de str)>,
+    {
+        type Error = serde_json::Error;
+
+        fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+        where
+            K: serde::de::DeserializeSeed<'de>,
+        {
+            match self.iter.next() {
+                Some((k, v)) => {
+                    self.value = Some(v);
+                    seed.deserialize(serde::de::value::BorrowedStrDeserializer::new(k))
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+
+        fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+        where
+            V: serde::de::DeserializeSeed<'de>,
+        {
+            let raw = self
+                .value
+                .take()
+                .ok_or_else(|| serde::de::Error::custom("value requested before key"))?;
+            let mut de = serde_json::Deserializer::from_str(raw);
+            let val = seed.deserialize(&mut de)?;
+            de.end()?;
+            Ok(val)
+        }
+    }
+
+    impl<'de, I> serde::Deserializer<'de> for RawMap<I>
+    where
+        I: Iterator<Item = (&'de str, &'de str)>,
+    {
+        type Error = serde_json::Error;
+
+        fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+        where
+            V: serde::de::Visitor<'de>,
+        {
+            visitor.visit_map(RawAccess {
+                iter: self.0,
+                value: None,
+            })
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    Settings::deserialize(RawMap(entries.into_iter()))
+}
+
+// Streams a JSON array one raw element at a time so bad entries drop alone.
+pub(super) fn read_seq_each<'de, T, D>(
+    deserializer: D,
+    on_item: impl FnMut(T),
+) -> Result<(), D::Error>
+where
+    T: serde::de::DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    struct EachVisitor<T, F>(std::marker::PhantomData<T>, F);
+
+    impl<'de, T, F> serde::de::Visitor<'de> for EachVisitor<T, F>
+    where
+        T: serde::de::DeserializeOwned,
+        F: FnMut(T),
+    {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a sequence")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+            while let Some(raw) = seq.next_element::<Box<serde_json::value::RawValue>>()? {
+                if let Ok(item) = serde_json::from_str::<T>(raw.get()) {
+                    (self.1)(item);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    deserializer.deserialize_seq(EachVisitor(std::marker::PhantomData, on_item))
+}
+
+// Streams a JSON array into a Vec while skipping entries that fail to decode.
+pub(super) fn deserialize_each_vec<'de, T, D>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    T: serde::de::DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    let mut out = Vec::new();
+    read_seq_each(deserializer, |item| out.push(item))?;
+    Ok(out)
+}
+
+// Streams a JSON object one raw value at a time so bad entries drop alone.
+pub(super) fn read_map_each<'de, T, D>(
+    deserializer: D,
+    on_entry: impl FnMut(String, T),
+) -> Result<(), D::Error>
+where
+    T: serde::de::DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    struct MapEachVisitor<T, F>(std::marker::PhantomData<T>, F);
+
+    impl<'de, T, F> serde::de::Visitor<'de> for MapEachVisitor<T, F>
+    where
+        T: serde::de::DeserializeOwned,
+        F: FnMut(String, T),
+    {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
+            while let Some((key, raw)) =
+                map.next_entry::<String, Box<serde_json::value::RawValue>>()?
+            {
+                if let Ok(val) = serde_json::from_str::<T>(raw.get()) {
+                    (self.1)(key, val);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    deserializer.deserialize_map(MapEachVisitor(std::marker::PhantomData, on_entry))
 }
 
 /// Trimmed name, or `None` when nothing is left.
@@ -429,8 +578,8 @@ impl<'de> Deserialize<'de> for PlaylistFolder {
         struct Raw {
             id: String,
             name: String,
-            #[serde(default)]
-            playlists: Vec<serde_json::Value>,
+            #[serde(default, deserialize_with = "deserialize_each_vec")]
+            playlists: Vec<crate::api::Card>,
         }
         let raw = Raw::deserialize(deserializer)?;
         let id = raw.id.trim().to_owned();
@@ -439,11 +588,10 @@ impl<'de> Deserialize<'de> for PlaylistFolder {
         }
         let name =
             trimmed_name(&raw.name).ok_or_else(|| serde::de::Error::custom("empty folder name"))?;
-        let playlists = each_read(raw.playlists).collect();
         Ok(Self {
             id,
             name,
-            playlists,
+            playlists: raw.playlists,
         })
     }
 }
@@ -653,21 +801,16 @@ fn content_region_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<
 fn library_sorts<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<HashMap<crate::api::LibraryList, crate::api::LibrarySort>, D::Error> {
-    let stored = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
     let mut kept = HashMap::new();
-    for (list_raw, sort_raw) in stored {
-        let Ok(list) =
-            serde_json::from_value::<crate::api::LibraryList>(serde_json::Value::String(list_raw))
-        else {
-            continue;
-        };
-        let Ok(sort) = serde_json::from_value::<crate::api::LibrarySort>(sort_raw) else {
-            continue;
+    read_map_each::<crate::api::LibrarySort, _>(d, |list_raw, sort| {
+        let key_de = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&list_raw);
+        let Ok(list) = crate::api::LibraryList::deserialize(key_de) else {
+            return;
         };
         if list.sorts().contains(&sort) {
             kept.insert(list, sort);
         }
-    }
+    })?;
     Ok(kept)
 }
 
@@ -676,22 +819,34 @@ fn playlist_folders<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Vec<PlaylistFolder>, D::Error> {
     let mut seen = HashSet::new();
-    Ok(each_read::<PlaylistFolder>(Vec::deserialize(d)?)
-        .filter(|f| seen.insert(f.id.clone()))
-        .collect())
+    let mut out = Vec::new();
+    read_seq_each::<PlaylistFolder, _>(d, |folder| {
+        if seen.insert(folder.id.clone()) {
+            out.push(folder);
+        }
+    })?;
+    Ok(out)
 }
 
 fn string_set<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashSet<String>, D::Error> {
-    Ok(each_read::<String>(Vec::deserialize(d)?)
-        .filter(|s| !s.is_empty())
-        .collect())
+    let mut out = HashSet::new();
+    read_seq_each::<String, _>(d, |s| {
+        if !s.is_empty() {
+            out.insert(s);
+        }
+    })?;
+    Ok(out)
 }
 
 /// Unknown SponsorBlock categories from newer builds drop only themselves.
 fn sponsor_block_categories<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<HashSet<crate::sponsorblock::SegmentCategory>, D::Error> {
-    Ok(each_read(Vec::deserialize(d)?).collect())
+    let mut out = HashSet::new();
+    read_seq_each(d, |cat| {
+        out.insert(cat);
+    })?;
+    Ok(out)
 }
 
 /// A size Settings doesn't offer, as from a hand edit, is the default.
@@ -774,15 +929,15 @@ fn preset_name(name: &str) -> Option<String> {
 
 /// Each preset read on its own, so one that won't loses only itself.
 fn eq_presets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<EqPreset>, D::Error> {
-    Ok(each_read(Vec::deserialize(d)?)
-        .filter_map(|preset: EqPreset| {
-            Some(EqPreset {
-                name: preset_name(&preset.name)?,
-                ..preset
-            })
-        })
-        .take(MAX_EQ_PRESETS)
-        .collect())
+    let mut out = Vec::new();
+    read_seq_each::<EqPreset, _>(d, |preset| {
+        if out.len() < MAX_EQ_PRESETS
+            && let Some(name) = preset_name(&preset.name)
+        {
+            out.push(EqPreset { name, ..preset });
+        }
+    })?;
+    Ok(out)
 }
 
 /// Devices kept a correction, the oldest dropped past it.
@@ -804,17 +959,18 @@ const MAX_DEVICE_ID: usize = 512;
 
 /// Each correction read on its own, keeping the newest for each device.
 fn headphones<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Headphones>, D::Error> {
-    let mut stored: Vec<serde_json::Value> = Vec::deserialize(d)?;
-    stored.reverse();
+    let mut valid = Vec::new();
+    read_seq_each::<Headphones, _>(d, |fix| {
+        if fix.name.len() <= crate::autoeq::MAX_NAME && fix.device.len() <= MAX_DEVICE_ID {
+            valid.push(fix);
+        }
+    })?;
     let mut kept: Vec<Headphones> = Vec::new();
-    for fix in each_read::<Headphones>(stored) {
+    for fix in valid.into_iter().rev() {
         if kept.len() == MAX_HEADPHONES {
             break;
         }
-        if fix.name.len() <= crate::autoeq::MAX_NAME
-            && fix.device.len() <= MAX_DEVICE_ID
-            && !kept.iter().any(|k| k.device == fix.device)
-        {
+        if !kept.iter().any(|k| k.device == fix.device) {
             kept.push(fix);
         }
     }
@@ -909,67 +1065,71 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read(settings_path())
-            .map(|json| Self::parse(&json))
-            .unwrap_or_default()
-    }
-
-    fn parse(json: &[u8]) -> Self {
-        match serde_json::from_slice(json) {
-            Ok(serde_json::Value::Object(file)) => {
-                let incoming = file.clone();
-                Self::read(file, &incoming, &Fields::new())
+        match try_read_json_within::<Fields>(&settings_path(), SETTINGS_MAX) {
+            Ok(file) => Self::read(&file, None, &Fields::new()),
+            Err(ReadJsonError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(ReadJsonError::Invalid(e)) => {
+                log::warn!("settings.json could not be read ({e}); using the defaults");
+                Self::default()
             }
-            _ => {
+            Err(_) => {
                 log::warn!("settings.json could not be read; using the defaults");
                 Self::default()
             }
         }
     }
 
-    /// Each setting on its own, so one that won't read (a hand edit, a newer
-    /// version's choice) falls back alone, to `base`'s value or the default,
-    /// never taking an opt-out such as `youtube_history` with it.
-    fn read(mut file: Fields, incoming: &Fields, base: &Fields) -> Self {
-        // Before 0.1.5 there was only a Premium audio switch, whose off is Normal.
-        if !incoming.contains_key("quality") && incoming.get("premium_audio") == Some(&false.into())
-        {
-            file.insert("quality".into(), "normal".into());
+    #[cfg(test)]
+    fn parse(json: &[u8]) -> Self {
+        match serde_json::from_slice::<Fields>(json) {
+            Ok(file) => Self::read(&file, None, &Fields::new()),
+            Err(_) => Self::default(),
         }
-        // Each field reads on its own, so a whole file that reads is what the loop would keep.
-        let mut settings = Self::deserialize(&file).unwrap_or_else(|_| {
-            let mut kept = serde_json::Map::new();
-            for (key, value) in file {
-                kept.insert(key.clone(), value);
-                if Self::deserialize(&kept).is_err() {
-                    log::warn!("setting {key} could not be read");
-                    match base.get(&key) {
-                        Some(value) => kept.insert(key, value.clone()),
-                        None => kept.remove(&key),
-                    };
+    }
+
+    // Decodes each field independently so one bad setting falls back alone to `base` or default.
+    fn read(file: &Fields, incoming: Option<&Fields>, base: &Fields) -> Self {
+        let src = incoming.unwrap_or(file);
+        let raw_bool = |map: &Fields, key: &str| -> Option<bool> {
+            serde_json::from_str::<bool>(map.get(key)?.get()).ok()
+        };
+        // Check legacy migration flags right off the raw slices before decoding.
+        let migrate_quality =
+            !src.contains_key("quality") && raw_bool(src, "premium_audio") == Some(false);
+        let migrate_albums =
+            !src.contains_key("library_sorts") && raw_bool(src, "albums_by_artist") == Some(true);
+        let migrate_lyrics = (!src.contains_key("lyrics_translation"))
+            .then(|| raw_bool(src, "lyrics_translations"))
+            .flatten();
+        // Fast path decodes the whole map once; fallback checks each key solo in O(n).
+        let mut settings = deserialize_fields(file.iter().map(|(k, v)| (k.as_str(), v.get())))
+            .unwrap_or_else(|_| {
+                let mut kept: Vec<(&str, &str)> = Vec::with_capacity(file.len());
+                for (key, raw) in file {
+                    if deserialize_fields([(key.as_str(), raw.get())]).is_ok() {
+                        kept.push((key.as_str(), raw.get()));
+                    } else {
+                        log::warn!("setting {key} could not be read");
+                        if let Some(fallback) = base.get(key) {
+                            kept.push((key.as_str(), fallback.get()));
+                        }
+                    }
                 }
-            }
-            Self::deserialize(&kept).unwrap_or_default()
-        });
-        // One-time migration: old `albums_by_artist` seeds Library's album sort when `library_sorts` is absent.
-        if !incoming.contains_key("library_sorts")
-            && incoming.get("albums_by_artist") == Some(&true.into())
-        {
+                deserialize_fields(kept).unwrap_or_default()
+            });
+        if migrate_quality {
+            settings.quality = Quality::Normal;
+        }
+        if migrate_albums {
             settings.library_sorts.insert(
                 crate::api::LibraryList::Albums,
                 crate::api::LibrarySort::Artist,
             );
         }
-        // Migrate legacy boolean `lyrics_translations` when `lyrics_translation` isn't present.
-        if !incoming.contains_key("lyrics_translation") {
-            match incoming
-                .get("lyrics_translations")
-                .and_then(|v| v.as_bool())
-            {
-                Some(true) => settings.lyrics_translation = LyricsTranslation::Under,
-                Some(false) => settings.lyrics_translation = LyricsTranslation::Off,
-                None => {}
-            }
+        match migrate_lyrics {
+            Some(true) => settings.lyrics_translation = LyricsTranslation::Under,
+            Some(false) => settings.lyrics_translation = LyricsTranslation::Off,
+            None => {}
         }
         settings.lyrics_translations = settings.lyrics_translation.is_on();
         // The app divides by it, so it must agree with the player's.
@@ -1019,15 +1179,15 @@ impl Settings {
     /// A backup's settings over these, read as `load` does; any it lacks or
     /// that won't read stay.
     pub fn with_backup(&self, fields: Fields) -> Settings {
-        let base = match serde_json::to_value(self) {
-            Ok(serde_json::Value::Object(file)) => file,
-            _ => Fields::new(),
-        };
+        let base: Fields = serde_json::to_string(self)
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
         let mut file = base.clone();
         for (key, value) in &fields {
             file.insert(key.clone(), value.clone());
         }
-        self.restoring(Self::read(file, &fields, &base))
+        self.restoring(Self::read(&file, Some(&fields), &base))
     }
 
     /// True if `fields` names at least one key this version of Lily reads.
@@ -1035,7 +1195,11 @@ impl Settings {
         if fields.is_empty() {
             return false;
         }
-        let Ok(serde_json::Value::Object(known)) = serde_json::to_value(Settings::default()) else {
+        let Ok(json) = serde_json::to_string(&Settings::default()) else {
+            return false;
+        };
+        let Ok(known) = serde_json::from_str::<HashMap<String, serde::de::IgnoredAny>>(&json)
+        else {
             return false;
         };
         fields
@@ -1054,22 +1218,31 @@ impl Settings {
 
     /// A backup file's settings, or why it isn't one.
     pub fn read_backup(path: &Path) -> Result<Fields, String> {
-        let mut json = Vec::new();
         // A backup is a few KB, so never more than 1 MB is read.
-        File::open(path)
-            .and_then(|file| file.take(BACKUP_MAX + 1).read_to_end(&mut json))
-            .map_err(|e| tr!("Couldn't read the file: {}", e))?;
-        if json.len() as u64 > BACKUP_MAX {
-            return Err(tr!("This file is too large to be a settings backup.").into());
-        }
-        Self::from_backup(&json).map_err(Into::into)
+        let backup: Backup<Fields> = match try_read_json_within(path, BACKUP_MAX) {
+            Ok(backup) => backup,
+            Err(ReadJsonError::Io(e)) => return Err(tr!("Couldn't read the file: {}", e)),
+            Err(ReadJsonError::TooLarge) => {
+                return Err(tr!("This file is too large to be a settings backup.").into());
+            }
+            Err(ReadJsonError::Invalid(_)) => {
+                return Err(tr!("This file isn't a Lily settings backup.").into());
+            }
+        };
+        Self::validate_backup(backup).map_err(Into::into)
     }
 
+    #[cfg(test)]
     fn from_backup(json: &[u8]) -> Result<Fields, &'static str> {
-        let backup = serde_json::from_slice::<Backup<Fields>>(json)
-            .ok()
-            .filter(|b| b.app == BACKUP_APP && b.version > 0)
-            .ok_or(tr!("This file isn't a Lily settings backup."))?;
+        let backup: Backup<Fields> = serde_json::from_slice(json)
+            .map_err(|_| tr!("This file isn't a Lily settings backup."))?;
+        Self::validate_backup(backup)
+    }
+
+    fn validate_backup(backup: Backup<Fields>) -> Result<Fields, &'static str> {
+        if backup.app != BACKUP_APP || backup.version == 0 {
+            return Err(tr!("This file isn't a Lily settings backup."));
+        }
         if backup.version > BACKUP_VERSION {
             return Err(tr!("This backup is from a newer version of Lily."));
         }
@@ -1255,14 +1428,12 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        // Pretty, as people open this file to look at it.
-        let result = std::fs::create_dir_all(data_dir()).and_then(|()| {
-            let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-            write_atomic(&settings_path(), &json)
-        });
-        if let Err(e) = result {
+        if let Err(e) = std::fs::create_dir_all(data_dir()) {
             log::warn!("could not save settings: {e}");
+            return;
         }
+        // Pretty, as people open this file to look at it.
+        write_json_pretty(&settings_path(), self, "settings");
     }
 }
 
@@ -1680,14 +1851,14 @@ mod tests {
             r#"{"app": "Lily", "version": 1, "settings": {"unknown_key": 1, "other": true}}"#,
         ] {
             assert_eq!(
-                Settings::from_backup(json.as_bytes()),
-                Err(tr!("This file isn't a Lily settings backup.")),
+                Settings::from_backup(json.as_bytes()).err(),
+                Some(tr!("This file isn't a Lily settings backup.")),
                 "{json}"
             );
         }
         assert_eq!(
-            Settings::from_backup(br#"{"app": "Lily", "version": 2, "settings": {}}"#),
-            Err(tr!("This backup is from a newer version of Lily.")),
+            Settings::from_backup(br#"{"app": "Lily", "version": 2, "settings": {}}"#).err(),
+            Some(tr!("This backup is from a newer version of Lily.")),
         );
         assert!(
             Settings::from_backup(

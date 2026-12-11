@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::{Card, CardKind, Track};
 
 /// First pinned first. Tens at most, so a scan answers whether one is pinned.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(from = "Vec<serde_json::Value>")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Pins {
     cards: Vec<Card>,
 }
@@ -26,22 +25,24 @@ enum Saved<C, T> {
 
 impl Serialize for Pins {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.cards.iter().map(|card| match &card.track {
+        serializer.collect_seq(self.cards.iter().map(|card| match card.track.as_deref() {
             Some(song) if card.kind == CardKind::Song => Saved::Song { song },
             _ => Saved::Card(card),
         }))
     }
 }
 
-impl From<Vec<serde_json::Value>> for Pins {
-    fn from(saved: Vec<serde_json::Value>) -> Self {
-        super::each_read(saved)
-            .map(|pin| match pin {
-                Saved::<Card, Track>::Song { song } => Card::song(&song),
+impl<'de> Deserialize<'de> for Pins {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut pins = Self::default();
+        super::read_seq_each(deserializer, |pin: Saved<Card, Track>| {
+            pins.add(match pin {
+                Saved::Song { song } => Card::song(&song),
                 Saved::Card(card) => card,
                 Saved::Id(id) => Card::bare(CardKind::Playlist, id, ""),
-            })
-            .collect()
+            });
+        })?;
+        Ok(pins)
     }
 }
 

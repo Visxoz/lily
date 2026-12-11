@@ -4,8 +4,7 @@
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
-    fs::File,
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime},
@@ -13,7 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{data_dir, write_atomic};
+use super::{ReadJsonError, data_dir, files::try_write_json, try_read_json_within};
 use crate::api::{
     self, ArtistRef, Card, CardKind, ReplayMonth, ReplayPeriod, Track,
     import::MAX_ROWS,
@@ -64,29 +63,76 @@ fn hours_empty(hours: &[Tally; 24]) -> bool {
 
 /// Reads either a JSON array (up to 24 tallies) or a sparse map `{"0": Tally, ...}`.
 fn hours_array<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[Tally; 24], D::Error> {
-    let mut out = [Tally::default(); 24];
-    let raw = serde_json::Value::deserialize(d)?;
-    match raw {
-        serde_json::Value::Array(items) => {
-            for (slot, value) in out.iter_mut().zip(items) {
-                if let Ok(tally) = serde_json::from_value(value) {
-                    *slot = tally;
-                }
-            }
+    struct HoursVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for HoursVisitor {
+        type Value = [Tally; 24];
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array or map of hourly tallies")
         }
-        serde_json::Value::Object(map) => {
-            for (key, value) in map {
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = [Tally::default(); 24];
+            let mut idx = 0;
+            while let Some(raw) = seq.next_element::<Box<serde_json::value::RawValue>>()? {
+                if idx < 24
+                    && let Ok(tally) = serde_json::from_str::<Tally>(raw.get())
+                {
+                    out[idx] = tally;
+                }
+                idx += 1;
+            }
+            Ok(out)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = [Tally::default(); 24];
+            while let Some((key, raw)) =
+                map.next_entry::<String, Box<serde_json::value::RawValue>>()?
+            {
                 if let Ok(hour) = key.parse::<usize>()
                     && hour < 24
-                    && let Ok(tally) = serde_json::from_value(value)
+                    && let Ok(tally) = serde_json::from_str::<Tally>(raw.get())
                 {
                     out[hour] = tally;
                 }
             }
+            Ok(out)
         }
-        _ => {}
+
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok([Tally::default(); 24])
+        }
+
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok([Tally::default(); 24])
+        }
+
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok([Tally::default(); 24])
+        }
+
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok([Tally::default(); 24])
+        }
+
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok([Tally::default(); 24])
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok([Tally::default(); 24])
+        }
     }
-    Ok(out)
+
+    d.deserialize_any(HoursVisitor)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1112,6 +1158,11 @@ fn load(path: &Path) -> io::Result<Replay> {
     Ok(replay)
 }
 
+// Streams Replay JSON straight to a temp file and renames it into place.
+fn write(path: &Path, replay: &Replay) -> io::Result<()> {
+    try_write_json(path, replay, false)
+}
+
 fn save(path: &Path) -> io::Result<()> {
     let _file = lock(&FILE);
     let plays = std::mem::take(&mut *lock(&UNSAVED));
@@ -1120,8 +1171,7 @@ fn save(path: &Path) -> io::Result<()> {
     }
     let written = read(path).and_then(|mut replay| {
         replay.merge(&plays);
-        let json = serde_json::to_vec(&replay).map_err(io::Error::other)?;
-        write_atomic(path, &json)
+        write(path, &replay)
     });
     if written.is_err() {
         lock(&UNSAVED).absorb(plays);
@@ -1143,9 +1193,7 @@ fn save_import(
     if !added && plays.is_empty() {
         return Ok(false);
     }
-    let written = serde_json::to_vec(&replay)
-        .map_err(io::Error::other)
-        .and_then(|json| write_atomic(path, &json));
+    let written = write(path, &replay);
     if written.is_err() {
         lock(&UNSAVED).absorb(plays);
     }
@@ -1161,20 +1209,15 @@ fn clear(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Empty without a file; one that won't read is set aside rather than saved
-/// over, as it may hold years of plays.
+// Returns default when missing, propagates I/O errors untouched, and moves corrupt files aside.
 fn read(path: &Path) -> io::Result<Replay> {
-    let mut json = Vec::new();
-    match File::open(path) {
-        Ok(file) => file.take(MOST_BYTES + 1).read_to_end(&mut json).map(drop)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Replay::default()),
-        Err(e) => return Err(e),
-    }
-    let replay = (json.len() as u64 <= MOST_BYTES)
-        .then(|| serde_json::from_slice(&json).ok())
-        .flatten();
-    if let Some(replay) = replay {
-        return Ok(replay);
+    match try_read_json_within(path, MOST_BYTES) {
+        Ok(replay) => return Ok(replay),
+        Err(ReadJsonError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Replay::default());
+        }
+        Err(ReadJsonError::Io(e)) => return Err(e),
+        Err(ReadJsonError::TooLarge | ReadJsonError::Invalid(_)) => {}
     }
     // Named by the time, so a later one never replaces it.
     let secs =

@@ -72,13 +72,19 @@ fn picks_path() -> PathBuf {
     data_dir().join("lyrics-picks.json")
 }
 
+impl<'de> Deserialize<'de> for LyricsPicks {
+    // Streams picks one raw element at a time so bad entries drop alone.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entries = super::deserialize_each_vec::<Entry, _>(deserializer)?;
+        Ok(Self::from_entries(entries))
+    }
+}
+
 impl LyricsPicks {
     /// Each entry read on its own and set again oldest first, so a hand edit
     /// brings in no repeats, offsets out of range or more than the limit.
     pub fn load() -> Self {
-        let stored: Vec<serde_json::Value> =
-            read_json_within(&picks_path(), 1 << 20).unwrap_or_default();
-        Self::from_entries(super::each_read(stored).collect())
+        read_json_within(&picks_path(), 1 << 20).unwrap_or_default()
     }
 
     fn from_entries(entries: Vec<Entry>) -> Self {
@@ -192,10 +198,7 @@ mod tests {
         assert_eq!(picks.songs.len(), PICKS_LIMIT);
         assert_eq!(picks.get("b"), Pick::default(), "the oldest went");
 
-        let read = |json: &str| {
-            let stored: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
-            LyricsPicks::from_entries(crate::settings::each_read(stored).collect())
-        };
+        let read = |json: &str| serde_json::from_str::<LyricsPicks>(json).unwrap();
         let saved = serde_json::to_string(&picks.songs).unwrap();
         assert_eq!(read(&saved).songs.len(), PICKS_LIMIT);
         let edited = read(
@@ -235,8 +238,7 @@ mod tests {
         );
 
         let json = serde_json::to_string(&picks.songs).unwrap();
-        let stored: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
-        let reloaded = LyricsPicks::from_entries(crate::settings::each_read(stored).collect());
+        let reloaded: LyricsPicks = serde_json::from_str(&json).unwrap();
         assert_eq!(reloaded.get("a"), picks.get("a"));
 
         // Picking YouTube by hand takes its wrong report back while keeping KuGou's.
@@ -248,8 +250,7 @@ mod tests {
 
         // Old JSON without `wrong` still loads cleanly.
         let old = r#"[{"id":"old","source":"kugou","tenths":3}]"#;
-        let stored: Vec<serde_json::Value> = serde_json::from_str(old).unwrap();
-        let loaded = LyricsPicks::from_entries(crate::settings::each_read(stored).collect());
+        let loaded: LyricsPicks = serde_json::from_str(old).unwrap();
         assert_eq!(loaded.get("old"), pick(Some(Source::KuGou), 3));
     }
 }

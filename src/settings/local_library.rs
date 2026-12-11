@@ -4,7 +4,10 @@ use std::{collections::HashSet, path::PathBuf, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{LOCAL_LIBRARY_SAVES, data_dir, each_read, new_id, trimmed_name};
+use super::{
+    LOCAL_LIBRARY_SAVES, ReadJsonError, data_dir, deserialize_each_vec, new_id, trimmed_name,
+    try_read_json_within,
+};
 use crate::api::{Card, CardKind, PlaylistOption, Track};
 
 /// Far past any realistic local library file.
@@ -24,8 +27,8 @@ impl<'de> Deserialize<'de> for LocalPlaylist {
         struct Raw {
             id: String,
             title: String,
-            #[serde(default)]
-            tracks: Vec<serde_json::Value>,
+            #[serde(default, deserialize_with = "deserialize_each_vec")]
+            tracks: Vec<Track>,
         }
         let raw = Raw::deserialize(deserializer)?;
         let id = raw.id.trim().to_owned();
@@ -35,7 +38,9 @@ impl<'de> Deserialize<'de> for LocalPlaylist {
         let title = trimmed_name(&raw.title)
             .ok_or_else(|| serde::de::Error::custom("empty playlist title"))?;
         let mut held = HashSet::new();
-        let tracks = each_read::<Track>(raw.tracks)
+        let tracks = raw
+            .tracks
+            .into_iter()
             .filter(|t| held.insert(t.id.clone()))
             .collect();
         Ok(Self { id, title, tracks })
@@ -54,16 +59,22 @@ impl<'de> Deserialize<'de> for LocalLibrary {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct Raw {
-            playlists: Vec<serde_json::Value>,
-            saved: Vec<serde_json::Value>,
+            #[serde(deserialize_with = "deserialize_each_vec")]
+            playlists: Vec<LocalPlaylist>,
+            #[serde(deserialize_with = "deserialize_each_vec")]
+            saved: Vec<Card>,
         }
         let raw = Raw::deserialize(deserializer)?;
         let mut seen_playlists = HashSet::new();
-        let playlists = each_read::<LocalPlaylist>(raw.playlists)
+        let playlists = raw
+            .playlists
+            .into_iter()
             .filter(|p| seen_playlists.insert(p.id.clone()))
             .collect();
         let mut seen_saved = HashSet::new();
-        let saved = each_read::<Card>(raw.saved)
+        let saved = raw
+            .saved
+            .into_iter()
             .filter(|c| seen_saved.insert((c.kind.as_str(), c.id.clone())))
             .collect();
         Ok(Self { playlists, saved })
@@ -81,18 +92,10 @@ impl LocalLibrary {
     }
 
     fn load_from(file: &std::path::Path) -> Self {
-        use std::io::Read;
-        let Ok(handle) = std::fs::File::open(file) else {
-            return Self::default();
-        };
-        let mut bytes = Vec::new();
-        if handle.take(MOST_BYTES + 1).read_to_end(&mut bytes).is_err() {
-            return Self::default();
-        }
-        if bytes.len() as u64 <= MOST_BYTES
-            && let Ok(library) = serde_json::from_slice::<Self>(&bytes)
-        {
-            return library;
+        match try_read_json_within(file, MOST_BYTES) {
+            Ok(library) => return library,
+            Err(ReadJsonError::Io(_)) => return Self::default(),
+            Err(ReadJsonError::TooLarge | ReadJsonError::Invalid(_)) => {}
         }
         let secs = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)

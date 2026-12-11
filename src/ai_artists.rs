@@ -2,6 +2,8 @@
 //! day in the data folder. Nothing is fetched or read until `load` is called.
 
 use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -30,31 +32,40 @@ fn path() -> PathBuf {
     data_dir().join("ai-artists.csv")
 }
 
-/// The copy kept while under a day old, or however old while none is `held`,
-/// else a fresh one. With when to fetch next: at once past a day old.
-pub async fn load(held: bool) -> Result<(Listed, Duration), String> {
+// Uses the caller's held copy or reads disk first, then refreshes if stale or missing.
+pub async fn load(held: Option<Listed>) -> Result<(Listed, Duration), String> {
     // Off Tokio's workers, as a sleeping disk can take a while.
     let due = tokio::task::spawn_blocking(kept_due).await.ok().flatten();
-    if (due.is_some() || !held)
+    if let Some(left) = due {
+        if let Some(listed) = held {
+            return Ok((listed, left));
+        }
+        if let Some(listed) = read_kept().await {
+            return Ok((listed, left));
+        }
+    } else if held.is_none()
         && let Some(listed) = read_kept().await
     {
-        return Ok((listed, due.unwrap_or_default()));
+        return Ok((listed, Duration::ZERO));
     }
     // Skip automatic background refreshes on metered networks; first load still runs.
-    if held && crate::platform::network::metered() {
-        return match read_kept().await {
-            Some(listed) => Ok((listed, METERED_DEFER)),
-            None => Err("skipped AI artists refresh on a metered connection".to_owned()),
-        };
-    }
-    let existing = tokio::task::spawn_blocking(read_kept_with_etag)
-        .await
-        .ok()
-        .flatten();
-    let etag = existing.as_ref().and_then(|(_, tag)| tag.as_deref());
-    let reply = fetch_conditional(etag).await?;
-    let existing_listed = existing.map(|(listed, _)| listed);
-    let listed = tokio::task::spawn_blocking(move || apply_reply(&path(), reply, existing_listed))
+    let held = match held {
+        Some(listed) if crate::platform::network::metered() => {
+            return Ok((listed, METERED_DEFER));
+        }
+        held => held,
+    };
+    // Only send an ETag when holding a valid list so a corrupt file can't loop on 304.
+    let etag = if held.is_some() {
+        tokio::task::spawn_blocking(read_kept_etag)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let reply = fetch_conditional(etag.as_deref()).await?;
+    let listed = tokio::task::spawn_blocking(move || apply_reply(&path(), reply, held))
         .await
         .map_err(|e| format!("the list of AI artists: {e}"))??;
     Ok((listed, FRESH_FOR))
@@ -72,14 +83,53 @@ fn due_after(left: Duration) -> Option<Duration> {
 }
 
 async fn read_kept() -> Option<Listed> {
-    let read = || parse(&std::fs::read_to_string(path()).ok()?);
-    tokio::task::spawn_blocking(read).await.ok().flatten()
+    tokio::task::spawn_blocking(|| parse_file(&path()))
+        .await
+        .ok()
+        .flatten()
 }
 
-fn read_kept_with_etag() -> Option<(Listed, Option<String>)> {
+fn read_kept_etag() -> Option<String> {
     let path = path();
-    let listed = parse(&std::fs::read_to_string(&path).ok()?)?;
-    Some((listed, read_etag(&path)))
+    std::fs::metadata(&path)
+        .is_ok_and(|m| m.len() > 0)
+        .then(|| read_etag(&path))
+        .flatten()
+}
+
+// Streams the cached CSV with a hard cap so growing or oversized files are rejected.
+fn parse_file(path: &Path) -> Option<Listed> {
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() > LIMIT as u64 {
+        return None;
+    }
+    let mut reader = BufReader::new(file.take(LIMIT as u64 + 1));
+    let listed = parse_reader(&mut reader)?;
+    (reader.get_ref().limit() > 0).then_some(listed)
+}
+
+fn parse_reader(mut reader: impl BufRead) -> Option<Listed> {
+    let mut line = String::new();
+    // Skip the CSV header line.
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut builder = Listed::builder();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        let row = line.trim_end_matches(['\r', '\n']);
+        if let Some((raw_name, _)) = row.rsplit_once(',') {
+            let name = raw_name.trim();
+            if !name.is_empty() {
+                builder.push(name);
+            }
+        }
+    }
+    let listed = builder.finish();
+    (listed.len() >= MIN_NAMES).then_some(listed)
 }
 
 async fn fetch_conditional(etag: Option<&str>) -> Result<ConditionalReply, String> {
@@ -96,10 +146,12 @@ fn apply_reply(
     match reply {
         ConditionalReply::NotModified { etag } => {
             let Some(listed) = existing else {
+                write_etag(path, None);
                 return Err("the list of AI artists returned 304 without a cached copy".to_owned());
             };
-            touch(path);
-            if let Some(tag) = etag {
+            if !touch(path) {
+                write_etag(path, None);
+            } else if let Some(tag) = etag {
                 write_etag(path, Some(&tag));
             }
             Ok(listed)
@@ -148,6 +200,7 @@ mod tests {
             .chain((0..MIN_NAMES).map(|n| format!("Artist {n},{n}\n")))
             .collect();
         assert_eq!(parse(&long).map(|l| l.len()), Some(MIN_NAMES));
+        assert_eq!(parse_reader(long.as_bytes()), parse(&long));
     }
 
     #[test]

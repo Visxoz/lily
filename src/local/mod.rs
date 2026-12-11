@@ -5,7 +5,10 @@ use std::{
     collections::{HashMap, HashSet},
     os::windows::fs::MetadataExt,
     path::{Component, Path, PathBuf},
-    sync::{PoisonError, RwLock},
+    sync::{
+        PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -32,6 +35,8 @@ const HIDDEN_AND_SYSTEM: u32 = 0x2 | 0x4;
 const ONLINE_ONLY: u32 = 0x0040_0000;
 
 static FOLDERS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+// Process-wide scan revision so reloading `Library` after an idle drop never resets it to 0.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
 /// The folders `owns` allows, kept in step with the settings.
 pub fn set_folders(folders: &[PathBuf]) {
@@ -132,9 +137,15 @@ pub struct Library {
 
 impl Library {
     pub fn load() -> Self {
-        crate::settings::read_json::<Self>(&library_path())
+        Self::load_from(&library_path())
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let mut library = crate::settings::read_json::<Self>(path)
             .unwrap_or_default()
-            .upgraded()
+            .upgraded();
+        library.revision = NEXT_REVISION.load(Ordering::Acquire);
+        library
     }
 
     /// Without the files an older version read, so they're read again.
@@ -234,7 +245,9 @@ impl Library {
         changed |= online_now != self.online || away != self.away;
         self.online = online_now;
         self.away = away;
-        self.revision += u64::from(changed);
+        if changed {
+            self.revision = NEXT_REVISION.fetch_add(1, Ordering::AcqRel) + 1;
+        }
         self.files = found;
         let songs = self.files.values().filter_map(|(_, s)| s.as_ref());
         let tracks = tracks(songs.chain(&online));
@@ -523,5 +536,38 @@ pub(crate) mod tests {
         assert_eq!(library.scan(&folders), (Vec::new(), true));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(library.files.is_empty(), "a file gone is forgotten");
+    }
+
+    #[test]
+    fn reloaded_library_keeps_monotonic_revision() {
+        let dir = std::env::temp_dir().join(format!("lily-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let json = dir.join("local.json");
+        let wav = dir.join("one.wav");
+        write_wav(&wav, &[0.0; 8_000], 8_000, 1);
+
+        let mut first = Library::load_from(&json);
+        let initial = first.revision();
+        assert!(initial >= 1);
+        let (_, changed) = first.scan(std::slice::from_ref(&dir));
+        assert!(changed);
+        let after_first = first.revision();
+        assert!(after_first > initial);
+        crate::settings::save_json(&json, &first, "test local files");
+        drop(first);
+
+        let mut reloaded = Library::load_from(&json);
+        assert!(reloaded.revision() >= after_first);
+        let rev_before = reloaded.revision();
+        let (_, changed_again) = reloaded.scan(std::slice::from_ref(&dir));
+        assert!(!changed_again);
+        assert_eq!(reloaded.revision(), rev_before);
+
+        write_wav(&dir.join("two.wav"), &[0.0; 8_000], 8_000, 1);
+        let (_, changed_new) = reloaded.scan(std::slice::from_ref(&dir));
+        assert!(changed_new);
+        assert!(reloaded.revision() > rev_before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

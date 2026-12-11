@@ -2,7 +2,9 @@
 
 use std::{
     collections::HashMap,
+    fs::File,
     future::Future,
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     sync::{
         LazyLock, Mutex, PoisonError,
@@ -106,13 +108,10 @@ pub async fn search(query: String) -> Result<Vec<Model>, String> {
     tokio::time::sleep(SETTLE).await;
     // Its own task, so the next key's abort leaves a fetch running.
     let refreshed = tokio::spawn(refresh()).await.map_err(|e| e.to_string())?;
-    let search = move || {
-        let list = match refreshed {
-            Ok(Some(list)) => list,
-            Ok(None) => std::fs::read_to_string(path()).map_err(|e| e.to_string())?,
-            Err(e) => std::fs::read_to_string(path()).map_err(|_| e)?,
-        };
-        Ok(found(&list, &query))
+    let search = move || match refreshed {
+        Ok(Some(list)) => Ok(found(&list, &query)),
+        Ok(None) => found_in_file(&path(), &query).map_err(|e| e.to_string()),
+        Err(e) => found_in_file(&path(), &query).map_err(|_| e),
     };
     (tokio::task::spawn_blocking(search).await).map_err(|e| e.to_string())?
 }
@@ -168,6 +167,7 @@ fn apply_list_reply(path: &Path, reply: ConditionalReply) -> Result<Option<Strin
     match reply {
         ConditionalReply::NotModified { etag } => {
             if !touch(path) {
+                write_etag(path, None);
                 return Err("AutoEq returned 304 without a cached list".to_owned());
             }
             if let Some(tag) = etag {
@@ -179,7 +179,7 @@ fn apply_list_reply(path: &Path, reply: ConditionalReply) -> Result<Option<Strin
             // Reject empty or cut-off lists before replacing the copy on disk.
             let list = String::from_utf8(bytes)
                 .ok()
-                .filter(|list| models(list).count() >= MIN_MODELS)
+                .filter(|list| list.lines().filter_map(parse_model_line).count() >= MIN_MODELS)
                 .ok_or_else(|| "it didn't read".to_owned())?;
             match write_atomic(path, list.as_bytes()) {
                 Ok(()) => write_etag(path, etag.as_deref()),
@@ -273,30 +273,104 @@ fn url(path: &str) -> Option<Url> {
 }
 
 fn found(list: &str, query: &str) -> Vec<Model> {
-    models(list)
-        .filter(|model| normalised(&model.name).contains(query))
+    list.lines()
+        .filter_map(parse_model_line)
+        .filter(|(name, _)| normalised(name).contains(query))
         .take(SHOWN)
-        .collect()
-}
-
-/// The list's `- [Name](./source/rig/Name)` lines, whose paths may hold
-/// round brackets; one whose path could leave its folder is skipped.
-fn models(list: &str) -> impl Iterator<Item = Model> {
-    list.lines().filter_map(|line| {
-        let (name, path) = line.strip_prefix("- [")?.split_once("](./")?;
-        let path = path.strip_suffix(')')?;
-        let lower = path.to_ascii_lowercase();
-        let parts: Vec<&str> = path.split('/').collect();
-        let sound = parts.len() == 3
-            && !parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..")
-            && !path.contains([' ', '?', '#', '\\'])
-            // Encoded dots and slashes, which a server may decode.
-            && !["%2e", "%2f", "%5c"].iter().any(|code| lower.contains(code));
-        (sound && !name.is_empty() && name.len() <= MAX_NAME).then(|| Model {
+        .map(|(name, path)| Model {
             name: name.to_owned(),
             path: path.to_owned(),
         })
-    })
+        .collect()
+}
+
+// Bounds reads at `LIST_LIMIT` so a corrupt or newline-free file can't blow up RAM.
+fn found_in_file(path: &Path, query: &str) -> io::Result<Vec<Model>> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() > LIST_LIMIT as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "AutoEq's list is too large",
+        ));
+    }
+    let mut reader = BufReader::new(file.take(LIST_LIMIT as u64 + 1));
+    let matches = found_in_reader(&mut reader, query)?;
+    if reader.get_ref().limit() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "AutoEq's list is too large",
+        ));
+    }
+    Ok(matches)
+}
+
+// Streams the list one line at a time so non-matching models never allocate.
+fn found_in_reader(mut reader: impl BufRead, query: &str) -> io::Result<Vec<Model>> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    while out.len() < SHOWN {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        if let Some((name, path)) = parse_model_line(&line)
+            && normalised(name).contains(query)
+        {
+            out.push(Model {
+                name: name.to_owned(),
+                path: path.to_owned(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+// Case-insensitive check for `%2e`, `%2f`, or `%5c` without allocating a lowercased copy.
+fn has_encoded_escape(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i] == b'%' {
+            let hi = bytes[i + 1].to_ascii_lowercase();
+            let lo = bytes[i + 2].to_ascii_lowercase();
+            if matches!((hi, lo), (b'2', b'e' | b'f') | (b'5', b'c')) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// Validates a `- [Name](./source/rig/Name)` line in place with zero allocations.
+fn parse_model_line(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let (name, path) = line.strip_prefix("- [")?.split_once("](./")?;
+    let path = path.strip_suffix(')')?;
+    if name.is_empty() || name.len() > MAX_NAME {
+        return None;
+    }
+    let mut parts = path.split('/');
+    let (Some(a), Some(b), Some(c), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let bad = |p: &str| p.is_empty() || p == "." || p == "..";
+    let sound = !bad(a)
+        && !bad(b)
+        && !bad(c)
+        && !path.contains([' ', '?', '#', '\\'])
+        && !has_encoded_escape(path);
+    sound.then_some((name, path))
+}
+
+#[cfg(test)]
+fn models(list: &str) -> impl Iterator<Item = Model> {
+    list.lines()
+        .filter_map(parse_model_line)
+        .map(|(name, path)| Model {
+            name: name.to_owned(),
+            path: path.to_owned(),
+        })
 }
 
 /// The equaliser's ten bands, in order, from AutoEq's fixed-band file; its
@@ -380,6 +454,10 @@ Filter 10: ON PK Fc 16000 Hz Gain -3.6 dB Q 1.41
         assert_eq!(names("hd650"), ["Sennheiser HD 650"]);
         assert_eq!(names("TODI"), ["Gaudio Tödi"]);
         assert!(names("nothing like it").is_empty());
+        assert_eq!(
+            found_in_reader(LIST.as_bytes(), &normalised("hd650")).unwrap(),
+            found(LIST, &normalised("hd650"))
+        );
     }
 
     #[test]
