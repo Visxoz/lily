@@ -21,9 +21,11 @@ fn vendored_version(dir: &str, name: &str) -> Option<String> {
 fn check_vendored(lock: &str) {
     println!("cargo:rerun-if-env-changed=YTM_PATCHED_CRATES");
     let dir = std::env::var("YTM_PATCHED_CRATES").unwrap_or_else(|_| "vendor".into());
-    let slint = quoted_after(lock, "name = \"i-slint-core\"\nversion = \"");
+    let slint = quoted_after(lock, "name = \"i-slint-core-macros\"\nversion = \"");
     let wanted = [
         ("i-slint-common", slint.clone()),
+        ("i-slint-core", slint.clone()),
+        ("i-slint-backend-winit", slint.clone()),
         ("i-slint-renderer-skia", slint),
     ];
     for (name, version) in wanted {
@@ -38,12 +40,13 @@ fn check_vendored(lock: &str) {
     }
 }
 
-/// wgpu reads `WGPU_DX12_PRESENTATION_SYSTEM` only with wgpu-types' `std`, which
-/// only Lily's dependency turns on, so it must be the version Slint's wgpu uses.
-fn check_wgpu_types(lock: &str) {
-    if lock.matches("name = \"wgpu-types\"\n").count() > 1 {
+// Keep skia-safe pinned so the hand-verified D3D12MA ABI in d3d12_allocator.rs stays valid.
+fn check_skia_safe(lock: &str) {
+    let found = quoted_after(lock, "name = \"skia-safe\"\nversion = \"");
+    if found.as_deref() != Some("0.157.0") || lock.matches("name = \"skia-safe\"\n").count() != 1 {
         panic!(
-            "Cargo.lock has two versions of wgpu-types; move the wgpu-types dependency in Cargo.toml to Slint's"
+            "skia-safe should be 0.157.0 for d3d12_allocator.rs ABI, found {}",
+            found.as_deref().unwrap_or("missing"),
         );
     }
 }
@@ -113,8 +116,24 @@ mod po;
 fn main() {
     let lock = read("Cargo.lock");
     check_vendored(&lock);
-    check_wgpu_types(&lock);
+    check_skia_safe(&lock);
     bundle_strings();
+
+    // Delay-load bulky Windows DLLs so we skip mapping them until something actually uses them.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-lib=delayimp");
+        println!("cargo:rustc-link-arg=/IGNORE:4199");
+        for dll in [
+            "opengl32.dll",
+            "shlwapi.dll",
+            "mmdevapi.dll",
+            "setupapi.dll",
+            "shell32.dll",
+            "uiautomationcore.dll",
+        ] {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}");
+        }
+    }
 
     let config = slint_build::CompilerConfiguration::new()
         .with_style("fluent".into())

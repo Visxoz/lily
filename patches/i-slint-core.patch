@@ -1,0 +1,297 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index b554603..60cfba1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -421,10 +421,7 @@ default-features = false
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies.parley]
+ version = "0.12.0"
+-features = [
+-    "bytemuck",
+-    "complex-scripts",
+-]
++features = ["bytemuck"]
+ optional = true
+ 
+ [target.'cfg(target_arch = "wasm32")'.dependencies.parley]
+diff --git a/graphics/boxshadowcache.rs b/graphics/boxshadowcache.rs
+index a4ec72d..0d26d1a 100644
+--- a/graphics/boxshadowcache.rs
++++ b/graphics/boxshadowcache.rs
+@@ -18,10 +18,42 @@ const MAX_CACHED_SHADOWS: usize = 16;
+ 
+ struct CacheEntry<ImageType> {
+     image: Option<ImageType>,
++    ignore_color: bool,
+     /// Value of the cache's access counter when this entry was last returned, for LRU eviction.
+     last_used: u64,
+ }
+ 
++fn matches_options(
++    cached: &BoxShadowOptions,
++    requested: &BoxShadowOptions,
++    ignore_color: bool,
++) -> bool {
++    let BoxShadowOptions {
++        source,
++        scale_factor,
++        width,
++        height,
++        color,
++        blur,
++        radius,
++        spread,
++        inset,
++        offset_x_inset,
++        offset_y_inset,
++    } = cached;
++    (ignore_color || *color == requested.color)
++        && *width == requested.width
++        && *height == requested.height
++        && *blur == requested.blur
++        && *radius == requested.radius
++        && *spread == requested.spread
++        && *inset == requested.inset
++        && *offset_x_inset == requested.offset_x_inset
++        && *offset_y_inset == requested.offset_y_inset
++        && *scale_factor == requested.scale_factor
++        && *source == requested.source
++}
++
+ /// Cache to hold box textures for given box shadow options.
+ pub struct BoxShadowCache<ImageType> {
+     // Brushes have no total ordering, so the cache uses equality comparisons.
+@@ -60,6 +92,44 @@ impl<ImageType> BoxShadowCache<ImageType> {
+ }
+ 
+ impl<ImageType: Clone> BoxShadowCache<ImageType> {
++    /// Looks up a cached shadow texture for these options, or renders and caches a new one.
++    pub fn get_or_render(
++        &self,
++        shadow_options: &BoxShadowOptions,
++        is_color_independent: impl FnOnce(&ImageType) -> bool,
++        shadow_render_fn: impl FnOnce(&BoxShadowOptions) -> Option<ImageType>,
++    ) -> Option<ImageType> {
++        let stamp = self.access_counter.get().wrapping_add(1);
++        self.access_counter.set(stamp);
++        {
++            let mut entries = self.entries.borrow_mut();
++            if let Some((_, entry)) = entries.iter_mut().find(|(options, entry)| {
++                matches_options(options, shadow_options, entry.ignore_color)
++            }) {
++                entry.last_used = stamp;
++                return entry.image.clone();
++            }
++        }
++        let image = shadow_render_fn(shadow_options);
++        let ignore_color = image.as_ref().is_some_and(is_color_independent);
++        let mut key = shadow_options.clone();
++        if ignore_color {
++            key.color = crate::Color::default();
++        }
++        let mut entries = self.entries.borrow_mut();
++        if entries.len() >= MAX_CACHED_SHADOWS {
++            let oldest = entries
++                .iter()
++                .enumerate()
++                .min_by_key(|(_, (_, entry))| entry.last_used)
++                .map(|(index, _)| index)
++                .unwrap();
++            entries.swap_remove(oldest);
++        }
++        entries.push((key, CacheEntry { image: image.clone(), ignore_color, last_used: stamp }));
++        image
++    }
++
+     /// Look up a box shadow texture for a given box shadow item, or create a new one if needed.
+     pub fn get_box_shadow(
+         &self,
+@@ -71,27 +141,7 @@ impl<ImageType: Clone> BoxShadowCache<ImageType> {
+     ) -> Option<ImageType> {
+         item_cache.get_or_update_cache_entry(item_rc, || {
+             let shadow_options = BoxShadowOptions::new(item_rc, box_shadow, scale_factor)?;
+-            let mut entries = self.entries.borrow_mut();
+-            let stamp = self.access_counter.get() + 1;
+-            self.access_counter.set(stamp);
+-            if let Some((_, entry)) =
+-                entries.iter_mut().find(|(options, _)| *options == shadow_options)
+-            {
+-                entry.last_used = stamp;
+-                return entry.image.clone();
+-            }
+-            if entries.len() >= MAX_CACHED_SHADOWS {
+-                let oldest = entries
+-                    .iter()
+-                    .enumerate()
+-                    .min_by_key(|(_, (_, entry))| entry.last_used)
+-                    .map(|(index, _)| index)
+-                    .unwrap();
+-                entries.swap_remove(oldest);
+-            }
+-            let image = shadow_render_fn(&shadow_options);
+-            entries.push((shadow_options, CacheEntry { image: image.clone(), last_used: stamp }));
+-            image
++            self.get_or_render(&shadow_options, |_| false, shadow_render_fn)
+         })
+     }
+ }
+diff --git a/graphics/image/cache.rs b/graphics/image/cache.rs
+index a9826c1..692d6aa 100644
+--- a/graphics/image/cache.rs
++++ b/graphics/image/cache.rs
+@@ -179,7 +179,7 @@ impl ImageCache {
+ 
+ /// Returns the image cached for the given key, if any.
+ pub fn lookup_cached_image(key: &ImageCacheKey) -> Option<ImageInner> {
+-    if *key == ImageCacheKey::Invalid {
++    if matches!(key, ImageCacheKey::Invalid | ImageCacheKey::BufferId(_)) {
+         return None;
+     }
+     IMAGE_CACHE.with(|global_cache| global_cache.borrow_mut().0.get(key).cloned())
+@@ -187,7 +187,7 @@ pub fn lookup_cached_image(key: &ImageCacheKey) -> Option<ImageInner> {
+ 
+ /// Replace the cached image key with the given value
+ pub fn replace_cached_image(key: ImageCacheKey, value: ImageInner) {
+-    if key == ImageCacheKey::Invalid {
++    if matches!(key, ImageCacheKey::Invalid | ImageCacheKey::BufferId(_)) {
+         return;
+     }
+     let _ =
+diff --git a/graphics/image.rs b/graphics/image.rs
+index db39c04..f954a36 100644
+--- a/graphics/image.rs
++++ b/graphics/image.rs
+@@ -485,6 +485,13 @@ pub enum ImageCacheKey {
+     URL(SharedString) = 2,
+     /// The image is identified by the static address of its encoded data.
+     EmbeddedData(usize) = 3,
++    /// Unique id for a programmatic pixel buffer so GPU renderers can reuse its texture.
++    BufferId(u64) = 4,
++}
++
++fn next_buffer_id() -> u64 {
++    static NEXT_BUFFER_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
++    NEXT_BUFFER_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+ }
+ 
+ impl ImageCacheKey {
+@@ -510,7 +517,11 @@ impl ImageCacheKey {
+             #[cfg(feature = "owned-pre-rendered-resources")]
+             ImageInner::OwnedTextures(..) => return None,
+         };
+-        if matches!(key, ImageCacheKey::Invalid) { None } else { Some(key) }
++        if matches!(key, ImageCacheKey::Invalid | ImageCacheKey::BufferId(_)) {
++            None
++        } else {
++            Some(key)
++        }
+     }
+ 
+     /// Returns a cache key for static embedded image data.
+@@ -1025,7 +1036,7 @@ impl Image {
+     /// channels (red, green and blue) encoded as u8.
+     pub fn from_rgb8(buffer: SharedPixelBuffer<Rgb8Pixel>) -> Self {
+         Image(ImageInner::EmbeddedImage {
+-            cache_key: ImageCacheKey::Invalid,
++            cache_key: ImageCacheKey::BufferId(next_buffer_id()),
+             buffer: SharedImageBuffer::RGB8(buffer),
+         })
+     }
+@@ -1034,7 +1045,7 @@ impl Image {
+     /// channels (red, green, blue and alpha) encoded as u8.
+     pub fn from_rgba8(buffer: SharedPixelBuffer<Rgba8Pixel>) -> Self {
+         Image(ImageInner::EmbeddedImage {
+-            cache_key: ImageCacheKey::Invalid,
++            cache_key: ImageCacheKey::BufferId(next_buffer_id()),
+             buffer: SharedImageBuffer::RGBA8(buffer),
+         })
+     }
+@@ -1046,7 +1057,7 @@ impl Image {
+     /// Only construct an Image with this function if you know that your pixels are encoded this way.
+     pub fn from_rgba8_premultiplied(buffer: SharedPixelBuffer<Rgba8Pixel>) -> Self {
+         Image(ImageInner::EmbeddedImage {
+-            cache_key: ImageCacheKey::Invalid,
++            cache_key: ImageCacheKey::BufferId(next_buffer_id()),
+             buffer: SharedImageBuffer::RGBA8Premultiplied(buffer),
+         })
+     }
+@@ -1061,7 +1072,7 @@ impl Image {
+     #[cfg(feature = "image-pixel-format-rgb565")]
+     pub fn from_rgb565(buffer: SharedPixelBuffer<Rgb565Pixel>) -> Self {
+         Image(ImageInner::EmbeddedImage {
+-            cache_key: ImageCacheKey::Invalid,
++            cache_key: ImageCacheKey::BufferId(next_buffer_id()),
+             buffer: SharedImageBuffer::RGB565(buffer),
+         })
+     }
+@@ -1073,7 +1084,7 @@ impl Image {
+     #[cfg(feature = "image-pixel-format-gray8")]
+     pub fn from_gray8(buffer: SharedPixelBuffer<Gray8Pixel>) -> Self {
+         Image(ImageInner::EmbeddedImage {
+-            cache_key: ImageCacheKey::Invalid,
++            cache_key: ImageCacheKey::BufferId(next_buffer_id()),
+             buffer: SharedImageBuffer::Gray8(buffer),
+         })
+     }
+diff --git a/textlayout/sharedparley/cache.rs b/textlayout/sharedparley/cache.rs
+index cd18322..ac9fd22 100644
+--- a/textlayout/sharedparley/cache.rs
++++ b/textlayout/sharedparley/cache.rs
+@@ -43,7 +43,7 @@ struct CachedParagraphs {
+ type InnerTextLayoutCache = crate::item_rendering::ItemCache<CachedParagraphs>;
+ 
+ /// Entry count above which [`TextLayoutCache::sweep`] runs (~4.7KB per entry).
+-const ENTRY_LIMIT: usize = 1024;
++const ENTRY_LIMIT: usize = 640;
+ 
+ /// Cache for shaped text paragraphs (before line breaking), keyed by ItemRc.
+ pub struct TextLayoutCache {
+@@ -103,6 +103,16 @@ impl TextLayoutCache {
+         self.content_widths.clear_all();
+     }
+ 
++    /// Drops shaped paragraphs and line breaks while keeping dependency entries intact.
++    pub fn evict_shaped_data(&self) {
++        self.inner.for_each_mut(|entry| {
++            entry.paragraphs = None;
++            entry.line_breaking = None;
++        });
++        self.entry_count_estimate.set(0);
++        self.sweep_threshold.set(ENTRY_LIMIT);
++    }
++
+     /// Returns the cached content widths of `item_rc`, computing them on a miss.
+     ///
+     /// The entry is invalidated by the properties `compute` reads, so it must read the
+diff --git a/textlayout/sharedparley/shaping.rs b/textlayout/sharedparley/shaping.rs
+index 21c3320..74cd696 100644
+--- a/textlayout/sharedparley/shaping.rs
++++ b/textlayout/sharedparley/shaping.rs
+@@ -21,6 +21,15 @@ std::thread_local! {
+     static LAYOUT_CONTEXT: RefCell<parley::LayoutContext<Brush>> = Default::default();
+ }
+ 
++/// Resets the thread-local Parley layout context so peak scratch buffers are freed.
++pub fn purge_layout_context() {
++    let _ = LAYOUT_CONTEXT.try_with(|ctx| {
++        if let Ok(mut guard) = ctx.try_borrow_mut() {
++            *guard = parley::LayoutContext::new();
++        }
++    });
++}
++
+ #[derive(Debug, Default, PartialEq, Clone, Copy)]
+ pub(super) struct Brush {
+     /// When set, this overrides the fill/stroke to use this color.
+diff --git a/textlayout/sharedparley.rs b/textlayout/sharedparley.rs
+index ca4c348..766f9b5 100644
+--- a/textlayout/sharedparley.rs
++++ b/textlayout/sharedparley.rs
+@@ -147,6 +147,7 @@ mod tests;
+ 
+ pub use cache::TextLayoutCache;
+ pub use draw::{GlyphRenderer, RectangleBorder};
++pub use shaping::purge_layout_context;
+ 
+ use cache::cached_paragraphs;
+ use layout::{Layout, LayoutOptions, layout};

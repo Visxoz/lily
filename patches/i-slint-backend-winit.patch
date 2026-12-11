@@ -1,0 +1,755 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 3a3352a..fa06bb0 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -50,6 +50,7 @@ rustdoc-args = ["--generate-link-to-definition"]
+ accessibility = [
+     "dep:accesskit",
+     "dep:accesskit_winit",
++    "dep:accesskit_windows",
+     "i-slint-core/accessibility-text",
+ ]
+ default = []
+@@ -462,6 +463,10 @@ version = "0.3.2"
+ features = ["CADisplayLink"]
+ default-features = false
+ 
++[target.'cfg(target_os = "windows")'.dependencies.accesskit_windows]
++version = "0.35"
++optional = true
++
+ [target.'cfg(target_os = "windows")'.dependencies.arboard]
+ version = "3.6"
+ default-features = false
+@@ -469,6 +474,7 @@ default-features = false
+ [target.'cfg(target_os = "windows")'.dependencies.windows]
+ version = "0.62"
+ features = [
++    "Win32_UI_Accessibility",
+     "Win32_UI_Input_KeyboardAndMouse",
+     "Win32_UI_WindowsAndMessaging",
+     "Win32_UI_Shell",
+diff --git a/accesskit.rs b/accesskit.rs
+index 7c886b3..bf167e2 100644
+--- a/accesskit.rs
++++ b/accesskit.rs
+@@ -27,6 +27,11 @@ use super::WinitWindowAdapter;
+ use crate::SlintEvent;
+ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+ 
++#[cfg(target_os = "windows")]
++pub(crate) use windows_adapter::{
++    LazyAccessKitHook, is_screen_reader_active, notify_window_accessible,
++};
++
+ /// The AccessKit adapter tries to keep the given window adapter's item tree in sync with accesskit's node tree.
+ ///
+ /// The entire item tree is mapped to accesskit's node tree. Any changes to an individual accessible item results
+@@ -45,6 +50,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+ /// platform adapter to the slint::Window. `handle_focus_change` is already internal to WindowInner, as well
+ /// as `component_destroyed`. The `WindowInner` would own this `AccessKit`.
+ pub struct AccessKitAdapter {
++    #[cfg(target_os = "windows")]
++    inner: windows_adapter::WindowsAdapter,
++    #[cfg(not(target_os = "windows"))]
+     inner: accesskit_winit::Adapter,
+     window_adapter_weak: Weak<WinitWindowAdapter>,
+     nodes: NodeCollection,
+@@ -56,16 +64,18 @@ pub struct AccessKitAdapter {
+ impl AccessKitAdapter {
+     pub fn new(
+         window_adapter_weak: Weak<WinitWindowAdapter>,
++        #[cfg_attr(target_os = "windows", allow(unused_variables))]
+         active_event_loop: &ActiveEventLoop,
+         winit_window: &winit::window::Window,
+         proxy: EventLoopProxy<SlintEvent>,
+     ) -> Self {
++        #[cfg(target_os = "windows")]
++        let inner = windows_adapter::WindowsAdapter::new(winit_window, proxy);
++        #[cfg(not(target_os = "windows"))]
++        let inner =
++            accesskit_winit::Adapter::with_event_loop_proxy(active_event_loop, winit_window, proxy);
+         Self {
+-            inner: accesskit_winit::Adapter::with_event_loop_proxy(
+-                active_event_loop,
+-                winit_window,
+-                proxy,
+-            ),
++            inner,
+             window_adapter_weak: window_adapter_weak.clone(),
+             nodes: NodeCollection {
+                 next_component_id: 1,
+@@ -98,7 +108,7 @@ impl AccessKitAdapter {
+     ) {
+         if matches!(event, winit::event::WindowEvent::Focused(_)) {
+             self.global_property_tracker.set_dirty();
+-            self.invoke_later(|self_cell, _| self_cell.borrow_mut().rebuild_tree_of_dirty_nodes());
++            self.invoke_later(|adapter, _| adapter.rebuild_tree_of_dirty_nodes());
+         }
+         self.inner.process_event(window, event);
+     }
+@@ -211,9 +221,7 @@ impl AccessKitAdapter {
+         }
+         self.pending_update = true;
+ 
+-        self.invoke_later(|self_cell, win| {
+-            let mut self_ = self_cell.borrow_mut();
+-            let self_ = &mut *self_;
++        self.invoke_later(|self_, win| {
+             self_.pending_update = false;
+             self_.inner.update_if_active(|| {
+                 self_.nodes.build_new_tree(&win, self_.global_property_tracker.as_ref())
+@@ -303,13 +311,13 @@ impl AccessKitAdapter {
+ 
+     fn invoke_later(
+         &self,
+-        callback: impl FnOnce(&std::cell::RefCell<Self>, Weak<WinitWindowAdapter>) + 'static,
++        callback: impl FnOnce(&mut Self, Weak<WinitWindowAdapter>) + 'static,
+     ) {
+         let win = self.window_adapter_weak.clone();
+         i_slint_core::timers::Timer::single_shot(Default::default(), move || {
+             WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
+                 win.clone(),
+-                move |self_cell| callback(self_cell, win),
++                move |adapter| callback(adapter, win),
+             );
+         });
+     }
+@@ -962,8 +970,8 @@ impl i_slint_core::properties::PropertyDirtyHandler for AccessibilityPropertyDir
+         i_slint_core::timers::Timer::single_shot(Default::default(), move || {
+             WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
+                 win,
+-                |self_cell| {
+-                    self_cell.borrow_mut().rebuild_tree_of_dirty_nodes();
++                |adapter| {
++                    adapter.rebuild_tree_of_dirty_nodes();
+                 },
+             );
+         })
+@@ -980,8 +988,8 @@ impl i_slint_core::properties::PropertyDirtyHandler for DelegateFocusPropertyTra
+         i_slint_core::timers::Timer::single_shot(Default::default(), move || {
+             WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
+                 win,
+-                |self_cell| {
+-                    self_cell.borrow_mut().handle_focus_item_change();
++                |adapter| {
++                    adapter.handle_focus_item_change();
+                 },
+             );
+         })
+@@ -1024,3 +1032,372 @@ struct AccessiblePopup {
+     parent_node: NodeId,
+     component: ItemTreeRc,
+ }
++
++#[cfg(target_os = "windows")]
++mod windows_adapter {
++    use std::cell::{Cell, RefCell};
++    use std::collections::HashSet;
++    use std::rc::Rc;
++
++    use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
++    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
++    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
++    use windows::Win32::System::Threading::GetCurrentThreadId;
++    use windows::Win32::UI::Accessibility::{NotifyWinEvent, UiaRootObjectId};
++    use windows::Win32::UI::Shell::{
++        DefSubclassProc, RemoveWindowSubclass, SUBCLASSPROC, SetWindowSubclass,
++    };
++    use windows::Win32::UI::WindowsAndMessaging::{
++        CHILDID_SELF, EVENT_OBJECT_FOCUS, EVENT_OBJECT_REORDER, GetWindowThreadProcessId,
++        OBJID_CLIENT, SPI_GETSCREENREADER, SPI_SETSCREENREADER,
++        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_ENTERMENULOOP,
++        WM_ENTERSIZEMOVE, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETOBJECT, WM_KILLFOCUS,
++        WM_NCDESTROY, WM_SETFOCUS, WM_SETTINGCHANGE,
++    };
++    use winit::event_loop::EventLoopProxy;
++    use winit::window::WindowId;
++
++    use crate::SlintEvent;
++
++    const LAZY_SUBCLASS_ID: usize = 1;
++    const ACTIVE_SUBCLASS_ID: usize = 2;
++
++    // Tracks active (hwnd, id) hooks locally so we never import v6-only GetWindowSubclass.
++    thread_local! {
++        static ACTIVE_SUBCLASSES: RefCell<HashSet<(usize, usize)>> = RefCell::new(HashSet::new());
++    }
++
++    struct SubclassSlot<T> {
++        attached: Cell<bool>,
++        data: T,
++    }
++
++    struct WindowSubclass<T: 'static> {
++        hwnd: HWND,
++        owner_tid: u32,
++        proc: SUBCLASSPROC,
++        id: usize,
++        slot: Rc<SubclassSlot<T>>,
++    }
++
++    fn current_owning_thread(hwnd: HWND) -> Option<u32> {
++        // SAFETY: querying the thread that owns hwnd has no preconditions.
++        let owner_tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
++        // SAFETY: querying the current Win32 thread ID is always safe.
++        let current_tid = unsafe { GetCurrentThreadId() };
++        (owner_tid != 0 && owner_tid == current_tid).then_some(owner_tid)
++    }
++
++    impl<T: 'static> WindowSubclass<T> {
++        fn install(hwnd: HWND, proc: SUBCLASSPROC, id: usize, data: T) -> Option<Self> {
++            let owner_tid = current_owning_thread(hwnd)?;
++            let key = (hwnd.0 as usize, id);
++            if !ACTIVE_SUBCLASSES.with(|active| active.borrow_mut().insert(key)) {
++                return None;
++            }
++            let slot = Rc::new(SubclassSlot { attached: Cell::new(true), data });
++            let raw = Rc::into_raw(Rc::clone(&slot));
++            // SAFETY: hwnd is live on its owning thread and raw stays valid until detached.
++            let ok = unsafe { SetWindowSubclass(hwnd, proc, id, raw as usize) }.as_bool();
++            if !ok {
++                slot.attached.set(false);
++                ACTIVE_SUBCLASSES.with(|active| {
++                    active.borrow_mut().remove(&key);
++                });
++                // SAFETY: SetWindowSubclass failed so reclaim the extra Rc ref we handed to it.
++                drop(unsafe { Rc::from_raw(raw) });
++                return None;
++            }
++            Some(Self { hwnd, owner_tid, proc, id, slot })
++        }
++
++        fn data(&self) -> &T {
++            &self.slot.data
++        }
++    }
++
++    impl<T: 'static> Drop for WindowSubclass<T> {
++        fn drop(&mut self) {
++            // SAFETY: querying the current Win32 thread ID is always safe.
++            let current_tid = unsafe { GetCurrentThreadId() };
++            if current_tid == self.owner_tid {
++                detach_subclass(self.hwnd, self.proc, self.id, &self.slot);
++            }
++        }
++    }
++
++    fn detach_subclass<T>(hwnd: HWND, proc: SUBCLASSPROC, id: usize, slot: &Rc<SubclassSlot<T>>) {
++        if slot.attached.replace(false) {
++            ACTIVE_SUBCLASSES.with(|active| {
++                active.borrow_mut().remove(&(hwnd.0 as usize, id));
++            });
++            // SAFETY: hwnd, proc, and id match the live SetWindowSubclass registration on this thread.
++            let _ = unsafe { RemoveWindowSubclass(hwnd, proc, id) };
++            // SAFETY: attached was true so ComCtl32 held one Rc::into_raw reference to slot.
++            unsafe { Rc::decrement_strong_count(Rc::as_ptr(slot)) };
++        }
++    }
++
++    unsafe fn borrow_subclass_slot<T>(ref_data: usize) -> Option<Rc<SubclassSlot<T>>> {
++        let raw = ref_data as *const SubclassSlot<T>;
++        if raw.is_null() {
++            return None;
++        }
++        // SAFETY: ref_data came from Rc::into_raw and stays alive until detached, so bump for this call.
++        unsafe {
++            Rc::increment_strong_count(raw);
++            Some(Rc::from_raw(raw))
++        }
++    }
++
++    fn should_activate_for_objid(lparam: LPARAM) -> bool {
++        let objid = lparam.0 as i32;
++        objid >= 0 || objid == UiaRootObjectId || objid == OBJID_CLIENT.0
++    }
++
++    // Check Windows' screen-reader flag via user32 so UIAutomationCore stays unloaded.
++    pub(crate) fn is_screen_reader_active() -> bool {
++        let mut screen_reader = windows::core::BOOL(0);
++        // SAFETY: SPI_GETSCREENREADER writes a Win32 BOOL into screen_reader.
++        let ok = unsafe {
++            SystemParametersInfoW(
++                SPI_GETSCREENREADER,
++                0,
++                Some(&mut screen_reader as *mut _ as *mut core::ffi::c_void),
++                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
++            )
++        };
++        ok.is_ok() && screen_reader.as_bool()
++    }
++
++    // Poke UIA and ATs after attaching WindowsAdapter so they re-query WM_GETOBJECT immediately.
++    pub(crate) fn notify_window_accessible(winit_window: &winit::window::Window) {
++        let Ok(handle) = winit_window.window_handle() else { return };
++        let RawWindowHandle::Win32(win32) = handle.as_raw() else { return };
++        let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
++        // SAFETY: hwnd is a live Win32 window and NotifyWinEvent asks UIA/ATs to re-query it.
++        unsafe {
++            NotifyWinEvent(EVENT_OBJECT_REORDER, hwnd, OBJID_CLIENT.0, CHILDID_SELF as i32);
++            if winit_window.has_focus() {
++                NotifyWinEvent(EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT.0, CHILDID_SELF as i32);
++            }
++        }
++    }
++
++    struct LazySubclassData {
++        activation: RefCell<Option<(WindowId, EventLoopProxy<SlintEvent>)>>,
++    }
++
++    unsafe extern "system" fn lazy_subclass_proc(
++        hwnd: HWND,
++        msg: u32,
++        wparam: WPARAM,
++        lparam: LPARAM,
++        id: usize,
++        ref_data: usize,
++    ) -> LRESULT {
++        // SAFETY: ref_data was registered by WindowSubclass::install for this live subclass.
++        let Some(slot) = (unsafe { borrow_subclass_slot::<LazySubclassData>(ref_data) }) else {
++            // SAFETY: DefSubclassProc safely forwards messages down the ComCtl32 subclass chain.
++            return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
++        };
++        if msg == WM_NCDESTROY {
++            let _ = slot.data.activation.try_borrow_mut().map(|mut guard| guard.take());
++            detach_subclass(hwnd, Some(lazy_subclass_proc), id, &slot);
++        } else if (msg == WM_GETOBJECT && should_activate_for_objid(lparam))
++            || (msg == WM_SETTINGCHANGE
++                && wparam.0 == SPI_SETSCREENREADER.0 as usize
++                && is_screen_reader_active())
++        {
++            let activate =
++                slot.data.activation.try_borrow_mut().ok().and_then(|mut guard| guard.take());
++            detach_subclass(hwnd, Some(lazy_subclass_proc), id, &slot);
++            if let Some((window_id, proxy)) = activate {
++                let _ = proxy.send_event(SlintEvent(
++                    crate::event_loop::CustomEvent::ActivateAccessKit(window_id),
++                ));
++            }
++        }
++        // SAFETY: DefSubclassProc safely forwards messages down the ComCtl32 subclass chain.
++        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
++    }
++
++    pub(crate) struct LazyAccessKitHook(#[allow(dead_code)] WindowSubclass<LazySubclassData>);
++
++    impl LazyAccessKitHook {
++        pub(crate) fn install(
++            winit_window: &winit::window::Window,
++            proxy: EventLoopProxy<SlintEvent>,
++        ) -> Option<Self> {
++            let handle = winit_window.window_handle().ok()?;
++            let RawWindowHandle::Win32(win32) = handle.as_raw() else { return None };
++            let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
++            let data = LazySubclassData {
++                activation: RefCell::new(Some((winit_window.id(), proxy))),
++            };
++            WindowSubclass::install(hwnd, Some(lazy_subclass_proc), LAZY_SUBCLASS_ID, data)
++                .map(Self)
++        }
++    }
++
++    struct WinitActivationHandler {
++        window_id: WindowId,
++        proxy: EventLoopProxy<SlintEvent>,
++    }
++
++    impl ActivationHandler for WinitActivationHandler {
++        fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
++            let event = accesskit_winit::Event {
++                window_id: self.window_id,
++                window_event: accesskit_winit::WindowEvent::InitialTreeRequested,
++            };
++            let _ = self.proxy.send_event(event.into());
++            None
++        }
++    }
++
++    struct WinitActionHandler {
++        window_id: WindowId,
++        proxy: EventLoopProxy<SlintEvent>,
++    }
++
++    impl ActionHandler for WinitActionHandler {
++        fn do_action(&mut self, request: ActionRequest) {
++            let event = accesskit_winit::Event {
++                window_id: self.window_id,
++                window_event: accesskit_winit::WindowEvent::ActionRequested(request),
++            };
++            let _ = self.proxy.send_event(event.into());
++        }
++    }
++
++    struct WindowsSubclassState {
++        adapter: accesskit_windows::Adapter,
++        activation_handler: WinitActivationHandler,
++    }
++
++    struct ActiveSubclassData {
++        state: RefCell<Option<WindowsSubclassState>>,
++    }
++
++    unsafe extern "system" fn active_subclass_proc(
++        hwnd: HWND,
++        msg: u32,
++        wparam: WPARAM,
++        lparam: LPARAM,
++        id: usize,
++        ref_data: usize,
++    ) -> LRESULT {
++        // SAFETY: ref_data was registered by WindowSubclass::install for this live subclass.
++        let Some(slot) = (unsafe { borrow_subclass_slot::<ActiveSubclassData>(ref_data) }) else {
++            // SAFETY: DefSubclassProc safely forwards messages down the ComCtl32 subclass chain.
++            return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
++        };
++        match msg {
++            WM_GETOBJECT => {
++                let result = slot.data.state.try_borrow_mut().ok().and_then(|mut guard| {
++                    let state = guard.as_mut()?;
++                    state.adapter.handle_wm_getobject(
++                        accesskit_windows::WPARAM(wparam.0),
++                        accesskit_windows::LPARAM(lparam.0),
++                        &mut state.activation_handler,
++                    )
++                });
++                if let Some(result) = result {
++                    let lres: accesskit_windows::LRESULT = result.into();
++                    return LRESULT(lres.0);
++                }
++            }
++            WM_SETFOCUS | WM_EXITMENULOOP | WM_EXITSIZEMOVE => {
++                let events = slot.data.state.try_borrow_mut().ok().and_then(|mut guard| {
++                    guard.as_mut()?.adapter.update_window_focus_state(true)
++                });
++                if let Some(events) = events {
++                    events.raise();
++                }
++            }
++            WM_KILLFOCUS | WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => {
++                let events = slot.data.state.try_borrow_mut().ok().and_then(|mut guard| {
++                    guard.as_mut()?.adapter.update_window_focus_state(false)
++                });
++                if let Some(events) = events {
++                    events.raise();
++                }
++            }
++            WM_NCDESTROY => {
++                let _ = slot.data.state.try_borrow_mut().map(|mut guard| guard.take());
++                detach_subclass(hwnd, Some(active_subclass_proc), id, &slot);
++            }
++            _ => {}
++        }
++        // SAFETY: DefSubclassProc safely forwards messages down the ComCtl32 subclass chain.
++        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
++    }
++
++    pub(super) struct WindowsAdapter(Option<WindowSubclass<ActiveSubclassData>>);
++
++    impl WindowsAdapter {
++        pub(super) fn new(
++            winit_window: &winit::window::Window,
++            proxy: EventLoopProxy<SlintEvent>,
++        ) -> Self {
++            let window_id = winit_window.id();
++            let hwnd_raw = match winit_window
++                .window_handle()
++                .expect("winit window has a Win32 handle")
++                .as_raw()
++            {
++                RawWindowHandle::Win32(handle) => handle.hwnd.get() as *mut core::ffi::c_void,
++                _ => unreachable!("Windows winit window must have a Win32 handle"),
++            };
++            let hwnd = HWND(hwnd_raw);
++            if current_owning_thread(hwnd).is_none() {
++                return Self(None);
++            }
++            let action_handler = WinitActionHandler { window_id, proxy: proxy.clone() };
++            let activation_handler = WinitActivationHandler { window_id, proxy };
++            let adapter = accesskit_windows::Adapter::new(
++                accesskit_windows::HWND(hwnd_raw),
++                winit_window.has_focus(),
++                action_handler,
++            );
++            let data = ActiveSubclassData {
++                state: RefCell::new(Some(WindowsSubclassState { adapter, activation_handler })),
++            };
++            Self(WindowSubclass::install(
++                hwnd,
++                Some(active_subclass_proc),
++                ACTIVE_SUBCLASS_ID,
++                data,
++            ))
++        }
++
++        pub(super) fn process_event(
++            &mut self,
++            _window: &winit::window::Window,
++            _event: &winit::event::WindowEvent,
++        ) {
++        }
++
++        pub(super) fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
++            let Some(subclass) = self.0.as_ref() else { return };
++            let events = subclass
++                .data()
++                .state
++                .try_borrow_mut()
++                .ok()
++                .and_then(|mut guard| guard.as_mut()?.adapter.update_if_active(updater));
++            if let Some(events) = events {
++                events.raise();
++            }
++        }
++    }
++
++    impl Drop for WindowsAdapter {
++        fn drop(&mut self) {
++            if let Some(subclass) = &self.0 {
++                let _ = subclass.data().state.try_borrow_mut().map(|mut guard| guard.take());
++            }
++        }
++    }
++}
+diff --git a/event_loop.rs b/event_loop.rs
+index 625255f..6fb8aa4 100644
+--- a/event_loop.rs
++++ b/event_loop.rs
+@@ -35,6 +35,9 @@ pub enum CustomEvent {
+     Exit(usize),
+     #[cfg(enable_accesskit)]
+     Accesskit(accesskit_winit::Event),
++    /// Lazily initialize AccessKit on Windows once a screen reader queries this window.
++    #[cfg(all(enable_accesskit, target_os = "windows"))]
++    ActivateAccessKit(winit::window::WindowId),
+     #[cfg(muda)]
+     Muda(muda::MenuEvent),
+ }
+@@ -49,6 +52,8 @@ impl std::fmt::Debug for CustomEvent {
+             Self::Exit(_) => write!(f, "Exit"),
+             #[cfg(enable_accesskit)]
+             Self::Accesskit(a) => write!(f, "AccessKit({a:?})"),
++            #[cfg(all(enable_accesskit, target_os = "windows"))]
++            Self::ActivateAccessKit(id) => write!(f, "ActivateAccessKit({id:?})"),
+             #[cfg(muda)]
+             Self::Muda(e) => write!(f, "Muda({e:?})"),
+         }
+@@ -194,17 +199,23 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
+             #[cfg(enable_accesskit)]
+             CustomEvent::Accesskit(accesskit_winit::Event { window_id, window_event }) => {
+                 if let Some(window) = self.shared_backend_data.window_by_id(window_id) {
+-                    let deferred_action = window
+-                        .accesskit_adapter()
+-                        .expect("internal error: accesskit adapter must exist when window exists")
+-                        .borrow_mut()
+-                        .process_accesskit_event(window_event);
++                    let deferred_action = window.accesskit_adapter().and_then(|cell| {
++                        cell.borrow_mut()
++                            .as_mut()
++                            .and_then(|a| a.process_accesskit_event(window_event))
++                    });
+                     // access kit adapter not borrowed anymore, now invoke the deferred action
+                     if let Some(deferred_action) = deferred_action {
+                         deferred_action.invoke(window.window());
+                     }
+                 }
+             }
++            #[cfg(all(enable_accesskit, target_os = "windows"))]
++            CustomEvent::ActivateAccessKit(window_id) => {
++                if let Some(window) = self.shared_backend_data.window_by_id(window_id) {
++                    window.activate_accesskit(event_loop);
++                }
++            }
+             #[cfg(target_arch = "wasm32")]
+             CustomEvent::WakeEventLoopWorkaround => {
+                 event_loop.set_control_flow(ControlFlow::Poll);
+diff --git a/winitwindowadapter.rs b/winitwindowadapter.rs
+index 18555a4..d3e6039 100644
+--- a/winitwindowadapter.rs
++++ b/winitwindowadapter.rs
+@@ -347,10 +347,12 @@ fn window_is_resizable(
+ #[allow(clippy::large_enum_variant)]
+ enum WinitWindowOrNone {
+     HasWindow {
++        #[cfg(enable_accesskit)]
++        accesskit_adapter: RefCell<Option<crate::accesskit::AccessKitAdapter>>,
++        #[cfg(all(enable_accesskit, target_os = "windows"))]
++        lazy_accesskit_hook: RefCell<Option<crate::accesskit::LazyAccessKitHook>>,
+         window: Arc<winit::window::Window>,
+         frame_throttle: Box<dyn crate::frame_throttle::FrameThrottle>,
+-        #[cfg(enable_accesskit)]
+-        accesskit_adapter: RefCell<crate::accesskit::AccessKitAdapter>,
+         #[cfg(muda)]
+         muda_adapter: RefCell<Option<crate::muda::MudaAdapter>>,
+         #[cfg(muda)]
+@@ -835,17 +837,42 @@ impl WinitWindowAdapter {
+             self.shared_backend_data.is_wayland,
+         );
+ 
++        #[cfg(all(enable_accesskit, target_os = "windows"))]
++        let (accesskit_adapter, lazy_accesskit_hook) =
++            if crate::accesskit::is_screen_reader_active() {
++                (
++                    Some(crate::accesskit::AccessKitAdapter::new(
++                        self.self_weak.clone(),
++                        active_event_loop,
++                        &winit_window,
++                        self.event_loop_proxy.clone(),
++                    )),
++                    None,
++                )
++            } else {
++                (
++                    None,
++                    crate::accesskit::LazyAccessKitHook::install(
++                        &winit_window,
++                        self.event_loop_proxy.clone(),
++                    ),
++                )
++            };
++        #[cfg(all(enable_accesskit, not(target_os = "windows")))]
++        let accesskit_adapter = Some(crate::accesskit::AccessKitAdapter::new(
++            self.self_weak.clone(),
++            active_event_loop,
++            &winit_window,
++            self.event_loop_proxy.clone(),
++        ));
++
+         *self.winit_window_or_none.borrow_mut() = WinitWindowOrNone::HasWindow {
++            #[cfg(enable_accesskit)]
++            accesskit_adapter: RefCell::new(accesskit_adapter),
++            #[cfg(all(enable_accesskit, target_os = "windows"))]
++            lazy_accesskit_hook: RefCell::new(lazy_accesskit_hook),
+             window: winit_window.clone(),
+             frame_throttle,
+-            #[cfg(enable_accesskit)]
+-            accesskit_adapter: crate::accesskit::AccessKitAdapter::new(
+-                self.self_weak.clone(),
+-                active_event_loop,
+-                &winit_window,
+-                self.event_loop_proxy.clone(),
+-            )
+-            .into(),
+             #[cfg(muda)]
+             muda_adapter: RefCell::new(None),
+             #[cfg(muda)]
+@@ -1373,7 +1400,7 @@ impl WinitWindowAdapter {
+     #[cfg(enable_accesskit)]
+     pub(crate) fn accesskit_adapter(
+         &self,
+-    ) -> Option<std::cell::Ref<'_, RefCell<crate::accesskit::AccessKitAdapter>>> {
++    ) -> Option<std::cell::Ref<'_, RefCell<Option<crate::accesskit::AccessKitAdapter>>>> {
+         std::cell::Ref::filter_map(
+             self.winit_window_or_none.try_borrow().ok()?,
+             |wor: &WinitWindowOrNone| match wor {
+@@ -1384,16 +1411,49 @@ impl WinitWindowAdapter {
+         .ok()
+     }
+ 
++    #[cfg(all(enable_accesskit, target_os = "windows"))]
++    pub(crate) fn activate_accesskit(&self, active_event_loop: &ActiveEventLoop) {
++        let window = {
++            let winit_window_or_none = self.winit_window_or_none.borrow();
++            let WinitWindowOrNone::HasWindow {
++                window,
++                accesskit_adapter,
++                lazy_accesskit_hook,
++                ..
++            } = &*winit_window_or_none
++            else {
++                return;
++            };
++            // Drop the lazy hook before installing the live AccessKit subclass.
++            lazy_accesskit_hook.borrow_mut().take();
++            let mut slot = accesskit_adapter.borrow_mut();
++            if slot.is_some() {
++                return;
++            }
++            *slot = Some(crate::accesskit::AccessKitAdapter::new(
++                self.self_weak.clone(),
++                active_event_loop,
++                window,
++                self.event_loop_proxy.clone(),
++            ));
++            window.clone()
++        };
++        // Notify UIA outside our RefCell borrows so synchronous WM_GETOBJECT sees the live adapter.
++        crate::accesskit::notify_window_accessible(&window);
++    }
++
+     #[cfg(enable_accesskit)]
+     pub(crate) fn with_access_kit_adapter_from_weak_window_adapter(
+         self_weak: Weak<Self>,
+-        callback: impl FnOnce(&RefCell<crate::accesskit::AccessKitAdapter>),
++        callback: impl FnOnce(&mut crate::accesskit::AccessKitAdapter),
+     ) {
+         let Some(self_) = self_weak.upgrade() else { return };
+         let winit_window_or_none = self_.winit_window_or_none.borrow();
+-        match &*winit_window_or_none {
+-            WinitWindowOrNone::HasWindow { accesskit_adapter, .. } => callback(accesskit_adapter),
+-            WinitWindowOrNone::None(..) => {}
++        if let WinitWindowOrNone::HasWindow { accesskit_adapter, .. } = &*winit_window_or_none
++            && let Ok(mut guard) = accesskit_adapter.try_borrow_mut()
++            && let Some(adapter) = guard.as_mut()
++        {
++            callback(adapter);
+         }
+     }
+ 
+@@ -1484,10 +1544,12 @@ impl WinitWindowAdapter {
+         }
+ 
+         #[cfg(enable_accesskit)]
+-        self.accesskit_adapter()
+-            .expect("internal error: accesskit adapter must exist when window exists")
+-            .borrow_mut()
+-            .process_event(winit_window, event);
++        if let Some(cell) = self.accesskit_adapter()
++            && let Ok(mut guard) = cell.try_borrow_mut()
++            && let Some(adapter) = guard.as_mut()
++        {
++            adapter.process_event(winit_window, event);
++        }
+ 
+         let runtime_window = WindowInner::from_pub(self.window());
+         self.maybe_set_custom_cursor(event_loop, winit_window);
+@@ -2501,7 +2563,9 @@ impl WindowAdapterInternal for WinitWindowAdapter {
+     #[cfg(enable_accesskit)]
+     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {
+         let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
+-        if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
++        if let Ok(mut guard) = accesskit_adapter_cell.try_borrow_mut()
++            && let Some(a) = guard.as_mut()
++        {
+             a.handle_focus_item_change();
+         }
+     }
+@@ -2509,10 +2573,12 @@ impl WindowAdapterInternal for WinitWindowAdapter {
+     #[cfg(enable_accesskit)]
+     fn register_item_tree(&self, _: ItemTreeRefPin) {
+         let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
+-        // If the accesskit_adapter is already borrowed, this means the new items were created when the tree was built and there is no need to re-visit them
+-        if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
++        // Skip rebuilding if AccessKit is already borrowed during an active tree build.
++        if let Ok(mut guard) = accesskit_adapter_cell.try_borrow_mut()
++            && let Some(a) = guard.as_mut()
++        {
+             a.reload_tree();
+-        };
++        }
+     }
+ 
+     #[cfg(enable_accesskit)]
+@@ -2522,9 +2588,11 @@ impl WindowAdapterInternal for WinitWindowAdapter {
+         _: &mut dyn Iterator<Item = core::pin::Pin<ItemRef<'_>>>,
+     ) {
+         let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
+-        if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
++        if let Ok(mut guard) = accesskit_adapter_cell.try_borrow_mut()
++            && let Some(a) = guard.as_mut()
++        {
+             a.unregister_item_tree(component);
+-        };
++        }
+     }
+ 
+     #[cfg(feature = "raw-window-handle-06")]

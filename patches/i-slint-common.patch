@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 4d941b0..81d5cb4 100644
+index f55f35c..afdf148 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -55,6 +55,7 @@ serde = [
@@ -22,7 +22,7 @@ index 4d941b0..81d5cb4 100644
  version = "0.13.0"
  optional = true
 diff --git a/sharedfontique.rs b/sharedfontique.rs
-index 8c90bde..23349b4 100644
+index 8c90bde..87cf14b 100644
 --- a/sharedfontique.rs
 +++ b/sharedfontique.rs
 @@ -78,8 +78,14 @@ pub fn init_collection(mut collection: fontique::Collection, shared: bool) -> Co
@@ -42,3 +42,40 @@ index 8c90bde..23349b4 100644
              if fonts.is_empty() {
                  return;
              }
+@@ -110,8 +116,9 @@ pub fn init_collection(mut collection: fontique::Collection, shared: bool) -> Co
+     // SLINT_FONT_PATH: OS-PATH-style list of additional fonts. Entries may be `.ttf`
+     // files or directories (scanned non-recursively); everything found is appended to
+     // the fallback chain after the primary.
+-    if let Some(path_list) = std::env::var_os("SLINT_FONT_PATH") {
+-        for entry in std::env::split_paths(&path_list) {
++    let font_path = std::env::var_os("SLINT_FONT_PATH");
++    if let Some(path_list) = &font_path {
++        for entry in std::env::split_paths(path_list) {
+             if entry.is_file() {
+                 register_path(
+                     entry,
+@@ -144,6 +151,24 @@ pub fn init_collection(mut collection: fontique::Collection, shared: bool) -> Co
+         }
+     }
+ 
++    #[cfg(target_os = "windows")]
++    if font_path.is_none() {
++        // Attach lazy DirectWrite fallbacks without duplicating fontique's default Segoe UI.
++        let names: &[&str] = if chain_families.is_empty() {
++            &["Segoe UI Emoji", "Segoe UI Symbol", "Cambria"]
++        } else {
++            &["Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol", "Cambria"]
++        };
++        let fallbacks: Vec<fontique::FamilyId> =
++            names.iter().filter_map(|&name| collection.family_id(name)).collect();
++        if !fallbacks.is_empty() {
++            collection.append_generic_families(
++                fontique::GenericFamily::SystemUi,
++                fallbacks.into_iter(),
++            );
++        }
++    }
++
+     Collection { inner: collection, source_cache, default_fonts: Arc::new(default_fonts) }
+ }
+ 

@@ -1,10 +1,2060 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 9c19f39..feb024a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -42,14 +42,12 @@ repository = "https://github.com/slint-ui/slint"
+ rustdoc-args = ["--generate-link-to-definition"]
+ 
+ [features]
+-default = [
+-    "softbuffer",
+-    "wgpu-30",
+-]
++default = []
+ image-pixel-format-gray8 = ["i-slint-core/image-pixel-format-gray8"]
+ image-pixel-format-rgb565 = ["i-slint-core/image-pixel-format-rgb565"]
+-kms = ["softbuffer/kms"]
++kms = []
+ opengl = []
++softbuffer = []
+ unstable-wgpu-29 = [
+     "i-slint-core/unstable-wgpu-29",
+     "wgpu-29",
+@@ -58,48 +56,16 @@ unstable-wgpu-30 = [
+     "i-slint-core/unstable-wgpu-30",
+     "wgpu-30",
+ ]
+-vulkan = [
+-    "skia-safe/vulkan",
+-    "wgpu-30",
+-    "wgpu-30/vulkan",
+-    "wgpu-30/vulkan-portability",
+-    "wgpu-29?/vulkan",
+-    "wgpu-29?/vulkan-portability",
+-]
+-wayland = [
+-    "glutin/wayland",
+-    "softbuffer/wayland",
+-    "softbuffer/wayland-dlopen",
+-]
+-wgpu-29 = [
+-    "i-slint-core/wgpu-29",
+-    "dep:wgpu-29",
+-    "dep:spin_on",
+-    "dep:windows-core",
+-    "dep:wgpu-hal-29",
+-]
+-wgpu-30 = [
+-    "i-slint-core/wgpu-30",
+-    "dep:wgpu-30",
+-    "dep:spin_on",
+-    "dep:windows-core",
+-    "dep:wgpu-hal-30",
+-]
+-x11 = [
+-    "glutin/x11",
+-    "glutin/glx",
+-    "softbuffer/x11",
+-    "softbuffer/x11-dlopen",
+-]
++vulkan = ["skia-safe/vulkan"]
++wayland = []
++wgpu-29 = []
++wgpu-30 = []
++x11 = []
+ 
+ [lib]
+ name = "i_slint_renderer_skia"
+ path = "lib.rs"
+ 
+-[[test]]
+-name = "wgpu_snapshot"
+-path = "tests/wgpu_snapshot.rs"
+-
+ [dependencies.bytemuck]
+ version = "1.13.1"
+ 
+@@ -109,9 +75,6 @@ version = "0.6.0"
+ [dependencies.const-field-offset]
+ version = "0.2.1"
+ 
+-[dependencies.glow]
+-version = "0.18"
+-
+ [dependencies.i-slint-common]
+ version = "=1.19.1"
+ features = ["default"]
+@@ -151,28 +114,12 @@ version = "0.1"
+ version = "0.157.0"
+ features = ["gl"]
+ 
+-[dependencies.spin_on]
+-version = "0.1"
+-optional = true
+-
+ [dependencies.unicode-segmentation]
+ version = "1.12.0"
+ 
+ [dependencies.vtable]
+ version = "0.5.1"
+ 
+-[dependencies.wgpu-29]
+-version = "29.0.4"
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+-[dependencies.wgpu-30]
+-version = "30"
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+ [dev-dependencies]
+ 
+ [build-dependencies.cfg_aliases]
+@@ -182,14 +129,6 @@ version = "0.2.2"
+ version = "0.6.0"
+ features = ["disable-encoding-assertions"]
+ 
+-[target.'cfg(any(not(target_vendor = "apple"), target_os = "macos"))'.dependencies.glutin]
+-version = "0.32.0"
+-features = [
+-    "egl",
+-    "wgl",
+-]
+-default-features = false
+-
+ [target.'cfg(not(any(target_vendor = "apple", target_family = "windows")))'.dependencies.skia-safe]
+ version = "0.157.0"
+ features = [
+@@ -197,43 +136,10 @@ features = [
+     "vulkan",
+ ]
+ 
+-[target.'cfg(not(any(target_vendor = "apple", target_family = "windows")))'.dependencies.wgpu-29]
+-version = "29.0.4"
+-features = ["vulkan"]
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+-[target.'cfg(not(any(target_vendor = "apple", target_family = "windows")))'.dependencies.wgpu-30]
+-version = "30"
+-features = ["vulkan"]
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+-[target.'cfg(not(target_os = "android"))'.dependencies.softbuffer]
+-version = "0.4.4"
+-optional = true
+-default-features = false
+-
+ [target.'cfg(target_family = "windows")'.dependencies.skia-safe]
+ version = "0.157.0"
+ features = ["d3d"]
+ 
+-[target.'cfg(target_family = "windows")'.dependencies.wgpu-29]
+-version = "29.0.4"
+-features = ["dx12"]
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+-[target.'cfg(target_family = "windows")'.dependencies.wgpu-30]
+-version = "30"
+-features = ["dx12"]
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+ [target.'cfg(target_family = "windows")'.dependencies.windows]
+ version = "0.62"
+ features = [
+@@ -244,12 +150,10 @@ features = [
+     "Win32_Graphics_Direct3D",
+     "Win32_Foundation",
+     "Win32_Graphics_Dxgi_Common",
++    "Win32_Security",
++    "Win32_System_Threading",
+ ]
+ 
+-[target.'cfg(target_family = "windows")'.dependencies.windows-core]
+-version = "0.62.0"
+-optional = true
+-
+ [target.'cfg(target_vendor = "apple")'.dependencies.objc2]
+ version = "0.6.0"
+ 
+@@ -306,31 +210,5 @@ version = "0.41"
+ version = "0.157.0"
+ features = ["metal"]
+ 
+-[target.'cfg(target_vendor = "apple")'.dependencies.wgpu-29]
+-version = "29.0.4"
+-features = ["metal"]
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+-[target.'cfg(target_vendor = "apple")'.dependencies.wgpu-30]
+-version = "30"
+-features = ["metal"]
+-optional = true
+-default-features = false
+-package = "wgpu"
+-
+-[target.'cfg(target_vendor = "apple")'.dependencies.wgpu-hal-29]
+-version = "29.0.4"
+-optional = true
+-default-features = false
+-package = "wgpu-hal"
+-
+-[target.'cfg(target_vendor = "apple")'.dependencies.wgpu-hal-30]
+-version = "30"
+-optional = true
+-default-features = false
+-package = "wgpu-hal"
+-
+ [target.'cfg(target_vendor = "apple")'.dependencies.write-fonts]
+ version = "0.50"
+diff --git a/build.rs b/build.rs
+index d32741c..133d3a8 100644
+--- a/build.rs
++++ b/build.rs
+@@ -6,6 +6,7 @@ use cfg_aliases::cfg_aliases;
+ fn main() {
+     // Setup cfg aliases
+     cfg_aliases! {
++       skia_backend_d3d12: { target_family = "windows" },
+        skia_backend_opengl: { any(feature = "opengl", not(any(target_vendor = "apple", target_family = "windows", target_arch = "wasm32"))) },
+        skia_backend_wgpu: { any(feature = "wgpu-29", feature = "wgpu-30") },
+        skia_backend_software: { not(target_os = "android") },
+@@ -16,7 +17,7 @@ fn main() {
+        // default, and enabling "vulkan" feature would only serve to have it prioritized over
+        // opengl at runtime.
+        skia_wgpu_vulkan: { all(skia_backend_wgpu, any(all(target_family = "unix", not(target_vendor = "apple")), all(any(target_vendor = "apple", target_family = "windows"), feature = "vulkan"))) },
+-       skia_windowed: { any(skia_backend_wgpu, skia_backend_opengl, skia_backend_softbuffer) },
++       skia_windowed: { any(skia_backend_d3d12, skia_backend_wgpu, skia_backend_opengl, skia_backend_softbuffer) },
+     }
+ 
+     println!("cargo:rustc-check-cfg=cfg(slint_nightly_test)");
+diff --git a/cached_image.rs b/cached_image.rs
+index 70cd98a..ceaaceb 100644
+--- a/cached_image.rs
++++ b/cached_image.rs
+@@ -1,6 +1,8 @@
+ // Copyright © SixtyFPS GmbH <info@slint.dev>
+ // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+ 
++use std::collections::HashMap;
++
+ use i_slint_core::graphics::{
+     Image, ImageCacheKey, ImageInner, IntSize, OpaqueImage, OpaqueImageVTable, SharedImageBuffer,
+     SharedPixelBuffer, cache as core_cache,
+@@ -8,6 +10,41 @@ use i_slint_core::graphics::{
+ use i_slint_core::items::ImageFit;
+ use i_slint_core::lengths::{LogicalSize, ScaleFactor};
+ 
++const GPU_TEXTURE_CACHE_CAP: usize = 256;
++
++// Bounded per-surface GPU texture map so recycled ListView rows never re-upload pixel buffers.
++#[derive(Default)]
++pub(crate) struct GpuTextureCache {
++    entries: HashMap<u64, (u64, skia_safe::Image)>,
++    tick: u64,
++}
++
++impl GpuTextureCache {
++    pub(crate) fn get(&mut self, id: u64) -> Option<skia_safe::Image> {
++        let entry = self.entries.get_mut(&id)?;
++        self.tick = self.tick.wrapping_add(1);
++        entry.0 = self.tick;
++        Some(entry.1.clone())
++    }
++
++    pub(crate) fn insert(&mut self, id: u64, image: skia_safe::Image) {
++        if self.entries.len() >= GPU_TEXTURE_CACHE_CAP && !self.entries.contains_key(&id) {
++            if let Some(&oldest) =
++                self.entries.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| k)
++            {
++                self.entries.remove(&oldest);
++            }
++        }
++        self.tick = self.tick.wrapping_add(1);
++        self.entries.insert(id, (self.tick, image));
++    }
++
++    pub(crate) fn clear(&mut self) {
++        self.entries.clear();
++        self.entries.shrink_to_fit();
++    }
++}
++
+ struct SkiaCachedImage {
+     image: skia_safe::Image,
+     cache_key: ImageCacheKey,
+@@ -42,6 +79,24 @@ impl OpaqueImage for SkiaCachedImage {
+     }
+ }
+ 
++// Upload raster pixels onto the active GPU context so per-renderer image_cache drops the CPU copy.
++fn upload_to_gpu_if_possible(
++    canvas: &skia_safe::Canvas,
++    image: skia_safe::Image,
++) -> skia_safe::Image {
++    if let Some(mut gr_context) = canvas.direct_context()
++        && let Some(gpu_image) = skia_safe::gpu::images::texture_from_image(
++            &mut gr_context,
++            &image,
++            skia_safe::gpu::Mipmapped::No,
++            skia_safe::gpu::Budgeted::Yes,
++        )
++    {
++        return gpu_image;
++    }
++    image
++}
++
+ /// `transform_scale` is how much the canvas transform magnifies the image,
+ /// see [`i_slint_core::graphics::transformed_scalable_render_size`].
+ pub(crate) fn as_skia_image(
+@@ -52,27 +107,44 @@ pub(crate) fn as_skia_image(
+     transform_scale: f32,
+     canvas: &skia_safe::Canvas,
+     surface: Option<&dyn crate::Surface>,
++    gpu_cache: Option<&std::cell::RefCell<GpuTextureCache>>,
+ ) -> Option<skia_safe::Image> {
++    let is_gpu = canvas.direct_context().is_some();
+     let image_inner: &ImageInner = (&image).into();
+     match image_inner {
+         ImageInner::None => None,
+         ImageInner::EmbeddedImage { buffer, cache_key } => {
++            if let ImageCacheKey::BufferId(id) = *cache_key {
++                if is_gpu
++                    && let Some(cache) = gpu_cache
++                    && let Some(cached) = cache.borrow_mut().get(id)
++                {
++                    return Some(cached);
++                }
++                let result = image_buffer_to_skia_image(buffer, !is_gpu)?;
++                let uploaded = upload_to_gpu_if_possible(canvas, result);
++                if is_gpu
++                    && uploaded.is_texture_backed()
++                    && let Some(cache) = gpu_cache
++                {
++                    cache.borrow_mut().insert(id, uploaded.clone());
++                }
++                return Some(uploaded);
++            }
+             if let Some(ImageInner::BackendStorage(cached)) =
+                 core_cache::lookup_cached_image(cache_key)
+                 && let Some(img) = skia_cached_image(&cached)
+             {
+-                return Some(img);
++                return Some(upload_to_gpu_if_possible(canvas, img));
+             }
+-            let result = image_buffer_to_skia_image(buffer);
+-            if let Some(img) = result.as_ref() {
+-                core_cache::replace_cached_image(
+-                    cache_key.clone(),
+-                    ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(
+-                        SkiaCachedImage { image: img.clone(), cache_key: cache_key.clone() },
+-                    ))),
+-                )
+-            }
+-            result
++            let result = image_buffer_to_skia_image(buffer, !is_gpu)?;
++            core_cache::replace_cached_image(
++                cache_key.clone(),
++                ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(
++                    SkiaCachedImage { image: result.clone(), cache_key: cache_key.clone() },
++                ))),
++            );
++            Some(upload_to_gpu_if_possible(canvas, result))
+         }
+         ImageInner::Svg(svg) => {
+             // Query target_width/height here again to ensure that changes will invalidate the item rendering cache.
+@@ -96,13 +168,16 @@ pub(crate) fn as_skia_image(
+                 skia_safe::AlphaType::Premul,
+             );
+ 
+-            skia_safe::images::raster_from_data(
++            let raster = skia_safe::images::raster_from_data(
+                 &image_info,
+                 shared_pixel_data(&pixels),
+                 pixels.width() as usize * 4,
+-            )
++            )?;
++            Some(upload_to_gpu_if_possible(canvas, raster))
++        }
++        ImageInner::BackendStorage(x) => {
++            skia_cached_image(x).map(|img| upload_to_gpu_if_possible(canvas, img))
+         }
+-        ImageInner::BackendStorage(x) => skia_cached_image(x),
+         ImageInner::BorrowedOpenGLTexture(texture) => {
+             surface.and_then(|surface| surface.import_opengl_texture(canvas, texture))
+         }
+@@ -114,6 +189,7 @@ pub(crate) fn as_skia_image(
+             transform_scale,
+             canvas,
+             surface,
++            gpu_cache,
+         ),
+         ImageInner::AnimatedImage(animated) => as_skia_image(
+             animated.first_frame(),
+@@ -123,6 +199,7 @@ pub(crate) fn as_skia_image(
+             transform_scale,
+             canvas,
+             surface,
++            gpu_cache,
+         ),
+         #[cfg(any(feature = "unstable-wgpu-29", feature = "unstable-wgpu-30"))]
+         ImageInner::WGPUTexture(any_wgpu_texture) => {
+@@ -130,7 +207,8 @@ pub(crate) fn as_skia_image(
+         }
+         _ => image_inner
+             .render_to_buffer(None)
+-            .and_then(|buffer| image_buffer_to_skia_image(&buffer)),
++            .and_then(|buffer| image_buffer_to_skia_image(&buffer, !is_gpu))
++            .map(|img| upload_to_gpu_if_possible(canvas, img)),
+     }
+ }
+ 
+@@ -138,15 +216,17 @@ fn skia_cached_image(storage: &vtable::VRc<OpaqueImageVTable>) -> Option<skia_sa
+     vtable::VRc::borrow(storage).downcast::<SkiaCachedImage>().map(|x| x.image.clone())
+ }
+ 
+-fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::Image> {
+-    // Report fully opaque images as such to Skia. This allows Skia to skip
+-    // reading destination pixels back when blending, which is particularly
+-    // important for the software renderer when it renders directly into
+-    // write-combined (uncached) frame buffer memory, where CPU reads are an
+-    // order of magnitude slower than writes. The scan happens once per image;
+-    // the resulting skia_safe::Image is cached.
+-    fn opaque_or(rgba_bytes: &[u8], alpha_type: skia_safe::AlphaType) -> skia_safe::AlphaType {
+-        if rgba_bytes.as_chunks::<4>().0.iter().all(|px| px[3] == 255) {
++fn image_buffer_to_skia_image(
++    buffer: &SharedImageBuffer,
++    scan_opaque: bool,
++) -> Option<skia_safe::Image> {
++    // Only scan alpha on software canvases so GPU uploads never burn UI-thread CPU per pixel.
++    fn opaque_or(
++        rgba_bytes: &[u8],
++        alpha_type: skia_safe::AlphaType,
++        scan_opaque: bool,
++    ) -> skia_safe::AlphaType {
++        if scan_opaque && rgba_bytes.as_chunks::<4>().0.iter().all(|px| px[3] == 255) {
+             skia_safe::AlphaType::Opaque
+         } else {
+             alpha_type
+@@ -173,14 +253,14 @@ fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::I
+             pixels.width() as usize * 4,
+             pixels.size(),
+             skia_safe::ColorType::RGBA8888,
+-            opaque_or(pixels.as_bytes(), skia_safe::AlphaType::Unpremul),
++            opaque_or(pixels.as_bytes(), skia_safe::AlphaType::Unpremul, scan_opaque),
+         ),
+         SharedImageBuffer::RGBA8Premultiplied(pixels) => (
+             shared_pixel_data(pixels),
+             pixels.width() as usize * 4,
+             pixels.size(),
+             skia_safe::ColorType::RGBA8888,
+-            opaque_or(pixels.as_bytes(), skia_safe::AlphaType::Premul),
++            opaque_or(pixels.as_bytes(), skia_safe::AlphaType::Premul, scan_opaque),
+         ),
+         #[cfg(feature = "image-pixel-format-rgb565")]
+         SharedImageBuffer::RGB565(pixels) => (
+@@ -226,6 +306,7 @@ mod tests {
+             1.,
+             surface.canvas(),
+             None,
++            None,
+         )
+         .unwrap()
+     }
+diff --git b/d3d12_allocator.rs b/d3d12_allocator.rs
+new file mode 100644
+index 0000000..3dd4a83
+--- /dev/null
++++ b/d3d12_allocator.rs
+@@ -0,0 +1,402 @@
++use std::ffi::c_void;
++use std::mem::{offset_of, size_of};
++use std::ptr;
++use std::sync::atomic::{AtomicI32, Ordering};
++
++use skia_safe::gpu::d3d::MemoryAllocator;
++use skia_safe::wrapper::PointerWrapper;
++use windows::Win32::Graphics::Direct3D12::{
++    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, ID3D12Device, ID3D12Resource,
++};
++use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
++use windows::core::{GUID, Interface};
++
++// Use 2 MiB D3D12MA blocks with internal locking so slabs start at 256 KiB and stay Send + Sync.
++const PREFERRED_BLOCK_SIZE: u64 = 2 * 1024 * 1024;
++const COMMITTED_TRANSFER_THRESHOLD: u64 = 512 * 1024;
++const HEAP_TYPE_UPLOAD: u32 = 2;
++const HEAP_TYPE_READBACK: u32 = 3;
++
++#[repr(C)]
++#[allow(dead_code)]
++struct AllocatorDesc {
++    flags: u32,
++    _pad: u32,
++    device: *mut c_void,
++    preferred_block_size: u64,
++    callbacks: *const c_void,
++    adapter: *mut c_void,
++}
++
++#[repr(C)]
++#[allow(dead_code)]
++struct AllocationDesc {
++    flags: u32,
++    heap_type: u32,
++    extra_heap_flags: u32,
++    _pad: u32,
++    custom_pool: *mut c_void,
++}
++
++#[repr(C)]
++#[allow(dead_code)]
++struct AllocVtable {
++    scalar_deleting_dtor: unsafe extern "C" fn(*mut SkAlloc, u32) -> *mut c_void,
++    internal_dispose: unsafe extern "C" fn(*mut SkAlloc),
++}
++
++#[repr(C)]
++#[allow(dead_code)]
++struct SkAlloc {
++    vtable: *const AllocVtable,
++    ref_cnt: AtomicI32,
++    _pad: u32,
++    alloc: *mut c_void,
++}
++
++#[repr(C)]
++struct SkRefCntHeader {
++    vtable: *const AllocVtable,
++    ref_cnt: AtomicI32,
++}
++
++#[repr(C)]
++#[allow(dead_code)]
++struct AllocatorVtable {
++    scalar_deleting_dtor: unsafe extern "C" fn(*mut SkAllocator, u32) -> *mut c_void,
++    internal_dispose: unsafe extern "C" fn(*mut SkAllocator),
++    create_resource: unsafe extern "C" fn(
++        *mut SkAllocator,
++        *mut *mut c_void,
++        u32,
++        *const D3D12_RESOURCE_DESC,
++        i32,
++        *mut *mut SkAlloc,
++        *const c_void,
++    ) -> *mut *mut c_void,
++    create_aliasing_resource: unsafe extern "C" fn(
++        *mut SkAllocator,
++        *mut *mut c_void,
++        *mut *mut SkAlloc,
++        u64,
++        *const D3D12_RESOURCE_DESC,
++        i32,
++        *const c_void,
++    ) -> *mut *mut c_void,
++}
++
++#[repr(C)]
++#[allow(dead_code)]
++struct SkAllocator {
++    vtable: *const AllocatorVtable,
++    ref_cnt: AtomicI32,
++    _pad: u32,
++    allocator: *mut c_void,
++}
++
++const _: () = {
++    assert!(size_of::<AllocatorDesc>() == 40);
++    assert!(size_of::<AllocationDesc>() == 24);
++    assert!(size_of::<SkAlloc>() == 24);
++    assert!(offset_of!(SkAlloc, ref_cnt) == 8);
++    assert!(offset_of!(SkAlloc, alloc) == 16);
++    assert!(size_of::<SkAllocator>() == 24);
++    assert!(offset_of!(SkAllocator, ref_cnt) == 8);
++    assert!(offset_of!(SkAllocator, allocator) == 16);
++};
++
++unsafe extern "C" {
++    #[link_name = "?CreateAllocator@D3D12MA@@YAJPEBUALLOCATOR_DESC@1@PEAPEAVAllocator@1@@Z"]
++    fn d3d12ma_create_allocator(desc: *const AllocatorDesc, out: *mut *mut c_void) -> i32;
++
++    #[link_name = "?Release@Allocator@D3D12MA@@QEAAXXZ"]
++    fn d3d12ma_release_allocator(this: *mut c_void);
++
++    #[link_name = "?CreateResource@Allocator@D3D12MA@@QEAAJPEBUALLOCATION_DESC@2@PEBUD3D12_RESOURCE_DESC@@W4D3D12_RESOURCE_STATES@@PEBUD3D12_CLEAR_VALUE@@PEAPEAVAllocation@2@AEBU_GUID@@PEAPEAX@Z"]
++    fn d3d12ma_create_resource(
++        this: *mut c_void,
++        alloc_desc: *const AllocationDesc,
++        res_desc: *const D3D12_RESOURCE_DESC,
++        initial_state: i32,
++        clear_value: *const c_void,
++        out_alloc: *mut *mut c_void,
++        riid: *const GUID,
++        out_res: *mut *mut c_void,
++    ) -> i32;
++
++    #[link_name = "?CreateAliasingResource@Allocator@D3D12MA@@QEAAJPEAVAllocation@2@_KPEBUD3D12_RESOURCE_DESC@@W4D3D12_RESOURCE_STATES@@PEBUD3D12_CLEAR_VALUE@@AEBU_GUID@@PEAPEAX@Z"]
++    fn d3d12ma_create_aliasing_resource(
++        this: *mut c_void,
++        orig_alloc: *mut c_void,
++        local_offset: u64,
++        res_desc: *const D3D12_RESOURCE_DESC,
++        initial_state: i32,
++        clear_value: *const c_void,
++        riid: *const GUID,
++        out_res: *mut *mut c_void,
++    ) -> i32;
++
++    #[link_name = "?Release@Allocation@D3D12MA@@QEAAXXZ"]
++    fn d3d12ma_release_allocation(this: *mut c_void);
++}
++
++static ALLOC_VTABLE: AllocVtable = AllocVtable {
++    scalar_deleting_dtor: scalar_deleting_dtor::<SkAlloc>,
++    internal_dispose: internal_dispose::<SkAlloc>,
++};
++
++static ALLOCATOR_VTABLE: AllocatorVtable = AllocatorVtable {
++    scalar_deleting_dtor: scalar_deleting_dtor::<SkAllocator>,
++    internal_dispose: internal_dispose::<SkAllocator>,
++    create_resource,
++    create_aliasing_resource,
++};
++
++impl Drop for SkAlloc {
++    fn drop(&mut self) {
++        if !self.alloc.is_null() {
++            // SAFETY: self.alloc came from D3D12MA::CreateResource and is released once on drop.
++            unsafe { d3d12ma_release_allocation(self.alloc) };
++            self.alloc = ptr::null_mut();
++        }
++    }
++}
++
++impl Drop for SkAllocator {
++    fn drop(&mut self) {
++        if !self.allocator.is_null() {
++            // SAFETY: self.allocator came from D3D12MA::CreateAllocator and is released once on drop.
++            unsafe { d3d12ma_release_allocator(self.allocator) };
++            self.allocator = ptr::null_mut();
++        }
++    }
++}
++
++unsafe fn unref_sk_ref_cnt(obj: *mut SkRefCntHeader) {
++    // SAFETY: obj points to a live SkRefCntBase-compatible object whose vtable slot 1 disposes it.
++    unsafe {
++        if (*obj).ref_cnt.fetch_sub(1, Ordering::AcqRel) == 1 {
++            ((*(*obj).vtable).internal_dispose)(obj.cast());
++        }
++    }
++}
++
++unsafe extern "C" fn scalar_deleting_dtor<T>(this: *mut T, flags: u32) -> *mut c_void {
++    if !this.is_null() {
++        if (flags & 1) != 0 {
++            // SAFETY: this was heap-allocated with Box::into_raw and MSVC requested deletion.
++            drop(unsafe { Box::from_raw(this) });
++        } else {
++            // SAFETY: this points to a valid T and MSVC only asked for in-place destruction.
++            unsafe { ptr::drop_in_place(this) };
++        }
++    }
++    this.cast()
++}
++
++unsafe extern "C" fn internal_dispose<T>(this: *mut T) {
++    if !this.is_null() {
++        // SAFETY: this was heap-allocated with Box::into_raw and its Skia refcount just hit zero.
++        drop(unsafe { Box::from_raw(this) });
++    }
++}
++
++unsafe extern "C" fn create_resource(
++    this: *mut SkAllocator,
++    out_res: *mut *mut c_void,
++    heap_type: u32,
++    res_desc: *const D3D12_RESOURCE_DESC,
++    initial_state: i32,
++    out_alloc: *mut *mut SkAlloc,
++    clear_value: *const c_void,
++) -> *mut *mut c_void {
++    if out_res.is_null() {
++        return out_res;
++    }
++    if this.is_null() || res_desc.is_null() || out_alloc.is_null() {
++        // SAFETY: out_res is non-null and is Skia's sret slot for gr_cp<ID3D12Resource>.
++        unsafe { *out_res = ptr::null_mut() };
++        return out_res;
++    }
++
++    // SAFETY: this was checked non-null and points to our live SkAllocator.
++    let raw_allocator = unsafe { (*this).allocator };
++    if raw_allocator.is_null() {
++        // SAFETY: out_res is Skia's sret slot, cleared to null when allocator is missing.
++        unsafe { *out_res = ptr::null_mut() };
++        return out_res;
++    }
++
++    // Use a dedicated committed allocation for big upload/readback buffers so they return to the OS right away.
++    let is_large_transfer = if heap_type == HEAP_TYPE_UPLOAD || heap_type == HEAP_TYPE_READBACK {
++        // SAFETY: res_desc was checked non-null and comes directly from Skia's D3D backend.
++        let desc = unsafe { &*res_desc };
++        desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
++            && desc.Width >= COMMITTED_TRANSFER_THRESHOLD
++    } else {
++        false
++    };
++
++    // Flag 1 is D3D12MA::ALLOCATION_FLAG_COMMITTED, 0 pools inside 256 KiB..2 MiB slabs.
++    let alloc_desc = AllocationDesc {
++        flags: u32::from(is_large_transfer),
++        heap_type,
++        extra_heap_flags: 0,
++        _pad: 0,
++        custom_pool: ptr::null_mut(),
++    };
++
++    let mut d3d_alloc: *mut c_void = ptr::null_mut();
++    let mut resource: *mut c_void = ptr::null_mut();
++    // SAFETY: raw_allocator is a live D3D12MA::Allocator and all pointers match MSVC x64 ABI.
++    let hr = unsafe {
++        d3d12ma_create_resource(
++            raw_allocator,
++            &alloc_desc,
++            res_desc,
++            initial_state,
++            clear_value,
++            &mut d3d_alloc,
++            &ID3D12Resource::IID,
++            &mut resource,
++        )
++    };
++
++    if hr >= 0 && !d3d_alloc.is_null() && !resource.is_null() {
++        let new_alloc = Box::into_raw(Box::new(SkAlloc {
++            vtable: &ALLOC_VTABLE,
++            ref_cnt: AtomicI32::new(1),
++            _pad: 0,
++            alloc: d3d_alloc,
++        }));
++        // SAFETY: out_alloc was checked non-null and holds Skia's sk_sp<GrD3DAlloc> output slot.
++        let old = unsafe { ptr::replace(out_alloc, new_alloc) };
++        if !old.is_null() {
++            // SAFETY: old is a live SkRefCntBase-compatible GrD3DAlloc whose ref we are dropping.
++            unsafe { unref_sk_ref_cnt(old.cast()) };
++        }
++        // SAFETY: out_res is Skia's sret slot receiving the owned ID3D12Resource pointer.
++        unsafe { *out_res = resource };
++    } else {
++        if !d3d_alloc.is_null() {
++            // SAFETY: release any partial D3D12MA::Allocation returned on failure.
++            unsafe { d3d12ma_release_allocation(d3d_alloc) };
++        }
++        if !resource.is_null() {
++            // SAFETY: release any partial COM ID3D12Resource returned on failure.
++            drop(unsafe { ID3D12Resource::from_raw(resource) });
++        }
++        // SAFETY: out_alloc was checked non-null, so clear any stale GrD3DAlloc on failure.
++        let old = unsafe { ptr::replace(out_alloc, ptr::null_mut()) };
++        if !old.is_null() {
++            // SAFETY: old is a live SkRefCntBase-compatible GrD3DAlloc whose ref we are dropping.
++            unsafe { unref_sk_ref_cnt(old.cast()) };
++        }
++        // SAFETY: out_res is Skia's sret slot, cleared to null on failure.
++        unsafe { *out_res = ptr::null_mut() };
++    }
++
++    out_res
++}
++
++unsafe extern "C" fn create_aliasing_resource(
++    this: *mut SkAllocator,
++    out_res: *mut *mut c_void,
++    orig_alloc: *mut *mut SkAlloc,
++    local_offset: u64,
++    res_desc: *const D3D12_RESOURCE_DESC,
++    initial_state: i32,
++    clear_value: *const c_void,
++) -> *mut *mut c_void {
++    if out_res.is_null() {
++        return out_res;
++    }
++    if this.is_null() || orig_alloc.is_null() || res_desc.is_null() {
++        // SAFETY: out_res is Skia's sret slot, cleared to null on invalid arguments.
++        unsafe { *out_res = ptr::null_mut() };
++        return out_res;
++    }
++
++    // SAFETY: this was checked non-null and points to our live SkAllocator.
++    let raw_allocator = unsafe { (*this).allocator };
++    // SAFETY: orig_alloc is Skia's sk_sp<GrD3DAlloc>& checked non-null above.
++    let orig_ptr = unsafe { *orig_alloc };
++    if raw_allocator.is_null() || orig_ptr.is_null() {
++        // SAFETY: out_res is Skia's sret slot, cleared to null when inputs are empty.
++        unsafe { *out_res = ptr::null_mut() };
++        return out_res;
++    }
++
++    // SAFETY: orig_ptr is a live GrD3DAlloc whose first word is its C++ vtable pointer.
++    let vtable = unsafe { (*orig_ptr).vtable };
++    if !ptr::eq(vtable, ptr::from_ref(&ALLOC_VTABLE)) {
++        // SAFETY: out_res is Skia's sret slot, cleared to null for foreign GrD3DAlloc instances.
++        unsafe { *out_res = ptr::null_mut() };
++        return out_res;
++    }
++
++    // SAFETY: vtable matched ALLOC_VTABLE so orig_ptr is an SkAlloc we created.
++    let orig_d3d_alloc = unsafe { (*orig_ptr).alloc };
++    if orig_d3d_alloc.is_null() {
++        // SAFETY: out_res is Skia's sret slot, cleared to null when orig_ptr has no backing allocation.
++        unsafe { *out_res = ptr::null_mut() };
++        return out_res;
++    }
++
++    let mut resource: *mut c_void = ptr::null_mut();
++    // SAFETY: raw_allocator and orig_d3d_alloc are live D3D12MA objects matching MSVC x64 ABI.
++    let hr = unsafe {
++        d3d12ma_create_aliasing_resource(
++            raw_allocator,
++            orig_d3d_alloc,
++            local_offset,
++            res_desc,
++            initial_state,
++            clear_value,
++            &ID3D12Resource::IID,
++            &mut resource,
++        )
++    };
++
++    if hr >= 0 && !resource.is_null() {
++        // SAFETY: out_res is Skia's sret slot receiving the owned ID3D12Resource pointer.
++        unsafe { *out_res = resource };
++    } else {
++        if !resource.is_null() {
++            // SAFETY: release any partial COM ID3D12Resource returned on failure.
++            drop(unsafe { ID3D12Resource::from_raw(resource) });
++        }
++        // SAFETY: out_res is Skia's sret slot, cleared to null on failure.
++        unsafe { *out_res = ptr::null_mut() };
++    }
++
++    out_res
++}
++
++// Build a Skia-owned GrD3DMemoryAllocator backed by a 2 MiB slab D3D12MA instance.
++pub(crate) fn make(adapter: &IDXGIAdapter1, device: &ID3D12Device) -> Option<MemoryAllocator> {
++    let desc = AllocatorDesc {
++        flags: 0,
++        _pad: 0,
++        device: device.as_raw(),
++        preferred_block_size: PREFERRED_BLOCK_SIZE,
++        callbacks: ptr::null(),
++        adapter: adapter.as_raw(),
++    };
++
++    let mut raw_allocator: *mut c_void = ptr::null_mut();
++    // SAFETY: desc holds valid borrowed device/adapter COM pointers for D3D12MA::CreateAllocator.
++    let hr = unsafe { d3d12ma_create_allocator(&desc, &mut raw_allocator) };
++    if hr < 0 || raw_allocator.is_null() {
++        return None;
++    }
++
++    let raw = Box::into_raw(Box::new(SkAllocator {
++        vtable: &ALLOCATOR_VTABLE,
++        ref_cnt: AtomicI32::new(1),
++        _pad: 0,
++        allocator: raw_allocator,
++    }));
++
++    <MemoryAllocator as PointerWrapper<_>>::wrap(raw.cast())
++}
+diff --git b/d3d12_surface.rs b/d3d12_surface.rs
+new file mode 100644
+index 0000000..224be77
+--- /dev/null
++++ b/d3d12_surface.rs
+@@ -0,0 +1,538 @@
++use std::cell::{Cell, RefCell};
++use std::ffi::c_void;
++use std::rc::Rc;
++use std::sync::Arc;
++use std::time::{Duration, Instant};
++
++use i_slint_core::api::{PhysicalSize as PhysicalWindowSize, Window};
++use i_slint_core::graphics::RequestedGraphicsAPI;
++use i_slint_core::partial_renderer::DirtyRegion;
++use i_slint_core::platform::PlatformError;
++use i_slint_core::renderer::DrawOutcome;
++use skia_safe::gpu::ganesh::context_options::Enable;
++use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
++use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
++use windows::Win32::Graphics::Direct3D12::{
++    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_FENCE_FLAG_NONE,
++    D3D12_RESOURCE_STATE_PRESENT, D3D12CreateDevice, ID3D12CommandQueue, ID3D12Device,
++    ID3D12Fence, ID3D12Resource,
++};
++use windows::Win32::Graphics::Dxgi::Common::{
++    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC, DXGI_STANDARD_MULTISAMPLE_QUALITY_PATTERN,
++};
++use windows::Win32::Graphics::Dxgi::{
++    CreateDXGIFactory1, DXGI_ADAPTER_FLAG, DXGI_ADAPTER_FLAG_NONE, DXGI_ADAPTER_FLAG_SOFTWARE,
++    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT,
++    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD,
++    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIFactory4, IDXGISwapChain3,
++};
++use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
++use windows::core::{HRESULT, Interface, PCWSTR};
++
++use crate::SkiaSharedContext;
++
++// Triple-buffered flip swapchain so high-refresh scrolling never stalls on VBlank before drawing.
++const BUFFER_COUNT: usize = 3;
++const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG(0);
++const CACHE_CLEANUP_EVERY: Duration = Duration::from_secs(30);
++const CACHE_UNUSED_FOR: Duration = Duration::from_secs(30);
++const SKIA_GPU_CACHE_LIMIT_BYTES: usize = 24 * 1024 * 1024;
++
++struct OwnedHandle(HANDLE);
++
++impl Drop for OwnedHandle {
++    fn drop(&mut self) {
++        if !self.0.is_invalid() {
++            // SAFETY: self.0 is a live Win32 handle owned exclusively by this wrapper.
++            let _ = unsafe { CloseHandle(self.0) };
++        }
++    }
++}
++
++// Shared across windows via a Weak in SkiaSharedContext so all GPU objects drop on minimize.
++pub(crate) struct SharedD3D12State {
++    queue: ID3D12CommandQueue,
++    device: ID3D12Device,
++    adapter: IDXGIAdapter1,
++    factory: IDXGIFactory4,
++}
++
++impl SharedD3D12State {
++    fn new() -> Result<Self, PlatformError> {
++        // SAFETY: CreateDXGIFactory1 takes no pointers and returns a fresh DXGI factory.
++        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }
++            .map_err(|e| PlatformError::from(format!("Failed to create DXGI factory: {e}")))?;
++        let (adapter, device) = pick_adapter_and_device(&factory)?;
++        let queue_desc = D3D12_COMMAND_QUEUE_DESC {
++            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
++            ..Default::default()
++        };
++        // SAFETY: device is a live ID3D12Device and queue_desc describes a standard direct queue.
++        let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&queue_desc) }
++            .map_err(|e| PlatformError::from(format!("Failed to create D3D12 queue: {e}")))?;
++        Ok(Self { queue, device, adapter, factory })
++    }
++
++    fn is_healthy(&self) -> bool {
++        // SAFETY: querying device removal status has no preconditions on a live ID3D12Device.
++        unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
++    }
++}
++
++fn pick_adapter_and_device(
++    factory: &IDXGIFactory4,
++) -> Result<(IDXGIAdapter1, ID3D12Device), PlatformError> {
++    let mut index = 0u32;
++    loop {
++        // SAFETY: factory is a valid IDXGIFactory4 and EnumAdapters1 returns Err at end of list.
++        let adapter = match unsafe { factory.EnumAdapters1(index) } {
++            Ok(adapter) => adapter,
++            Err(_) => break,
++        };
++        index += 1;
++        // SAFETY: adapter is a valid IDXGIAdapter1 returned by EnumAdapters1.
++        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
++            continue;
++        };
++        let flags = DXGI_ADAPTER_FLAG(desc.Flags as i32);
++        if (flags & DXGI_ADAPTER_FLAG_SOFTWARE) != DXGI_ADAPTER_FLAG_NONE {
++            continue;
++        }
++        let mut device: Option<ID3D12Device> = None;
++        // SAFETY: adapter is a live hardware adapter and device is a valid out-pointer.
++        if unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device) }.is_ok()
++            && let Some(device) = device
++        {
++            return Ok((adapter, device));
++        }
++    }
++
++    // SAFETY: no hardware adapter worked, so fall back to DXGI's WARP adapter.
++    let warp: IDXGIAdapter1 = unsafe { factory.EnumWarpAdapter() }
++        .map_err(|e| PlatformError::from(format!("Failed to enumerate WARP adapter: {e}")))?;
++    let mut device: Option<ID3D12Device> = None;
++    // SAFETY: warp is a valid adapter returned by EnumWarpAdapter and device is an out-pointer.
++    unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device) }
++        .map_err(|e| PlatformError::from(format!("Failed to create WARP D3D12 device: {e}")))?;
++    let device = device.ok_or_else(|| PlatformError::from("D3D12CreateDevice returned null"))?;
++    Ok((warp, device))
++}
++
++fn create_backbuffers(
++    swap_chain: &IDXGISwapChain3,
++    gr_context: &mut skia_safe::gpu::DirectContext,
++    width: u32,
++    height: u32,
++) -> Result<Vec<skia_safe::Surface>, PlatformError> {
++    let mut surfaces = Vec::with_capacity(BUFFER_COUNT);
++    for index in 0..BUFFER_COUNT {
++        // SAFETY: index is within BUFFER_COUNT on a live swap chain.
++        let resource: ID3D12Resource = unsafe { swap_chain.GetBuffer(index as u32) }.map_err(
++            |e| PlatformError::from(format!("Failed to get swap chain buffer {index}: {e}")),
++        )?;
++        let texture_info = skia_safe::gpu::d3d::TextureResourceInfo {
++            resource,
++            alloc: None,
++            resource_state: D3D12_RESOURCE_STATE_PRESENT,
++            format: DXGI_FORMAT_R8G8B8A8_UNORM,
++            sample_count: 1,
++            level_count: 1,
++            sample_quality_pattern: DXGI_STANDARD_MULTISAMPLE_QUALITY_PATTERN,
++            protected: skia_safe::gpu::Protected::No,
++        };
++        let backend_render_target = skia_safe::gpu::backend_render_targets::make_d3d(
++            (width as i32, height as i32),
++            &texture_info,
++        );
++        let surface = skia_safe::gpu::surfaces::wrap_backend_render_target(
++            gr_context,
++            &backend_render_target,
++            skia_safe::gpu::SurfaceOrigin::TopLeft,
++            skia_safe::ColorType::RGBA8888,
++            crate::attachment_color_space(crate::TextureEncoding::Unorm),
++            None,
++        )
++        .ok_or_else(|| {
++            PlatformError::from("Failed to wrap D3D12 swap chain buffer as a Skia surface")
++        })?;
++        surfaces.push(surface);
++    }
++    Ok(surfaces)
++}
++
++fn is_device_lost_hr(hr: HRESULT) -> bool {
++    hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET
++}
++
++// Keep backbuffers and gr_context above swap_chain and d3d so Rust drops them in safe D3D12 order.
++pub struct Direct3D12Surface {
++    backbuffers: RefCell<Vec<skia_safe::Surface>>,
++    gr_context: RefCell<skia_safe::gpu::DirectContext>,
++    swap_chain: IDXGISwapChain3,
++    fence: ID3D12Fence,
++    fence_event: OwnedHandle,
++    fence_value: Cell<u64>,
++    size: Cell<PhysicalWindowSize>,
++    device_lost: Cell<bool>,
++    last_cleanup: Cell<Instant>,
++    d3d: Rc<SharedD3D12State>,
++}
++
++impl Direct3D12Surface {
++    fn check_device_lost(&self, hr: Option<HRESULT>) -> bool {
++        if self.device_lost.get()
++            || hr.is_some_and(is_device_lost_hr)
++            || !self.d3d.is_healthy()
++        {
++            self.device_lost.set(true);
++            return true;
++        }
++        false
++    }
++
++    fn wait_for_gpu(&self) {
++        let next = self.fence_value.get().wrapping_add(1);
++        self.fence_value.set(next);
++        // SAFETY: fence belongs to self.d3d.device and self.d3d.queue is its direct queue.
++        if unsafe { self.d3d.queue.Signal(&self.fence, next) }.is_err() {
++            return;
++        }
++        // SAFETY: reading the completed fence value has no preconditions on a live fence.
++        if unsafe { self.fence.GetCompletedValue() } < next {
++            // SAFETY: self.fence_event.0 is a live auto-reset Win32 event handle.
++            if unsafe { self.fence.SetEventOnCompletion(next, self.fence_event.0) }.is_ok() {
++                // SAFETY: waiting on our fence event blocks until the GPU finishes queued work.
++                unsafe { WaitForSingleObject(self.fence_event.0, INFINITE) };
++            }
++        }
++    }
++
++    fn resize_swap_chain(
++        &self,
++        gr_context: &mut skia_safe::gpu::DirectContext,
++        target: PhysicalWindowSize,
++    ) -> Result<bool, PlatformError> {
++        self.backbuffers.borrow_mut().clear();
++        // Sync CPU so Skia drops finished command lists and releases old swapchain refs.
++        let _ = gr_context.flush_submit_and_sync_cpu();
++        self.wait_for_gpu();
++
++        if target != self.size.get() {
++            // SAFETY: all backbuffer surfaces are dropped and the GPU finished every queued command.
++            if let Err(e) = unsafe {
++                self.swap_chain.ResizeBuffers(
++                    BUFFER_COUNT as u32,
++                    target.width,
++                    target.height,
++                    DXGI_FORMAT_R8G8B8A8_UNORM,
++                    SWAP_CHAIN_FLAGS,
++                )
++            } {
++                if self.check_device_lost(Some(e.code())) {
++                    return Ok(false);
++                }
++                return Err(PlatformError::from(format!("DXGI ResizeBuffers failed: {e}")));
++            }
++            self.size.set(target);
++        }
++
++        let surfaces =
++            match create_backbuffers(&self.swap_chain, gr_context, target.width, target.height) {
++                Ok(surfaces) => surfaces,
++                Err(err) => {
++                    if self.check_device_lost(None) {
++                        return Ok(false);
++                    }
++                    return Err(err);
++                }
++            };
++        *self.backbuffers.borrow_mut() = surfaces;
++        Ok(true)
++    }
++
++    fn clean_up_cache(&self, gr_context: &mut skia_safe::gpu::DirectContext) {
++        if self.last_cleanup.get().elapsed() < CACHE_CLEANUP_EVERY {
++            return;
++        }
++        self.last_cleanup.set(Instant::now());
++        gr_context.perform_deferred_cleanup(
++            CACHE_UNUSED_FOR,
++            skia_safe::gpu::PurgeResourceOptions::AllResources,
++        );
++    }
++}
++
++impl Drop for Direct3D12Surface {
++    fn drop(&mut self) {
++        self.backbuffers.get_mut().clear();
++        if self.device_lost.get() || !self.d3d.is_healthy() {
++            // Tell Skia the GPU is gone so teardown skips driver sync calls on the dead device.
++            self.gr_context.get_mut().abandon();
++        } else {
++            // Sync CPU so Skia drops finished command lists before tearing down the swapchain.
++            let _ = self.gr_context.get_mut().flush_submit_and_sync_cpu();
++            self.wait_for_gpu();
++            self.gr_context.get_mut().free_gpu_resources();
++        }
++    }
++}
++
++impl crate::Surface for Direct3D12Surface {
++    fn new(
++        shared_context: &SkiaSharedContext,
++        window_handle: Arc<dyn raw_window_handle::HasWindowHandle + Send + Sync>,
++        _display_handle: Arc<dyn raw_window_handle::HasDisplayHandle + Send + Sync>,
++        size: PhysicalWindowSize,
++        requested_graphics_api: Option<RequestedGraphicsAPI>,
++        _transparent: bool,
++    ) -> Result<Self, PlatformError> {
++        if let Some(api) = requested_graphics_api
++            && !matches!(api, RequestedGraphicsAPI::Direct3D)
++        {
++            return Err("Only Direct3D 12 is supported by Direct3D12Surface".into());
++        }
++
++        let raw_handle = window_handle
++            .window_handle()
++            .map_err(|e| PlatformError::from(format!("Failed to get window handle: {e}")))?;
++        let hwnd = match raw_handle.as_raw() {
++            raw_window_handle::RawWindowHandle::Win32(h) => HWND(h.hwnd.get() as *mut c_void),
++            _ => return Err("Direct3D12Surface requires a Win32 HWND".into()),
++        };
++
++        let existing = shared_context.0.d3d12_state.borrow().upgrade();
++        let d3d = match existing {
++            Some(existing) if existing.is_healthy() => existing,
++            _ => {
++                let fresh = Rc::new(SharedD3D12State::new()?);
++                *shared_context.0.d3d12_state.borrow_mut() = Rc::downgrade(&fresh);
++                fresh
++            }
++        };
++
++        let width = size.width.max(1);
++        let height = size.height.max(1);
++        let swap_chain_desc = DXGI_SWAP_CHAIN_DESC1 {
++            Width: width,
++            Height: height,
++            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
++            BufferCount: BUFFER_COUNT as u32,
++            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
++            Flags: SWAP_CHAIN_FLAGS.0 as u32,
++            ..Default::default()
++        };
++
++        // SAFETY: d3d.queue belongs to d3d.factory's adapter and hwnd is a live Win32 window.
++        let swap_chain: IDXGISwapChain3 = unsafe {
++            d3d.factory.CreateSwapChainForHwnd(&d3d.queue, hwnd, &swap_chain_desc, None, None)
++        }
++        .map_err(|e| PlatformError::from(format!("Failed to create DXGI swap chain: {e}")))?
++        .cast()
++        .map_err(|e| {
++            PlatformError::from(format!("Failed to cast swap chain to IDXGISwapChain3: {e}"))
++        })?;
++
++        // SAFETY: hwnd is the swap chain's target window and disabling Alt+Enter keeps it windowed.
++        let _ = unsafe { d3d.factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER) };
++
++        // SAFETY: d3d.device is live and creates an unsignaled fence starting at 0.
++        let fence: ID3D12Fence = unsafe { d3d.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
++            .map_err(|e| PlatformError::from(format!("Failed to create D3D12 fence: {e}")))?;
++        // SAFETY: unnamed auto-reset Win32 event closed by OwnedHandle on drop.
++        let fence_event_raw = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
++            .map_err(|e| PlatformError::from(format!("Failed to create fence event: {e}")))?;
++        let fence_event = OwnedHandle(fence_event_raw);
++
++        let mut options = skia_safe::gpu::ContextOptions::new();
++        options.minimum_staging_buffer_size = 512 * 1024;
++        options.glyph_cache_texture_maximum_bytes = 4 * 1024 * 1024;
++        options.allow_multiple_glyph_cache_textures = Enable::Yes;
++        options.internal_multisample_count = 0;
++        options.reduced_shader_variations = true;
++        options.runtime_program_cache_size = 256;
++        options.suppress_mipmap_support = true;
++        options.reduce_ops_task_splitting = Enable::Yes;
++        options.allow_path_mask_caching = true;
++        options.disable_gpu_yuv_conversion = true;
++
++        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
++        let memory_allocator = crate::d3d12_allocator::make(&d3d.adapter, &d3d.device);
++        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
++        let memory_allocator = None;
++
++        let backend_context = skia_safe::gpu::d3d::BackendContext {
++            adapter: d3d.adapter.clone(),
++            device: d3d.device.clone(),
++            queue: d3d.queue.clone(),
++            memory_allocator,
++            protected_context: skia_safe::gpu::Protected::No,
++        };
++
++        // SAFETY: backend_context COM objects stay alive in d3d until after gr_context drops.
++        let mut gr_context = unsafe {
++            skia_safe::gpu::direct_contexts::make_d3d(&backend_context, Some(&options))
++        }
++        .ok_or_else(|| PlatformError::from("Failed to create Skia D3D12 context"))?;
++        gr_context.set_resource_cache_limit(SKIA_GPU_CACHE_LIMIT_BYTES);
++
++        let backbuffers = create_backbuffers(&swap_chain, &mut gr_context, width, height)?;
++
++        Ok(Self {
++            backbuffers: RefCell::new(backbuffers),
++            gr_context: RefCell::new(gr_context),
++            swap_chain,
++            fence,
++            fence_event,
++            fence_value: Cell::new(0),
++            size: Cell::new(PhysicalWindowSize::new(width, height)),
++            device_lost: Cell::new(false),
++            last_cleanup: Cell::new(Instant::now()),
++            d3d,
++        })
++    }
++
++    fn name(&self) -> &'static str {
++        "d3d12"
++    }
++
++    fn resize_event(&self, _size: PhysicalWindowSize) -> Result<(), PlatformError> {
++        Ok(())
++    }
++
++    fn render(
++        &self,
++        _window: &Window,
++        size: PhysicalWindowSize,
++        callback: &dyn Fn(
++            &skia_safe::Canvas,
++            Option<&mut skia_safe::gpu::DirectContext>,
++            u8,
++        ) -> Result<Option<DirtyRegion>, PlatformError>,
++        pre_present_callback: &RefCell<Option<Box<dyn FnMut()>>>,
++    ) -> Result<DrawOutcome, PlatformError> {
++        if self.check_device_lost(None) {
++            return Ok(DrawOutcome::Skipped);
++        }
++
++        let gr_context = &mut *self.gr_context.borrow_mut();
++
++        let target = if size.width > 0 && size.height > 0 { size } else { self.size.get() };
++
++        if (target != self.size.get() || self.backbuffers.borrow().is_empty())
++            && !self.resize_swap_chain(gr_context, target)?
++        {
++            return Ok(DrawOutcome::Skipped);
++        }
++
++        // SAFETY: swap_chain is live and its buffers match BUFFER_COUNT.
++        let back_index = unsafe { self.swap_chain.GetCurrentBackBufferIndex() } as usize;
++
++        {
++            let mut backbuffers = self.backbuffers.borrow_mut();
++            let surface = backbuffers.get_mut(back_index).ok_or_else(|| {
++                PlatformError::from("DXGI back buffer index out of range for wrapped surfaces")
++            })?;
++
++            if let Err(err) = callback(surface.canvas(), Some(gr_context), 0) {
++                if self.check_device_lost(None) {
++                    return Ok(DrawOutcome::Skipped);
++                }
++                return Err(err);
++            }
++
++            if let Err(err) = gr_context.flush_surface_with_access(
++                surface,
++                skia_safe::surfaces::BackendSurfaceAccess::Present,
++                &skia_safe::gpu::FlushInfo::default(),
++            ) {
++                if self.check_device_lost(None) {
++                    return Ok(DrawOutcome::Skipped);
++                }
++                return Err(format!("Skia renderer: {err}").into());
++            }
++        }
++
++        if !gr_context.submit(None) {
++            if self.check_device_lost(None) {
++                return Ok(DrawOutcome::Skipped);
++            }
++            return Err("Skia renderer: submitting the rendering to the GPU failed".into());
++        }
++
++        if let Some(pre_present_callback) = pre_present_callback.borrow_mut().as_mut() {
++            pre_present_callback();
++        }
++
++        // SAFETY: drawing and PRESENT state transition were submitted to the swap chain's queue.
++        let hr = unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)) };
++        if hr.is_err() {
++            if self.check_device_lost(Some(hr)) {
++                return Ok(DrawOutcome::Skipped);
++            }
++            return Err(format!("DXGI Present failed: {hr:?}").into());
++        }
++
++        self.clean_up_cache(gr_context);
++        Ok(DrawOutcome::Success)
++    }
++
++    fn bits_per_pixel(&self) -> Result<u8, PlatformError> {
++        Ok(32)
++    }
++
++    fn render_snapshot(
++        &self,
++        size: PhysicalWindowSize,
++        render_callback: &mut dyn FnMut(
++            &skia_safe::Canvas,
++            &mut skia_safe::gpu::DirectContext,
++        ) -> Result<(), PlatformError>,
++    ) -> Option<
++        Result<
++            i_slint_core::graphics::SharedPixelBuffer<i_slint_core::graphics::Rgba8Pixel>,
++            PlatformError,
++        >,
++    > {
++        if self.check_device_lost(None) {
++            return None;
++        }
++        let gr_context = &mut *self.gr_context.try_borrow_mut().ok()?;
++        let result = crate::render_snapshot_on_gpu(gr_context, size, &mut |canvas, gr_context| {
++            render_callback(canvas, gr_context)?;
++            gr_context.flush_and_submit().map_err(|err| format!("Skia renderer: {err}"))?;
++            Ok(())
++        });
++        if result.is_err() && self.check_device_lost(None) {
++            return None;
++        }
++        Some(result)
++    }
++
++    fn as_any(&self) -> &dyn core::any::Any {
++        self
++    }
++
++    fn is_device_lost(&self) -> bool {
++        self.device_lost.get() || !self.d3d.is_healthy()
++    }
++
++    fn free_gpu_resources(&self) {
++        if !self.device_lost.get() {
++            self.gr_context.borrow_mut().free_gpu_resources();
++        }
++    }
++
++    fn purge_unlocked_gpu_resources(&self) {
++        if !self.device_lost.get()
++            && let Ok(mut ctx) = self.gr_context.try_borrow_mut()
++        {
++            // Trim scratch buffers on idle and run the 30s full cleanup once it is due.
++            ctx.purge_unlocked_resources(
++                skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly,
++            );
++            self.clean_up_cache(&mut ctx);
++        }
++    }
++}
+diff --git a/font_cache.rs b/font_cache.rs
+index 8ab9029..f8f9847 100644
+--- a/font_cache.rs
++++ b/font_cache.rs
+@@ -9,14 +9,14 @@ use std::collections::hash_map::DefaultHasher;
+ use std::hash::{Hash, Hasher};
+ use std::num::NonZeroUsize;
+ 
+-const FONT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
++const FONT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(24).unwrap();
+ 
+ pub struct FontCache {
+     font_mgr: skia_safe::FontMgr,
+     // Use HashedBlob in key to keep strong reference to font data blob,
+     // preventing eviction from fontique's shared cache (see commit 30a03cf).
+     // The u64 is a hash of variation settings (0 for base typefaces).
+-    fonts: CLruCache<(HashedBlob, u32, u64), Option<skia_safe::Typeface>>,
++    pub(crate) fonts: CLruCache<(HashedBlob, u32, u64), Option<skia_safe::Typeface>>,
+ }
+ 
+ impl Default for FontCache {
+diff --git a/itemrenderer.rs b/itemrenderer.rs
+index c0dab72..ae496e2 100644
+--- a/itemrenderer.rs
++++ b/itemrenderer.rs
+@@ -8,7 +8,7 @@ use std::pin::Pin;
+ use super::{PhysicalBorderRadius, PhysicalLength, PhysicalPoint, PhysicalRect, PhysicalSize};
+ use i_slint_core::graphics::ApproxEq;
+ use i_slint_core::graphics::ResolvedBrush;
+-use i_slint_core::graphics::boxshadowcache::BoxShadowCache;
++use i_slint_core::graphics::boxshadow::BoxShadowOptions;
+ use i_slint_core::graphics::euclid::{self, Vector2D};
+ use i_slint_core::item_rendering::{
+     BorderRectLayout, CachedRenderingData, ItemCache, ItemRenderer, ItemRendererFeatures,
+@@ -24,7 +24,9 @@ use i_slint_core::window::WindowInner;
+ use i_slint_core::{Brush, Color, SharedString};
+ use skia_safe::{Matrix, TileMode};
+ 
+-pub type SkiaBoxShadowCache = BoxShadowCache<skia_safe::Image>;
++// Reuse i-slint-core's bounded LRU cache directly so image_cache doesn't double-pin evicted shadows.
++pub type SkiaBoxShadowCache =
++    i_slint_core::graphics::boxshadowcache::BoxShadowCache<skia_safe::Image>;
+ 
+ #[derive(Clone, Copy)]
+ struct RenderState {
+@@ -40,6 +42,7 @@ pub struct SkiaItemRenderer<'a> {
+     state_stack: Vec<RenderState>,
+     current_state: RenderState,
+     image_cache: &'a ItemCache<Option<skia_safe::Image>>,
++    gpu_texture_cache: &'a std::cell::RefCell<super::cached_image::GpuTextureCache>,
+     layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
+     path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
+     text_layout_cache: &'a sharedparley::TextLayoutCache,
+@@ -58,6 +61,7 @@ impl<'a> SkiaItemRenderer<'a> {
+         window: &'a i_slint_core::api::Window,
+         surface: Option<&'a dyn crate::Surface>,
+         image_cache: &'a ItemCache<Option<skia_safe::Image>>,
++        gpu_texture_cache: &'a std::cell::RefCell<super::cached_image::GpuTextureCache>,
+         layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
+         path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
+         text_layout_cache: &'a sharedparley::TextLayoutCache,
+@@ -74,6 +78,7 @@ impl<'a> SkiaItemRenderer<'a> {
+                 transform: i_slint_core::lengths::ItemTransform::identity(),
+             },
+             image_cache,
++            gpu_texture_cache,
+             layer_cache,
+             path_cache,
+             text_layout_cache,
+@@ -106,9 +111,45 @@ impl<'a> SkiaItemRenderer<'a> {
+         !self.canvas.local_to_device_as_3x3().preserves_axis_alignment()
+     }
+ 
++    fn shadow_tint_paint(&self, color: &Color) -> skia_safe::Paint {
++        let mut paint = crate::solid_paint(color);
++        if !self.current_state.alpha.approx_eq(&1.0) {
++            paint.set_alpha_f(paint.alpha_f() * self.current_state.alpha);
++        }
++        paint
++    }
++
++    fn shadow_image_info(size: skia_safe::ISize, alpha_only: bool) -> skia_safe::ImageInfo {
++        if alpha_only {
++            skia_safe::ImageInfo::new(
++                size,
++                skia_safe::ColorType::Alpha8,
++                skia_safe::AlphaType::Premul,
++                None,
++            )
++        } else {
++            crate::image_info(
++                size,
++                skia_safe::ColorType::RGBA8888,
++                skia_safe::AlphaType::Premul,
++            )
++        }
++    }
++
++    fn new_shadow_surface(
++        canvas: &skia_safe::Canvas,
++        size: skia_safe::ISize,
++    ) -> Option<(skia_safe::Surface, bool)> {
++        // Try a 1-byte Alpha8 mask first and fall back to RGBA8888 if the backend rejects it.
++        if let Some(surface) = canvas.new_surface(&Self::shadow_image_info(size, true), None) {
++            return Some((surface, true));
++        }
++        Some((canvas.new_surface(&Self::shadow_image_info(size, false), None)?, false))
++    }
++
+     fn render_drop_shadow_image(
+         canvas: &skia_safe::Canvas,
+-        shadow_options: &i_slint_core::graphics::boxshadow::BoxShadowOptions,
++        shadow_options: &BoxShadowOptions,
+     ) -> Option<skia_safe::Image> {
+         let shape_size = shadow_options.shape_size();
+         if shape_size.is_empty() {
+@@ -119,36 +160,10 @@ impl<'a> SkiaItemRenderer<'a> {
+             let size = shadow_options.drop_texture_size();
+             (size.width, size.height).into()
+         };
+-
+-        let image_info = crate::image_info(
+-            canvas_size.to_ceil(),
+-            skia_safe::ColorType::RGBA8888,
+-            skia_safe::AlphaType::Premul,
+-        );
+-
+-        if let Some(radius) = shadow_options.opaque_source_radius() {
+-            let radius = radius.spread(shadow_options.spread.get());
+-            let rounded_rect = to_skia_rrect(
+-                &PhysicalRect::new(shadow_options.shape_origin(), shape_size),
+-                &radius,
+-            );
+-            let mut paint = crate::solid_paint(&shadow_options.color);
+-            paint.set_anti_alias(true);
+-            if shadow_options.blur.get() > 0. {
+-                paint.set_mask_filter(skia_safe::MaskFilter::blur(
+-                    skia_safe::BlurStyle::Normal,
+-                    shadow_options.blur_sigma(),
+-                    None,
+-                ));
+-            }
+-            let mut surface = canvas.new_surface(&image_info, None)?;
+-            surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+-            surface.canvas().draw_rrect(rounded_rect, &paint);
+-            return Some(surface.image_snapshot());
+-        }
++        let target_size = canvas_size.to_ceil();
+ 
+         let (background, layout) = shadow_options.source.as_ref()?;
+-        let mut surface = canvas.new_surface(&image_info, None)?;
++        let (mut surface, alpha_only) = Self::new_shadow_surface(canvas, target_size)?;
+         let source_canvas = surface.canvas();
+         source_canvas.clear(skia_safe::Color::TRANSPARENT);
+         let pad = shadow_options.blur.get() + shadow_options.spread.get();
+@@ -182,13 +197,20 @@ impl<'a> SkiaItemRenderer<'a> {
+                 .draw_rrect(to_skia_rrect(&layout.border_rect, &layout.border_radius), &paint);
+         }
+         let source = surface.image_snapshot();
+-        let mut output = canvas.new_surface(&image_info, None)?;
++        if alpha_only && shadow_options.blur.get() <= 0. {
++            return Some(source);
++        }
++
++        let output_info = Self::shadow_image_info(target_size, alpha_only);
++        let mut output = canvas.new_surface(&output_info, None)?;
+         output.canvas().clear(skia_safe::Color::TRANSPARENT);
+         let mut paint = skia_safe::Paint::default();
+-        paint.set_color_filter(skia_safe::color_filters::blend(
+-            crate::solid_paint(&shadow_options.color).color(),
+-            skia_safe::BlendMode::SrcIn,
+-        ));
++        if !alpha_only {
++            paint.set_color_filter(skia_safe::color_filters::blend(
++                crate::solid_paint(&shadow_options.color).color(),
++                skia_safe::BlendMode::SrcIn,
++            ));
++        }
+         if shadow_options.blur.get() > 0. {
+             paint.set_image_filter(skia_safe::image_filters::blur(
+                 (shadow_options.blur_sigma(), shadow_options.blur_sigma()),
+@@ -203,7 +225,7 @@ impl<'a> SkiaItemRenderer<'a> {
+ 
+     fn render_inset_shadow_image(
+         canvas: &skia_safe::Canvas,
+-        shadow_options: &i_slint_core::graphics::boxshadow::BoxShadowOptions,
++        shadow_options: &BoxShadowOptions,
+     ) -> Option<skia_safe::Image> {
+         let width = shadow_options.width.get();
+         let height = shadow_options.height.get();
+@@ -219,11 +241,7 @@ impl<'a> SkiaItemRenderer<'a> {
+         // Image is sized to the rectangle's geometry; the geometry rrect serves as the clip so the
+         // outer blurred edge stays hidden.
+         let canvas_size = skia_safe::ISize::new(width.ceil() as i32, height.ceil() as i32);
+-        let image_info = crate::image_info(
+-            canvas_size,
+-            skia_safe::ColorType::RGBA8888,
+-            skia_safe::AlphaType::Premul,
+-        );
++        let (mut surface, alpha_only) = Self::new_shadow_surface(canvas, canvas_size)?;
+ 
+         let geometry_rrect = to_skia_rrect(
+             &PhysicalRect::new(PhysicalPoint::zero(), PhysicalSize::new(width, height)),
+@@ -257,7 +275,13 @@ impl<'a> SkiaItemRenderer<'a> {
+         path_builder.add_rrect(inner_rrect, None, None);
+         let path = path_builder.detach();
+ 
+-        let mut paint = crate::solid_paint(&shadow_options.color);
++        let mut paint = if alpha_only {
++            let mut p = skia_safe::Paint::default();
++            p.set_color(skia_safe::Color::WHITE);
++            p
++        } else {
++            crate::solid_paint(&shadow_options.color)
++        };
+         paint.set_anti_alias(true);
+         if blur > 0. {
+             paint.set_mask_filter(skia_safe::MaskFilter::blur(
+@@ -267,7 +291,6 @@ impl<'a> SkiaItemRenderer<'a> {
+             ));
+         }
+ 
+-        let mut surface = canvas.new_surface(&image_info, None)?;
+         let surface_canvas = surface.canvas();
+         surface_canvas.clear(skia_safe::Color::TRANSPARENT);
+         surface_canvas.clip_rrect(geometry_rrect, None, true);
+@@ -429,6 +452,7 @@ impl<'a> SkiaItemRenderer<'a> {
+                     transform_scale,
+                     self.canvas,
+                     self.surface,
++                    Some(self.gpu_texture_cache),
+                 )
+                 .and_then(|skia_image| {
+                     let brush = item.colorize();
+@@ -897,45 +921,70 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+         self_rc: &i_slint_core::items::ItemRc,
+         _size: LogicalSize,
+     ) {
++        let Some(shadow_options) = BoxShadowOptions::new(self_rc, box_shadow, self.scale_factor)
++        else {
++            return;
++        };
+         let offset = LogicalPoint::from_lengths(box_shadow.offset_x(), box_shadow.offset_y())
+             * self.scale_factor;
+-        let inset = box_shadow.inset();
+-        let spread = box_shadow.spread() * self.scale_factor;
+ 
+-        let cached_shadow_image = self.box_shadow_cache.get_box_shadow(
+-            self_rc,
+-            self.image_cache,
+-            box_shadow,
+-            self.scale_factor,
+-            |shadow_options| {
+-                if shadow_options.inset {
+-                    Self::render_inset_shadow_image(self.canvas, shadow_options)
++        // Draw opaque drop shadows analytically straight to the canvas with zero offscreen texture.
++        if !shadow_options.inset
++            && let Some(radius) = shadow_options.opaque_source_radius()
++        {
++            let shape_size = shadow_options.shape_size();
++            if shape_size.is_empty() {
++                return;
++            }
++            let spread = shadow_options.spread.get();
++            let origin = PhysicalPoint::new(offset.x - spread, offset.y - spread);
++            let rounded_rect =
++                to_skia_rrect(&PhysicalRect::new(origin, shape_size), &radius.spread(spread));
++            let mut paint = self.shadow_tint_paint(&shadow_options.color);
++            paint.set_anti_alias(true);
++            if shadow_options.blur.get() > 0. {
++                paint.set_mask_filter(skia_safe::MaskFilter::blur(
++                    skia_safe::BlurStyle::Normal,
++                    shadow_options.blur_sigma(),
++                    None,
++                ));
++            }
++            self.canvas.draw_rrect(rounded_rect, &paint);
++            return;
++        }
++
++        let Some(cached_shadow_image) = self.box_shadow_cache.get_or_render(
++            &shadow_options,
++            skia_safe::Image::is_alpha_only,
++            |opts| {
++                if opts.inset {
++                    Self::render_inset_shadow_image(self.canvas, opts)
+                 } else {
+-                    Self::render_drop_shadow_image(self.canvas, shadow_options)
++                    Self::render_drop_shadow_image(self.canvas, opts)
+                 }
+             },
+-        );
++        ) else {
++            return;
++        };
+ 
+-        let cached_shadow_image = match cached_shadow_image {
+-            Some(img) => img,
+-            None => return,
++        let paint = if cached_shadow_image.is_alpha_only() {
++            Some(self.shadow_tint_paint(&shadow_options.color))
++        } else {
++            self.default_paint()
+         };
+ 
+-        if inset {
+-            // Inset image is sized exactly to the geometry; blit at origin.
++        if shadow_options.inset {
+             self.canvas.draw_image(
+                 cached_shadow_image,
+                 skia_safe::Point::new(0., 0.),
+-                self.default_paint().as_ref(),
++                paint.as_ref(),
+             );
+         } else {
+-            let blur = box_shadow.blur() * self.scale_factor;
+-            let pad = blur.get() + spread.get();
+-
++            let pad = shadow_options.blur.get() + shadow_options.spread.get();
+             self.canvas.draw_image(
+                 cached_shadow_image,
+                 to_skia_point(offset - PhysicalPoint::new(pad, pad).to_vector()),
+-                self.default_paint().as_ref(),
++                paint.as_ref(),
+             );
+         }
+     }
+@@ -1065,6 +1114,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+             1.,
+             self.canvas,
+             self.surface,
++            Some(self.gpu_texture_cache),
+         );
+ 
+         let skia_image = match skia_image {
+@@ -1178,6 +1228,7 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
+             self.window,
+             self.surface,
+             self.image_cache,
++            self.gpu_texture_cache,
+             self.layer_cache,
+             self.path_cache,
+             self.text_layout_cache,
 diff --git a/lib.rs b/lib.rs
-index ba9ed30..5b971c4 100644
+index ba9ed30..6c9d769 100644
 --- a/lib.rs
 +++ b/lib.rs
-@@ -443,6 +443,9 @@ pub struct SkiaRenderer {
+@@ -36,33 +36,13 @@ type PhysicalPoint = euclid::Point2D<f32, PhysicalPx>;
+ type PhysicalBorderRadius = BorderRadius<f32, PhysicalPx>;
+ 
+ mod cached_image;
++#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
++mod d3d12_allocator;
++#[cfg(target_family = "windows")]
++pub mod d3d12_surface;
+ mod font_cache;
+ mod itemrenderer;
+ 
+-#[cfg(skia_backend_software)]
+-pub mod software_surface;
+-
+-#[cfg(any(not(target_vendor = "apple"), target_os = "macos"))]
+-pub mod opengl_surface;
+-
+-#[cfg(skia_wgpu_vulkan)]
+-mod vulkan_handle;
+-#[cfg(feature = "wgpu-29")]
+-pub mod wgpu_29_surface;
+-#[cfg(feature = "wgpu-30")]
+-pub mod wgpu_30_surface;
+-#[cfg(any(feature = "wgpu-29", feature = "wgpu-30"))]
+-mod wgpu_renderer;
+-#[cfg(feature = "wgpu-29")]
+-pub use wgpu_renderer::SkiaWGPU29Renderer;
+-#[cfg(any(feature = "wgpu-29", feature = "wgpu-30"))]
+-#[allow(deprecated)]
+-pub use wgpu_renderer::SkiaWGPURenderer;
+-#[cfg(any(feature = "wgpu-29", feature = "wgpu-30"))]
+-pub use wgpu_renderer::SkiaWGPURendererGeneric;
+-#[cfg(feature = "wgpu-30")]
+-pub use wgpu_renderer::{SkiaWGPU30Renderer, SkiaWGPU30RendererExt};
+-
+ use itemrenderer::to_skia_rect;
+ pub use skia_safe;
+ 
+@@ -90,13 +70,6 @@ pub(crate) enum TextureEncoding {
+     Srgb,
+ }
+ 
+-impl TextureEncoding {
+-    #[cfg(any(feature = "wgpu-29", feature = "wgpu-30"))]
+-    pub(crate) fn from_format_is_srgb(is_srgb: bool) -> Self {
+-        if is_srgb { Self::Srgb } else { Self::Unorm }
+-    }
+-}
+-
+ /// Returns the color space to give Skia for a render target.
+ ///
+ /// An sRGB attachment applies the transfer function when storing, so Skia has to hand it linear
+@@ -162,7 +135,7 @@ pub(crate) fn gradient_colors<'a>(
+ 
+ /// Draws with `render` into a render target that `gr_context` allocates and reads it back,
+ /// for [`Surface::render_snapshot`].
+-#[cfg(skia_backend_wgpu)]
++#[cfg(skia_backend_d3d12)]
+ pub(crate) fn render_snapshot_on_gpu(
+     gr_context: &mut skia_safe::gpu::DirectContext,
+     size: PhysicalWindowSize,
+@@ -211,94 +184,15 @@ fn read_snapshot_pixels(
+     Ok(pixels)
+ }
+ 
+-#[cfg(skia_backend_wgpu)]
+-fn default_wgpu_surface_factory(
+-    context: &SkiaSharedContext,
+-    window_handle: Arc<dyn raw_window_handle::HasWindowHandle + Sync + Send>,
+-    display_handle: Arc<dyn raw_window_handle::HasDisplayHandle + Sync + Send>,
+-    size: PhysicalWindowSize,
+-    requested_graphics_api: Option<RequestedGraphicsAPI>,
+-    transparent: bool,
++fn unsupported_surface_factory(
++    _context: &SkiaSharedContext,
++    _window_handle: Arc<dyn raw_window_handle::HasWindowHandle + Sync + Send>,
++    _display_handle: Arc<dyn raw_window_handle::HasDisplayHandle + Sync + Send>,
++    _size: PhysicalWindowSize,
++    _requested_graphics_api: Option<RequestedGraphicsAPI>,
++    _transparent: bool,
+ ) -> Result<Box<dyn Surface>, PlatformError> {
+-    core::cfg_select! {
+-        feature = "wgpu-30" => {
+-            surface_factory::<wgpu_30_surface::WGPUSurface>(
+-                context,
+-                window_handle,
+-                display_handle,
+-                size,
+-                requested_graphics_api,
+-                transparent,
+-            )
+-        }
+-        _ => {
+-            surface_factory::<wgpu_29_surface::WGPUSurface>(
+-                context,
+-                window_handle,
+-                display_handle,
+-                size,
+-                requested_graphics_api,
+-                transparent,
+-            )
+-        }
+-    }
+-}
+-
+-#[cfg(all(target_vendor = "apple", skia_backend_wgpu))]
+-fn metal_wgpu_surface_factory(
+-    context: &SkiaSharedContext,
+-    window_handle: Arc<dyn raw_window_handle::HasWindowHandle + Sync + Send>,
+-    display_handle: Arc<dyn raw_window_handle::HasDisplayHandle + Sync + Send>,
+-    size: PhysicalWindowSize,
+-    requested_graphics_api: Option<RequestedGraphicsAPI>,
+-    transparent: bool,
+-) -> Result<Box<dyn Surface>, PlatformError> {
+-    default_wgpu_surface_factory(
+-        context,
+-        window_handle,
+-        display_handle,
+-        size,
+-        Some(requested_graphics_api.unwrap_or(RequestedGraphicsAPI::Metal)),
+-        transparent,
+-    )
+-}
+-
+-#[cfg(skia_wgpu_vulkan)]
+-fn vulkan_wgpu_surface_factory(
+-    context: &SkiaSharedContext,
+-    window_handle: Arc<dyn raw_window_handle::HasWindowHandle + Sync + Send>,
+-    display_handle: Arc<dyn raw_window_handle::HasDisplayHandle + Sync + Send>,
+-    size: PhysicalWindowSize,
+-    requested_graphics_api: Option<RequestedGraphicsAPI>,
+-    transparent: bool,
+-) -> Result<Box<dyn Surface>, PlatformError> {
+-    default_wgpu_surface_factory(
+-        context,
+-        window_handle,
+-        display_handle,
+-        size,
+-        Some(requested_graphics_api.unwrap_or(RequestedGraphicsAPI::Vulkan)),
+-        transparent,
+-    )
+-}
+-
+-#[cfg(all(target_family = "windows", skia_backend_wgpu))]
+-fn direct3d_wgpu_surface_factory(
+-    context: &SkiaSharedContext,
+-    window_handle: Arc<dyn raw_window_handle::HasWindowHandle + Sync + Send>,
+-    display_handle: Arc<dyn raw_window_handle::HasDisplayHandle + Sync + Send>,
+-    size: PhysicalWindowSize,
+-    requested_graphics_api: Option<RequestedGraphicsAPI>,
+-    transparent: bool,
+-) -> Result<Box<dyn Surface>, PlatformError> {
+-    default_wgpu_surface_factory(
+-        context,
+-        window_handle,
+-        display_handle,
+-        size,
+-        Some(requested_graphics_api.unwrap_or(RequestedGraphicsAPI::Direct3D)),
+-        transparent,
+-    )
++    Err("Only the native Direct3D 12 Skia surface is enabled in this build".into())
+ }
+ 
+ #[cfg(skia_windowed)]
+@@ -310,78 +204,28 @@ fn create_default_surface(
+     requested_graphics_api: Option<RequestedGraphicsAPI>,
+     transparent: bool,
+ ) -> Result<Box<dyn Surface>, PlatformError> {
+-    #[cfg(feature = "unstable-wgpu-29")]
+-    if matches!(requested_graphics_api, Some(RequestedGraphicsAPI::WGPU29(..))) {
+-        // user explicitly asked for wgpu29 even if 30 is enabled
+-        return surface_factory::<wgpu_29_surface::WGPUSurface>(
++    #[cfg(skia_backend_d3d12)]
++    {
++        surface_factory::<d3d12_surface::Direct3D12Surface>(
+             context,
+             window_handle,
+             display_handle,
+             size,
+             requested_graphics_api,
+             transparent,
+-        );
++        )
+     }
+-    #[cfg(feature = "unstable-wgpu-30")]
+-    if matches!(requested_graphics_api, Some(RequestedGraphicsAPI::WGPU30(..))) {
+-        // this is also what would happen if we got the default wgpu surface since 30 is newest
+-        return surface_factory::<wgpu_30_surface::WGPUSurface>(
++    #[cfg(not(skia_backend_d3d12))]
++    {
++        unsupported_surface_factory(
+             context,
+             window_handle,
+             display_handle,
+             size,
+             requested_graphics_api,
+             transparent,
+-        );
+-    }
+-
+-    let candidates: [(&str, SurfaceFactoryFn); _] = [
+-        // vulkan feature enables but also prioritizes vulkan
+-        #[cfg(all(feature = "vulkan", skia_wgpu_vulkan))]
+-        ("wgpu", vulkan_wgpu_surface_factory),
+-        // opengl feature enables but also prioritizes opengl
+-        #[cfg(all(feature = "opengl", any(not(target_vendor = "apple"), target_os = "macos")))]
+-        ("opengl", surface_factory::<opengl_surface::OpenGLSurface>),
+-        #[cfg(skia_backend_wgpu)]
+-        ("wgpu", default_wgpu_surface_factory),
+-        #[cfg(all(not(feature = "opengl"), skia_backend_opengl))]
+-        ("opengl", surface_factory::<opengl_surface::OpenGLSurface>),
+-        #[cfg(skia_backend_softbuffer)]
+-        ("software", surface_factory::<software_surface::SoftwareSurface>),
+-    ];
+-
+-    let mut errors = Vec::new();
+-    for (index, (name, factory)) in candidates.iter().enumerate() {
+-        match factory(
+-            context,
+-            window_handle.clone(),
+-            display_handle.clone(),
+-            size,
+-            requested_graphics_api.clone(),
+-            transparent,
+-        ) {
+-            Ok(surface) => return Ok(surface),
+-            Err(err) => {
+-                i_slint_core::debug_log!(
+-                    "Failed to initialize Skia {} surface: {} .{}",
+-                    name,
+-                    err,
+-                    if index != candidates.len().saturating_sub(1) {
+-                        " Falling back to the next surface candidate"
+-                    } else {
+-                        ""
+-                    }
+-                );
+-                errors.push(format!("{name}: {err}"));
+-            }
+-        }
++        )
+     }
+-
+-    Err(if errors.is_empty() {
+-        "No Skia surface implementation was enabled at compile time".into()
+-    } else {
+-        format!("Could not initialize any Skia surface. Tried {}", errors.join(", ")).into()
+-    })
+ }
+ 
+ enum DirtyRegionDebugMode {
+@@ -413,11 +257,9 @@ fn create_partial_renderer_state(
+ 
+ #[derive(Default)]
+ struct SkiaSharedContextInner {
+-    // Weak: the surfaces own these, see `SharedWgpuState`.
+-    #[cfg(feature = "wgpu-29")]
+-    wgpu_29_state: RefCell<Weak<wgpu_29_surface::SharedWgpuState>>,
+-    #[cfg(feature = "wgpu-30")]
+-    wgpu_30_state: RefCell<Weak<wgpu_30_surface::SharedWgpuState>>,
++    // Weak so the shared D3D12 device drops as soon as the last surface goes away.
++    #[cfg(target_family = "windows")]
++    d3d12_state: RefCell<Weak<d3d12_surface::SharedD3D12State>>,
+ }
+ 
+ /// This data structure contains data that's intended to be shared across several instances of SkiaRenderer.
+@@ -435,14 +277,21 @@ pub struct SkiaRenderer {
+     rendering_notifier: RefCell<Option<Box<dyn RenderingNotifier>>>,
+     has_rendering_notifier: Cell<bool>,
+     image_cache: ItemCache<Option<skia_safe::Image>>,
++    gpu_texture_cache: Rc<RefCell<cached_image::GpuTextureCache>>,
+     layer_cache: ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
+     path_cache: ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
+     box_shadow_cache: itemrenderer::SkiaBoxShadowCache,
+     text_layout_cache: sharedparley::TextLayoutCache,
+     rendering_metrics_collector: RefCell<Option<Rc<RenderingMetricsCollector>>>,
      rendering_first_time: Cell<bool>,
-     surface: RefCell<Option<Box<dyn Surface>>>,
+-    surface: RefCell<Option<Box<dyn Surface>>>,
++    surface: Rc<RefCell<Option<Box<dyn Surface>>>>,
++    idle_trim_timer: Rc<i_slint_core::timers::Timer>,
++    last_render: Rc<Cell<std::time::Instant>>,
++    device_loss_retries: Cell<u8>,
      surface_factory: SurfaceFactoryFn,
 +    /// The window the surface was made for, to make it again after it was
 +    /// dropped while the window was minimised.
@@ -12,7 +2062,7 @@ index ba9ed30..5b971c4 100644
      pre_present_callback: RefCell<Option<Box<dyn FnMut()>>>,
      partial_rendering_state: Option<PartialRenderingState>,
      dirty_region_debug_mode: DirtyRegionDebugMode,
-@@ -451,6 +454,14 @@ pub struct SkiaRenderer {
+@@ -451,6 +300,14 @@ pub struct SkiaRenderer {
      shared_context: SkiaSharedContext,
  }
  
@@ -27,15 +2077,136 @@ index ba9ed30..5b971c4 100644
  /// Function pointer for creating the surface to render on, when needed.
  type SurfaceFactoryFn = fn(
      &SkiaSharedContext,
-@@ -493,6 +504,7 @@ impl SkiaRenderer {
+@@ -480,11 +337,18 @@ impl SkiaRenderer {
+         surface_factory: SurfaceFactoryFn,
+         partial_rendering_state: Option<PartialRenderingState>,
+     ) -> Self {
++        static INIT_SKIA_LIMITS: std::sync::Once = std::sync::Once::new();
++        INIT_SKIA_LIMITS.call_once(|| {
++            skia_safe::graphics::set_resource_cache_total_bytes_limit(4 * 1024 * 1024);
++            skia_safe::graphics::set_font_cache_limit(1024 * 1024);
++            skia_safe::graphics::set_font_cache_count_limit(256);
++        });
+         Self {
+             maybe_window_adapter: Default::default(),
+             rendering_notifier: Default::default(),
+             has_rendering_notifier: Default::default(),
+             image_cache: Default::default(),
++            gpu_texture_cache: Default::default(),
+             layer_cache: Default::default(),
+             path_cache: Default::default(),
+             box_shadow_cache: Default::default(),
+@@ -492,7 +356,11 @@ impl SkiaRenderer {
+             rendering_metrics_collector: Default::default(),
              rendering_first_time: Default::default(),
              surface: Default::default(),
++            idle_trim_timer: Default::default(),
++            last_render: Rc::new(Cell::new(std::time::Instant::now())),
++            device_loss_retries: Cell::new(0),
              surface_factory,
 +            window_handles: Default::default(),
              pre_present_callback: Default::default(),
              partial_rendering_state,
              dirty_region_debug_mode: Default::default(),
-@@ -626,7 +638,8 @@ impl SkiaRenderer {
+@@ -511,71 +379,50 @@ impl SkiaRenderer {
+     }
+ 
+     #[cfg(skia_backend_software)]
+-    /// Creates a new SkiaRenderer that will always use Skia's software renderer.
++    /// Stub kept for winit backend compatibility; software rendering is disabled.
+     pub fn default_software(context: &SkiaSharedContext) -> Self {
+         Self::new_with_surface_factory(
+             context,
+-            surface_factory::<software_surface::SoftwareSurface>,
+-            PartialRenderingState::default().into(),
++            unsupported_surface_factory,
++            create_partial_renderer_state(None),
+         )
+     }
+ 
+     #[cfg(any(not(target_vendor = "apple"), target_os = "macos"))]
+-    /// Creates a new SkiaRenderer that will always use Skia's OpenGL renderer.
++    /// Stub kept for winit backend compatibility; OpenGL rendering is disabled.
+     pub fn default_opengl(context: &SkiaSharedContext) -> Self {
+         Self::new_with_surface_factory(
+             context,
+-            surface_factory::<opengl_surface::OpenGLSurface>,
+-            create_partial_renderer_state(None),
+-        )
+-    }
+-
+-    #[cfg(all(target_vendor = "apple", skia_backend_wgpu))]
+-    /// Creates a new SkiaRenderer that will always render using Metal, through WGPU.
+-    pub fn default_metal(context: &SkiaSharedContext) -> Self {
+-        Self::new_with_surface_factory(
+-            context,
+-            metal_wgpu_surface_factory,
++            unsupported_surface_factory,
+             create_partial_renderer_state(None),
+         )
+     }
+ 
+-    #[cfg(skia_wgpu_vulkan)]
+-    /// Creates a new SkiaRenderer that will always render using Vulkan, through WGPU.
+-    pub fn default_vulkan(context: &SkiaSharedContext) -> Self {
+-        Self::new_with_surface_factory(
+-            context,
+-            vulkan_wgpu_surface_factory,
+-            create_partial_renderer_state(None),
+-        )
+-    }
+-
+-    #[cfg(all(target_family = "windows", skia_backend_wgpu))]
+-    /// Creates a new SkiaRenderer that will always render using Direct3D 12, through WGPU.
++    #[cfg(skia_backend_d3d12)]
++    /// Creates a new SkiaRenderer backed by the native Direct3D 12 surface.
+     pub fn default_direct3d(context: &SkiaSharedContext) -> Self {
+         Self::new_with_surface_factory(
+             context,
+-            direct3d_wgpu_surface_factory,
++            surface_factory::<d3d12_surface::Direct3D12Surface>,
+             create_partial_renderer_state(None),
+         )
+     }
+ 
+-    #[cfg(feature = "wgpu-30")]
+-    /// Creates a new SkiaRenderer that will always use Skia's WGPU 30.x renderer.
++    /// Stub kept for winit backend compatibility; wgpu rendering is disabled.
+     pub fn default_wgpu_30(context: &SkiaSharedContext) -> Self {
+         Self::new_with_surface_factory(
+             context,
+-            surface_factory::<wgpu_30_surface::WGPUSurface>,
++            unsupported_surface_factory,
+             create_partial_renderer_state(None),
+         )
+     }
+ 
+     #[cfg(feature = "wgpu-29")]
+-    /// Creates a new SkiaRenderer that will always use Skia's WGPU 29.x renderer.
++    /// Stub kept for winit backend compatibility; wgpu rendering is disabled.
+     pub fn default_wgpu_29(context: &SkiaSharedContext) -> Self {
+         Self::new_with_surface_factory(
+             context,
+-            surface_factory::<wgpu_29_surface::WGPUSurface>,
++            unsupported_surface_factory,
+             create_partial_renderer_state(None),
+         )
+     }
+@@ -614,19 +461,18 @@ impl SkiaRenderer {
+     /// Returns true if the current surface will be presented with transparency enabled
+     /// See [`Surface::presentation_may_use_transparency`].
+     pub fn presentation_may_use_transparency(&self) -> bool {
+-        // Called from the window procedure, which Windows can enter while the surface is borrowed.
+-        self.surface.try_borrow().ok().is_some_and(|surface| {
+-            surface.as_ref().is_some_and(|surface| surface.presentation_may_use_transparency())
+-        })
++        false
+     }
+ 
+     /// Releases every cache that holds a GPU-backed resource.
+     fn clear_graphics_caches(&self) {
+         self.image_cache.clear_all();
++        self.gpu_texture_cache.borrow_mut().clear();
          self.layer_cache.clear_all();
          self.path_cache.clear_all();
          self.box_shadow_cache.clear();
@@ -45,239 +2216,241 @@ index ba9ed30..5b971c4 100644
      }
  
      /// Reset the surface to a new surface. (destroy the previously set surface if any)
-@@ -668,6 +681,8 @@ impl SkiaRenderer {
+@@ -638,6 +484,7 @@ impl SkiaRenderer {
+ 
+     /// Releases the graphics caches and destroys the surface.
+     fn clear_surface(&self) {
++        self.idle_trim_timer.stop();
+         self.clear_graphics_caches();
+ 
+         let Some(surface) = self.surface.borrow_mut().take() else {
+@@ -658,6 +505,61 @@ impl SkiaRenderer {
+         }
+ 
+         drop(surface);
++
++        // Evict shaped Parley data and thread-local scratch buffers when dropping the surface.
++        self.text_layout_cache.evict_shaped_data();
++        sharedparley::purge_layout_context();
++
++        // Once the last GPU surface is gone, purge Skia's global font and CPU caches too.
++        #[cfg(target_family = "windows")]
++        let no_active_gpu = self.shared_context.0.d3d12_state.borrow().strong_count() == 0;
++        #[cfg(not(target_family = "windows"))]
++        let no_active_gpu = true;
++        if no_active_gpu {
++            font_cache::FONT_CACHE.with_borrow_mut(|c| c.fonts.clear());
++            skia_safe::graphics::purge_all_caches();
++        }
++    }
++
++    // Update last_render each frame and only arm the 15s idle timer when it isn't running.
++    fn arm_idle_trim_timer(&self) {
++        const IDLE_TRIM_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
++        self.last_render.set(std::time::Instant::now());
++        if self.idle_trim_timer.running() {
++            return;
++        }
++        if !self.idle_trim_timer.interval().is_zero() {
++            self.idle_trim_timer.set_interval(IDLE_TRIM_DELAY);
++            self.idle_trim_timer.restart();
++            return;
++        }
++        let surface_weak = Rc::downgrade(&self.surface);
++        let timer_weak = Rc::downgrade(&self.idle_trim_timer);
++        let gpu_cache_weak = Rc::downgrade(&self.gpu_texture_cache);
++        let last_render = Rc::clone(&self.last_render);
++        self.idle_trim_timer.start(
++            i_slint_core::timers::TimerMode::SingleShot,
++            IDLE_TRIM_DELAY,
++            move || {
++                let Some(surface_cell) = surface_weak.upgrade() else { return };
++                let Ok(surface_ref) = surface_cell.try_borrow() else { return };
++                let Some(surface) = surface_ref.as_ref() else { return };
++                let elapsed = last_render.get().elapsed();
++                if let Some(remaining) = IDLE_TRIM_DELAY.checked_sub(elapsed)
++                    && !remaining.is_zero()
++                {
++                    if let Some(timer) = timer_weak.upgrade() {
++                        timer.set_interval(remaining);
++                        timer.restart();
++                    }
++                    return;
++                }
++                if let Some(cache) = gpu_cache_weak.upgrade() {
++                    cache.borrow_mut().clear();
++                }
++                surface.purge_unlocked_gpu_resources();
++            },
++        );
+     }
+ 
+     /// Suspends the renderer by freeing all graphics related resources as well as the underlying
+@@ -668,6 +570,9 @@ impl SkiaRenderer {
          // the vivante drivers using zwp_linux_explicit_synchronization_v1 and
          // trying to create a second synchronization object and that's not allowed.
          self.clear_surface();
++        self.device_loss_retries.set(0);
 +        // The window may be going away, so don't keep it alive.
 +        self.window_handles.borrow_mut().take();
          Ok(())
      }
  
-@@ -682,6 +697,12 @@ impl SkiaRenderer {
+@@ -680,8 +585,15 @@ impl SkiaRenderer {
+         requested_graphics_api: Option<RequestedGraphicsAPI>,
+         transparent: bool,
      ) -> Result<(), PlatformError> {
-         // just in case
-         self.suspend()?;
+-        // just in case
+-        self.suspend()?;
++        // Keep handles stored across clear_surface so transient recreate failures can retry later.
++        self.clear_surface();
 +        let handles = WindowHandles {
 +            window: window_handle.clone(),
 +            display: display_handle.clone(),
 +            requested_graphics_api: requested_graphics_api.clone(),
 +            transparent,
 +        };
++        *self.window_handles.borrow_mut() = Some(handles);
          let surface = (self.surface_factory)(
              &self.shared_context,
              window_handle,
-@@ -691,6 +712,7 @@ impl SkiaRenderer {
-             transparent,
-         )?;
-         self.set_surface(surface);
-+        *self.window_handles.borrow_mut() = Some(handles);
-         Ok(())
-     }
+@@ -705,6 +617,7 @@ impl SkiaRenderer {
  
-@@ -744,6 +766,26 @@ impl SkiaRenderer {
+     /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
+     pub fn free_gpu_resources(&self) {
++        self.gpu_texture_cache.borrow_mut().clear();
+         if let Some(surface) = self.surface.borrow().as_ref() {
+             surface.free_gpu_resources();
+         }
+@@ -744,30 +657,85 @@ impl SkiaRenderer {
          translation: (f32, f32),
          surface_size: PhysicalWindowSize,
      ) -> Result<DrawOutcome, i_slint_core::platform::PlatformError> {
+-        let surface = self.surface.borrow();
+-        let Some(surface) = surface.as_ref() else { return Ok(DrawOutcome::Success) };
+-        self.invoke_rendering_notifier_setup(surface.as_ref())?;
 +        // A minimised window shows nothing, so drop the surface and the GPU
 +        // caches (tens of MB of RAM, hundreds of MB of video memory) until it's
 +        // back. Only a surface made from window handles can be made again.
++        const MAX_DEVICE_LOSS_RETRIES: u8 = 3;
 +        let handles = self.window_handles.borrow().clone();
-+        if let Some(h) = handles {
++        if let Some(h) = &handles {
 +            if self.window_adapter()?.window().is_minimized() {
 +                self.clear_surface();
++                self.device_loss_retries.set(0);
 +                return Ok(DrawOutcome::Success);
 +            }
-+            if self.surface.borrow().is_none() {
-+                self.set_window_handle(
-+                    h.window,
-+                    h.display,
++            let needs_surface = self.surface.borrow().is_none();
++            if needs_surface
++                && let Err(err) = self.set_window_handle(
++                    h.window.clone(),
++                    h.display.clone(),
 +                    surface_size,
-+                    h.requested_graphics_api,
++                    h.requested_graphics_api.clone(),
 +                    h.transparent,
-+                )?;
++                )
++            {
++                let retries = self.device_loss_retries.get();
++                if retries < MAX_DEVICE_LOSS_RETRIES {
++                    self.device_loss_retries.set(retries + 1);
++                    return Ok(DrawOutcome::Skipped);
++                }
++                return Err(err);
 +            }
 +        }
+ 
+-        let window_adapter = self.window_adapter()?;
+-        let window = window_adapter.window();
++        let (outcome, device_lost) = {
++            let surface = self.surface.borrow();
++            let Some(surface) = surface.as_ref() else { return Ok(DrawOutcome::Success) };
++            if surface.is_device_lost() {
++                (DrawOutcome::Skipped, true)
++            } else {
++                self.invoke_rendering_notifier_setup(surface.as_ref())?;
+ 
+-        surface.render(
+-            window,
+-            surface_size,
+-            &|skia_canvas, gr_context, back_buffer_age| {
+-                self.render_to_canvas(
+-                    skia_canvas,
+-                    rotation_angle_degrees,
+-                    translation,
+-                    gr_context,
+-                    back_buffer_age,
+-                    Some(surface.as_ref()),
++                let window_adapter = self.window_adapter()?;
++                let window = window_adapter.window();
 +
-         let surface = self.surface.borrow();
-         let Some(surface) = surface.as_ref() else { return Ok(DrawOutcome::Success) };
-         self.invoke_rendering_notifier_setup(surface.as_ref())?;
-diff --git a/wgpu_30_surface.rs b/wgpu_30_surface.rs
-index 7d7d540..f53ca00 100644
---- a/wgpu_30_surface.rs
-+++ b/wgpu_30_surface.rs
-@@ -9,9 +9,10 @@ use i_slint_core::partial_renderer::DirtyRegion;
- use i_slint_core::platform::PlatformError;
- use i_slint_core::renderer::DrawOutcome;
- 
--use std::cell::RefCell;
-+use std::cell::{Cell, RefCell};
- use std::rc::Rc;
- use std::sync::Arc;
-+use std::time::{Duration, Instant};
- 
- use wgpu_30 as wgpu;
- 
-@@ -49,8 +50,15 @@ pub struct WGPUSurface {
-     textures_to_transition_for_sampling: RefCell<Vec<wgpu::Texture>>,
-     pub(crate) backend: Backend,
-     alpha_modes: Vec<wgpu::CompositeAlphaMode>,
-+    /// When `clean_up_cache` last freed what Skia's cache no longer uses.
-+    last_cleanup: Cell<Instant>,
- }
- 
-+/// How often a drawn frame frees the GPU resources Skia's cache holds unused.
-+const CACHE_CLEANUP_EVERY: Duration = Duration::from_secs(10);
-+/// How long a cached GPU resource goes unused before it is freed.
-+const CACHE_UNUSED_FOR: Duration = Duration::from_secs(30);
-+
- /// The alpha mode to composite the surface with: a translucent one when the window is
- /// transparent, and `Opaque` when it isn't. Metal (CAMetalLayer) only offers `PostMultiplied`,
- /// so it has to be a fallback. `None` when the surface advertises nothing suitable.
-@@ -123,6 +131,8 @@ impl WGPUSurface {
-         // and better energy efficiency. `AutoVsync` falls back to FifoRelaxed and then Fifo, so
-         // it is supported everywhere.
-         surface_config.present_mode = wgpu::PresentMode::AutoVsync;
-+        // Two window-sized buffers rather than wgpu's three.
-+        surface_config.desired_maximum_frame_latency = 1;
-
-         let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-         surface.configure(device, &surface_config);
-@@ -144,6 +154,7 @@ impl WGPUSurface {
-             textures_to_transition_for_sampling: RefCell::new(Vec::new()),
-             backend,
-             alpha_modes: swapchain_capabilities.alpha_modes,
-+            last_cleanup: Cell::new(Instant::now()),
-         })
-     }
- 
-@@ -163,6 +174,7 @@ impl WGPUSurface {
-             textures_to_transition_for_sampling: RefCell::new(Vec::new()),
-             backend,
-             alpha_modes: vec![],
-+            last_cleanup: Cell::new(Instant::now()),
-         }
-     }
- 
-@@ -236,6 +248,29 @@ impl WGPUSurface {
-             Err("Skia renderer: submitting the rendering to the GPU failed".into())
-         }
-     }
-+
-+    /// Frees the GPU resources in Skia's cache that nothing has used for a while, as Skia
-+    /// otherwise keeps them until its budget fills. Resources still referenced, or in use by
-+    /// submitted work, aren't purgeable, so only idle ones go.
-+    fn clean_up_cache(&self, gr_context: &mut skia_safe::gpu::DirectContext) {
-+        if self.last_cleanup.get().elapsed() < CACHE_CLEANUP_EVERY {
-+            return;
-+        }
-+        self.last_cleanup.set(Instant::now());
-+        gr_context.perform_deferred_cleanup(
-+            CACHE_UNUSED_FOR,
-+            skia_safe::gpu::PurgeResourceOptions::AllResources,
-+        );
-+        if cfg!(debug_assertions) {
-+            let usage = gr_context.resource_cache_usage();
-+            i_slint_core::debug_log!(
-+                "Skia resource cache: {} bytes in {} resources, limit {} bytes",
-+                usage.resource_bytes,
-+                usage.resource_count,
-+                gr_context.resource_cache_limit()
-+            );
-+        }
-+    }
- }
- 
- /// The wgpu stack a surface renders with.
-@@ -363,12 +398,15 @@ impl crate::Surface for WGPUSurface {
-             }
-         }
- 
--        let (instance, adapter, device, queue, surface) =
-+        let (instance, adapter, device, queue, surface) = if requested_graphics_api.is_none() {
-+            init_with_few_bindings(make_target())?
-+        } else {
-             i_slint_core::graphics::wgpu_30::init_instance_adapter_device_queue_surface(
-                 make_target(),
-                 requested_graphics_api,
-                 i_slint_core::graphics::wgpu_30::default_backends_to_avoid(),
--            )?;
-+            )?
++                let outcome = surface.render(
+                     window,
+-                    true,
+-                )
+-            },
+-            &self.pre_present_callback,
+-        )
++                    surface_size,
++                    &|skia_canvas, gr_context, back_buffer_age| {
++                        self.render_to_canvas(
++                            skia_canvas,
++                            rotation_angle_degrees,
++                            translation,
++                            gr_context,
++                            back_buffer_age,
++                            Some(surface.as_ref()),
++                            window,
++                            true,
++                        )
++                    },
++                    &self.pre_present_callback,
++                )?;
++                (outcome, surface.is_device_lost())
++            }
 +        };
-         let wgpu = Rc::new(SharedWgpuState { instance, adapter, device, queue });
-         let new_surface = Self::init_with_parts(wgpu.clone(), surface, size, transparent)?;
-         if !manual_configuration {
-@@ -489,6 +527,7 @@ impl crate::Surface for WGPUSurface {
-         self.backend.release_swapchain_surface(gr_context, &mut skia_surface)?;
- 
-         self.flush_and_submit(gr_context)?;
-+        self.clean_up_cache(gr_context);
- 
-         // Skia drew via the raw queue behind wgpu's back, and `Queue::present` skips its own
-         // transition when the tracker already says PRESENT, so nothing would order the
-@@ -627,6 +666,65 @@ impl crate::Surface for WGPUSurface {
++
++        if device_lost {
++            // Drop the dead surface and shared GPU device so the next frame rebuilds them fresh.
++            self.clear_surface();
++            let retries = self.device_loss_retries.get();
++            if handles.is_some() && retries < MAX_DEVICE_LOSS_RETRIES {
++                self.device_loss_retries.set(retries + 1);
++                return Ok(DrawOutcome::Skipped);
++            }
++            return Err("GPU device was lost and could not be recovered".into());
++        }
++
++        if matches!(outcome, DrawOutcome::Success) {
++            self.device_loss_retries.set(0);
++            self.arm_idle_trim_timer();
++        }
++
++        Ok(outcome)
      }
+ 
+     fn render_to_canvas(
+@@ -835,6 +803,7 @@ impl SkiaRenderer {
+             window,
+             surface,
+             &self.image_cache,
++            &self.gpu_texture_cache,
+             &self.layer_cache,
+             &self.path_cache,
+             &self.text_layout_cache,
+@@ -1242,8 +1211,16 @@ pub trait Surface {
+         Ok(())
+     }
+ 
++    /// Reports whether the GPU device was lost and this surface needs to be rebuilt.
++    fn is_device_lost(&self) -> bool {
++        false
++    }
++
+     /// Drops the GPU resources Skia caches, such as glyph atlases and uploaded images.
+     fn free_gpu_resources(&self) {}
++
++    /// Releases unlocked idle GPU caches without tearing down the live swapchain.
++    fn purge_unlocked_gpu_resources(&self) {}
  }
  
-+/// What wgpu's shader-visible descriptor heap needs to hold. Skia draws through
-+/// its own D3D12 heaps, and wgpu itself only clears and transitions the frame,
-+/// binding nothing.
-+const NON_SAMPLER_BINDINGS: u32 = 4096;
-+
-+/// `init_instance_adapter_device_queue_surface` for no requested API, but with
-+/// the device asking for few bindings. Given the adapter's own limits, as there,
-+/// wgpu makes a descriptor heap of a million entries on D3D12, about 30 MB of
-+/// the process's memory that nothing uses.
-+fn init_with_few_bindings(
-+    target: Box<dyn wgpu::DisplayAndWindowHandle + 'static>,
-+) -> Result<
-+    (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue, wgpu::Surface<'static>),
-+    PlatformError,
-+> {
-+    use i_slint_core::graphics::wgpu_30 as slint_wgpu;
-+    // Resolve on the first poll on native platforms.
-+    let ready = |what: &str| PlatformError::from(format!("WGPU {what} was not ready"));
-+    let backends = slint_wgpu::mask_backends(
-+        wgpu::Backends::from_env().unwrap_or_default(),
-+        slint_wgpu::default_backends_to_avoid(),
-+    );
-+    if backends.is_empty() {
-+        return Err("No graphics API is supported under wgpu on this platform".into());
-+    }
-+    let instance = slint_wgpu::poll_once(wgpu::util::new_instance_with_webgpu_detection(
-+        wgpu::InstanceDescriptor {
-+            backends,
-+            flags: wgpu::InstanceFlags::from_build_config().with_env(),
-+            backend_options: slint_wgpu::default_backend_options(),
-+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-+            display: None,
-+        },
-+    ))
-+    .ok_or_else(|| ready("instance"))?;
-+    let surface = instance
-+        .create_surface(target)
-+        .map_err(|e| format!("Error creating wgpu window surface: {e}"))?;
-+    let adapter = slint_wgpu::poll_once(wgpu::util::initialize_adapter_from_env_or_default(
-+        &instance,
-+        Some(&surface),
-+    ))
-+    .ok_or_else(|| ready("adapter"))?
-+    .map_err(|e| format!("Failed to find an appropriate adapter: {e}"))?;
-+    let mut limits = adapter.limits();
-+    limits.max_non_sampler_bindings = limits.max_non_sampler_bindings.min(NON_SAMPLER_BINDINGS);
-+    let (device, queue) = slint_wgpu::poll_once(adapter.request_device(&wgpu::DeviceDescriptor {
-+        label: None,
-+        required_features: adapter.features() - wgpu::Features::all_experimental_mask(),
-+        required_limits: limits,
-+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-+        memory_hints: wgpu::MemoryHints::MemoryUsage,
-+        trace: wgpu::Trace::default(),
-+    }))
-+    .ok_or_else(|| ready("device"))?
-+    .map_err(|e| format!("Failed to create device: {e}"))?;
-+    Ok((instance, adapter, device, queue, surface))
-+}
-+
- struct WindowAndDisplayHandle(
-     Arc<dyn raw_window_handle::HasWindowHandle + Send + Sync>,
-     Arc<dyn raw_window_handle::HasDisplayHandle + Send + Sync>,
+ pub trait SkiaRendererExt {

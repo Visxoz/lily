@@ -8,25 +8,36 @@ if (-not $Destination) { $Destination = Join-Path $root 'vendor' }
 $lock = Get-Content (Join-Path $root 'Cargo.lock') -Raw
 
 $slintVersion = {
-    if ($lock -notmatch 'name = "i-slint-core"\r?\nversion = "([^"]+)"') {
-        throw 'i-slint-core is not in Cargo.lock'
+    if ($lock -notmatch 'name = "i-slint-core-macros"\r?\nversion = "([^"]+)"') {
+        throw 'i-slint-core-macros is not in Cargo.lock'
     }
     $Matches[1]
 }
 
 $crates = @(
     @{
-        # Pinned to the same version as i-slint-core.
+        # Pinned to the same crates.io Slint version as i-slint-core-macros.
         Name    = 'i-slint-common'
         Version = $slintVersion
         Hint    = 'Slint changed how it loads SLINT_FONT_PATH. Check whether it still reads the files into memory, and update or drop the patch.'
     },
     @{
-        # Pinned to the same version as i-slint-core, which always comes from
-        # crates.io.
+        # Intentionally omits parley's complex-scripts (~2.9 MB .rdata savings) and lets the renderer evict idle Parley caches.
+        Name    = 'i-slint-core'
+        Version = $slintVersion
+        Hint    = 'Slint changed its Parley text layout cache or features. Check textlayout/sharedparley and Cargo.toml, and update the patch.'
+    },
+    @{
+        # Lazily initializes AccessKit on Windows so UIAutomationCore stays unloaded without a screen reader.
+        Name    = 'i-slint-backend-winit'
+        Version = $slintVersion
+        Hint    = 'Slint changed its winit AccessKit integration. Check accesskit.rs, event_loop.rs, and winitwindowadapter.rs, and update the patch.'
+    },
+    @{
+        # Uses native D3D12 with small slabs, idle cache trimming, and surface drop while minimized.
         Name    = 'i-slint-renderer-skia'
         Version = $slintVersion
-        Hint    = 'Slint changed the renderer. Check whether it still keeps its surface while minimised, and update or drop the patch.'
+        Hint    = 'Slint changed the Skia renderer. Check D3D12 surface, idle cache trim, and minimize teardown, and update the patch.'
     }
 )
 
