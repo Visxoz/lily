@@ -16,7 +16,7 @@ runs:
       id: dir
       shell: pwsh
       run: |
-        $slint = [regex]::Match((Get-Content Cargo.lock -Raw), 'name = "i-slint-core"\r?\nversion = "([^"]+)"').Groups[1].Value
+        $slint = [regex]::Match((Get-Content Cargo.lock -Raw), 'name = "i-slint-core-macros"\r?\nversion = "([^"]+)"').Groups[1].Value
         if (-not $slint) { throw "could not read Slint's version" }
         $hash = '${{ hashFiles('patches/*.patch', 'scripts/vendor-patched.ps1') }}'.Substring(0, 12)
         $id = "$hash-slint-$slint"
@@ -43,7 +43,7 @@ runs:
         $dir = '${{ steps.dir.outputs.path }}'
         Get-ChildItem $dir -Recurse -File |
           ForEach-Object { $_.LastWriteTimeUtc = [datetime]'2000-01-01' }
-        $patches = 'i-slint-common', 'i-slint-renderer-skia' |
+        $patches = 'i-slint-common', 'i-slint-core', 'i-slint-backend-winit', 'i-slint-renderer-skia' |
           ForEach-Object { "$_ = { path = `"$dir/$_`" }" }
         "YTM_PATCHED_CRATES=$dir" >> $env:GITHUB_ENV
         New-Item -ItemType Directory -Force .cargo | Out-Null
