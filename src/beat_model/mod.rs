@@ -1,4 +1,4 @@
-//! Native Beat This! (`final0` int8) downloader, verifier, and CPU runner.
+//! Beat This! (`final0` int8) downloader, verifier, and CPU runner for Lily's mapped weights format.
 
 mod infer;
 mod weights;
@@ -17,21 +17,22 @@ use std::{
 
 use reqwest::Url;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::{http, settings};
 use infer::Model;
 
-/// Exact byte length of `BeatThis-final0-int8.weight.bin` in `models-v1`.
-pub const DOWNLOAD_BYTES: u64 = 20_477_504;
+/// Exact byte length of `lily-beat-v1.bin`.
+pub const DOWNLOAD_BYTES: u64 = 20_874_624;
 /// Model window length in frames (30 s at 50 fps).
 pub const WINDOW_FRAMES: usize = 1500;
 /// Slaney mel bands expected per frame.
 pub const BANDS: usize = 128;
 
-const MODEL_URL: &str = "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/BeatThis-final0-int8.weight.bin";
-const MODEL_SHA256: &str = "87a46d36db06fd8e5ddac80a377af8e47eae5dbde637cedb405000ec95cf8767";
-const MODEL_NAME: &str = "BeatThis-final0-int8-v1.weight.bin";
+const MODEL_URL: &str =
+    "https://github.com/Visxoz/lily/releases/download/models-v1/lily-beat-v1.bin";
+const MODEL_SHA256: &str = "59c47218fb1e5d4ea979e588ff75358c875667f3f4cdf8a0fac2069fc5cdcfe9";
+const MODEL_NAME: &str = "lily-beat-v1.bin";
 
 /// Why installing the beat model failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,8 +245,6 @@ async fn download_into(
             "refused unexpected beat model URL".into(),
         ));
     }
-    fs::create_dir_all(dir).map_err(map_io_err)?;
-
     let mut response = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(InstallError::Cancelled),
@@ -263,9 +262,21 @@ async fn download_into(
         return Err(InstallError::Cancelled);
     }
 
+    // Disk work runs on a blocking thread so a slow disk never stalls a runtime worker.
     let staged = settings::partial(&dir.join(MODEL_NAME), "tmp");
-    let mut file = File::create(&staged).map_err(map_io_err)?;
-    let mut hasher = Sha256::new();
+    let (chunks, mut rx) = mpsc::channel(16);
+    let writer = tokio::task::spawn_blocking({
+        let (dir, staged) = (dir.to_owned(), staged.clone());
+        move || {
+            fs::create_dir_all(&dir).map_err(map_io_err)?;
+            write_verified(
+                std::iter::from_fn(|| rx.blocking_recv()),
+                &staged,
+                DOWNLOAD_BYTES,
+                MODEL_SHA256,
+            )
+        }
+    });
     let mut written: u64 = 0;
     let mut last_sent: f64 = 0.0;
 
@@ -284,37 +295,72 @@ async fn download_into(
             if written > DOWNLOAD_BYTES {
                 return Err(InstallError::Damaged);
             }
-            file.write_all(&chunk).map_err(map_io_err)?;
-            hasher.update(&chunk);
+            // Only fails once the writer has quit, and its join below says why.
+            if chunks.send(chunk).await.is_err() {
+                break;
+            }
             let pct = (written as f64 / DOWNLOAD_BYTES as f64).clamp(0.0, 1.0);
             if pct - last_sent >= 0.005 || written == DOWNLOAD_BYTES {
                 last_sent = pct;
                 let _ = tx.send((pct, None));
             }
         }
-        file.flush().map_err(map_io_err)?;
         Ok(())
     }
     .await;
 
-    // Close handle before renaming or deleting on Windows.
-    drop(file);
-    if let Err(err) = stream_res {
-        let _ = fs::remove_file(&staged);
-        return Err(err);
-    }
+    // Closing the channel ends the writer, which closes the file before anything renames it.
+    drop(chunks);
+    let wrote = writer
+        .await
+        .unwrap_or_else(|e| Err(InstallError::Network(e.to_string())));
+    // A cancel right up to the commit still wins.
+    let outcome = stream_res.and(wrote).and_then(|()| {
+        if cancel.is_cancelled() {
+            Err(InstallError::Cancelled)
+        } else {
+            Ok(())
+        }
+    });
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || match outcome {
+        Ok(()) => commit_staged(&staged, &dir),
+        Err(err) => {
+            let _ = fs::remove_file(&staged);
+            Err(err)
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(InstallError::Network(e.to_string())))
+}
 
-    let digest = hex_lower(&hasher.finalize());
-    if written != DOWNLOAD_BYTES || digest != MODEL_SHA256 {
-        let _ = fs::remove_file(&staged);
-        return Err(InstallError::Damaged);
+/// Streams `chunks` into `staged`, deleting it unless its length and SHA-256 match.
+fn write_verified<C: AsRef<[u8]>>(
+    chunks: impl Iterator<Item = C>,
+    staged: &Path,
+    len: u64,
+    sha256: &str,
+) -> Result<(), InstallError> {
+    let matched = (|| -> io::Result<bool> {
+        let mut file = File::create(staged)?;
+        let mut hasher = Sha256::new();
+        let mut written: u64 = 0;
+        for chunk in chunks {
+            let chunk = chunk.as_ref();
+            file.write_all(chunk)?;
+            hasher.update(chunk);
+            written += chunk.len() as u64;
+        }
+        Ok(written == len && format!("{:x}", hasher.finalize()) == sha256)
+    })();
+    // The file is closed by now, so Windows lets it go.
+    match matched {
+        Ok(true) => Ok(()),
+        other => {
+            let _ = fs::remove_file(staged);
+            Err(other.map_or_else(map_io_err, |_| InstallError::Damaged))
+        }
     }
-    if cancel.is_cancelled() {
-        let _ = fs::remove_file(&staged);
-        return Err(InstallError::Cancelled);
-    }
-
-    commit_staged(&staged, dir)
 }
 
 /// Atomically moves a verified temp file into place and clears older model files.
@@ -338,46 +384,6 @@ fn commit_staged(staged: &Path, dir: &Path) -> Result<PathBuf, InstallError> {
         }
     }
     Ok(target)
-}
-
-/// Checks exact byte length and SHA256, deleting the file on any mismatch.
-#[cfg(test)]
-fn verify(path: &Path, expected_size: u64, expected_sha256: &str) -> Result<(), InstallError> {
-    use std::io::Read;
-    let ok = (|| -> io::Result<bool> {
-        let meta = fs::metadata(path)?;
-        if meta.len() != expected_size {
-            return Ok(false);
-        }
-        let mut file = File::open(path)?;
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-        }
-        Ok(hex_lower(&hasher.finalize()) == expected_sha256)
-    })()
-    .unwrap_or(false);
-
-    if !ok {
-        let _ = fs::remove_file(path);
-        return Err(InstallError::Damaged);
-    }
-    Ok(())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0xf) as usize] as char);
-    }
-    out
 }
 
 /// Backoff and retry cap so a broken model won't burn CPU retrying on every song.
@@ -610,25 +616,33 @@ mod tests {
     }
 
     #[test]
-    fn verify_keeps_exact_match_and_deletes_damaged() {
+    fn write_verified_keeps_exact_match_and_deletes_damaged() {
         let dir = temp_dir("verify");
         let file = dir.join("part");
-        let body = b"beats";
-        let hash = hex_lower(&Sha256::digest(body));
+        let hash = format!("{:x}", Sha256::digest(b"beats"));
+        let chunks = || [b"be".as_slice(), b"ats".as_slice()].into_iter();
 
-        fs::write(&file, body).unwrap();
-        assert_eq!(verify(&file, 5, &hash), Ok(()));
-        assert!(file.exists());
+        assert_eq!(write_verified(chunks(), &file, 5, &hash), Ok(()));
+        assert_eq!(fs::read(&file).unwrap(), b"beats");
 
-        assert_eq!(verify(&file, 6, &hash), Err(InstallError::Damaged));
+        assert_eq!(
+            write_verified(chunks(), &file, 6, &hash),
+            Err(InstallError::Damaged)
+        );
         assert!(!file.exists(), "wrong size deletes the file");
 
-        fs::write(&file, body).unwrap();
-        let other = hex_lower(&Sha256::digest(b"other"));
-        assert_eq!(verify(&file, 5, &other), Err(InstallError::Damaged));
+        let other = format!("{:x}", Sha256::digest(b"other"));
+        assert_eq!(
+            write_verified(chunks(), &file, 5, &other),
+            Err(InstallError::Damaged)
+        );
         assert!(!file.exists(), "wrong hash deletes the file");
 
-        assert_eq!(verify(&file, 5, &hash), Err(InstallError::Damaged));
+        let missing = dir.join("no-such-dir").join("part");
+        assert!(matches!(
+            write_verified(chunks(), &missing, 5, &hash),
+            Err(InstallError::Network(_))
+        ));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -637,7 +651,7 @@ mod tests {
         let dir = temp_dir("atomic");
         assert!(installed_in(&dir).is_none());
 
-        let old = dir.join("BeatThis-final0-int8-v0.weight.bin");
+        let old = dir.join("lily-beat-v0.bin");
         fs::write(&old, b"stale").unwrap();
         let staged = settings::partial(&dir.join(MODEL_NAME), "tmp");
         fs::write(&staged, b"fresh").unwrap();
@@ -662,7 +676,7 @@ mod tests {
 
     #[test]
     fn tracker_checks_cancel_and_input_shape() {
-        let tracker = Tracker::new(PathBuf::from("nonexistent.weight.bin"));
+        let tracker = Tracker::new(PathBuf::from("nonexistent.bin"));
         let cancel = AtomicBool::new(true);
         assert_eq!(tracker.predict(&[], &cancel).unwrap_err(), "cancelled");
         cancel.store(false, Ordering::Relaxed);
@@ -678,7 +692,7 @@ mod tests {
     #[test]
     fn tracker_retries_transient_failures_up_to_cap_and_stops_on_missing_file() {
         let dir = temp_dir("retry");
-        let missing = Tracker::new(dir.join("missing.weight.bin"));
+        let missing = Tracker::new(dir.join("missing.bin"));
         let t0 = Instant::now();
         {
             let mut state = missing.state.lock().unwrap();
@@ -694,7 +708,7 @@ mod tests {
             assert!(again.contains("missing"), "{again}");
         }
 
-        let bad_path = dir.join("corrupt.weight.bin");
+        let bad_path = dir.join("corrupt.bin");
         fs::write(&bad_path, b"not-a-model").unwrap();
         let corrupt = Tracker::new(bad_path);
         {
@@ -761,16 +775,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the beat model weights"]
     fn beat_mel_feeds_tracker_into_120bpm_automix_seed() {
-        let Some(path) = std::env::var_os("LILY_BEAT_MODEL_PATH")
-            .map(PathBuf::from)
-            .or_else(crate::beat_model::installed)
-        else {
-            return;
-        };
-        if !path.is_file() {
-            return;
-        }
+        let path = infer::tests::real_weights();
         use crate::audio::{BeatMel, BeatTracking};
         let rate = 48_000.0;
         let pcm = infer::tests::synthetic_120bpm_audio(48_000);
@@ -810,7 +817,7 @@ mod tests {
 
     #[test]
     fn tracker_unload_is_nonblocking_and_retire_prevents_reopen() {
-        let tracker = Tracker::new(PathBuf::from("nonexistent.weight.bin"));
+        let tracker = Tracker::new(PathBuf::from("nonexistent.bin"));
         let max_idle = Duration::from_secs(15);
         {
             let _busy = tracker.state.lock().unwrap();

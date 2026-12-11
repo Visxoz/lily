@@ -349,11 +349,11 @@ pub fn sponsorblock_client() -> &'static reqwest::Client {
     })
 }
 
-/// Fixed release prefix and signed asset host for the Beat This! weights.
-const BEAT_MODEL_RELEASE: &str = "/Visxoz/Lily-ios/releases/download/models-v1/";
+/// Fixed release prefix and signed asset host for the beat model.
+const BEAT_MODEL_RELEASE: &str = "/Visxoz/lily/releases/download/models-v1/";
 const BEAT_MODEL_ASSET_HOST: &str = "release-assets.githubusercontent.com";
 
-/// Whether `url` points at the pinned Beat This! release on github.com.
+/// Whether `url` points at the pinned beat model release on github.com.
 pub fn is_beat_model_release(url: &Url) -> bool {
     if url.scheme() != "https"
         || url.host_str() != Some("github.com")
@@ -1282,18 +1282,18 @@ mod tests {
     fn beat_model_allows_only_the_pinned_release() {
         let ok = |s: &str| is_beat_model_release(&Url::parse(s).unwrap());
         assert!(ok(
-            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/BeatThis-final0-int8.weight.bin"
+            "https://github.com/Visxoz/lily/releases/download/models-v1/lily-beat-v1.bin"
         ));
         for refused in [
-            "http://github.com/Visxoz/Lily-ios/releases/download/models-v1/x",
-            "https://github.com.example.com/Visxoz/Lily-ios/releases/download/models-v1/x",
-            "https://www.github.com/Visxoz/Lily-ios/releases/download/models-v1/x",
+            "http://github.com/Visxoz/lily/releases/download/models-v1/x",
+            "https://github.com.example.com/Visxoz/lily/releases/download/models-v1/x",
+            "https://www.github.com/Visxoz/lily/releases/download/models-v1/x",
             "https://github.com/Visxoz/Other/releases/download/models-v1/x",
-            "https://github.com/Visxoz/Lily-ios/releases/latest/download/Lily.ipa",
-            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/../v9/x",
-            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/%2e%2e/v9/x",
-            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/",
-            "https://github.com:8443/Visxoz/Lily-ios/releases/download/models-v1/x",
+            "https://github.com/Visxoz/lily/releases/latest/download/lily-beat-v1.bin",
+            "https://github.com/Visxoz/lily/releases/download/models-v1/../v9/x",
+            "https://github.com/Visxoz/lily/releases/download/models-v1/%2e%2e/v9/x",
+            "https://github.com/Visxoz/lily/releases/download/models-v1/",
+            "https://github.com:8443/Visxoz/lily/releases/download/models-v1/x",
         ] {
             assert!(!ok(refused), "{refused}");
         }
@@ -1302,7 +1302,7 @@ mod tests {
     #[test]
     fn beat_model_redirects_one_hop_to_github_assets_only() {
         let release = Url::parse(
-            "https://github.com/Visxoz/Lily-ios/releases/download/models-v1/BeatThis-final0-int8.weight.bin",
+            "https://github.com/Visxoz/lily/releases/download/models-v1/lily-beat-v1.bin",
         )
         .unwrap();
         let assets = Url::parse(
@@ -1325,7 +1325,7 @@ mod tests {
         }
         assert!(!may_redirect_beat_model(&assets, &assets), "no onward hop");
         assert!(!may_redirect_beat_model(
-            &Url::parse("https://github.com/Visxoz/Lily-ios/releases/latest/download/x").unwrap(),
+            &Url::parse("https://github.com/Visxoz/lily/releases/latest/download/x").unwrap(),
             &assets
         ));
     }

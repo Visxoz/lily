@@ -1,8 +1,10 @@
-//! MILBlob loader and row-major mapped weights for Beat This! (`final0` int8).
+//! Beat This! (`final0` int8) weights, used in place from the mapped `lily-beat-v1.bin`.
 
 use std::{
     fs::{File, OpenOptions},
     io,
+    marker::PhantomData,
+    ops::Deref,
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
     ptr,
@@ -20,20 +22,10 @@ use windows_sys::Win32::{
 
 use super::{BANDS, DOWNLOAD_BYTES, WINDOW_FRAMES};
 
-const BLOB_COUNT: u32 = 207;
-const BLOB_VERSION: u32 = 2;
-const BLOB_SENTINEL: u32 = 0xDEAD_BEEF;
-const DTYPE_FP16: u32 = 1;
-const DTYPE_INT8: u32 = 4;
-
-const STEM_BN_EPS: f32 = 1.001_358e-5;
-const B0_ATTNF_GATES_BIAS: [f32; 1] = [-0.040_222_168];
-const B0_ATTNT_GATES_BIAS: [f32; 1] = [0.073_303_22];
-const B1_ATTNF_GATES_BIAS: [f32; 2] = [-0.066_223_145, -0.063_049_32];
-const B1_ATTNT_GATES_BIAS: [f32; 2] = [0.038_238_525, 0.045_074_463];
-const B2_ATTNF_GATES_BIAS: [f32; 4] = [-0.120_544_43, -0.086_120_605, -0.071_350_1, -0.088_134_766];
-const B2_ATTNT_GATES_BIAS: [f32; 4] = [0.070_861_82, 0.036_926_27, -0.003_536_224_4, 0.020_629_883];
-const HEAD_BIAS: [f32; 2] = [0.023_941_04, -0.034_332_275];
+const MAGIC: &[u8; 8] = b"LILYBEAT";
+const VERSION: u32 = 1;
+// Header size, and the boundary every tensor starts on.
+const ALIGN: usize = 64;
 
 // Read-only Windows file mapping that keeps the view alive without private commit.
 pub(crate) struct ReadOnlyMapping {
@@ -105,14 +97,6 @@ impl ReadOnlyMapping {
         // SAFETY: `view.Value` is non-null and mapped read-only for `self.len` bytes while `_file` blocks writers.
         unsafe { std::slice::from_raw_parts(self.view.Value.cast::<u8>().cast_const(), self.len) }
     }
-
-    fn as_i8_slice(&self, offset: usize, len: usize) -> &[i8] {
-        assert!(offset.checked_add(len).is_some_and(|end| end <= self.len));
-        // SAFETY: range is bounds-checked inside the read-only view and `i8` has alignment 1.
-        unsafe {
-            std::slice::from_raw_parts(self.view.Value.cast::<i8>().cast_const().add(offset), len)
-        }
-    }
 }
 
 impl Drop for ReadOnlyMapping {
@@ -122,40 +106,74 @@ impl Drop for ReadOnlyMapping {
     }
 }
 
-pub(crate) enum WeightData {
-    Mapped {
-        map: Arc<ReadOnlyMapping>,
-        offset: usize,
-        len: usize,
-    },
-    Owned(Vec<i8>),
+/// # Safety
+/// Implementors accept every bit pattern and have an alignment that divides `ALIGN`.
+pub(crate) unsafe trait Plain: Copy {}
+
+// SAFETY: every bit pattern is a valid `f32`, aligned to 4.
+unsafe impl Plain for f32 {}
+
+// SAFETY: every bit pattern is a valid `i8`, aligned to 1.
+unsafe impl Plain for i8 {}
+
+/// Read-only `[T]` inside the mapped weights, holding the mapping open while it lives.
+pub(crate) struct Mapped<T> {
+    map: Arc<ReadOnlyMapping>,
+    offset: usize,
+    len: usize,
+    _t: PhantomData<T>,
 }
 
-impl WeightData {
+impl<T: Plain> Mapped<T> {
+    // `None` when the range runs past the end of the mapping.
+    fn new(map: Arc<ReadOnlyMapping>, offset: usize, len: usize) -> Option<Self> {
+        let end = len.checked_mul(size_of::<T>())?.checked_add(offset)?;
+        // Views are allocation-granularity aligned, so a 64-byte offset aligns every `Plain` type.
+        assert!(offset.is_multiple_of(ALIGN) && map.view.Value.addr().is_multiple_of(ALIGN));
+        (end <= map.len).then_some(Self {
+            map,
+            offset,
+            len,
+            _t: PhantomData,
+        })
+    }
+}
+
+impl<T: Plain> Deref for Mapped<T> {
+    type Target = [T];
+
     #[inline]
-    pub(crate) fn as_slice(&self) -> &[i8] {
-        match self {
-            Self::Mapped { map, offset, len } => map.as_i8_slice(*offset, *len),
-            Self::Owned(v) => v.as_slice(),
+    fn deref(&self) -> &[T] {
+        // SAFETY: `new` checked the range lies inside the read-only view and is aligned for `T`, and `Plain` makes any bytes valid.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.map
+                    .view
+                    .Value
+                    .cast::<u8>()
+                    .add(self.offset)
+                    .cast::<T>(),
+                self.len,
+            )
         }
     }
 }
 
-// Int8 matrix in row-major `[rows, cols]` order, mapped straight from disk when contiguous.
+// Int8 `[rows, cols]` matrix stored as 16-row tiles `[rows / 16, cols, 16]`, with per-row `f32` scale.
 pub(crate) struct QuantWeight {
     pub rows: usize,
     pub cols: usize,
-    pub data: WeightData,
-    pub scale: Vec<f32>,
-    pub bias: Option<Vec<f32>>,
+    pub data: Mapped<i8>,
+    pub scale: Mapped<f32>,
+    pub bias: Option<Mapped<f32>>,
 }
 
 /// Small unquantised matrix in row-major `[rows, cols]` order.
 pub(crate) struct DenseWeight {
     pub rows: usize,
     pub cols: usize,
-    pub weight: Vec<f32>,
-    pub bias: Option<Vec<f32>>,
+    pub weight: Mapped<f32>,
+    pub bias: Option<Mapped<f32>>,
 }
 
 pub(crate) enum LinearWeight {
@@ -164,14 +182,14 @@ pub(crate) enum LinearWeight {
 }
 
 pub(crate) struct AttnWeights {
-    pub norm_gamma: Vec<f32>,
+    pub norm_gamma: Mapped<f32>,
     pub qkv: QuantWeight,
     pub gates: LinearWeight,
     pub out: LinearWeight,
 }
 
 pub(crate) struct MlpWeights {
-    pub norm_gamma: Vec<f32>,
+    pub norm_gamma: Mapped<f32>,
     pub w1: QuantWeight,
     pub w2: QuantWeight,
 }
@@ -180,8 +198,8 @@ pub(crate) struct FrontendBlock {
     pub freq_bins: usize,
     pub dim: usize,
     pub heads: usize,
-    pub rope_cos: Vec<f32>,
-    pub rope_sin: Vec<f32>,
+    pub rope_cos: Mapped<f32>,
+    pub rope_sin: Mapped<f32>,
     pub attnf: AttnWeights,
     pub fff: MlpWeights,
     pub attnt: AttnWeights,
@@ -195,91 +213,46 @@ pub(crate) struct TransformerBlock {
 }
 
 pub(crate) struct Weights {
-    pub stem_bn_scale: Vec<f32>,
-    pub stem_bn_shift: Vec<f32>,
-    /// Permuted to `[out_ch=32, kt=3, kf=4]` for contiguous mel reads.
-    pub stem_conv_w: Vec<f32>,
-    pub stem_conv_b: Vec<f32>,
-    pub time_rope_cos: Vec<f32>,
-    pub time_rope_sin: Vec<f32>,
+    pub stem_bn_scale: Mapped<f32>,
+    pub stem_bn_shift: Mapped<f32>,
+    /// `[out_ch=32, kt=3, kf=4]` for contiguous mel reads.
+    pub stem_conv_w: Mapped<f32>,
+    pub stem_conv_b: Mapped<f32>,
+    pub time_rope_cos: Mapped<f32>,
+    pub time_rope_sin: Mapped<f32>,
     pub frontend: [FrontendBlock; 3],
     pub frontend_linear: QuantWeight,
     pub transformer: [TransformerBlock; 6],
-    pub final_norm_gamma: Vec<f32>,
+    pub final_norm_gamma: Mapped<f32>,
     pub head: DenseWeight,
 }
 
 impl Weights {
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
-        let map = Arc::new(ReadOnlyMapping::open(path, DOWNLOAD_BYTES)?);
-        let mut r = BlobReader::new(map)?;
+        let mut r = Reader::new(Arc::new(ReadOnlyMapping::open(path, DOWNLOAD_BYTES)?))?;
 
-        // Fold stem bn1d into scale/shift once at load time.
-        let bn_mean = r.read_fp16(BANDS)?;
-        let bn_var = r.read_fp16(BANDS)?;
-        let bn_gamma = r.read_fp16(BANDS)?;
-        let bn_beta = r.read_fp16(BANDS)?;
-        let mut stem_bn_scale = Vec::with_capacity(BANDS);
-        let mut stem_bn_shift = Vec::with_capacity(BANDS);
-        for c in 0..BANDS {
-            let s = bn_gamma[c] / (bn_var[c] + STEM_BN_EPS).sqrt();
-            stem_bn_scale.push(s);
-            stem_bn_shift.push(bn_beta[c] - bn_mean[c] * s);
-        }
-
-        // Stem conv weight `[32, 1, 4, 3]` -> `[32, 3, 4]`.
-        let stem_raw = r.read_fp16(32 * 4 * 3)?;
-        let mut stem_conv_w = vec![0.0; 32 * 3 * 4];
-        for co in 0..32 {
-            for kf in 0..4 {
-                for kt in 0..3 {
-                    stem_conv_w[(co * 3 + kt) * 4 + kf] = stem_raw[(co * 4 + kf) * 3 + kt];
-                }
-            }
-        }
-        let stem_conv_b = r.read_fp16(32)?;
+        let stem_bn_scale = r.take(BANDS)?;
+        let stem_bn_shift = r.take(BANDS)?;
+        let stem_conv_w = r.take(32 * 3 * 4)?;
+        let stem_conv_b = r.take(32)?;
 
         // Frontend block 0 (C=32, F=32, H=1): time RoPE sits inside attnt.
-        let b0_attnf_norm = r.read_fp16(32)?;
-        let b0_attnf_qkv = r.read_quant_linear(96, 32, false)?;
-        r.skip_zero_fp16(96)?;
-        let b0_cos = r.read_fp16(32 * 32)?;
-        let b0_sin = r.read_fp16(32 * 32)?;
-        let b0_attnf_gates = LinearWeight::Dense(DenseWeight {
-            rows: 1,
-            cols: 32,
-            weight: r.read_fp16(32)?,
-            bias: Some(B0_ATTNF_GATES_BIAS.to_vec()),
-        });
-        let b0_attnf_out = LinearWeight::Dense(DenseWeight {
-            rows: 32,
-            cols: 32,
-            weight: r.read_fp16(32 * 32)?,
-            bias: None,
-        });
-        r.skip_zero_fp16(32)?;
-        let b0_fff = r.read_mlp(32)?;
+        let b0_attnf_norm = r.take(32)?;
+        let b0_attnf_qkv = r.quant(96, 32, false)?;
+        let b0_cos = r.take(32 * 32)?;
+        let b0_sin = r.take(32 * 32)?;
+        let b0_attnf_gates = LinearWeight::Dense(r.dense(1, 32, true)?);
+        let b0_attnf_out = LinearWeight::Dense(r.dense(32, 32, false)?);
+        let b0_fff = r.mlp(32)?;
 
-        let b0_attnt_norm = r.read_fp16(32)?;
-        let b0_attnt_qkv = r.read_quant_linear(96, 32, false)?;
-        r.skip_zero_fp16(96)?;
-        let time_rope_cos = r.read_dequant_rows(WINDOW_FRAMES, 32)?;
-        let time_rope_sin = r.read_dequant_rows(WINDOW_FRAMES, 32)?;
-        let b0_attnt_gates = LinearWeight::Dense(DenseWeight {
-            rows: 1,
-            cols: 32,
-            weight: r.read_fp16(32)?,
-            bias: Some(B0_ATTNT_GATES_BIAS.to_vec()),
-        });
-        let b0_attnt_out = LinearWeight::Dense(DenseWeight {
-            rows: 32,
-            cols: 32,
-            weight: r.read_fp16(32 * 32)?,
-            bias: None,
-        });
-        r.skip_zero_fp16(32)?;
-        let b0_fft = r.read_mlp(32)?;
-        let b0_down = r.read_downsample_conv(64, 32)?;
+        let b0_attnt_norm = r.take(32)?;
+        let b0_attnt_qkv = r.quant(96, 32, false)?;
+        let time_rope_cos = r.take(WINDOW_FRAMES * 32)?;
+        let time_rope_sin = r.take(WINDOW_FRAMES * 32)?;
+        let b0_attnt_gates = LinearWeight::Dense(r.dense(1, 32, true)?);
+        let b0_attnt_out = LinearWeight::Dense(r.dense(32, 32, false)?);
+        let b0_fft = r.mlp(32)?;
+        let b0_down = r.quant(64, 6 * 32, true)?;
 
         let block0 = FrontendBlock {
             freq_bins: 32,
@@ -305,26 +278,18 @@ impl Weights {
         };
 
         // Frontend block 1 (C=64, F=16, H=2) and block 2 (C=128, F=8, H=4).
-        let block1 =
-            r.read_frontend_block(16, 64, 2, &B1_ATTNF_GATES_BIAS, &B1_ATTNT_GATES_BIAS, true)?;
-        let block2 =
-            r.read_frontend_block(8, 128, 4, &B2_ATTNF_GATES_BIAS, &B2_ATTNT_GATES_BIAS, false)?;
+        let block1 = r.frontend_block(16, 64, 2)?;
+        let block2 = r.frontend_block(8, 128, 4)?;
 
-        let frontend_linear = r.read_quant_linear(512, 1024, true)?;
+        let frontend_linear = r.quant(512, 1024, true)?;
 
         let mut tf_vec = Vec::with_capacity(6);
-        for layer in 0..6 {
-            let norm_gamma = r.read_fp16(512)?;
-            let qkv = r.read_quant_linear(1536, 512, false)?;
-            if layer == 0 {
-                r.skip_zero_fp16(1536)?;
-            }
-            let gates = LinearWeight::Quant(r.read_quant_linear(16, 512, true)?);
-            let out = LinearWeight::Quant(r.read_quant_linear(512, 512, false)?);
-            if layer == 0 {
-                r.skip_zero_fp16(512)?;
-            }
-            let mlp = r.read_mlp(512)?;
+        for _ in 0..6 {
+            let norm_gamma = r.take(512)?;
+            let qkv = r.quant(1536, 512, false)?;
+            let gates = LinearWeight::Quant(r.quant(16, 512, true)?);
+            let out = LinearWeight::Quant(r.quant(512, 512, false)?);
+            let mlp = r.mlp(512)?;
             tf_vec.push(TransformerBlock {
                 attn: AttnWeights {
                     norm_gamma,
@@ -339,13 +304,8 @@ impl Weights {
             .try_into()
             .map_err(|_| "unexpected transformer block count".to_owned())?;
 
-        let final_norm_gamma = r.read_fp16(512)?;
-        let head = DenseWeight {
-            rows: 2,
-            cols: 512,
-            weight: r.read_fp16(2 * 512)?,
-            bias: Some(HEAD_BIAS.to_vec()),
-        };
+        let final_norm_gamma = r.take(512)?;
+        let head = r.dense(2, 512, true)?;
 
         r.finish()?;
 
@@ -365,266 +325,139 @@ impl Weights {
     }
 }
 
-struct BlobReader {
+// Walks the tensors in file order; their shapes are fixed, so the file stores none.
+pub(super) struct Reader {
     map: Arc<ReadOnlyMapping>,
     pos: usize,
-    index: u32,
 }
 
-impl BlobReader {
+impl Reader {
     fn new(map: Arc<ReadOnlyMapping>) -> Result<Self, String> {
         let bytes = map.as_bytes();
-        if bytes.len() < 64 {
-            return Err("weights file too small for header".into());
+        if bytes.len() < ALIGN || &bytes[..8] != MAGIC {
+            return Err("weights file isn't a Lily beat model".into());
         }
-        let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-        if count != BLOB_COUNT || version != BLOB_VERSION {
-            return Err(format!(
-                "unexpected MILBlob header: count={count}, version={version}"
-            ));
+        let version = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        if version != VERSION {
+            return Err(format!("unsupported beat model version {version}"));
         }
-        Ok(Self {
-            map,
-            pos: 64,
-            index: 0,
-        })
+        Ok(Self { map, pos: ALIGN })
     }
 
-    fn begin_blob(&mut self, expected_dtype: u32, expected_bytes: usize) -> Result<usize, String> {
-        let bytes = self.map.as_bytes();
-        if self.pos + 64 > bytes.len() {
-            return Err(format!("truncated blob metadata at index {}", self.index));
-        }
-        let h = &bytes[self.pos..self.pos + 64];
-        let sentinel = u32::from_le_bytes(h[0..4].try_into().unwrap());
-        let dtype = u32::from_le_bytes(h[4..8].try_into().unwrap());
-        let size = u64::from_le_bytes(h[8..16].try_into().unwrap()) as usize;
-        let offset = u64::from_le_bytes(h[16..24].try_into().unwrap()) as usize;
-        if sentinel != BLOB_SENTINEL {
-            return Err(format!(
-                "bad blob sentinel at index {}: {sentinel:#x}",
-                self.index
-            ));
-        }
-        if dtype != expected_dtype || size != expected_bytes || offset != self.pos + 64 {
-            return Err(format!(
-                "blob {} mismatch: dtype={dtype} (want {expected_dtype}), size={size} (want {expected_bytes})",
-                self.index
-            ));
-        }
-        let end = offset.checked_add(size).ok_or("blob offset overflow")?;
-        if end > bytes.len() {
-            return Err(format!("blob {} runs past EOF", self.index));
-        }
-        let aligned = (end + 63) & !63;
-        if aligned > bytes.len() {
-            return Err(format!("blob {} padding runs past EOF", self.index));
-        }
-        self.pos = aligned;
-        self.index += 1;
-        Ok(offset)
+    fn take<T: Plain>(&mut self, len: usize) -> Result<Mapped<T>, String> {
+        let view =
+            Mapped::new(Arc::clone(&self.map), self.pos, len).ok_or("weights file ends early")?;
+        self.pos = (self.pos + size_of_val::<[T]>(&view)).next_multiple_of(ALIGN);
+        Ok(view)
     }
 
-    fn read_fp16(&mut self, len: usize) -> Result<Vec<f32>, String> {
-        let byte_len = len * 2;
-        let offset = self.begin_blob(DTYPE_FP16, byte_len)?;
-        let raw = &self.map.as_bytes()[offset..offset + byte_len];
-        Ok(raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&b| f16_to_f32(u16::from_le_bytes(b)))
-            .collect())
-    }
-
-    fn skip_zero_fp16(&mut self, len: usize) -> Result<(), String> {
-        let byte_len = len * 2;
-        let offset = self.begin_blob(DTYPE_FP16, byte_len)?;
-        if self.map.as_bytes()[offset..offset + byte_len]
-            .iter()
-            .any(|&b| b != 0)
-        {
-            return Err(format!(
-                "expected zero bias at blob {}, found non-zero bytes",
-                self.index - 1
-            ));
-        }
-        Ok(())
-    }
-
-    fn read_dequant_rows(&mut self, rows: usize, cols: usize) -> Result<Vec<f32>, String> {
-        let byte_len = rows * cols;
-        let offset = self.begin_blob(DTYPE_INT8, byte_len)?;
-        let scale = self.read_fp16(rows)?;
-        let raw = &self.map.as_bytes()[offset..offset + byte_len];
-        let mut out = Vec::with_capacity(byte_len);
-        for (r, row) in raw.chunks_exact(cols).enumerate() {
-            let s = scale[r];
-            for &b in row {
-                out.push((b as i8) as f32 * s);
-            }
-        }
-        Ok(out)
-    }
-
-    fn read_quant_linear(
+    pub(super) fn quant(
         &mut self,
         rows: usize,
         cols: usize,
-        has_bias: bool,
+        bias: bool,
     ) -> Result<QuantWeight, String> {
-        debug_assert_eq!(rows % 16, 0);
-        let len = rows * cols;
-        let offset = self.begin_blob(DTYPE_INT8, len)?;
-        let scale = self.read_fp16(rows)?;
-        let bias = if has_bias {
-            Some(self.read_fp16(rows)?)
-        } else {
-            None
-        };
         Ok(QuantWeight {
             rows,
             cols,
-            data: WeightData::Mapped {
-                map: Arc::clone(&self.map),
-                offset,
-                len,
-            },
-            scale,
-            bias,
+            data: self.take(rows * cols)?,
+            scale: self.take(rows)?,
+            bias: bias.then(|| self.take(rows)).transpose()?,
         })
     }
 
-    // Permutes `[c_out, c_in, 2, 3]` into row-major `[c_out, 2, 3, c_in]` for GEMM.
-    fn read_downsample_conv(&mut self, c_out: usize, c_in: usize) -> Result<QuantWeight, String> {
-        debug_assert_eq!(c_out % 16, 0);
-        let k = 6 * c_in;
-        let offset = self.begin_blob(DTYPE_INT8, c_out * k)?;
-        let raw = &self.map.as_bytes()[offset..offset + c_out * k];
-        let mut permuted = vec![0i8; c_out * k];
-        for row in 0..c_out {
-            let src_row = &raw[row * k..(row + 1) * k];
-            let dst_row = &mut permuted[row * k..(row + 1) * k];
-            for kf in 0..2 {
-                for kt in 0..3 {
-                    for ci in 0..c_in {
-                        let src = (ci * 2 + kf) * 3 + kt;
-                        let col = (kf * 3 + kt) * c_in + ci;
-                        dst_row[col] = src_row[src] as i8;
-                    }
-                }
-            }
-        }
-        let scale = self.read_fp16(c_out)?;
-        let bias = self.read_fp16(c_out)?;
-        Ok(QuantWeight {
-            rows: c_out,
-            cols: k,
-            data: WeightData::Owned(permuted),
-            scale,
-            bias: Some(bias),
+    pub(super) fn dense(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        bias: bool,
+    ) -> Result<DenseWeight, String> {
+        Ok(DenseWeight {
+            rows,
+            cols,
+            weight: self.take(rows * cols)?,
+            bias: bias.then(|| self.take(rows)).transpose()?,
         })
     }
 
-    fn read_mlp(&mut self, dim: usize) -> Result<MlpWeights, String> {
-        let norm_gamma = self.read_fp16(dim)?;
-        let w1 = self.read_quant_linear(dim * 4, dim, true)?;
-        let w2 = self.read_quant_linear(dim, dim * 4, true)?;
-        Ok(MlpWeights { norm_gamma, w1, w2 })
+    fn mlp(&mut self, dim: usize) -> Result<MlpWeights, String> {
+        Ok(MlpWeights {
+            norm_gamma: self.take(dim)?,
+            w1: self.quant(dim * 4, dim, true)?,
+            w2: self.quant(dim, dim * 4, true)?,
+        })
     }
 
-    fn read_frontend_block(
+    fn frontend_block(
         &mut self,
         freq_bins: usize,
         dim: usize,
         heads: usize,
-        attnf_gates_bias: &[f32],
-        attnt_gates_bias: &[f32],
-        attnt_has_out_zero_bias: bool,
     ) -> Result<FrontendBlock, String> {
-        let attnf_norm = self.read_fp16(dim)?;
-        let attnf_qkv = self.read_quant_linear(dim * 3, dim, false)?;
-        self.skip_zero_fp16(dim * 3)?;
-        let rope_cos = self.read_fp16(freq_bins * 32)?;
-        let rope_sin = self.read_fp16(freq_bins * 32)?;
-        let attnf_gates = LinearWeight::Dense(DenseWeight {
-            rows: heads,
-            cols: dim,
-            weight: self.read_fp16(heads * dim)?,
-            bias: Some(attnf_gates_bias.to_vec()),
-        });
-        let attnf_out = LinearWeight::Quant(self.read_quant_linear(dim, dim, false)?);
-        self.skip_zero_fp16(dim)?;
-        let fff = self.read_mlp(dim)?;
-
-        let attnt_norm = self.read_fp16(dim)?;
-        let attnt_qkv = self.read_quant_linear(dim * 3, dim, false)?;
-        let attnt_gates = LinearWeight::Dense(DenseWeight {
-            rows: heads,
-            cols: dim,
-            weight: self.read_fp16(heads * dim)?,
-            bias: Some(attnt_gates_bias.to_vec()),
-        });
-        let attnt_out = LinearWeight::Quant(self.read_quant_linear(dim, dim, false)?);
-        if attnt_has_out_zero_bias {
-            self.skip_zero_fp16(dim)?;
-        }
-        let fft = self.read_mlp(dim)?;
-        let downsample = self.read_downsample_conv(dim * 2, dim)?;
-
+        let attnf_norm = self.take(dim)?;
+        let attnf_qkv = self.quant(dim * 3, dim, false)?;
+        let rope_cos = self.take(freq_bins * 32)?;
+        let rope_sin = self.take(freq_bins * 32)?;
+        let attnf = AttnWeights {
+            norm_gamma: attnf_norm,
+            qkv: attnf_qkv,
+            gates: LinearWeight::Dense(self.dense(heads, dim, true)?),
+            out: LinearWeight::Quant(self.quant(dim, dim, false)?),
+        };
         Ok(FrontendBlock {
             freq_bins,
             dim,
             heads,
             rope_cos,
             rope_sin,
-            attnf: AttnWeights {
-                norm_gamma: attnf_norm,
-                qkv: attnf_qkv,
-                gates: attnf_gates,
-                out: attnf_out,
-            },
-            fff,
+            attnf,
+            fff: self.mlp(dim)?,
             attnt: AttnWeights {
-                norm_gamma: attnt_norm,
-                qkv: attnt_qkv,
-                gates: attnt_gates,
-                out: attnt_out,
+                norm_gamma: self.take(dim)?,
+                qkv: self.quant(dim * 3, dim, false)?,
+                gates: LinearWeight::Dense(self.dense(heads, dim, true)?),
+                out: LinearWeight::Quant(self.quant(dim, dim, false)?),
             },
-            fft,
-            downsample,
+            fft: self.mlp(dim)?,
+            // Columns ordered `[2, 3, c_in]` for GEMM, then tiled like every `QuantWeight`.
+            downsample: self.quant(dim * 2, 6 * dim, true)?,
         })
     }
 
     fn finish(self) -> Result<(), String> {
-        if self.index != BLOB_COUNT || self.pos != self.map.len {
+        if self.pos != self.map.len {
             return Err(format!(
-                "weights did not finish cleanly: blob {}/{BLOB_COUNT}, byte {}/{}",
-                self.index, self.pos, self.map.len
+                "weights stopped at byte {} of {}",
+                self.pos, self.map.len
             ));
         }
         Ok(())
     }
 }
 
-/// Bit-exact IEEE-754 binary16 to binary32 conversion.
-pub(crate) fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits & 0x8000) as u32) << 16;
-    let exp = ((bits >> 10) & 0x1F) as u32;
-    let frac = (bits & 0x03FF) as u32;
-    if exp == 0 {
-        if frac == 0 {
-            f32::from_bits(sign)
-        } else {
-            let val = (frac as f32) * (1.0 / 16_777_216.0);
-            if sign != 0 { -val } else { val }
-        }
-    } else if exp == 31 {
-        f32::from_bits(sign | 0x7F80_0000 | (frac << 13))
-    } else {
-        f32::from_bits(sign | ((exp + 112) << 23) | (frac << 13))
+#[cfg(test)]
+pub(super) fn le_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// Maps `tensors`, each padded to `ALIGN`, from a temp file for `f` to read from the start.
+#[cfg(test)]
+pub(super) fn with_test_tensors<R>(tensors: &[&[u8]], f: impl FnOnce(&mut Reader) -> R) -> R {
+    let mut bytes = Vec::new();
+    for t in tensors {
+        bytes.extend_from_slice(t);
+        bytes.resize(bytes.len().next_multiple_of(ALIGN), 0);
     }
+    let path = crate::settings::partial(&std::env::temp_dir().join("lily-beat-test"), "bin");
+    std::fs::write(&path, &bytes).unwrap();
+    let map = ReadOnlyMapping::open(&path, bytes.len() as u64).unwrap();
+    let out = f(&mut Reader {
+        map: Arc::new(map),
+        pos: 0,
+    });
+    // Every view is dropped by now, so Windows lets the file go.
+    std::fs::remove_file(&path).unwrap();
+    out
 }
 
 #[cfg(test)]
@@ -632,65 +465,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn f16_conversion_matches_ieee_edge_cases() {
-        assert_eq!(f16_to_f32(0x0000), 0.0);
-        assert!(f16_to_f32(0x8000).is_sign_negative() && f16_to_f32(0x8000) == 0.0);
-        assert_eq!(f16_to_f32(0x3C00), 1.0);
-        assert_eq!(f16_to_f32(0xBC00), -1.0);
-        assert_eq!(f16_to_f32(0x3E00), 1.5);
-        assert_eq!(f16_to_f32(0x0001), 2.0_f32.powi(-24));
-        assert_eq!(f16_to_f32(0x7C00), f32::INFINITY);
-        assert!(f16_to_f32(0x7E00).is_nan());
+    fn reader_checks_header_and_reads_padded_views() {
+        let mut header = [0u8; ALIGN];
+        header[..8].copy_from_slice(MAGIC);
+        header[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        let ints = [-3i8, 0, 7, 127, -128];
+        let floats = [1.5f32, -0.25, 3.0];
+        let float_bytes = le_bytes(&floats);
+        let ints_bytes = ints.map(|b| b as u8);
+        with_test_tensors(&[&header, &ints_bytes, &float_bytes], |r| {
+            let mut ok = Reader::new(Arc::clone(&r.map)).unwrap();
+            assert_eq!(*ok.take::<i8>(5).unwrap(), ints);
+            assert_eq!(*ok.take::<f32>(3).unwrap(), floats);
+            ok.finish().unwrap();
+
+            let mut short = Reader::new(Arc::clone(&r.map)).unwrap();
+            short.take::<i8>(5).unwrap();
+            assert!(short.finish().is_err(), "stopping before EOF fails");
+            assert!(
+                Reader::new(Arc::clone(&r.map))
+                    .unwrap()
+                    .take::<f32>(64)
+                    .is_err()
+            );
+        });
+
+        let mut bad_magic = header;
+        bad_magic[0] = b'X';
+        let mut bad_version = header;
+        bad_version[8] = 2;
+        for bad in [bad_magic, bad_version] {
+            with_test_tensors(&[&bad], |r| {
+                assert!(Reader::new(Arc::clone(&r.map)).is_err());
+            });
+        }
     }
 
     #[test]
-    fn mapped_blob_reader_reads_row_major_quant_and_fp16_blobs() {
-        let mut buf = Vec::new();
-        let mut hdr = [0u8; 64];
-        hdr[0..4].copy_from_slice(&BLOB_COUNT.to_le_bytes());
-        hdr[4..8].copy_from_slice(&BLOB_VERSION.to_le_bytes());
-        buf.extend_from_slice(&hdr);
-
-        let push_blob = |buf: &mut Vec<u8>, dtype: u32, payload: &[u8]| {
-            let offset = buf.len() + 64;
-            let mut meta = [0u8; 64];
-            meta[0..4].copy_from_slice(&BLOB_SENTINEL.to_le_bytes());
-            meta[4..8].copy_from_slice(&dtype.to_le_bytes());
-            meta[8..16].copy_from_slice(&(payload.len() as u64).to_le_bytes());
-            meta[16..24].copy_from_slice(&(offset as u64).to_le_bytes());
-            buf.extend_from_slice(&meta);
-            buf.extend_from_slice(payload);
-            let pad = ((buf.len() + 63) & !63) - buf.len();
-            buf.resize(buf.len() + pad, 0);
-        };
-
-        let raw: Vec<u8> = (0..(16 * 5))
-            .map(|i| (i as i8).wrapping_sub(20) as u8)
-            .collect();
-        let expected: Vec<i8> = raw.iter().map(|&b| b as i8).collect();
-        let scales: Vec<u8> = [0x3C00u16; 16]
-            .iter()
-            .flat_map(|b| b.to_le_bytes())
-            .collect();
-        push_blob(&mut buf, DTYPE_INT8, &raw);
-        push_blob(&mut buf, DTYPE_FP16, &scales);
-        push_blob(&mut buf, DTYPE_FP16, &[0u8; 6]);
-
-        let path =
-            crate::settings::partial(&std::env::temp_dir().join("lily-beat-mmap-test"), "bin");
-        std::fs::write(&path, &buf).unwrap();
-        let len = buf.len();
-        {
-            let map = Arc::new(ReadOnlyMapping::open(&path, len as u64).unwrap());
-            let mut reader = BlobReader::new(map).unwrap();
-            let q = reader.read_quant_linear(16, 5, false).unwrap();
-            assert!(matches!(q.data, WeightData::Mapped { .. }));
-            assert_eq!(q.data.as_slice(), expected.as_slice());
-            assert_eq!(q.scale, vec![1.0; 16]);
-            reader.skip_zero_fp16(3).unwrap();
-            assert_eq!(reader.pos, len);
-        }
-        // Unmapping and closing `_file` on drop lets Windows delete the file right away.
+    fn load_rejects_wrong_length() {
+        let path = crate::settings::partial(&std::env::temp_dir().join("lily-beat-short"), "bin");
+        std::fs::write(&path, MAGIC).unwrap();
+        let err = Weights::load(&path).err().expect("short file is refused");
+        assert!(err.contains("expected"), "{err}");
         std::fs::remove_file(&path).unwrap();
     }
 }

@@ -16,6 +16,9 @@ pub(super) use automix::{
 };
 #[cfg(test)]
 pub use beat_mel::BeatMel;
+pub(crate) use resample::has_avx2_fma;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use resample::hsum_f32x8_avx2;
 pub(super) use stretch::Stretch;
 
 use std::{

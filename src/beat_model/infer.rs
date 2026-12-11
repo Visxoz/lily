@@ -12,6 +12,9 @@ use super::{
     BANDS, WINDOW_FRAMES,
     weights::{AttnWeights, DenseWeight, LinearWeight, MlpWeights, QuantWeight, Weights},
 };
+#[cfg(target_arch = "x86_64")]
+use crate::audio::hsum_f32x8_avx2;
+use simd::Avx2Fma;
 
 const HEAD_DIM: usize = 32;
 const GEMM_KB: usize = 256;
@@ -22,17 +25,17 @@ const ATTN_QKV_MAX_FLOATS: usize = 6 * 1024 * 1024 / 4;
 /// Loaded Beat This! (`final0` int8) model ready for repeated predictions.
 pub struct Model {
     w: Weights,
-    use_avx2: bool,
+    use_avx2: Option<Avx2Fma>,
     pool: WorkerPool,
 }
 
 impl Model {
-    // Maps and validates weight.bin for inference.
+    // Maps and validates the weights file for inference.
     pub fn load(path: &Path) -> Result<Self, String> {
         let w = Weights::load(path)?;
         Ok(Self {
             w,
-            use_avx2: has_avx2_fma(),
+            use_avx2: Avx2Fma::detect(),
             pool: WorkerPool::new(worker_count()),
         })
     }
@@ -51,6 +54,8 @@ impl Model {
             ));
         }
         check_cancel(&is_cancelled)?;
+        // The caller runs chunks and all the glue too; it's a throwaway beat thread so this can stick.
+        lower_thread_priority();
 
         let mut x = self.run_stem(mel);
 
@@ -147,17 +152,18 @@ impl Model {
     /// Stem bn1d + `[32, 1, 4, 3]` conv + exact GELU -> `[1500, 32, 32]`.
     fn run_stem(&self, mel: &[f32]) -> Vec<f32> {
         let mut bn = vec![0.0f32; WINDOW_FRAMES * BANDS];
+        let (scale, shift): (&[f32], &[f32]) = (&self.w.stem_bn_scale, &self.w.stem_bn_shift);
         for t in 0..WINDOW_FRAMES {
             let src = &mel[t * BANDS..(t + 1) * BANDS];
             let dst = &mut bn[t * BANDS..(t + 1) * BANDS];
             for c in 0..BANDS {
-                dst[c] = src[c] * self.w.stem_bn_scale[c] + self.w.stem_bn_shift[c];
+                dst[c] = src[c] * scale[c] + shift[c];
             }
         }
 
         let mut out = vec![0.0f32; WINDOW_FRAMES * 32 * 32];
-        let w = &self.w.stem_conv_w;
-        let b = &self.w.stem_conv_b;
+        let w: &[f32] = &self.w.stem_conv_w;
+        let b: &[f32] = &self.w.stem_conv_b;
         let use_avx2 = self.use_avx2;
 
         self.pool
@@ -432,7 +438,7 @@ impl Model {
 #[allow(clippy::too_many_arguments)]
 fn run_chunk_sdpa(
     pool: &WorkerPool,
-    use_avx2: bool,
+    use_avx2: Option<Avx2Fma>,
     nb: usize,
     seq_len: usize,
     dim: usize,
@@ -540,7 +546,6 @@ fn worker_count() -> usize {
         .clamp(1, 8)
 }
 
-#[cfg(windows)]
 fn lower_thread_priority() {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
@@ -551,17 +556,16 @@ fn lower_thread_priority() {
     }
 }
 
-#[cfg(not(windows))]
-fn lower_thread_priority() {}
+// Walled off so nothing else in this file can forge the token.
+mod simd {
+    /// Proof that AVX2 and FMA were found at runtime; only `detect` makes one.
+    #[derive(Clone, Copy)]
+    pub(super) struct Avx2Fma(());
 
-fn has_avx2_fma() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
+    impl Avx2Fma {
+        pub(super) fn detect() -> Option<Self> {
+            crate::audio::has_avx2_fma().then_some(Self(()))
+        }
     }
 }
 
@@ -824,7 +828,7 @@ fn dense_linear_slice(
     w: &DenseWeight,
     out: &mut [f32],
     accumulate: bool,
-    use_avx2: bool,
+    use_avx2: Option<Avx2Fma>,
 ) {
     assert!(
         a.len() >= m * w.cols
@@ -833,12 +837,7 @@ fn dense_linear_slice(
             && w.bias.as_deref().is_none_or(|b| b.len() >= w.rows)
     );
     #[cfg(target_arch = "x86_64")]
-    if use_avx2
-        && m > 0
-        && w.cols > 0
-        && is_x86_feature_detected!("avx2")
-        && is_x86_feature_detected!("fma")
-    {
+    if use_avx2.is_some() && m > 0 && w.cols > 0 {
         if w.rows.is_multiple_of(16) {
             // SAFETY: AVX2+FMA detected at runtime, `w.rows % 16 == 0`, and slice bounds asserted above.
             unsafe { dense_linear_n16_avx2(a, m, w, out, accumulate) };
@@ -857,12 +856,13 @@ fn dense_linear_slice(
 fn dense_linear_scalar(a: &[f32], m: usize, w: &DenseWeight, out: &mut [f32], accumulate: bool) {
     let k = w.cols;
     let n = w.rows;
+    let weight: &[f32] = &w.weight;
     let bias = w.bias.as_deref();
     for r in 0..m {
         let ar = &a[r * k..(r + 1) * k];
         let cr = &mut out[r * n..(r + 1) * n];
         for col in 0..n {
-            let wr = &w.weight[col * k..(col + 1) * k];
+            let wr = &weight[col * k..(col + 1) * k];
             let mut sum = bias.map_or(0.0, |b| b[col]);
             for j in 0..k {
                 sum += ar[j] * wr[j];
@@ -951,6 +951,7 @@ unsafe fn dense_linear_n16_avx2(
     let k = w.cols;
     let n = w.rows;
     let tiles = n / 16;
+    let weight: &[f32] = &w.weight;
     let bias = w.bias.as_deref();
     let mut b_tile = [[0.0f32; 16]; GEMM_KB];
 
@@ -959,7 +960,7 @@ unsafe fn dense_linear_n16_avx2(
         for k0 in (0..k).step_by(GEMM_KB) {
             let kc = (k - k0).min(GEMM_KB);
             for lane in 0..16 {
-                let w_row = &w.weight[(n0 + lane) * k + k0..(n0 + lane) * k + k0 + kc];
+                let w_row = &weight[(n0 + lane) * k + k0..(n0 + lane) * k + k0 + kc];
                 for (b_row, &val) in b_tile[..kc].iter_mut().zip(w_row) {
                     b_row[lane] = val;
                 }
@@ -987,6 +988,7 @@ unsafe fn dense_linear_dot_avx2(
 ) {
     let k = w.cols;
     let n = w.rows;
+    let weight = w.weight.as_ptr();
     let bias = w.bias.as_deref();
     // SAFETY: caller verified AVX2+FMA, `k % 8 == 0`, and slice bounds for `a`, `w`, and `out`.
     unsafe {
@@ -994,7 +996,7 @@ unsafe fn dense_linear_dot_avx2(
             let ar = a.as_ptr().add(r * k);
             let cr = out.as_mut_ptr().add(r * n);
             for col in 0..n {
-                let wr = w.weight.as_ptr().add(col * k);
+                let wr = weight.add(col * k);
                 let mut acc = _mm256_setzero_ps();
                 for j in (0..k).step_by(8) {
                     acc = _mm256_fmadd_ps(
@@ -1020,19 +1022,19 @@ fn quant_linear_slice(
     w: &QuantWeight,
     out: &mut [f32],
     accumulate: bool,
-    use_avx2: bool,
+    use_avx2: Option<Avx2Fma>,
 ) {
     assert!(
         w.rows.is_multiple_of(16)
             && a.len() >= m * w.cols
             && out.len() >= m * w.rows
-            && w.data.as_slice().len() >= w.rows * w.cols
+            && w.data.len() >= w.rows * w.cols
             && w.scale.len() >= w.rows
             && w.bias.as_deref().is_none_or(|b| b.len() >= w.rows)
     );
     #[cfg(target_arch = "x86_64")]
-    if use_avx2 && m > 0 && w.cols > 0 {
-        // SAFETY: `use_avx2` verified AVX2+FMA at runtime and slice bounds are asserted above.
+    if use_avx2.is_some() && m > 0 && w.cols > 0 {
+        // SAFETY: an `Avx2Fma` token proves AVX2+FMA at runtime and slice bounds are asserted above.
         unsafe { quant_linear_avx2(a, m, w, out, accumulate) };
         return;
     }
@@ -1043,18 +1045,19 @@ fn quant_linear_slice(
 fn quant_linear_scalar(a: &[f32], m: usize, w: &QuantWeight, out: &mut [f32], accumulate: bool) {
     let k = w.cols;
     let n = w.rows;
-    let data = w.data.as_slice();
+    let data: &[i8] = &w.data;
+    let scale: &[f32] = &w.scale;
     let bias = w.bias.as_deref();
     for r in 0..m {
         let ar = &a[r * k..(r + 1) * k];
         let cr = &mut out[r * n..(r + 1) * n];
         for col in 0..n {
-            let wr = &data[col * k..(col + 1) * k];
+            let tile = &data[col / 16 * 16 * k..];
             let mut sum = 0.0f32;
             for j in 0..k {
-                sum += ar[j] * f32::from(wr[j]);
+                sum += ar[j] * f32::from(tile[j * 16 + col % 16]);
             }
-            let val = sum * w.scale[col] + bias.map_or(0.0, |b| b[col]);
+            let val = sum * scale[col] + bias.map_or(0.0, |b| b[col]);
             if accumulate {
                 cr[col] += val;
             } else {
@@ -1076,7 +1079,8 @@ unsafe fn quant_linear_avx2(
     let k = w.cols;
     let n = w.rows;
     let tiles = n / 16;
-    let data = w.data.as_slice();
+    let data: &[i8] = &w.data;
+    let scale = w.scale.as_ptr();
     let bias = w.bias.as_deref();
     let mut b_tile = [[0.0f32; 16]; GEMM_KB];
 
@@ -1086,10 +1090,9 @@ unsafe fn quant_linear_avx2(
             let kc = (k - k0).min(GEMM_KB);
             // SAFETY: `n0 + 16 <= n`, `k0 + kc <= k`, `data` has `n * k`, `scale` has `n`, and `b_tile` holds `kc * 16`.
             unsafe {
-                unpack_i8_row_major_avx2(
-                    data.as_ptr().add(n0 * k + k0),
-                    k,
-                    w.scale.as_ptr().add(n0),
+                unpack_i8_tile_avx2(
+                    data.as_ptr().add(n0 * k + k0 * 16),
+                    scale.add(n0),
                     b_tile.as_mut_ptr().cast(),
                     kc,
                 );
@@ -1105,64 +1108,17 @@ unsafe fn quant_linear_avx2(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn unpack_i8_row_major_avx2(
-    src: *const i8,
-    stride: usize,
-    scale: *const f32,
-    dst: *mut f32,
-    kc: usize,
-) {
-    // SAFETY: caller ensures `src` covers 16x`kc` with `stride`, `scale` has 16 floats, and `dst` holds `kc * 16`.
+unsafe fn unpack_i8_tile_avx2(src: *const i8, scale: *const f32, dst: *mut f32, kc: usize) {
+    // SAFETY: caller ensures `src` covers `kc * 16` bytes, `scale` has 16 floats, and `dst` holds `kc * 16`.
     unsafe {
         let s0 = _mm256_loadu_ps(scale);
         let s1 = _mm256_loadu_ps(scale.add(8));
-        let mut j = 0;
-        while j + 8 <= kc {
-            for (half, sv) in [(0, s0), (1, s1)] {
-                let lane0 = half * 8;
-                let base = src.add(lane0 * stride + j);
-                let r0 = _mm_loadl_epi64(base.cast::<__m128i>());
-                let r1 = _mm_loadl_epi64(base.add(stride).cast::<__m128i>());
-                let r2 = _mm_loadl_epi64(base.add(stride * 2).cast::<__m128i>());
-                let r3 = _mm_loadl_epi64(base.add(stride * 3).cast::<__m128i>());
-                let r4 = _mm_loadl_epi64(base.add(stride * 4).cast::<__m128i>());
-                let r5 = _mm_loadl_epi64(base.add(stride * 5).cast::<__m128i>());
-                let r6 = _mm_loadl_epi64(base.add(stride * 6).cast::<__m128i>());
-                let r7 = _mm_loadl_epi64(base.add(stride * 7).cast::<__m128i>());
-
-                let t0 = _mm_unpacklo_epi8(r0, r1);
-                let t1 = _mm_unpacklo_epi8(r2, r3);
-                let t2 = _mm_unpacklo_epi8(r4, r5);
-                let t3 = _mm_unpacklo_epi8(r6, r7);
-
-                let u0 = _mm_unpacklo_epi16(t0, t1);
-                let u1 = _mm_unpackhi_epi16(t0, t1);
-                let u2 = _mm_unpacklo_epi16(t2, t3);
-                let u3 = _mm_unpackhi_epi16(t2, t3);
-
-                let c01 = _mm_unpacklo_epi32(u0, u2);
-                let c23 = _mm_unpackhi_epi32(u0, u2);
-                let c45 = _mm_unpacklo_epi32(u1, u3);
-                let c67 = _mm_unpackhi_epi32(u1, u3);
-
-                for (pair, vec) in [c01, c23, c45, c67].into_iter().enumerate() {
-                    let col0 = j + pair * 2;
-                    let f0 = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(vec)), sv);
-                    let f1 = _mm256_mul_ps(
-                        _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_unpackhi_epi64(vec, vec))),
-                        sv,
-                    );
-                    _mm256_storeu_ps(dst.add(col0 * 16 + lane0), f0);
-                    _mm256_storeu_ps(dst.add((col0 + 1) * 16 + lane0), f1);
-                }
-            }
-            j += 8;
-        }
-        while j < kc {
-            for lane in 0..16 {
-                *dst.add(j * 16 + lane) = f32::from(*src.add(lane * stride + j)) * *scale.add(lane);
-            }
-            j += 1;
+        for j in 0..kc {
+            let v = _mm_loadu_si128(src.add(j * 16).cast::<__m128i>());
+            let lo = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v));
+            let hi = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_unpackhi_epi64(v, v)));
+            _mm256_storeu_ps(dst.add(j * 16), _mm256_mul_ps(lo, s0));
+            _mm256_storeu_ps(dst.add(j * 16 + 8), _mm256_mul_ps(hi, s1));
         }
     }
 }
@@ -1325,7 +1281,7 @@ fn sdpa_head(
     rope_cos: &[f32],
     rope_sin: &[f32],
     scratch: &mut SdpaScratch,
-    use_avx2: bool,
+    use_avx2: Option<Avx2Fma>,
 ) {
     let scale = 1.0 / (HEAD_DIM as f32).sqrt();
     let k_tiles = seq_len.div_ceil(16);
@@ -1367,8 +1323,8 @@ fn sdpa_head(
     }
 
     #[cfg(target_arch = "x86_64")]
-    if use_avx2 {
-        // SAFETY: `use_avx2` is only true when AVX2 and FMA were detected at runtime.
+    if use_avx2.is_some() {
+        // SAFETY: an `Avx2Fma` token proves AVX2+FMA at runtime; the slicing above bounds the scratch.
         unsafe {
             sdpa_core_avx2(
                 &scratch.q,
@@ -1644,10 +1600,11 @@ unsafe fn sdpa_core_avx2(
     }
 }
 
-fn rms_norm_row(x: &[f32], gamma: &[f32], out: &mut [f32], use_avx2: bool) {
+fn rms_norm_row(x: &[f32], gamma: &[f32], out: &mut [f32], use_avx2: Option<Avx2Fma>) {
+    assert!(gamma.len() == x.len() && out.len() == x.len());
     #[cfg(target_arch = "x86_64")]
-    if use_avx2 && x.len().is_multiple_of(8) {
-        // SAFETY: `use_avx2` verified AVX2+FMA at runtime and length is a multiple of 8.
+    if use_avx2.is_some() && x.len().is_multiple_of(8) {
+        // SAFETY: an `Avx2Fma` token proves AVX2+FMA, lengths match and are a multiple of 8.
         unsafe { rms_norm_row_avx2(x, gamma, out) };
         return;
     }
@@ -1700,10 +1657,10 @@ unsafe fn rms_norm_row_avx2(x: &[f32], gamma: &[f32], out: &mut [f32]) {
     }
 }
 
-fn gelu_inplace(xs: &mut [f32], use_avx2: bool) {
+fn gelu_inplace(xs: &mut [f32], use_avx2: Option<Avx2Fma>) {
     #[cfg(target_arch = "x86_64")]
-    if use_avx2 {
-        // SAFETY: `use_avx2` verified AVX2+FMA at runtime.
+    if use_avx2.is_some() {
+        // SAFETY: an `Avx2Fma` token proves AVX2+FMA at runtime.
         unsafe { gelu_inplace_avx2(xs) };
         return;
     }
@@ -1812,22 +1769,10 @@ unsafe fn exp_f32x8_avx2(x: __m256) -> __m256 {
     _mm256_and_ps(_mm256_mul_ps(p, pow2n), alive)
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
-unsafe fn hsum_f32x8_avx2(v: __m256) -> f32 {
-    let hi = _mm256_extractf128_ps::<1>(v);
-    let lo = _mm256_castps256_ps128(v);
-    let s4 = _mm_add_ps(lo, hi);
-    let s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
-    let s1 = _mm_add_ss(s2, _mm_shuffle_ps::<1>(s2, s2));
-    _mm_cvtss_f32(s1)
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::beat_model::weights::WeightData;
+    use crate::beat_model::weights::{le_bytes, with_test_tensors};
 
     fn pseudo_vec(len: usize, seed: u32) -> Vec<f32> {
         let mut s = seed;
@@ -1841,9 +1786,9 @@ pub(super) mod tests {
 
     #[test]
     fn avx2_quant_linear_matches_scalar_across_odd_shapes() {
-        if !has_avx2_fma() {
+        let Some(avx2) = Avx2Fma::detect() else {
             return;
-        }
+        };
         for (m, k, n, has_bias) in [
             (1, 16, 16, true),
             (3, 7, 16, false),
@@ -1854,37 +1799,35 @@ pub(super) mod tests {
             (100, 300, 32, false),
         ] {
             let a = pseudo_vec(m * k, 11);
-            let raw: Vec<i8> = (0..n * k)
-                .map(|i| (((i * 37 + 13) % 251) as i32 - 125) as i8)
+            let raw: Vec<u8> = (0..n * k)
+                .map(|i| (((i * 37 + 13) % 251) as i32 - 125) as u8)
                 .collect();
             let scale: Vec<f32> = (0..n).map(|i| 0.005 + (i as f32) * 0.0003).collect();
-            let w = QuantWeight {
-                rows: n,
-                cols: k,
-                data: WeightData::Owned(raw),
-                scale,
-                bias: has_bias.then(|| pseudo_vec(n, 29)),
-            };
-            for acc in [false, true] {
-                let mut out_scalar = pseudo_vec(m * n, 7);
-                let mut out_avx2 = out_scalar.clone();
-                quant_linear_scalar(&a, m, &w, &mut out_scalar, acc);
-                quant_linear_slice(&a, m, &w, &mut out_avx2, acc, true);
-                for (i, (&s, &v)) in out_scalar.iter().zip(&out_avx2).enumerate() {
-                    assert!(
-                        (s - v).abs() < 1e-4,
-                        "mismatch m={m} k={k} n={n} acc={acc} idx={i}: scalar={s} avx2={v}"
-                    );
+            let (scale, bias) = (le_bytes(&scale), le_bytes(&pseudo_vec(n, 29)));
+            let all = [&raw[..], &scale, &bias];
+            with_test_tensors(&all[..2 + usize::from(has_bias)], |r| {
+                let w = r.quant(n, k, has_bias).unwrap();
+                for acc in [false, true] {
+                    let mut out_scalar = pseudo_vec(m * n, 7);
+                    let mut out_avx2 = out_scalar.clone();
+                    quant_linear_scalar(&a, m, &w, &mut out_scalar, acc);
+                    quant_linear_slice(&a, m, &w, &mut out_avx2, acc, Some(avx2));
+                    for (i, (&s, &v)) in out_scalar.iter().zip(&out_avx2).enumerate() {
+                        assert!(
+                            (s - v).abs() < 1e-4,
+                            "mismatch m={m} k={k} n={n} acc={acc} idx={i}: scalar={s} avx2={v}"
+                        );
+                    }
                 }
-            }
+            });
         }
     }
 
     #[test]
     fn avx2_sdpa_and_activations_match_scalar() {
-        if !has_avx2_fma() {
+        let Some(avx2) = Avx2Fma::detect() else {
             return;
-        }
+        };
         // RMSNorm
         for dim in [32, 64, 128, 512] {
             let x = pseudo_vec(dim, 3);
@@ -1892,7 +1835,7 @@ pub(super) mod tests {
             let mut s = vec![0.0; dim];
             let mut v = vec![0.0; dim];
             rms_norm_row_scalar(&x, &g, &mut s);
-            rms_norm_row(&x, &g, &mut v, true);
+            rms_norm_row(&x, &g, &mut v, Some(avx2));
             for (a, b) in s.iter().zip(&v) {
                 assert!((a - b).abs() < 1e-5, "rmsnorm {a} vs {b}");
             }
@@ -1902,8 +1845,8 @@ pub(super) mod tests {
         let xs: Vec<f32> = (-60..=60).map(|i| i as f32 * 0.1).collect();
         let mut s = xs.clone();
         let mut v = xs;
-        gelu_inplace(&mut s, false);
-        gelu_inplace(&mut v, true);
+        gelu_inplace(&mut s, None);
+        gelu_inplace(&mut v, Some(avx2));
         for (a, b) in s.iter().zip(&v) {
             assert!((a - b).abs() < 1e-5, "gelu {a} vs {b}");
         }
@@ -1941,7 +1884,7 @@ pub(super) mod tests {
                 &cos,
                 &sin,
                 &mut s_scratch,
-                false,
+                None,
             );
             sdpa_head(
                 &qkv,
@@ -1953,7 +1896,7 @@ pub(super) mod tests {
                 &cos,
                 &sin,
                 &mut v_scratch,
-                true,
+                Some(avx2),
             );
             for (i, (&a, &b)) in s_scratch.out.iter().zip(&v_scratch.out).enumerate() {
                 assert!(
@@ -2072,9 +2015,9 @@ pub(super) mod tests {
 
     #[test]
     fn avx2_dense_linear_matches_scalar_across_shapes() {
-        if !has_avx2_fma() {
+        let Some(avx2) = Avx2Fma::detect() else {
             return;
-        }
+        };
         for (m, k, n, has_bias) in [
             (1, 32, 1, true),
             (7, 32, 32, false),
@@ -2084,40 +2027,43 @@ pub(super) mod tests {
             (5, 17, 32, true),
         ] {
             let a = pseudo_vec(m * k, 17);
-            let w = DenseWeight {
-                rows: n,
-                cols: k,
-                weight: pseudo_vec(n * k, 23),
-                bias: has_bias.then(|| pseudo_vec(n, 31)),
-            };
-            for acc in [false, true] {
-                let mut out_scalar = pseudo_vec(m * n, 9);
-                let mut out_avx2 = out_scalar.clone();
-                dense_linear_scalar(&a, m, &w, &mut out_scalar, acc);
-                dense_linear_slice(&a, m, &w, &mut out_avx2, acc, true);
-                for (i, (&s, &v)) in out_scalar.iter().zip(&out_avx2).enumerate() {
-                    assert!(
-                        (s - v).abs() < 1e-4,
-                        "mismatch m={m} k={k} n={n} acc={acc} idx={i}: scalar={s} avx2={v}"
-                    );
+            let weight = le_bytes(&pseudo_vec(n * k, 23));
+            let bias = le_bytes(&pseudo_vec(n, 31));
+            let all = [&weight[..], &bias];
+            with_test_tensors(&all[..1 + usize::from(has_bias)], |r| {
+                let w = r.dense(n, k, has_bias).unwrap();
+                for acc in [false, true] {
+                    let mut out_scalar = pseudo_vec(m * n, 9);
+                    let mut out_avx2 = out_scalar.clone();
+                    dense_linear_scalar(&a, m, &w, &mut out_scalar, acc);
+                    dense_linear_slice(&a, m, &w, &mut out_avx2, acc, Some(avx2));
+                    for (i, (&s, &v)) in out_scalar.iter().zip(&out_avx2).enumerate() {
+                        assert!(
+                            (s - v).abs() < 1e-4,
+                            "mismatch m={m} k={k} n={n} acc={acc} idx={i}: scalar={s} avx2={v}"
+                        );
+                    }
                 }
-            }
+            });
         }
     }
 
-    #[test]
-    fn real_weights_track_120bpm_beats_and_downbeats() {
-        let Some(path) = std::env::var_os("LILY_BEAT_MODEL_PATH")
+    /// The real weights from `LILY_BEAT_MODEL_PATH` or the installed model; fails loudly without.
+    pub(in crate::beat_model) fn real_weights() -> std::path::PathBuf {
+        let path = std::env::var_os("LILY_BEAT_MODEL_PATH")
             .map(std::path::PathBuf::from)
             .or_else(crate::beat_model::installed)
-        else {
-            return;
-        };
-        if !path.is_file() {
-            return;
-        }
+            .expect("set LILY_BEAT_MODEL_PATH or install the beat model");
+        assert!(path.is_file(), "no beat model at {}", path.display());
+        path
+    }
+
+    #[test]
+    #[ignore = "needs the beat model weights"]
+    fn real_weights_track_120bpm_beats_and_downbeats() {
+        let path = real_weights();
         let load_start = std::time::Instant::now();
-        let model = Model::load(&path).expect("real weight.bin loads");
+        let model = Model::load(&path).expect("real weights load");
         let load_ms = load_start.elapsed().as_millis();
 
         let mel = synthetic_120bpm_mel();
@@ -2154,7 +2100,7 @@ pub(super) mod tests {
         eprintln!(
             "BeatThis! real-weight test: load={load_ms} ms, infer={run_ms} ms (avx2={}, threads={}), \
              beat_peaks={} (max_logit={max_beat:.2}), downbeat_peaks={} (max_logit={max_db:.2})",
-            model.use_avx2,
+            model.use_avx2.is_some(),
             model.pool.threads,
             beat_peaks.len(),
             db_peaks.len()
@@ -2218,7 +2164,7 @@ pub(super) mod tests {
         let mut buf_ref = vec![0.0; ct * dim];
         let in_qkv_ref = run_chunk_sdpa(
             &WorkerPool::new(1),
-            has_avx2_fma(),
+            Avx2Fma::detect(),
             nb,
             seq_len,
             dim,
@@ -2235,7 +2181,7 @@ pub(super) mod tests {
         let mut buf_par = vec![0.0; ct * dim];
         let in_qkv_par = run_chunk_sdpa(
             &WorkerPool::new(4),
-            has_avx2_fma(),
+            Avx2Fma::detect(),
             nb,
             seq_len,
             dim,

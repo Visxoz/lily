@@ -29,6 +29,9 @@ use std::{
 #[cfg(test)]
 pub use engine::BeatMel;
 use engine::Engine;
+pub(crate) use engine::has_avx2_fma;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use engine::hsum_f32x8_avx2;
 pub use engine::{AutomixAnalyses, BeatTracking, Seed, automix_seed};
 use output::Output;
 pub use reverb::Reverb;
