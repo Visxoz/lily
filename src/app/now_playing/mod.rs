@@ -110,6 +110,9 @@ impl App {
         }
         self.update_presence();
         self.prepare_sponsorblock(track, new_song);
+        if new_song {
+            self.announce_song();
+        }
 
         let mut deferred = DeferredStart {
             generation: 0,
@@ -492,6 +495,7 @@ impl App {
         api.set_playing_id(s(&track.id));
         api.set_playing_local(track.is_local());
         api.set_playing_downloaded(self.state.borrow().downloads.contains(&track.id));
+        self.sync_thumbbar();
     }
 
     /// Shows the stream's quality, and fills in a length the track lacked.

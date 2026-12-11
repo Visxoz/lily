@@ -8,6 +8,7 @@
 #endif
 #define AppName "Lily"
 #define AppExe "lily.exe"
+#define AppUserModelId "Visxoz.Lily"
 
 [Setup]
 ; Never change: Windows matches updates and the uninstaller by it.
@@ -52,8 +53,18 @@ Type: files; Name: "{autodesktop}\ytm-native.lnk"
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+; The ID the app sets on itself (platform::APP_ID), which toasts are shown under.
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"; Tasks: desktopicon
+
+[Registry]
+; lily:// links, which a running copy is handed (launch.rs).
+Root: HKCU; Subkey: "Software\Classes\lily"; ValueType: string; ValueName: ""; ValueData: "URL:Lily"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\lily"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\lily\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"",0"
+Root: HKCU; Subkey: "Software\Classes\lily\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+; Written by the app's Open at sign-in setting; only removed here.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Lily"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

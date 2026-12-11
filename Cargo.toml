@@ -41,6 +41,8 @@ oxc_span = "0.155"
 raw-window-handle = "0.6.2"
 # YouTube's answers come gzip-compressed.
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "native-tls-alpn", "http2", "gzip", "socks", "system-proxy"] }
+# Already built for Slint's SVGs; draws the taskbar preview's buttons from Lily's icons.
+resvg = { version = "0.49", default-features = false }
 # Already built for Slint's SVGs; reads Apple Music's TTML lyrics.
 roxmltree = "0.21"
 rquickjs = "0.9"
@@ -59,10 +61,10 @@ url = "2.5"
 # Win32_System_Registry is only there because SHELLEXECUTEINFOW carries an HKEY.
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
 wry = { version = "0.57", default-features = false }
-# Already built for reqwest's system proxy; reads Windows' light or dark mode.
+# Already built for reqwest's system proxy; reads Windows' light or dark mode and the Run key.
 windows-registry = "0.6"
-# Already built for Slint; COM/WinRT for file dialogs, SMTC, jump list, MF, and Japanese readings.
-windows = { version = "0.62.2", features = ["Foundation_Collections", "Globalization", "Media", "Storage_Streams", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
+# Already built for Slint; COM/WinRT for file dialogs, SMTC, jump list, MF, taskbar buttons, toasts, and Japanese readings.
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation_Collections", "Globalization", "Media", "Storage_Streams", "UI_Notifications", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 # Speed over size (about 56 MB against 38 MB at "z"): level 3 is what lets LTO vectorise.

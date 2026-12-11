@@ -87,6 +87,7 @@ export {
     SelfTestRow,
     SettingsExtras,
     StoryRow,
+    Icons,
     Theme,
     TrackItem,
     CardItem,
@@ -493,6 +494,7 @@ export component AppWindow inherits Window {
         if root.settings-open {
             root.list-output-devices();
             root.settings-opened();
+            SettingsExtras.show-launch-at-sign-in();
         } else {
             keys.focus();
             // Here, as the dialog itself may already be gone.

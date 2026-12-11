@@ -243,7 +243,7 @@ fn encode_to_path(
     let base = StillNv12::new(still)?;
     let mf = Mf::load()?;
     // Dropped in reverse: writer, then Media Foundation, then COM.
-    let _com = media_foundation::init_com()
+    let _com = media_foundation::init_com(windows::Win32::System::Com::COINIT_MULTITHREADED)
         .map_err(|e| VideoError::Encode(format!("COM didn't start: {e}")))?;
     let _started = mf
         .core

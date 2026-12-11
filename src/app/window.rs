@@ -1,6 +1,11 @@
-//! The main window going to the tray and back, launch commands, and quitting.
+//! The main window going to the tray and back, its taskbar buttons, song
+//! toasts, starting at sign-in, launch commands, and quitting.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use slint::{
     CloseRequestResponse, ComponentHandle, Timer,
@@ -12,11 +17,17 @@ use windows_sys::Win32::Graphics::Dwm::{
 
 use super::App;
 use crate::{
-    Api as ApiGlobal, AppWindow,
+    Api as ApiGlobal, AppWindow, Icons, SettingsExtras,
     api::Route,
     i18n::tr,
+    images,
     launch::Command,
-    platform::tray::{Action, MenuState, Tray},
+    platform::{
+        autostart::Autostart,
+        thumbbar::ThumbBar,
+        toast,
+        tray::{Action, MenuState, Tray},
+    },
 };
 
 /// How long the window stays minimised before the artwork cache shrinks to
@@ -24,6 +35,10 @@ use crate::{
 const TRIM_ARTWORK_AFTER: Duration = Duration::from_secs(10);
 /// Going to the tray, the frame that drops the GPU surface is drawn by then.
 const HIDE_AFTER: Duration = Duration::from_millis(100);
+/// Skipping through songs faster than this toasts only the last.
+const SONG_TOAST_AFTER: Duration = Duration::from_millis(300);
+/// A small icon's side at 100% scaling.
+const SMALL_ICON: f32 = 16.0;
 
 /// Off, going to the tray and back is immediate.
 fn set_animated(window: &Window, on: bool) {
@@ -41,6 +56,11 @@ fn set_animated(window: &Window, on: bool) {
             size_of::<i32>() as u32,
         )
     };
+}
+
+/// The taskbar buttons' icon side at the window's scale.
+fn icon_size(scale: f32) -> u32 {
+    (SMALL_ICON * scale).round() as u32
 }
 
 pub(super) fn is_shown(ui: &AppWindow) -> bool {
@@ -103,11 +123,23 @@ impl App {
         }
     }
 
+    /// Whether closing, or starting at sign-in, leaves Lily in the tray.
+    fn in_tray(&self) -> bool {
+        self.state.borrow().settings.close_to_tray && self.tray.get().is_some()
+    }
+
+    /// Started at sign-in to the tray; it stays minimised when there's no tray icon.
+    pub fn start_in_tray(self: &Rc<Self>) {
+        if self.in_tray() {
+            self.hide_to_tray();
+        }
+    }
+
     fn tray_action(self: &Rc<Self>, action: Action) {
         match action {
             Action::Toggle if is_shown(&self.ui()) => self.hide_to_tray(),
             Action::ShowHide if self.in_front() => {
-                if self.state.borrow().settings.close_to_tray {
+                if self.in_tray() {
                     self.hide_to_tray();
                 } else {
                     // No tray icon to come back from, so just minimise.
@@ -117,6 +149,8 @@ impl App {
                 }
             }
             Action::Toggle | Action::ShowHide | Action::Show => self.show_window(),
+            // Signing in again shouldn't pop up a copy already running.
+            Action::Launch(Command::Autostart(_)) => {}
             Action::Launch(command) => {
                 self.show_window();
                 self.launch(command);
@@ -134,9 +168,117 @@ impl App {
                 crate::update::cancel_pending();
                 self.quit();
             }
-            Action::SettingChanged => self.follow_system_look(),
+            Action::SettingChanged => {
+                self.follow_system_look();
+                self.redraw_thumbbar(self.ui().window().scale_factor());
+            }
             Action::PowerChanged => self.power_changed(),
         }
+    }
+
+    pub(super) fn attach_thumbbar(self: &Rc<Self>, ui: &AppWindow) {
+        let Some(hwnd) = crate::hwnd(&ui.window().window_handle()) else {
+            return;
+        };
+        let icons = ui.global::<Icons>();
+        let glyphs = [
+            icons.get_previous(),
+            icons.get_play(),
+            icons.get_pause(),
+            icons.get_next(),
+        ]
+        .map(String::from);
+        let weak = Rc::downgrade(self);
+        let size = icon_size(ui.window().scale_factor());
+        let bar = ThumbBar::new(hwnd, glyphs, size, move |action| {
+            if let Some(app) = weak.upgrade() {
+                app.tray_action(action);
+            }
+        });
+        if let Some(bar) = bar {
+            let _ = self.thumbbar.set(bar);
+            self.sync_thumbbar();
+        }
+    }
+
+    pub(super) fn sync_thumbbar(&self) {
+        if let Some(bar) = self.thumbbar.get() {
+            let ui = self.ui();
+            bar.set_state(
+                ui.get_has_track(),
+                ui.global::<ApiGlobal>().get_is_playing(),
+            );
+        }
+    }
+
+    /// As the window moves to a screen of another scale, or the taskbar's colour changes.
+    pub fn redraw_thumbbar(&self, scale: f32) {
+        if let Some(bar) = self.thumbbar.get() {
+            bar.redraw(icon_size(scale));
+        }
+    }
+
+    /// Toasts the new song once skipping settles, when it's on.
+    pub(super) fn announce_song(self: &Rc<Self>) {
+        if !self.state.borrow().settings.song_notifications {
+            return;
+        }
+        let generation = self.song_toast_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        self.after(&self.song_toast_timer, SONG_TOAST_AFTER, move |app| {
+            app.toast_song(generation)
+        });
+    }
+
+    /// Only while Lily is out of sight: the window unfocused, the mini player shut.
+    fn toast_song(&self, generation: u64) {
+        // It may have been turned off while the timer ran.
+        if !self.state.borrow().settings.song_notifications {
+            return;
+        }
+        let ui = self.ui();
+        let focused = ui
+            .window()
+            .with_winit_window(|window| window.has_focus())
+            .unwrap_or(false);
+        if focused || ui.get_mini_open() {
+            return;
+        }
+        let Some((title, artist, thumb)) = self.state.borrow().queue.current().map(|track| {
+            (
+                track.title.clone(),
+                track.artist_names(),
+                track.thumb.clone(),
+            )
+        }) else {
+            return;
+        };
+        let latest = Arc::clone(&self.song_toast_gen);
+        self.rt.spawn_blocking(move || {
+            // The cover the media overlay was given, already on disk.
+            let cover = thumb.as_deref().and_then(images::cached_file);
+            if latest.load(Ordering::Relaxed) == generation {
+                toast::show(&title, &artist, cover.as_deref());
+            }
+        });
+    }
+
+    /// Read as Settings opens, as Task Manager can change it too.
+    pub(super) fn show_autostart(&self) {
+        let choice = Autostart::read();
+        let index = Autostart::ALL.iter().position(|&c| c == choice);
+        self.ui()
+            .global::<SettingsExtras>()
+            .set_launch_at_sign_in(index.unwrap_or_default() as i32);
+    }
+
+    pub(super) fn set_autostart(&self, index: i32) {
+        if let Some(&choice) = Autostart::ALL.get(index as usize)
+            && choice != Autostart::read()
+            && let Err(e) = choice.write()
+        {
+            log::warn!("could not change starting at sign-in: {e}");
+        }
+        self.show_autostart();
     }
 
     fn power_changed(self: &Rc<Self>) {
@@ -181,11 +323,12 @@ impl App {
                 }
             }
             Command::Play(Some(id)) => self.play_song(id),
+            Command::Show | Command::Autostart(_) => {}
         }
     }
 
     pub fn close_requested(self: &Rc<Self>) -> CloseRequestResponse {
-        if self.state.borrow().settings.close_to_tray && self.tray.get().is_some() {
+        if self.in_tray() {
             self.hide_to_tray();
             CloseRequestResponse::KeepWindowShown
         } else {

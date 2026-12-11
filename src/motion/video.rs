@@ -83,7 +83,8 @@ fn run(
 ) -> std::result::Result<(), String> {
     let mf = Mf::load().map_err(|sym| format!("Media Foundation's {sym} isn't available"))?;
     // Dropped in reverse: the reader, then Media Foundation, then COM.
-    let _com = media_foundation::init_com().map_err(|e| format!("COM didn't start: {e}"))?;
+    let _com = media_foundation::init_com(windows::Win32::System::Com::COINIT_MULTITHREADED)
+        .map_err(|e| format!("COM didn't start: {e}"))?;
     let _started = mf
         .core
         .start()

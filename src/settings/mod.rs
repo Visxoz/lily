@@ -673,6 +673,8 @@ pub struct Settings {
     /// System-wide shortcuts, kept by command name as virtual key and `MOD_*` flags.
     #[serde(serialize_with = "write_hotkeys", deserialize_with = "read_hotkeys")]
     pub hotkeys: Hotkeys,
+    /// A silent toast names each new song while Lily is out of sight.
+    pub song_notifications: bool,
     pub check_updates: bool,
     /// Downloads a found update in the background and installs it on quit.
     pub auto_download_updates: bool,
@@ -1078,6 +1080,7 @@ impl Default for Settings {
             audio_cache_mb: DEFAULT_AUDIO_CACHE_MB,
             close_to_tray: true,
             hotkeys: Hotkeys::default(),
+            song_notifications: false,
             check_updates: true,
             auto_download_updates: true,
             last_version: String::new(),

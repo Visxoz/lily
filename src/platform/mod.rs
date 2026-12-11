@@ -1,6 +1,7 @@
-//! Windows integration: the tray icon, global hotkeys, media overlay, single
-//! instance, jump list, file dialogs, network changes and DPAPI-encrypted storage.
+//! Windows integration: tray, global hotkeys, media overlay, taskbar buttons, toasts,
+//! sign-in start, single instance, jump list, file dialogs, network changes and DPAPI storage.
 
+pub mod autostart;
 pub mod file_dialog;
 pub mod hotkeys;
 pub mod jump_list;
@@ -10,6 +11,8 @@ pub mod network;
 pub mod romanise;
 pub mod secret;
 pub mod single_instance;
+pub mod thumbbar;
+pub mod toast;
 pub mod tray;
 pub use tray::wide;
 
@@ -32,12 +35,27 @@ use windows_sys::{
             Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         },
         UI::{
-            Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            Shell::{
+                SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SetCurrentProcessExplicitAppUserModelID,
+                ShellExecuteExW,
+            },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
     core::w,
 };
+
+/// Lily's AppUserModelID, which the installer's shortcuts carry too.
+pub const APP_ID: &str = "Visxoz.Lily";
+
+/// Groups the taskbar button and jump list under `APP_ID`, which toasts need.
+pub fn set_app_id() {
+    // SAFETY: the string is NUL-terminated and lives through the call.
+    let set = unsafe { SetCurrentProcessExplicitAppUserModelID(wide(APP_ID).as_ptr()) };
+    if set < 0 {
+        log::warn!("could not set the app's ID: {set:#x}");
+    }
+}
 
 /// Opens a checked web link, or one of the app's folders. Never anything
 /// from outside, as the shell runs whatever it's given.
@@ -98,10 +116,18 @@ pub unsafe fn system_function<F: Copy>(library: *const u16, name: &CStr) -> Opti
 /// Whether Windows' apps are in light mode, light where it isn't set, as
 /// Windows itself takes it.
 pub fn apps_light() -> bool {
+    personalize("AppsUseLightTheme") != Ok(0)
+}
+
+/// Whether the taskbar is light, dark where it isn't set, as on Windows 10.
+pub fn taskbar_light() -> bool {
+    personalize("SystemUsesLightTheme") == Ok(1)
+}
+
+fn personalize(value: &str) -> windows_registry::Result<u32> {
     windows_registry::CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-        .and_then(|key| key.get_u32("AppsUseLightTheme"))
-        != Ok(0)
+        .and_then(|key| key.get_u32(value))
 }
 
 /// Windows' accent colour as `0xRRGGBB`, or none should DWM not say.

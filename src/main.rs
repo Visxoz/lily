@@ -177,6 +177,9 @@ fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 images::set_scale(*scale_factor as f32);
+                if let Some(app) = app.upgrade() {
+                    app.redraw_thumbbar(*scale_factor as f32);
+                }
                 None
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -256,6 +259,8 @@ fn window_failed(error: slint::PlatformError) -> ! {
 }
 
 fn main() {
+    // First, so the jump list helper below writes under the same ID.
+    platform::set_app_id();
     let mut args = std::env::args_os().skip(1);
     if args
         .next()
@@ -272,6 +277,9 @@ fn main() {
     }
     logger::init();
     let arguments = launch::arguments();
+    if launch::is_bad_link(&arguments) {
+        return;
+    }
     let Some(instance) = platform::single_instance::acquire(WINDOW_CLASS, &arguments) else {
         return;
     };
@@ -379,16 +387,24 @@ fn main() {
     ui.window()
         .on_close_requested(move || close_app.close_requested());
 
+    let command = launch::Command::parse(&arguments);
+    let tray_start = command == Some(launch::Command::Autostart(true));
     ui.show().unwrap_or_else(|e| window_failed(e));
+    if tray_start {
+        ui.window().set_minimized(true);
+    }
     if hwnd(&ui.window().window_handle()).is_some() {
         app.attach_window();
     }
     watch_window_events(&ui, &app);
 
     let start_app = Rc::clone(&app);
-    let command = launch::Command::parse(&arguments);
     slint::Timer::single_shot(Duration::ZERO, move || {
         start_app.start();
+        // After start, so restoring the session can't wake hidden work again.
+        if tray_start {
+            start_app.start_in_tray();
+        }
         // --play picks what plays itself.
         if !matches!(command, Some(launch::Command::Play(_))) {
             start_app.resume_on_open();

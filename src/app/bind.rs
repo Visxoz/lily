@@ -404,6 +404,11 @@ impl App {
             .update_settings(|s| s.resume_on_open = on));
         on!(prefs.on_show_storage, |app| app.show_storage(|| ()));
         on!(prefs.on_clear_cache, |app, index| app.clear_cache(index));
+        on!(prefs.on_set_song_notifications, |app, on| app
+            .update_settings(|s| s.song_notifications = on));
+        on!(prefs.on_show_launch_at_sign_in, |app| app.show_autostart());
+        on!(prefs.on_set_launch_at_sign_in, |app, index| app
+            .set_autostart(index));
         let locale = ui.global::<LocalePicker>();
         on!(locale.on_search, |app, query| app.search_locale(&query));
         on!(locale.on_pick, |app, code| app.pick_locale(&code));

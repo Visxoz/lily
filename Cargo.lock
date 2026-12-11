@@ -2832,6 +2832,7 @@ dependencies = [
  "oxc_span",
  "raw-window-handle",
  "reqwest",
+ "resvg",
  "roxmltree",
  "rquickjs",
  "serde",

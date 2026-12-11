@@ -6,7 +6,7 @@ use windows::{
     Win32::{
         Foundation::E_FAIL,
         Media::MediaFoundation::{IMFMediaType, MF_VERSION, MFSTARTUP_LITE},
-        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+        System::Com::{COINIT, CoInitializeEx, CoUninitialize},
     },
     core::{Error, HRESULT, PCWSTR, Result, w},
 };
@@ -15,13 +15,13 @@ type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type Shutdown = unsafe extern "system" fn() -> HRESULT;
 type CreateMediaType = unsafe extern "system" fn(*mut Option<IMFMediaType>) -> HRESULT;
 
-// Keeps COM initialised in MTA mode on this thread until dropped.
+// Keeps COM initialised on this thread until dropped.
 pub struct ComGuard;
 
-// Initialises COM in MTA mode for Media Foundation calls on the current thread.
-pub fn init_com() -> Result<ComGuard> {
+// Initialises COM on the current thread: MTA for Media Foundation, STA on the UI thread.
+pub fn init_com(apartment: COINIT) -> Result<ComGuard> {
     // SAFETY: pairs with CoUninitialize when ComGuard drops on this same thread.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
+    unsafe { CoInitializeEx(None, apartment) }.ok()?;
     Ok(ComGuard)
 }
 

@@ -3,7 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
@@ -376,32 +376,45 @@ pub fn cached_or_empty(url: Option<&str>, edge: u32) -> Image {
 
 // Reads the largest already-cached cover bytes from disk without network or decoding.
 pub fn cached_bytes(url: &str) -> Option<Vec<u8>> {
+    std::fs::read(cached_file(url)?)
+        .ok()
+        .filter(|bytes| !bytes.is_empty())
+}
+
+// The largest already-cached cover file on disk, for Windows to read itself.
+pub fn cached_file(url: &str) -> Option<PathBuf> {
     if url.is_empty() || crate::local::owns(Path::new(url)) {
         return None;
     }
     if let Some(file) = crate::downloads::cover(url) {
-        return std::fs::read(file).ok().filter(|bytes| !bytes.is_empty());
+        return Some(file);
     }
-    cached_bytes_in(disk_dir(), url)
+    cached_file_in(disk_dir(), url)
 }
 
-fn cached_bytes_in(dir: &Path, url: &str) -> Option<Vec<u8>> {
+fn cached_file_in(dir: &Path, url: &str) -> Option<PathBuf> {
     if url.is_empty() {
         return None;
     }
+    let found = |url: &str| {
+        let file = dir.join(disk_name(url));
+        std::fs::metadata(&file)
+            .is_ok_and(|meta| meta.len() > 0)
+            .then_some(file)
+    };
     let mut last: Option<String> = None;
     for tier in crate::api::ARTWORK_TIERS.into_iter().rev() {
         let req_url = crate::api::resize_thumb(url, tier);
         if last.as_deref() == Some(req_url.as_str()) {
             continue;
         }
-        if let Some(bytes) = read_disk(dir, &req_url).filter(|bytes| !bytes.is_empty()) {
-            return Some(bytes);
+        if let Some(file) = found(&req_url) {
+            return Some(file);
         }
         last = Some(req_url);
     }
     if last.as_deref() != Some(url) {
-        return read_disk(dir, url).filter(|bytes| !bytes.is_empty());
+        return found(url);
     }
     None
 }
@@ -1143,33 +1156,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lily-cached-bytes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let url = "https://lh3.googleusercontent.com/smtc-art=w120-h120-l80-rj";
-        assert_eq!(cached_bytes_in(&dir, ""), None);
-        assert_eq!(cached_bytes_in(&dir, url), None);
+        let cached_bytes_in = |url| cached_file_in(&dir, url).map(|f| std::fs::read(f).unwrap());
+        assert_eq!(cached_bytes_in(""), None);
+        assert_eq!(cached_bytes_in(url), None);
 
         save(&dir, &crate::api::resize_thumb(url, SMALL_TIER), b"small");
-        assert_eq!(
-            cached_bytes_in(&dir, url).as_deref(),
-            Some(b"small".as_slice())
-        );
+        assert_eq!(cached_bytes_in(url).as_deref(), Some(b"small".as_slice()));
 
         save(&dir, &crate::api::resize_thumb(url, CARD_TIER), b"card");
-        assert_eq!(
-            cached_bytes_in(&dir, url).as_deref(),
-            Some(b"card".as_slice())
-        );
+        assert_eq!(cached_bytes_in(url).as_deref(), Some(b"card".as_slice()));
 
         save(&dir, &crate::api::resize_thumb(url, PLAYER_TIER), b"cover");
-        assert_eq!(
-            cached_bytes_in(&dir, url).as_deref(),
-            Some(b"cover".as_slice())
-        );
+        assert_eq!(cached_bytes_in(url).as_deref(), Some(b"cover".as_slice()));
 
         let ytimg = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg";
         save(&dir, ytimg, b"ytimg");
-        assert_eq!(
-            cached_bytes_in(&dir, ytimg).as_deref(),
-            Some(b"ytimg".as_slice())
-        );
+        assert_eq!(cached_bytes_in(ytimg).as_deref(), Some(b"ytimg".as_slice()));
+        save(&dir, "https://i.ytimg.com/empty.jpg", b"");
+        assert_eq!(cached_bytes_in("https://i.ytimg.com/empty.jpg"), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

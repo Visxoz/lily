@@ -66,6 +66,9 @@ export global SettingsExtras {
     in property <[CacheItem]> caches;
     /// What every cache takes together, the audio one too.
     in property <string> caches-total;
+    in property <bool> song-notifications;
+    /// 0 Off, 1 Open normally, 2 Start in the tray, as Windows' Run key holds it.
+    in property <int> launch-at-sign-in;
 
     callback install-beat-model();
     callback cancel-beat-model-install();
@@ -92,6 +95,10 @@ export global SettingsExtras {
     callback show-storage();
     /// Index into `caches`, or -1 for every cache.
     callback clear-cache(index: int);
+    callback set-song-notifications(value: bool);
+    /// Reads `launch-at-sign-in` afresh, as Task Manager can change it too.
+    callback show-launch-at-sign-in();
+    callback set-launch-at-sign-in(index: int);
 }
 
 component Swatch inherits Rectangle {
@@ -1214,6 +1221,25 @@ export component SettingsDialog inherits Dialog {
             detail: @tr("Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.");
             checked: root.close-to-tray;
             toggled(v) => { root.set-close-to-tray(v); }
+        }
+
+        SettingRow {
+            label: @tr("Open at sign-in");
+            detail: @tr("Starts Lily as you sign in to Windows.");
+            ChoiceButton {
+                text: self.choices[self.current];
+                choices: [@tr("Off"), @tr("Open normally"), @tr("Start in the tray")];
+                current: SettingsExtras.launch-at-sign-in;
+                menu-width: 180px;
+                picked(i) => { SettingsExtras.set-launch-at-sign-in(i); }
+            }
+        }
+
+        ToggleRow {
+            label: @tr("Song notifications");
+            detail: @tr("A silent notification names each new song while Lily is out of sight.");
+            checked: SettingsExtras.song-notifications;
+            toggled(v) => { SettingsExtras.set-song-notifications(v); }
         }
 
         ToggleRow {

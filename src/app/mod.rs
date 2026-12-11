@@ -269,6 +269,11 @@ pub struct App {
     storage_shown: Cell<u64>,
     import: RefCell<library::import::Import>,
     tray: OnceCell<crate::platform::tray::Tray>,
+    thumbbar: OnceCell<crate::platform::thumbbar::ThumbBar>,
+    /// Waits out quick skips before a new song's toast.
+    song_toast_timer: Timer,
+    /// Bumped by each new song, so a toast for one gone by never shows.
+    song_toast_gen: Arc<AtomicU64>,
     /// Whether Windows' Battery Saver is on, to keep motion and read-ahead quiet.
     saving_power: Cell<bool>,
     /// Set as the window minimises on its way to the tray.
@@ -560,6 +565,9 @@ impl App {
             storage_shown: Cell::new(0),
             import: RefCell::default(),
             tray: OnceCell::new(),
+            thumbbar: OnceCell::new(),
+            song_toast_timer: Timer::default(),
+            song_toast_gen: Arc::default(),
             saving_power: Cell::new(crate::platform::battery_saver()),
             hide_pending: Cell::new(false),
             quit_done: Cell::new(false),
@@ -739,6 +747,7 @@ impl App {
         if playing {
             self.ensure_media_controls();
         }
+        self.sync_thumbbar();
         // The words stop where the sound did, and the next tick starts them again.
         if !playing {
             let clock = ui.global::<crate::LyricsClock>();
@@ -1089,12 +1098,13 @@ impl App {
     }
 
     // Styles the title bar once the window exists without waking SMTC while paused.
-    pub fn attach_window(&self) {
+    pub fn attach_window(self: &Rc<Self>) {
         if self.window_attached.replace(true) {
             return;
         }
         let ui = self.ui();
         self.apply_theme(&ui);
+        self.attach_thumbbar(&ui);
     }
 
     // Lazily activates Windows SMTC the first time playback actually starts.
