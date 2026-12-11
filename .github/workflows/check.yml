@@ -42,6 +42,8 @@ jobs:
     name: Test
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      BEAT_MODEL_SHA256: 59c47218fb1e5d4ea979e588ff75358c875667f3f4cdf8a0fac2069fc5cdcfe9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,3 +63,34 @@ jobs:
 
       - name: Test
         run: cargo test --profile ci --locked
+
+      # The real-weight beat tests are ignored locally; here they get the pinned model.
+      - name: Restore beat model
+        id: beat-model
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/beat-model
+          key: beat-model-${{ env.BEAT_MODEL_SHA256 }}
+
+      - name: Fetch beat model
+        if: steps.beat-model.outputs.cache-hit != 'true'
+        run: |
+          New-Item -ItemType Directory -Force '${{ runner.temp }}/beat-model' | Out-Null
+          Invoke-WebRequest 'https://github.com/Visxoz/lily/releases/download/models-v1/lily-beat-v1.bin' -OutFile '${{ runner.temp }}/beat-model/model.bin'
+
+      - name: Test with the beat model
+        run: |
+          $model = '${{ runner.temp }}/beat-model/model.bin'
+          # Checked on every run, cache hits included.
+          if ((Get-FileHash $model -Algorithm SHA256).Hash -ne $env:BEAT_MODEL_SHA256) {
+            throw 'beat model does not match its SHA-256'
+          }
+          $env:LILY_BEAT_MODEL_PATH = $model
+          cargo test --profile ci --locked beat_model:: -- --ignored
+
+      - name: Save beat model
+        if: steps.beat-model.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/beat-model
+          key: beat-model-${{ env.BEAT_MODEL_SHA256 }}
