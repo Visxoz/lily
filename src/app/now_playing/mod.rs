@@ -11,7 +11,7 @@ pub(super) mod queue_panel;
 pub(super) mod related;
 pub(super) mod replays;
 
-use std::{path::PathBuf, rc::Rc};
+use std::{path::PathBuf, rc::Rc, time::Instant};
 
 use slint::{ComponentHandle, Image, Model};
 
@@ -34,6 +34,16 @@ fn quality_label(stream: &ResolvedStream) -> String {
         _ if stream.bitrate_kbps <= 0.0 => codec,
         _ => format!("{codec} {}", stream.bitrate_kbps.round()),
     }
+}
+
+/// How far the overlay may run from the sound before it's told again.
+const MAX_DRIFT_SECS: f64 = 1.0;
+/// Song time a seek gets to land before the player's place counts.
+const SETTLE_SECS: f64 = 2.0;
+
+/// Whether `sent`, `since` song seconds on, is over a second off `position`.
+fn drifted(sent: f64, since: f64, position: f64) -> bool {
+    since >= SETTLE_SECS && (sent + since - position).abs() > MAX_DRIFT_SECS
 }
 
 // Builds a queue row, skipping cached thumbnails while the queue panel is closed.
@@ -269,7 +279,7 @@ impl App {
         }
     }
 
-    fn is_current(&self, id: &str) -> bool {
+    pub(in crate::app) fn is_current(&self, id: &str) -> bool {
         self.state
             .borrow()
             .queue
@@ -534,6 +544,16 @@ impl App {
         if let Some(media) = self.media.borrow_mut().as_mut() {
             media.set_state(playing, position / self.speed());
         }
+        self.reported.set(Some((position, Instant::now())));
+    }
+
+    /// Tells the overlay and Discord again once they've run off from the sound, as after a stall.
+    pub(super) fn resync_reported(&self, position: f64) {
+        if let Some((sent, at)) = self.reported.get()
+            && drifted(sent, at.elapsed().as_secs_f64() * self.speed(), position)
+        {
+            self.report_playback_at(position);
+        }
     }
 
     pub(super) fn update_presence(&self) {
@@ -727,6 +747,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resends_only_once_the_overlay_runs_over_a_second_off() {
+        // On time, or a little off, stays quiet.
+        assert!(!drifted(10.0, 5.0, 15.0));
+        assert!(!drifted(10.0, 5.0, 14.2));
+        // A stall left the overlay ahead; a jump left it behind.
+        assert!(drifted(10.0, 5.0, 13.5));
+        assert!(drifted(10.0, 5.0, 16.5));
+        // Straight after a report the player may not have caught up yet.
+        assert!(!drifted(60.0, 0.5, 10.0));
+    }
 
     #[test]
     fn labels_premium_formats_with_their_nominal_bitrate() {

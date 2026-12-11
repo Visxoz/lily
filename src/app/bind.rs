@@ -93,6 +93,7 @@ impl App {
             _ => {}
         });
         on!(on_toggle_mini_player, |app| app.toggle_mini_player());
+        on!(on_quit, |app| app.quit());
         on!(on_full_player_changed, |app| {
             app.load_cover();
             app.refresh_motion();
@@ -104,6 +105,7 @@ impl App {
                 app.show_lyric_line(f64::from(ui.get_np_position()));
             } else {
                 app.load_related();
+                app.show_cursor();
             }
         });
         on!(on_queue_drawer_changed, |app| app.sync_eq());

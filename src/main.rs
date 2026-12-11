@@ -149,8 +149,9 @@ fn keep_composed(window: &Window, size: dpi::PhysicalSize<u32>) {
 }
 
 /// Keeps the full player composed, follows minimising and restoring, closes
-/// the search box on a press outside it, as rows and cards take no focus, and
-/// ends a queue drag released off the panel; watched in winit's events so the
+/// the search box on a press outside it, as rows and cards take no focus,
+/// ends a queue drag released off the panel, steps back and forward on the
+/// mouse's side buttons and shows a resting cursor; watched in winit's events so the
 /// press still does its own work. A window keeps one winit event filter, so
 /// other watchers belong in this one.
 fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
@@ -182,7 +183,13 @@ fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
                 }
                 None
             }
+            // Showing or hiding the cursor can repeat a move where it stands.
             WindowEvent::CursorMoved { position, .. } => {
+                if *position != cursor
+                    && let Some(app) = app.upgrade()
+                {
+                    app.pointer_active();
+                }
                 cursor = *position;
                 None
             }
@@ -206,8 +213,32 @@ fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
+                button,
                 ..
-            } => Some(cursor),
+            } => {
+                if let Some(app) = app.upgrade() {
+                    app.pointer_active();
+                }
+                // As Alt+Left and Right, once Slint is done with the press.
+                let back = match button {
+                    MouseButton::Back => Some(true),
+                    MouseButton::Forward => Some(false),
+                    _ => None,
+                };
+                if let Some(back) = back {
+                    let weak = weak.clone();
+                    slint::Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(ui) = weak.upgrade().filter(|ui| !ui.get_full_player()) {
+                            if back {
+                                ui.invoke_back();
+                            } else {
+                                ui.invoke_forward();
+                            }
+                        }
+                    });
+                }
+                Some(cursor)
+            }
             WindowEvent::Touch(touch) if touch.phase == TouchPhase::Started => Some(touch.location),
             _ => None,
         };

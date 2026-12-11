@@ -58,6 +58,7 @@ export component SearchBox inherits Rectangle {
     /// also takes and gives back.
     public function close() {
         root.typed = false;
+        root.highlighted = -1;
         root.release-focus();
     }
     /// Whether a point, in logical pixels from the window's corner, is on
@@ -103,11 +104,22 @@ export component SearchBox inherits Rectangle {
         }
         edited => {
             root.typed = true;
+            root.highlighted = -1;
             root.edited(self.text);
         }
         key-pressed(ev) => {
             if ev.text == Key.Escape {
                 root.close();
+                return accept;
+            }
+            if root.open && (ev.text == Key.DownArrow || ev.text == Key.UpArrow) {
+                root.highlighted = ev.text == Key.DownArrow
+                    ? min(root.highlighted + 1, root.choices.length - 1)
+                    : max(root.highlighted - 1, -1);
+                return accept;
+            }
+            if root.open && ev.text == Key.Return && root.highlighted >= 0 && root.highlighted < root.choices.length {
+                root.pick(root.choices[root.highlighted]);
                 return accept;
             }
             reject
@@ -139,6 +151,15 @@ export component SearchBox inherits Rectangle {
     property <bool> show-recent: input.text == "" || !root.typed;
     property <[string]> choices: root.show-recent ? root.recent : root.suggestions;
     property <bool> open: input.has-focus && root.choices.length > 0;
+    // The choice the arrow keys are on, or -1.
+    property <int> highlighted: -1;
+    changed choices => { root.highlighted = -1; }
+
+    function pick(choice: string) {
+        input.text = choice;
+        root.accepted(choice);
+        root.close();
+    }
     // Named once, as `contains` must match what is drawn.
     property <length> dropdown-gap: 8px;
     property <length> dropdown-padding: 8px;
@@ -159,7 +180,7 @@ export component SearchBox inherits Rectangle {
             width: parent.width - 2 * root.dropdown-padding;
             height: root.choice-height;
             border-radius: 6px;
-            background: s-touch.has-hover || forget-button.has-hover ? Theme.hover : transparent;
+            background: s-touch.has-hover || forget-button.has-hover || i == root.highlighted ? Theme.hover : transparent;
             Icon {
                 x: 12px;
                 path: root.show-recent ? Icons.history : Icons.search;
@@ -180,11 +201,7 @@ export component SearchBox inherits Rectangle {
 
             s-touch := TouchArea {
                 mouse-cursor: pointer;
-                clicked => {
-                    input.text = choice;
-                    root.accepted(choice);
-                    root.close();
-                }
+                clicked => { root.pick(choice); }
             }
 
             forget-button := IconButton {

@@ -20,8 +20,8 @@ use windows_sys::{
         },
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE,
-                NOTIFYICONDATAW, Shell_NotifyIconW,
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE,
@@ -101,6 +101,20 @@ struct Handler {
     /// Broadcast as Explorer restarts, forgetting the icon.
     taskbar_created: u32,
     added: Cell<bool>,
+    tip: Cell<[u16; TIP_LEN]>,
+}
+
+/// `szTip`'s length, its NUL included.
+const TIP_LEN: usize = 128;
+
+/// `text` as a tooltip, cut with an ellipsis to fit beside the NUL, never mid-character.
+fn tip(text: &str) -> [u16; TIP_LEN] {
+    let mut tip = [0; TIP_LEN];
+    let text = crate::presence::clamp_text_within(text, TIP_LEN - 1, 0).unwrap_or_default();
+    for (to, from) in tip.iter_mut().zip(text.encode_utf16()) {
+        *to = from;
+    }
+    tip
 }
 
 thread_local! {
@@ -110,18 +124,16 @@ thread_local! {
 
 impl Handler {
     fn notify(&self, hwnd: HWND, message: NOTIFY_ICON_MESSAGE) {
-        let mut data = NOTIFYICONDATAW {
+        let data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_ICON,
             hIcon: self.icon,
+            szTip: self.tip.get(),
             ..Default::default()
         };
-        for (to, from) in data.szTip.iter_mut().zip("Lily".encode_utf16()) {
-            *to = from;
-        }
         // SAFETY: `data` is initialised and outlives the call.
         unsafe { Shell_NotifyIconW(message, &data) };
     }
@@ -348,6 +360,7 @@ impl Tray {
             icon,
             taskbar_created,
             added: Cell::new(false),
+            tip: Cell::new(tip("Lily")),
         })));
         Some(Self { hwnd, power_notify })
     }
@@ -363,6 +376,18 @@ impl Tray {
                 && handler.added.replace(visible) != visible
             {
                 handler.notify(self.hwnd, if visible { NIM_ADD } else { NIM_DELETE });
+            }
+        });
+    }
+
+    /// Kept for the icon's next showing when it's hidden.
+    pub fn set_tip(&self, text: &str) {
+        HANDLER.with_borrow(|handler| {
+            if let Some(handler) = handler {
+                handler.tip.set(tip(text));
+                if handler.added.get() {
+                    handler.notify(self.hwnd, NIM_MODIFY);
+                }
             }
         });
     }
@@ -387,5 +412,25 @@ impl Drop for Tray {
         }
         // SAFETY: the window was made in `new` on this thread.
         unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tips_fit_beside_their_nul_without_splitting_a_pair() {
+        let text = |tip: &[u16; TIP_LEN]| {
+            let end = tip.iter().position(|&u| u == 0).unwrap();
+            String::from_utf16(&tip[..end]).unwrap()
+        };
+        assert_eq!(text(&tip("Song - Artist")), "Song - Artist");
+        // A pair would straddle the last unit, so it goes whole.
+        let long = format!("{}{}", "a".repeat(TIP_LEN - 3), "😀".repeat(4));
+        let cut = text(&tip(&long));
+        assert!(cut.encode_utf16().count() < TIP_LEN);
+        assert!(cut.ends_with('…'));
+        assert_eq!(tip("").iter().filter(|&&u| u != 0).count(), 0);
     }
 }

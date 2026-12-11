@@ -4,7 +4,7 @@
 use std::{
     rc::Rc,
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use slint::{
@@ -21,7 +21,7 @@ use crate::{
     api::Route,
     i18n::tr,
     images,
-    launch::Command,
+    launch::{Command, Link},
     platform::{
         autostart::Autostart,
         thumbbar::ThumbBar,
@@ -39,6 +39,8 @@ const HIDE_AFTER: Duration = Duration::from_millis(100);
 const SONG_TOAST_AFTER: Duration = Duration::from_millis(300);
 /// A small icon's side at 100% scaling.
 const SMALL_ICON: f32 = 16.0;
+/// How long the cursor sits still over the full player before it hides.
+const HIDE_CURSOR_AFTER: Duration = Duration::from_millis(2500);
 
 /// Off, going to the tray and back is immediate.
 fn set_animated(window: &Window, on: bool) {
@@ -322,8 +324,19 @@ impl App {
                     self.toggle_play();
                 }
             }
-            Command::Play(Some(id)) => self.play_song(id),
+            Command::Play(Some(link)) => self.open_link(link),
             Command::Show | Command::Autostart(_) => {}
+        }
+    }
+
+    /// Plays a song from where its link says, or opens a page's.
+    pub(super) fn open_link(self: &Rc<Self>, link: Link) {
+        match link {
+            Link::Song(id, start) => self.play_song(id, start),
+            Link::Page(route) => {
+                self.ui().set_full_player(false);
+                self.navigate(route, true);
+            }
         }
     }
 
@@ -512,6 +525,55 @@ impl App {
         let _ = ui.hide();
         self.shutdown();
         let _ = slint::quit_event_loop();
+    }
+
+    /// Run on each pointer move or press: shows the cursor, and over the full
+    /// player times how long it then sits still.
+    pub fn pointer_active(self: &Rc<Self>) {
+        if self.cursor_hidden.take() {
+            self.set_cursor_visible(true);
+        }
+        if !self.ui().get_full_player() {
+            return;
+        }
+        self.cursor_moved.set(Instant::now());
+        // Armed once and topped up as it fires, rather than restarted per move.
+        if !self.cursor_timer.running() {
+            self.after(
+                &self.cursor_timer,
+                HIDE_CURSOR_AFTER,
+                Self::hide_resting_cursor,
+            );
+        }
+    }
+
+    fn hide_resting_cursor(self: &Rc<Self>) {
+        let ui = self.ui();
+        if !ui.get_full_player() {
+            return;
+        }
+        let left = HIDE_CURSOR_AFTER.saturating_sub(self.cursor_moved.get().elapsed());
+        if !left.is_zero() {
+            return self.after(&self.cursor_timer, left, Self::hide_resting_cursor);
+        }
+        if ui.get_cursor_rests() && is_shown(&ui) {
+            self.cursor_hidden.set(true);
+            self.set_cursor_visible(false);
+        }
+    }
+
+    /// The full player closed: no timer left running, and the cursor back.
+    pub(super) fn show_cursor(&self) {
+        self.cursor_timer.stop();
+        if self.cursor_hidden.take() {
+            self.set_cursor_visible(true);
+        }
+    }
+
+    fn set_cursor_visible(&self, visible: bool) {
+        self.ui()
+            .window()
+            .with_winit_window(|window| window.set_cursor_visible(visible));
     }
 
     fn save_geometry(&self, ui: &AppWindow) {

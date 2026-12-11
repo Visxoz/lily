@@ -124,7 +124,7 @@ fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-fn clamp_text_within(text: &str, max_units: usize, min_units: usize) -> Option<String> {
+pub(crate) fn clamp_text_within(text: &str, max_units: usize, min_units: usize) -> Option<String> {
     let text = text.trim();
     if text.is_empty() || max_units == 0 {
         return None;

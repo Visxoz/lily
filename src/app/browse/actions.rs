@@ -453,7 +453,7 @@ impl App {
 
     /// A song known by its video ID alone, as a launch names it, with its
     /// radio after.
-    pub(in crate::app) fn play_song(self: &Rc<Self>, id: String) {
+    pub(in crate::app) fn play_song(self: &Rc<Self>, id: String, start: u32) {
         let queue_generation = self.state.borrow().queue_generation;
         let api = self.api.clone();
         let seed = id.clone();
@@ -475,6 +475,10 @@ impl App {
                 let mut queue = app.radio_picks(tracks, false);
                 queue.insert(0, song);
                 app.play_queue(queue, Some(0));
+                // Before it sounds, so it starts there; unless the queue was refused.
+                if start > 0 && app.is_current(&id) {
+                    app.seek_to(f64::from(start));
+                }
             },
         );
     }

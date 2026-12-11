@@ -15,6 +15,7 @@ use crate::{
         QueueMode, ReplayPeriod, Route, Section, UploadList,
     },
     i18n::{self, tr, trn},
+    launch::Link,
     settings,
 };
 
@@ -1389,6 +1390,10 @@ impl App {
         if query.is_empty() {
             return;
         }
+        // A pasted link plays or opens, and isn't kept as a search.
+        if let Some(link) = Link::parse(query) {
+            return self.open_link(link);
+        }
         let recorded = self.state.borrow_mut().searches.record(query);
         // Each new search starts on All.
         self.navigate(Route::Search(query.to_owned(), None), true);
@@ -1511,7 +1516,8 @@ impl App {
     }
 
     pub(in crate::app) fn suggest(self: &Rc<Self>, query: String) {
-        if query.trim().chars().count() < 2 {
+        // A link never goes to YouTube's suggestions.
+        if query.trim().chars().count() < 2 || Link::parse(&query).is_some() {
             self.drop_suggestions();
             return;
         }

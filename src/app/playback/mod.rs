@@ -1198,6 +1198,10 @@ impl App {
             ui.set_np_buffered(buffered);
             let stalled = self.player.is_buffering() && !self.player.is_paused();
             ui.set_np_loading(stalled && filling);
+            // Once a stall ends, so it costs one resend rather than one a tick.
+            if !stalled && !self.player.is_paused() {
+                self.resync_reported(position);
+            }
             self.update_gapless(position);
             self.maybe_extend_autoplay(position, duration);
         }

@@ -151,6 +151,7 @@ fn find_window(class: &str) -> HWND {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch::Link;
 
     #[test]
     fn a_second_instance_is_refused() {
@@ -175,7 +176,10 @@ mod tests {
         let play = packed("--play\0dQw4w9WgXcQ");
         assert_eq!(
             read(&play),
-            Some(Some(Command::Play(Some("dQw4w9WgXcQ".into()))))
+            Some(Some(Command::Play(Some(Link::Song(
+                "dQw4w9WgXcQ".into(),
+                0
+            )))))
         );
         assert_eq!(read(&packed("--quit")), Some(None));
         let long = "a".repeat(MAX_LEN + 1);

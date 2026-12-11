@@ -128,7 +128,9 @@ component Linger {
 }
 
 export component AppWindow inherits Window {
-    title: "Lily";
+    /// "Title - Artist" while playing.
+    in property <string> window-title: "Lily";
+    title: root.window-title;
     background: Theme.background;
     preferred-width: 1360px;
     preferred-height: 860px;
@@ -198,6 +200,8 @@ export component AppWindow inherits Window {
     in property <int> sleep-minutes;
     /// The queue's drawer over the full player's lyrics.
     out property <bool> queue-drawer;
+    /// The pointer is on the full player's backdrop, where it may hide.
+    out property <bool> cursor-rests;
     /// The queue entry that plays after this one, as `Queue::next_index`
     /// picks it, or -1 when none or the same one does.
     property <int> up-next: root.repeat-mode == 2 ? -1
@@ -397,6 +401,8 @@ export component AppWindow inherits Window {
     callback full-player-changed();
     callback queue-drawer-changed();
     callback toggle-mini-player();
+    /// Quits even when closing goes to the tray.
+    callback quit();
     callback set-sleep(minutes: int);
     callback sidebar-changed(collapsed: bool);
     callback np-go-artist();
@@ -528,6 +534,8 @@ export component AppWindow inherits Window {
 
     changed full-player => {
         root.queue-drawer = false;
+        // A closed player never reports the pointer leaving its backdrop.
+        root.cursor-rests = false;
         root.full-player-changed();
     }
 
@@ -769,6 +777,8 @@ export component AppWindow inherits Window {
         background: root.repaint-flip ? Theme.background.mix(Theme.ink, 0.995) : Theme.background;
     }
 
+    // Seconds the arrow keys have asked to seek since one went down.
+    property <float> seek-pending;
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(ev) => {
@@ -886,9 +896,49 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
+            // Typing and dialogs keep their keys.
+            if !TextInputInterface.text-input-focused && !root.dialog-open {
+                let plain = !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta;
+                let key = ev.text.to-lowercase();
+                if plain && (ev.text == Key.LeftArrow || ev.text == Key.RightArrow) && root.has-track {
+                    // Held, the repeats add up and seek once as it comes up.
+                    root.seek-pending = (ev.repeat ? root.seek-pending : 0) + (ev.text == Key.RightArrow ? 5 : -5);
+                    return accept;
+                }
+                if ev.modifiers.control && !ev.modifiers.alt && (ev.text == Key.UpArrow || ev.text == Key.DownArrow) {
+                    root.set-volume(clamp(root.volume + (ev.text == Key.UpArrow ? 0.05 : -0.05), 0, 1));
+                    return accept;
+                }
+                if !ev.repeat && ev.text == Key.F11 {
+                    root.full-player = !root.full-player;
+                    return accept;
+                }
+                if !ev.repeat && ev.modifiers.control && key == "m" {
+                    root.toggle-mini-player();
+                    return accept;
+                }
+                if !ev.repeat && ev.modifiers.control && key == "q" {
+                    root.quit();
+                    return accept;
+                }
+                if !ev.repeat && plain && (key == "l" || key == "q") {
+                    root.open-panel(key == "q" ? 0 : 1);
+                    return accept;
+                }
+            }
             // The rest act on the page and bars, which the full player hides.
             if root.full-player {
                 return reject;
+            }
+            if !ev.repeat && !TextInputInterface.text-input-focused && !root.dialog-open {
+                if ev.text == Key.F5 || (ev.modifiers.control && ev.text.to-lowercase() == "r") {
+                    root.go("reload");
+                    return accept;
+                }
+                if ev.modifiers.control && ev.text == "," {
+                    root.settings-open = true;
+                    return accept;
+                }
             }
             // A page's filters in turn, as a browser's tabs; once a press.
             if ev.modifiers.control && (ev.text == Key.Tab || ev.text == Key.Backtab) && !ev.repeat
@@ -914,6 +964,14 @@ export component AppWindow inherits Window {
             }
             reject
         }
+        key-released(ev) => {
+            if (ev.text == Key.LeftArrow || ev.text == Key.RightArrow) && root.seek-pending != 0 {
+                root.skip-by(root.seek-pending);
+                root.seek-pending = 0;
+                return accept;
+            }
+            reject
+        }
 
         if root.full-player: FullPlayer {
             art: root.np-cover.width > 0 ? root.np-cover : root.np-art;
@@ -935,6 +993,7 @@ export component AppWindow inherits Window {
             chapter-clicked(index) => { root.chapter-clicked(index); }
             drawer-open: root.queue-drawer;
             drawer-width: side-panel.width;
+            cursor-rests <=> root.cursor-rests;
         }
 
         // The full player hides the top bar, sidebar and page, keeping their

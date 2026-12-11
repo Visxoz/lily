@@ -29,7 +29,7 @@ use std::{
         Arc, Mutex, PoisonError, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use raw_window_handle::HasWindowHandle;
@@ -131,6 +131,12 @@ pub struct App {
     media_track_id: RefCell<Option<String>>,
     media_thumb_gen: Rc<Cell<u64>>,
     media_thumb_tier: Rc<RefCell<Option<(String, u8)>>>,
+    /// Where the overlay and Discord were last told playback was, and when.
+    reported: Cell<Option<(f64, Instant)>>,
+    /// Hides the cursor over the full player once it sits still.
+    cursor_timer: Timer,
+    cursor_moved: Cell<Instant>,
+    cursor_hidden: Cell<bool>,
     state: RefCell<State>,
     /// The page's rows, replaced for each new page (`App::show_page`).
     rows: RefCell<Rc<VecModel<RowItem>>>,
@@ -406,6 +412,10 @@ impl App {
             media_track_id: RefCell::new(None),
             media_thumb_gen: Rc::new(Cell::new(0)),
             media_thumb_tier: Rc::new(RefCell::new(None)),
+            reported: Cell::new(None),
+            cursor_timer: Timer::default(),
+            cursor_moved: Cell::new(Instant::now()),
+            cursor_hidden: Cell::new(false),
             state: RefCell::new(State {
                 settings,
                 signed_in: false,
@@ -748,6 +758,7 @@ impl App {
             self.ensure_media_controls();
         }
         self.sync_thumbbar();
+        self.show_caption(&ui, playing);
         // The words stop where the sound did, and the next tick starts them again.
         if !playing {
             let clock = ui.global::<crate::LyricsClock>();
@@ -764,6 +775,25 @@ impl App {
         self.wake_tick();
         self.sync_eq();
         self.arm_idle_trim();
+    }
+
+    /// Names the song in the title bar and tray while it plays; Win32 is touched only on a change.
+    fn show_caption(&self, ui: &AppWindow, playing: bool) {
+        let (title, artists) = (ui.get_np_title(), ui.get_np_artists());
+        let caption: SharedString = if !playing || title.is_empty() {
+            "Lily".into()
+        } else if artists.is_empty() {
+            title
+        } else {
+            format!("{title} - {artists}").into()
+        };
+        if ui.get_window_title() == caption {
+            return;
+        }
+        if let Some(tray) = self.tray.get() {
+            tray.set_tip(&caption);
+        }
+        ui.set_window_title(caption);
     }
 
     /// The playing row's bars move only while playing on screen and visible.

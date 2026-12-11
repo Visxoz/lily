@@ -68,7 +68,7 @@ fn of_account(body: String) -> Result<String> {
 }
 
 /// Whether `id` holds only the characters of YouTube's IDs.
-fn id_chars(id: &str) -> bool {
+pub fn id_chars(id: &str) -> bool {
     id.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
