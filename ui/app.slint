@@ -164,6 +164,9 @@ export component AppWindow inherits Window {
     in property <color> np-accent: #3a3a3a;
     in property <float> np-duration;
     in property <float> np-position;
+    /// The A-B loop's ends in seconds, below zero when unset.
+    in property <float> loop-start: -1;
+    in property <float> loop-end: -1;
     in property <float> np-buffered;
     in property <bool> np-loading;
     in property <bool> np-premium;
@@ -368,6 +371,7 @@ export component AppWindow inherits Window {
     callback previous();
     callback skip-by(secs: float);
     callback seek(fraction: float);
+    callback set-loop(start: float, end: float);
     callback set-volume(value: float);
     callback toggle-mute();
     callback toggle-shuffle();
@@ -1034,6 +1038,8 @@ export component AppWindow inherits Window {
                 np-art: root.np-art;
                 np-duration: root.np-duration;
                 np-position: root.np-position;
+                loop-start: root.loop-start;
+                loop-end: root.loop-end;
                 np-buffered: root.np-buffered;
                 np-loading: root.np-loading;
                 np-premium: root.np-premium;
@@ -1063,6 +1069,7 @@ export component AppWindow inherits Window {
                 previous => { root.previous(); }
                 skip-by(secs) => { root.skip-by(secs); }
                 seek(f) => { root.seek(f); }
+                set-loop(start, end) => { root.set-loop(start, end); }
                 set-volume(v) => { root.set-volume(v); }
                 toggle-mute => { root.toggle-mute(); }
                 toggle-shuffle => { root.toggle-shuffle(); }

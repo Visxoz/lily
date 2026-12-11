@@ -124,6 +124,7 @@ impl App {
 
         // A retry or reopen of the same song keeps its clip going.
         if new_song {
+            self.set_loop(-1.0, -1.0);
             self.leave_lyrics();
             self.forget_replays();
             if defer {

@@ -10,13 +10,34 @@ export component Slider {
     in property <[float]> marks;
     /// What lies behind the slider, so the chapter ticks read as gaps.
     in property <color> surface: Theme.background;
+    /// How far a wheel notch moves, and the furthest it goes.
+    in property <float> wheel-step: 0.05;
+    in property <float> wheel-max: 1;
+    /// Above zero, notches add up and seek once the wheel has rested this long.
+    in property <duration> wheel-settle;
+    /// An A-B loop's ends as fractions, below zero when unset.
+    in property <float> loop-start: -1;
+    in property <float> loop-end: -1;
     callback changed(float);
     callback seek(float);
+    /// A right-click, at this fraction and window position.
+    callback menu(float, length, length);
     property <bool> dragging;
     property <float> drag-value;
-    property <float> shown: root.dragging ? root.drag-value : clamp(root.value, 0, 1);
+    property <bool> wheeling;
+    property <float> wheel-value;
+    property <duration> wheel-at;
+    /// Dragged or wheeled to, before it seeks.
+    out property <bool> pending: root.dragging || root.wheeling;
+    out property <float> shown: root.dragging ? root.drag-value : root.wheeling ? root.wheel-value : clamp(root.value, 0, 1);
     property <bool> hot: (touch.has-hover || root.dragging) && root.enabled;
     height: 16px;
+
+    /// Drops a wheel seek still waiting, as when the track changes under it.
+    public function cancel-wheel() {
+        root.wheeling = false;
+        wheel-timer.running = false;
+    }
 
     Rectangle {
         y: (parent.height - self.height) / 2;
@@ -48,12 +69,28 @@ export component Slider {
             background: band.colour.transparentize(root.enabled ? 0.0 : 0.6);
         }
 
+        if root.loop-end >= 0: Rectangle {
+            x: parent.width * max(0, root.loop-start);
+            width: parent.width * (root.loop-end - max(0, root.loop-start));
+            background: Theme.accent.with-alpha(0.35);
+        }
+
         // Hairline chapter boundary ticks cut into the scrubber track.
         for mark in root.marks: Rectangle {
             x: parent.width * clamp(mark, 0, 1) - 1px;
             width: 2px;
             background: root.surface;
         }
+    }
+
+    for edge in [root.loop-start, root.loop-end]: Rectangle {
+        x: root.width * edge - 1px;
+        y: (parent.height - self.height) / 2;
+        width: 2px;
+        height: 12px;
+        border-radius: 1px;
+        background: Theme.accent;
+        visible: edge >= 0;
     }
 
     Rectangle {
@@ -69,17 +106,31 @@ export component Slider {
         animate opacity { duration: Theme.fast; }
     }
 
+    wheel-timer := Timer {
+        interval: 100ms;
+        running: false;
+        triggered => {
+            if animation-tick() >= root.wheel-at {
+                root.cancel-wheel();
+                root.seek(root.wheel-value);
+            }
+        }
+    }
+
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
         pointer-event(ev) => {
             if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                root.cancel-wheel();
                 root.dragging = true;
                 root.drag-value = clamp(self.mouse-x / self.width, 0, 1);
                 root.changed(root.drag-value);
             } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up && root.dragging {
                 root.dragging = false;
                 root.seek(root.drag-value);
+            } else if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                root.menu(clamp(self.mouse-x / self.width, 0, 1), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
         moved => {
@@ -89,7 +140,23 @@ export component Slider {
             }
         }
         scroll-event(ev) => {
-            root.seek(clamp(root.value + (ev.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+            if ev.delta-y == 0 || root.dragging {
+                return reject;
+            }
+            let from = root.shown;
+            // Forward never passes the ceiling, nor pulls back from beyond it.
+            let to = ev.delta-y > 0 ? max(from, min(from + root.wheel-step, root.wheel-max)) : max(0, from - root.wheel-step);
+            if to == from && !root.wheeling {
+                return accept;
+            }
+            if root.wheel-settle > 0 {
+                root.wheel-value = to;
+                root.wheeling = true;
+                root.wheel-at = animation-tick() + root.wheel-settle;
+                wheel-timer.running = true;
+            } else {
+                root.seek(to);
+            }
             accept
         }
     }

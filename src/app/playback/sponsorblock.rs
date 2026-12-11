@@ -353,6 +353,9 @@ impl App {
 
     /// Checks whether `position` enters a SponsorBlock segment and arms a precise timer for the next.
     pub(in crate::app) fn check_sponsorblock(self: &Rc<Self>, position: f64) {
+        if self.looping() {
+            return;
+        }
         let (action, generation) = {
             let mut state = self.state.borrow_mut();
             let duration = state.playback.duration;

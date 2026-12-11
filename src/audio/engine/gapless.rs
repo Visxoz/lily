@@ -1059,6 +1059,7 @@ pub(super) fn fade_queue(output: &mut Output, secs: f64, base_secs: f64) -> bool
         frame.iter_mut().for_each(|sample| *sample *= gain);
     }
     output.switch_at = None;
+    output.loop_back = None;
     output.warp = None;
     output.next_warp = None;
     output.base_secs = base_secs;
@@ -1075,6 +1076,12 @@ fn to_spill(held: usize, hold: usize, queued: usize, low: usize, ahead: usize) -
     let short = low.saturating_sub(queued);
     let room = ahead.saturating_sub(queued).max(short);
     held.saturating_sub(hold.saturating_sub(short)).min(room)
+}
+
+/// Keeps the first `keep` samples of the device queue followed by `held`.
+pub(super) fn keep_queued(held: &mut HeldPcm, samples: &mut VecDeque<f32>, keep: usize) {
+    held.truncate(keep.saturating_sub(samples.len()));
+    samples.truncate(keep);
 }
 
 fn to_spill_feeding(held: usize, hold: usize, queued: usize, low: usize, ahead: usize) -> usize {
@@ -1672,7 +1679,7 @@ impl Engine {
     pub(super) fn try_switch(&mut self) {
         let finished = self.track.as_ref().is_some_and(|t| t.finished);
         let ready = self.next.as_ref().is_some_and(|n| n.ready.is_some());
-        if !finished || !ready || self.previous.is_some() {
+        if !finished || !ready || self.previous.is_some() || self.ab_loop.is_some() {
             return;
         }
         let (matched, out_rate, out_channels, held_from, speed) = {
@@ -2088,10 +2095,7 @@ impl Engine {
         let channels = output.channels;
         if let Some(at) = output.switch_at.take() {
             let frames = at.saturating_sub(output.frames_played) as usize;
-            let keep = frames * channels;
-            self.held
-                .truncate(keep.saturating_sub(output.samples.len()));
-            output.samples.truncate(keep);
+            keep_queued(&mut self.held, &mut output.samples, frames * channels);
             output.next_warp = None;
         }
         drop(output);
@@ -2162,6 +2166,10 @@ impl Engine {
     }
 
     pub(super) fn hold(&self) -> usize {
+        // A loop never reaches the end, so there's no tail to hold back.
+        if self.ab_loop.is_some() {
+            return 0;
+        }
         self.next_hold().max(self.silence_hold())
     }
 
@@ -2668,6 +2676,7 @@ mod tests {
                 self.engine.poll_next();
                 self.engine.poll_beats();
                 self.engine.check_advanced();
+                self.engine.keep_loop();
                 self.engine.try_switch();
                 self.engine.spill();
                 if self.engine.wants_samples() {
@@ -3136,6 +3145,107 @@ mod tests {
     }
 
     const NEAR_SECS: f64 = 0.06;
+
+    /// `heard` is `song` up to frame `end`, then laps of `start..end`.
+    fn loops_like(heard: &[f32], song: &[f32], start: usize, end: usize) {
+        assert!(heard[..end] == song[..end], "plays up to the end");
+        for (i, lap) in heard[end..].chunks(end - start).enumerate() {
+            assert!(lap == &song[start..start + lap.len()], "lap {i}");
+        }
+    }
+
+    #[test]
+    fn loops_sample_exact_until_cleared() {
+        let (a, first) = track("loop", 41, 12.0);
+        let mut run = Run::new(&a);
+        run.engine.set_loop(Some((2.0, 6.0)));
+        // Just past a jump, before the next is queued.
+        run.play(|_, heard| heard >= 81_600);
+        loops_like(&run.heard, &first, 16_000, 48_000);
+        assert!((position(&run) - 2.2).abs() < 1e-9);
+        run.engine.set_loop(None);
+        run.play(|_, _| false);
+        let _ = std::fs::remove_file(a);
+        assert!(run.heard[81_600..] == first[17_600..]);
+        assert_eq!(run.events(), ["Started", "Ended"]);
+    }
+
+    #[test]
+    fn changing_a_loop_with_its_jump_queued_stays_sample_exact() {
+        let (a, first) = track("loop-queued", 46, 12.0);
+        // Cleared, then moved to 3..5.5 s, at 5 s with the jump back to 2 s queued.
+        for span in [None, Some((3.0, 5.5))] {
+            let mut run = Run::new(&a);
+            run.engine.set_loop(Some((2.0, 6.0)));
+            run.play(|_, heard| heard >= 72_000);
+            assert!(run.shared.output.lock().unwrap().loop_back.is_some());
+            run.engine.set_loop(span);
+            run.play(|_, heard| heard >= 100_000);
+            assert!(run.heard[72_000..76_000] == first[40_000..44_000]);
+            if span.is_some() {
+                assert!(run.heard[76_000..96_000] == first[24_000..44_000]);
+                assert!(run.heard[96_000..100_000] == first[24_000..28_000]);
+            } else {
+                assert!(run.heard[76_000..100_000] == first[44_000..68_000]);
+            }
+        }
+        let _ = std::fs::remove_file(a);
+    }
+
+    #[test]
+    fn a_loop_holds_off_the_next_track() {
+        for transition in [Transition::Gapless, Transition::Crossfade(1.0)] {
+            let (a, first) = track("loop-next-a", 42, 10.0);
+            let (b, _) = track("loop-next-b", 43, 5.0);
+            let mut run = Run::new(&a);
+            run.queue(&b, transition, None);
+            // Ends with the song, so it would otherwise move on there.
+            run.engine.set_loop(Some((7.0, 10.0)));
+            run.play(|_, heard| heard >= 150_000);
+            loops_like(&run.heard, &first, 56_000, 80_000);
+            assert!(run.engine.next.is_some());
+            assert_eq!(run.events(), ["Started"]);
+            run.engine.set_loop(None);
+            run.play(|_, _| false);
+            let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+            assert_eq!(run.events(), ["Started", "Advanced", "Ended"]);
+        }
+    }
+
+    #[test]
+    fn a_loop_set_behind_whats_queued_cuts_it_there() {
+        let (a, first) = track("loop-behind", 44, 8.0);
+        let mut run = Run::new(&a);
+        run.play(|_, heard| heard >= 40_000);
+        // The queue already runs past the end.
+        run.engine.set_loop(Some((1.0, 5.5)));
+        run.play(|_, heard| heard >= 60_000);
+        assert!(run.heard[40_000..44_000] == first[40_000..44_000]);
+        assert!(run.heard[44_000..60_000] == first[8_000..24_000]);
+        // Past the end altogether, it jumps back at once, past a fade-in should it re-seek.
+        run.engine.set_loop(Some((1.0, 2.5)));
+        run.play(|_, heard| heard >= 64_000);
+        assert!(run.heard[60_080..64_000] == first[8_080..12_000]);
+        run.engine.clear();
+        let _ = std::fs::remove_file(a);
+        assert_eq!(run.engine.ab_loop, None);
+    }
+
+    #[test]
+    fn loops_in_song_time_at_a_speed() {
+        let (a, _) = track("loop-speed", 45, 8.0);
+        let mut run = Run::new(&a);
+        run.engine.set_speed(2.0);
+        run.engine.set_loop(Some((2.0, 4.0)));
+        run.play(|engine, heard| {
+            let at = engine.shared.output.lock().unwrap().position();
+            assert!(at < 4.0 + 1e-6, "{at} past the end");
+            heard >= 40_000
+        });
+        let _ = std::fs::remove_file(a);
+        assert!((2.0..4.0).contains(&position(&run)));
+        assert_eq!(run.events(), ["Started"]);
+    }
 
     #[test]
     fn plays_at_a_speed_keeping_the_pitch_and_song_time() {

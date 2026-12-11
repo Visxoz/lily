@@ -66,6 +66,7 @@ impl App {
         on!(on_chapter_clicked, |app, index| app
             .seek_to_chapter(index as usize));
         on!(on_seek, |app, fraction| app.seek_fraction(fraction));
+        on!(on_set_loop, |app, start, end| app.set_loop(start, end));
         on!(on_set_volume, |app, volume| app.set_volume(volume));
         on!(on_toggle_mute, |app| app.toggle_mute());
         on!(on_toggle_shuffle, |app| app.toggle_shuffle());

@@ -270,6 +270,24 @@ impl App {
         self.move_to(secs);
     }
 
+    /// Loops the song from `start` to `end` seconds, either below zero when unset;
+    /// the engine loops once there's an end, from the song's start without a start.
+    pub(in crate::app) fn set_loop(&self, start: f32, end: f32) {
+        let ui = self.ui();
+        ui.set_loop_start(start);
+        ui.set_loop_end(end);
+        if end >= 0.0 {
+            // Skipping a segment would fight the loop, so it waits till it's cleared.
+            self.sponsor_timer.stop();
+        }
+        self.player
+            .set_loop((end >= 0.0).then(|| (f64::from(start.max(0.0)), f64::from(end))));
+    }
+
+    pub(in crate::app) fn looping(&self) -> bool {
+        self.ui().get_loop_end() >= 0.0
+    }
+
     /// Moves playback to `secs` without altering SponsorBlock's `passed` set (skip & Undo).
     pub(in crate::app) fn move_to(self: &Rc<Self>, secs: f64) {
         let secs = self.clamp_position(secs);

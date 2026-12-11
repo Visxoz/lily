@@ -41,6 +41,9 @@ export component PlayerBar inherits Rectangle {
     in property <bool> mini-open;
     /// The sleep timer's minutes left, -1 for end of song, -n for n songs, 0 for off.
     in property <int> sleep-minutes;
+    /// The A-B loop's ends in seconds, below zero when unset.
+    in property <float> loop-start: -1;
+    in property <float> loop-end: -1;
     in-out property <bool> full-player;
 
     callback toggle-play();
@@ -58,6 +61,7 @@ export component PlayerBar inherits Rectangle {
     callback toggle-mini-player();
     callback set-sleep(minutes: int);
     callback set-show-speed(index: int);
+    callback set-loop(start: float, end: float);
 
     pure function fmt(secs: float) -> string {
         if secs < 0 {
@@ -72,6 +76,11 @@ export component PlayerBar inherits Rectangle {
             return h + ":" + (m < 10 ? "0" + m : "" + m) + ":" + ss;
         }
         return m + ":" + ss;
+    }
+
+    // A loop spans at least 2 s, from the song's start when it has none.
+    pure function loop-fits(start: float, end: float) -> bool {
+        return end - max(0, start) >= 2;
     }
 
     height: Theme.player-bar;
@@ -91,7 +100,11 @@ export component PlayerBar inherits Rectangle {
     changed playing-id => {
         menu.close();
         speed-menu.close();
+        loop-menu.close();
+        seek-bar.cancel-wheel();
     }
+    /// Where on the song the seek bar was right-clicked, in seconds.
+    property <float> loop-at;
 
     function open-menu(x: length, y: length) {
         if root.has-track {
@@ -199,6 +212,26 @@ export component PlayerBar inherits Rectangle {
             icon: i == root.np-speed ? Icons.check : "";
             active: i == root.np-speed;
             activated => { root.set-show-speed(i); }
+        }
+    }
+
+    loop-menu := PopupMenu {
+        x: root.menu-at.x - root.absolute-position.x;
+        y: root.menu-at.y - root.absolute-position.y;
+        MenuEntry {
+            text: @tr("Set loop start");
+            enabled: root.loop-end < 0 || root.loop-fits(root.loop-at, root.loop-end);
+            activated => { root.set-loop(root.loop-at, root.loop-end); }
+        }
+        MenuEntry {
+            text: @tr("Set loop end");
+            enabled: root.loop-fits(root.loop-start, root.loop-at);
+            activated => { root.set-loop(root.loop-start, root.loop-at); }
+        }
+        if root.loop-start >= 0 || root.loop-end >= 0: MenuEntry {
+            text: @tr("Clear loop");
+            icon: Icons.close;
+            activated => { root.set-loop(-1, -1); }
         }
     }
 
@@ -383,7 +416,7 @@ export component PlayerBar inherits Rectangle {
             spacing: 8px;
             Text {
                 width: 40px;
-                text: root.fmt(root.np-position);
+                text: root.fmt(seek-bar.pending ? seek-bar.shown * root.np-duration : root.np-position);
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 font-size: 12px;
@@ -405,7 +438,7 @@ export component PlayerBar inherits Rectangle {
                     fill: Theme.ink.with-alpha(0.12);
                 }
 
-                Slider {
+                seek-bar := Slider {
                     // Out of a layout, so it has no width of its own.
                     width: parent.width;
                     enabled: root.has-track;
@@ -414,7 +447,18 @@ export component PlayerBar inherits Rectangle {
                     skip-bands: Api.skip-bands;
                     marks: Api.chapter-marks;
                     surface: root.full-player ? Theme.panel : Theme.background;
+                    // 5 s a notch, never into the last second.
+                    wheel-step: root.np-duration > 0 ? 5 / root.np-duration : 0;
+                    wheel-max: root.np-duration > 1 ? 1 - 1 / root.np-duration : 0;
+                    wheel-settle: 300ms;
+                    loop-start: root.np-duration > 0 && root.loop-start >= 0 ? root.loop-start / root.np-duration : -1;
+                    loop-end: root.np-duration > 0 && root.loop-end >= 0 ? root.loop-end / root.np-duration : -1;
                     seek(f) => { root.seek(f); }
+                    menu(f, x, y) => {
+                        root.loop-at = f * root.np-duration;
+                        root.menu-at = { x: x, y: y };
+                        loop-menu.show();
+                    }
                 }
             }
 

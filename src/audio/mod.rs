@@ -212,6 +212,8 @@ pub enum PlayerEvent {
     },
     /// The track played to the end, with nothing queued.
     Ended,
+    /// The A-B loop was dropped, as the decoder couldn't seek back to its start.
+    LoopDropped,
     Error(String),
     /// The track's download gave up on a connection that stopped answering.
     Dropped(String),
@@ -228,6 +230,8 @@ enum Command {
     Queue(Opening, Arc<Download>, Transition, Sung, Option<AutomixKey>),
     ClearNext,
     Seek(f64),
+    /// Jumps back from the second song time to the first until cleared or the track changes.
+    Loop(Option<(f64, f64)>),
     Stop,
     /// Stops with a short fade for the next load to start under.
     Skip,
@@ -535,6 +539,11 @@ impl Player {
 
     pub fn seek(&self, secs: f64) {
         let _ = self.tx.send(Command::Seek(secs));
+    }
+
+    /// Loops song seconds `start..end` of the current track, or stops looping.
+    pub fn set_loop(&self, span: Option<(f64, f64)>) {
+        let _ = self.tx.send(Command::Loop(span));
     }
 
     pub fn set_paused(&self, paused: bool) {

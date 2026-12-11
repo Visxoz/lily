@@ -403,6 +403,11 @@ impl App {
         let cache_key = resolve::automix_key(id, &stream);
         self.player
             .load_cached(self.stream_spec(id, stream.clone(), start_at), cache_key);
+        // A load drops the engine's loop, so a reload of the same song sets it again.
+        if self.looping() {
+            let ui = self.ui();
+            self.set_loop(ui.get_loop_start(), ui.get_loop_end());
+        }
         stream.head = Default::default();
         (self.state.borrow_mut().playback).set_playing(id.to_owned(), stream, resolved_at);
     }
@@ -659,6 +664,7 @@ impl App {
             }
             "advanced" => self.advance_gapless(),
             "next-dropped" => self.state.borrow_mut().playback.unqueue(),
+            "loop-dropped" => self.set_loop(-1.0, -1.0),
             // A stream that dropped is kept, so its track rides out the
             // drop as it plays rather than failing to resolve offline.
             "next-failed" if message != "dropped" => {

@@ -130,6 +130,30 @@ impl Track {
             .map_or(self.decoder.rate, |r| r.target)
     }
 
+    /// Forgets what decoding carried from before a decoder seek.
+    fn rewind(&mut self) {
+        if let Some(resampler) = &mut self.resampler {
+            resampler.reset();
+        }
+        self.finished = false;
+        self.lead_trim = None;
+        self.all_silent = false;
+        self.trimmed = false;
+        self.skip_frames = 0;
+        self.deck = None;
+        self.decoded_frames = None;
+    }
+
+    /// Seeks the decoder to exactly `secs`, for the loop's seamless cuts.
+    fn seek_exact(&mut self, secs: f64) -> Result<f64, String> {
+        let reached = self.decoder.seek(secs)?;
+        self.rewind();
+        // A coarse seek lands early, so drop the frames up to `secs`.
+        self.skip_frames = ((secs - reached).max(0.0) * f64::from(self.native_rate()) / self.speed)
+            .round() as usize;
+        Ok(secs.max(reached))
+    }
+
     fn leave_deck(&mut self) {
         if let Some(deck) = &mut self.deck {
             deck.leave();
@@ -268,6 +292,8 @@ pub(super) struct Engine {
     automix_store: Option<Arc<dyn AutomixStore>>,
     /// Active Automix plan awaiting blend start (for live replanning) or in-flight beat tasks.
     planned_automix: Option<PlannedAutomix>,
+    /// The A-B loop's start and end in song seconds; it holds off moving on to the next track.
+    ab_loop: Option<(f64, f64)>,
 }
 
 impl Engine {
@@ -309,6 +335,7 @@ impl Engine {
             beat_tracker: None,
             automix_store: None,
             planned_automix: None,
+            ab_loop: None,
         }
     }
 
@@ -350,6 +377,7 @@ impl Engine {
                 }
                 Some(Command::ClearNext) => self.drop_next(),
                 Some(Command::Seek(secs)) => self.seek(secs),
+                Some(Command::Loop(span)) => self.set_loop(span),
                 Some(Command::Stop) => self.clear(),
                 Some(Command::Skip) => self.fade_out(),
                 Some(Command::Pause) => self.apply_paused(),
@@ -387,6 +415,7 @@ impl Engine {
                     self.poll_next();
                     self.poll_beats();
                     self.check_advanced();
+                    self.keep_loop();
                     self.try_switch();
                     self.spill();
                     if self.retiring {
@@ -503,7 +532,16 @@ impl Engine {
             return IDLE_POLL;
         }
         let ahead = output.samples.len() as f64 / per_sec;
-        Duration::from_secs_f64((ahead - REFILL_SECS).clamp(0.0, BUFFER_AHEAD_SECS)).max(IDLE_POLL)
+        // Up as a loop's jump is heard, to place the next one in time.
+        let jump = output.loop_back.map_or(f64::MAX, |(at, _)| {
+            at.saturating_sub(output.frames_played) as f64 / f64::from(output.rate)
+        });
+        Duration::from_secs_f64(
+            (ahead - REFILL_SECS)
+                .min(jump)
+                .clamp(0.0, BUFFER_AHEAD_SECS),
+        )
+        .max(IDLE_POLL)
     }
 
     fn set_loaded(&self, loaded: bool) {
@@ -700,6 +738,7 @@ impl Engine {
         self.blend = 0;
         self.skip = None;
         self.planned_automix = None;
+        self.ab_loop = None;
         self.retry_at = None;
         self.no_device_reported = false;
         self.free_scratch();
@@ -724,6 +763,15 @@ impl Engine {
         let rate = track.output_rate().max(1) as usize;
         let channels = track.decoder.channels.max(1);
         let ahead = output.samples.len() as f64 / (rate * channels) as f64;
+        // While a jump is unheard, decoding past the loop's end would only be cut again.
+        if let Some((_, end)) = self.ab_loop
+            && output.loop_back.is_some()
+        {
+            let queued = (output.samples.len() + self.held.len()) / channels;
+            if output.position_at(output.frames_played + queued as u64) >= end {
+                return false;
+            }
+        }
         // Leave incoming untouched while pre-blend outgoing audio keeps output topped up,
         // so late beat-model answers or sung spans can still replan cleanly.
         if self.previous.is_some()
@@ -890,17 +938,8 @@ impl Engine {
         };
         match track.decoder.seek(secs) {
             Ok(reached) => {
-                if let Some(resampler) = &mut track.resampler {
-                    resampler.reset();
-                }
-                track.finished = false;
-                track.lead_trim = None;
-                track.all_silent = false;
-                track.trimmed = false;
+                track.rewind();
                 track.spilled = false;
-                track.skip_frames = 0;
-                track.deck = None;
-                track.decoded_frames = None;
                 self.held.clear();
                 self.fade = None;
                 self.blend = 0;
@@ -942,6 +981,85 @@ impl Engine {
         }
     }
 
+    fn set_loop(&mut self, span: Option<(f64, f64)>) {
+        self.ab_loop = span;
+        // A jump still queued was for the old span, so take it back and play on from its cut.
+        let cut = {
+            let mut output = self.shared.output.lock().unwrap();
+            output.loop_back.take().map(|(at, _)| {
+                let keep = at.saturating_sub(output.frames_played) as usize * output.channels;
+                gapless::keep_queued(&mut self.held, &mut output.samples, keep);
+                output.position_at(at)
+            })
+        };
+        if let Some(at) = cut {
+            let exact = self.track.as_mut().map_or(Ok(at), |t| t.seek_exact(at));
+            if let Err(e) = exact {
+                log::warn!("{e}");
+                self.seek(at);
+            }
+        } else if span.is_some() && self.undo_switch() {
+            // The loop is on the song being heard, so an unheard switch goes back.
+            (self.on_event)(PlayerEvent::NextDropped);
+        }
+        self.keep_loop();
+    }
+
+    /// Once the loop's end is queued, cuts the queue there and carries on from its start,
+    /// so the jump is sample-exact. Waits for the last jump to be heard first.
+    fn keep_loop(&mut self) {
+        let Some((start, end)) = self.ab_loop else {
+            return;
+        };
+        if self.previous.is_some() || self.fade.is_some() || self.skip.is_some() {
+            return;
+        }
+        let Some(track) = &mut self.track else {
+            return;
+        };
+        let (cut, channels) = {
+            let output = self
+                .shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if output.loop_back.is_some() || output.switch_at.is_some() || output.rate == 0 {
+                return;
+            }
+            let channels = output.channels.max(1);
+            let queued = ((output.samples.len() + self.held.len()) / channels) as u64;
+            let per_sec = f64::from(output.rate) / output.speed;
+            // Frames from the playhead to the end, none if it's already past.
+            let to_end = ((end - output.position()) * per_sec).round().max(0.0) as u64;
+            if to_end >= queued && !track.finished {
+                return;
+            }
+            (output.frames_played + to_end.min(queued), channels)
+        };
+        // Off the lock, so the device plays on while the decoder seeks.
+        let start = match track.seek_exact(start) {
+            Ok(start) => start,
+            Err(e) => {
+                log::warn!("could not loop: {e}");
+                self.ab_loop = None;
+                (self.on_event)(PlayerEvent::LoopDropped);
+                return;
+            }
+        };
+        let mut output = self
+            .shared
+            .output
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let keep = cut.saturating_sub(output.frames_played);
+        gapless::keep_queued(
+            &mut self.held,
+            &mut output.samples,
+            keep as usize * channels,
+        );
+        output.loop_back = Some((output.frames_played + keep, start));
+    }
+
     fn set_speed(&mut self, speed: f64) {
         self.speed = speed;
         {
@@ -968,20 +1086,11 @@ impl Engine {
         match (&mut self.track, &mut self.skip) {
             (Some(track), Some(Skip::Into(start, _))) => match track.decoder.seek(*start) {
                 Ok(reached) => {
-                    if let Some(resampler) = &mut track.resampler {
-                        resampler.reset();
-                    }
-                    (*start, track.finished) = (reached, false);
-                    track.lead_trim = track
-                        .lead_trim
-                        .is_some()
-                        .then(|| LeadTrim::new(speed, track.output_rate()));
-                    track.all_silent = false;
-                    track.trimmed = false;
+                    let trimming = track.lead_trim.is_some();
+                    track.rewind();
+                    *start = reached;
+                    track.lead_trim = trimming.then(|| LeadTrim::new(speed, track.output_rate()));
                     track.spilled = false;
-                    track.skip_frames = 0;
-                    track.deck = None;
-                    track.decoded_frames = None;
                     track.decoder.set_speed(speed);
                     track.speed = speed;
                     self.shared.output.lock().unwrap().speed = speed;

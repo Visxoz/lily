@@ -54,6 +54,8 @@ pub(super) struct Output {
     pub(super) next_warp: Option<Warp>,
     /// Song seconds a second of the queue holds, the speed it was stretched to.
     pub(super) speed: f64,
+    /// The frame where an A-B loop's jump back sits in the queue, and the song time it lands on.
+    pub(super) loop_back: Option<(u64, f64)>,
 }
 
 /// The current track's frames `from..until` played along `curve`.
@@ -81,6 +83,11 @@ impl Output {
         if self.rate == 0 {
             return self.base_secs;
         }
+        if let Some((at, base)) = self.loop_back
+            && played >= at
+        {
+            return base + self.speed * (played - at) as f64 / self.rate as f64;
+        }
         let song = self
             .warp
             .as_ref()
@@ -93,6 +100,7 @@ impl Output {
         self.base_secs = base_secs;
         self.frames_played = 0;
         self.switch_at = None;
+        self.loop_back = None;
         self.warp = None;
         self.next_warp = None;
         // What follows a seek or load fades in, from no limiting.
@@ -112,6 +120,18 @@ impl Output {
     /// correction when they cross into it, which then counts from its start.
     fn played(&mut self, frames: u64) -> Option<f32> {
         self.frames_played += frames;
+        if let Some((at, base)) = self.loop_back
+            && self.frames_played >= at
+        {
+            self.frames_played -= at;
+            self.base_secs = base;
+            self.loop_back = None;
+            self.warp = None;
+            // Queued after the jump, so it counts from it too.
+            if let Some(switch) = &mut self.switch_at {
+                *switch = switch.saturating_sub(at);
+            }
+        }
         self.fold_warp();
         let at = self.switch_at?;
         if self.frames_played < at {
@@ -536,6 +556,19 @@ mod tests {
         out.next_base_secs = 1.5;
         assert_eq!(out.played(24_000), Some(0.5));
         assert_eq!(out.position(), 2.0);
+    }
+
+    #[test]
+    fn counts_from_a_loops_start_once_its_jump_is_heard() {
+        let mut out = output();
+        out.loop_back = Some((48_000, 3.0));
+        out.switch_at = Some(96_000);
+        assert_eq!(out.position_at(48_000 + 24_000), 3.5, "past the jump");
+        assert_eq!(out.played(24_000), None);
+        assert_eq!(out.played(48_000), None);
+        assert_eq!(out.loop_back, None);
+        assert_eq!((out.frames_played, out.switch_at), (24_000, Some(48_000)));
+        assert_eq!(out.position(), 3.5);
     }
 
     #[test]

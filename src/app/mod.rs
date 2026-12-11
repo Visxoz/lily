@@ -345,6 +345,7 @@ impl App {
                     ("next-failed", if dropped { "dropped" } else { "" }.into())
                 }
                 PlayerEvent::Ended => ("ended", String::new()),
+                PlayerEvent::LoopDropped => ("loop-dropped", String::new()),
                 PlayerEvent::Error(e) => ("error", e),
                 PlayerEvent::Dropped(e) => ("dropped", e),
                 PlayerEvent::Unplugged => ("unplugged", String::new()),
