@@ -89,6 +89,8 @@ pub(super) struct Playback {
     pub(super) started: bool,
     pub(super) duration: f64,
     pub(super) failures: u32,
+    /// The song the user last chose, which a dislike found later never skips.
+    pub(super) picked: String,
     pub(super) prefetched: HashMap<String, (ResolvedStream, Instant)>,
     pub(super) prefetching: HashSet<String>,
     pub(super) extending: bool,
@@ -214,6 +216,7 @@ impl Playback {
     /// forgotten, and a drop may carry on again.
     pub(super) fn chosen(&mut self, id: &str) {
         self.failures = 0;
+        id.clone_into(&mut self.picked);
         crate::streams::forget_refusal(id);
         if let Some((.., carried)) = &mut self.reopen {
             *carried = false;
@@ -335,6 +338,8 @@ pub(super) struct State {
     /// Bumped as the playing song changes or is rated, so a rating fetched
     /// before then is not shown.
     pub(super) rating_generation: u64,
+    /// Ratings set or read fresh this session, ahead of what a row's list said.
+    pub(super) ratings: Ratings,
     /// The song being saved to a playlist, and the playlists offered.
     pub(super) saving: Option<(String, Vec<api::PlaylistOption>)>,
     /// Bumped by each song menu asking whether its song is in the library,
@@ -548,27 +553,49 @@ impl State {
         }
     }
 
-    /// True when blocked artists, blocked songs or the explicit filter skip `track`.
-    pub(super) fn leaves_out(&self, track: &Track) -> bool {
-        self.settings.blocked_artists.has(track)
-            || self.settings.blocked_songs.has(track)
-            || self.settings.explicit_filter.skips(track)
+    pub(super) fn skips_disliked(&self, track: &Track) -> bool {
+        skips_disliked(&self.settings, &self.ratings, track)
     }
 
-    /// Drops tracks skipped by artist/song blocks or explicit filter, sparing `chosen`.
+    pub(super) fn leaves_out(&self, track: &Track) -> bool {
+        leaves_out(&self.settings, &self.ratings, track)
+    }
+
+    /// Drops tracks skipped by artist/song blocks, explicit filter or dislikes, sparing `chosen`.
     pub(super) fn filter_queue_tracks(
         &self,
         tracks: &mut Vec<Track>,
         chosen: Option<usize>,
     ) -> Option<usize> {
-        filter_tracks(
+        let chosen = filter_tracks(
             tracks,
             chosen,
             &self.settings.blocked_artists,
             &self.settings.blocked_songs,
             self.settings.explicit_filter,
-        )
+        );
+        if !self.settings.skip_disliked {
+            return chosen;
+        }
+        settings::leave_out_matching(tracks, chosen, |t| self.skips_disliked(t))
     }
+}
+
+/// Song ID to rating.
+pub(super) type Ratings = HashMap<String, api::Rating>;
+
+/// Disliked and set to be skipped; this session's `ratings` beat the list's.
+pub(super) fn skips_disliked(settings: &Settings, ratings: &Ratings, track: &Track) -> bool {
+    settings.skip_disliked
+        && ratings.get(&track.id).copied().unwrap_or(track.rating) == api::Rating::Dislike
+}
+
+/// True when blocked artists, blocked songs, the explicit filter or a dislike skip `track`.
+pub(super) fn leaves_out(settings: &Settings, ratings: &Ratings, track: &Track) -> bool {
+    settings.blocked_artists.has(track)
+        || settings.blocked_songs.has(track)
+        || settings.explicit_filter.skips(track)
+        || skips_disliked(settings, ratings, track)
 }
 
 /// Filters `tracks` by blocked artists, blocked songs and explicit mode, sparing `chosen`.

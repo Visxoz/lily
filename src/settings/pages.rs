@@ -183,7 +183,7 @@ fn header_alike(a: &Header, b: &Header) -> bool {
         && aa == ab
 }
 
-// Compares every kept track field without cloning, ignoring `set_video_id`.
+// Compares every kept track field without cloning, ignoring the unsaved `set_video_id`.
 fn track_alike(a: &Track, b: &Track) -> bool {
     let Track {
         id: ia,
@@ -198,6 +198,7 @@ fn track_alike(a: &Track, b: &Track) -> bool {
         explicit: exa,
         episode: epa,
         set_video_id: _,
+        rating: ra,
     } = a;
     let Track {
         id: ib,
@@ -212,6 +213,7 @@ fn track_alike(a: &Track, b: &Track) -> bool {
         explicit: exb,
         episode: epb,
         set_video_id: _,
+        rating: rb,
     } = b;
     ia == ib
         && ta == tb
@@ -224,6 +226,7 @@ fn track_alike(a: &Track, b: &Track) -> bool {
         && ua == ub
         && exa == exb
         && epa == epb
+        && ra == rb
 }
 
 fn section_alike(a: &Section, b: &Section) -> bool {

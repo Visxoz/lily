@@ -213,6 +213,8 @@ export component AppWindow inherits Window {
 
     in-out property <bool> sidebar-collapsed;
     in property <[CardItem]> library;
+    /// Why the sidebar's playlists didn't load, or empty.
+    in property <string> library-error;
     in-out property <bool> panel-open;
     in-out property <int> panel-tab;
     in property <[QueueItem]> queue;
@@ -250,6 +252,7 @@ export component AppWindow inherits Window {
     /// The index of how long a play must be heard to count: 10, 30 or 60 s.
     in property <int> play-counts-after;
     in property <bool> rating-buttons;
+    in property <bool> skip-disliked;
     /// 0 low, 1 normal, 2 high.
     in property <int> quality: 2;
     in property <int> metered-quality;
@@ -444,6 +447,8 @@ export component AppWindow inherits Window {
     callback set-play-counts-after(index: int);
     callback toast-acted();
     callback set-rating-buttons(value: bool);
+    callback set-skip-disliked(value: bool);
+    callback retry-library();
     callback set-quality(value: int);
     callback set-metered-quality(value: int);
     callback set-crossfade(value: bool);
@@ -1034,6 +1039,8 @@ export component AppWindow inherits Window {
                     sidebar-collapsed: root.sidebar-collapsed;
                     nav-current: root.nav-current;
                     library: root.library;
+                    library-error: root.library-error;
+                    retry-library => { root.retry-library(); }
                     sign-in-open <=> root.sign-in-open;
                     toggle-sidebar => { root.toggle-sidebar(); }
                     go(nav) => { root.go(nav); }
@@ -1265,6 +1272,8 @@ export component AppWindow inherits Window {
             set-play-counts-after(i) => { root.set-play-counts-after(i); }
             rating-buttons: root.rating-buttons;
             set-rating-buttons(v) => { root.set-rating-buttons(v); }
+            skip-disliked: root.skip-disliked;
+            set-skip-disliked(v) => { root.set-skip-disliked(v); }
             set-discord(v) => { root.set-discord(v); }
             set-discord-display(i) => { root.set-discord-display(i); }
             toggle-discord-show-paused(v) => { root.toggle-discord-show-paused(v); }

@@ -240,18 +240,47 @@ impl App {
         self.state.borrow().queue.current().map(|t| t.id.clone())
     }
 
-    fn set_playing_rating_if_changed(&self, value: i32) {
-        let ui = self.ui();
-        let global = ui.global::<ApiGlobal>();
-        if global.get_playing_rating() != value {
-            global.set_playing_rating(value);
+    /// Records `id`'s rating, or forgets it for `None`, and redraws what shows it.
+    fn set_rating(&self, id: &str, rating: Option<Rating>) {
+        let changed = {
+            let ratings = &mut self.state.borrow_mut().ratings;
+            match rating {
+                Some(r) => ratings.insert(id.to_owned(), r) != Some(r),
+                None => ratings.remove(id).is_some(),
+            }
+        };
+        if changed {
+            self.redraw_ratings();
         }
     }
 
-    /// Resets the shown rating immediately while the actual rating lookup is deferred.
+    fn redraw_ratings(&self) {
+        let ui = self.ui();
+        let global = ui.global::<ApiGlobal>();
+        global.set_ratings_revision(global.get_ratings_revision().wrapping_add(1));
+    }
+
+    /// Forgets every rating, as they were another account's.
+    pub(super) fn clear_ratings(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.ratings.clear();
+            state.ratings.shrink_to_fit();
+        }
+        self.redraw_ratings();
+    }
+
+    /// From Settings: turned on, disliked songs already queued go too.
+    pub(super) fn set_skip_disliked(self: &Rc<Self>, on: bool) {
+        self.update_settings(|s| s.skip_disliked = on);
+        if on {
+            self.leave_out(|t| self.state.borrow().skips_disliked(t));
+        }
+    }
+
+    /// Drops a rating lookup still on its way, as the song changed.
     pub(super) fn reset_rating(&self) {
         self.state.borrow_mut().rating_generation += 1;
-        self.set_playing_rating_if_changed(0);
     }
 
     pub(super) fn load_rating(self: &Rc<Self>, id: String) {
@@ -260,20 +289,43 @@ impl App {
             state.rating_generation += 1;
             state.signed_in.then_some(state.rating_generation)
         };
-        self.set_playing_rating_if_changed(0);
         let Some(generation) = generation else {
             return;
         };
         let api = self.api.clone();
-        self.spawn(async move { api.rating(&id).await }, move |app, result| {
-            if app.state.borrow().rating_generation != generation {
-                return;
-            }
-            match result {
-                Ok(rating) => app.set_playing_rating_if_changed(rating.index()),
-                Err(e) => log::debug!("could not load the song's rating: {e}"),
-            }
-        });
+        let asked = id.clone();
+        self.spawn(
+            async move { api.rating(&asked).await },
+            move |app, result| {
+                if app.state.borrow().rating_generation != generation {
+                    return;
+                }
+                let rating = match result {
+                    Ok(rating) => rating,
+                    Err(e) => {
+                        log::debug!("could not load the song's rating: {e}");
+                        return;
+                    }
+                };
+                let (keep, skip) = {
+                    let state = app.state.borrow();
+                    let listed = state.queue.current().map(|t| t.rating);
+                    (
+                        // Only kept when its list was wrong, so the map stays small.
+                        listed != Some(rating) || state.ratings.contains_key(&id),
+                        rating == Rating::Dislike
+                            && state.settings.skip_disliked
+                            && state.playback.picked != id,
+                    )
+                };
+                if keep {
+                    app.set_rating(&id, Some(rating));
+                }
+                if skip {
+                    app.leave_out_and_skip(|t| t.id == id);
+                }
+            },
+        );
     }
 
     /// Blocks or unblocks a single song, purging future queue copies and skipping if playing.
@@ -289,26 +341,26 @@ impl App {
         }
     }
 
-    /// Rating the playing song as it already is takes that back. Disliking it
-    /// skips it. The UI offers this only when signed in.
-    pub(super) fn rate(self: &Rc<Self>, id: String, rating: Rating) {
-        let ui = self.ui();
-        let global = ui.global::<ApiGlobal>();
-        let playing = self.playing_id().as_deref() == Some(id.as_str());
-        let before = if playing {
-            Rating::from_index(global.get_playing_rating())
-        } else {
-            Rating::None
-        };
+    /// Rating a song as it already is, `before`, takes that back. Disliking the
+    /// playing song skips it. The UI offers this only when signed in.
+    pub(super) fn rate(self: &Rc<Self>, id: String, rating: Rating, before: Rating) {
         let rating = if rating == before {
             Rating::None
         } else {
             rating
         };
-        if playing {
-            self.state.borrow_mut().rating_generation += 1;
-            global.set_playing_rating(rating.index());
-            if rating == Rating::Dislike {
+        let undo = {
+            let mut state = self.state.borrow_mut();
+            // A lookup on its way would show the old rating.
+            state.rating_generation += 1;
+            state.ratings.get(&id).copied()
+        };
+        self.set_rating(&id, Some(rating));
+        if rating == Rating::Dislike {
+            if self.state.borrow().settings.skip_disliked {
+                self.leave_out(|t| t.id == id);
+            }
+            if self.playing_id().as_deref() == Some(id.as_str()) {
                 self.skip_past(&id);
             }
         }
@@ -331,13 +383,9 @@ impl App {
                     });
                 }
                 Err(e) => {
-                    // Undone on the player, unless it has moved on.
-                    let ui = app.ui();
-                    let global = ui.global::<ApiGlobal>();
-                    if app.playing_id().as_deref() == Some(id.as_str())
-                        && global.get_playing_rating() == rating.index()
-                    {
-                        global.set_playing_rating(before.index());
+                    // Undone, unless rated again meanwhile.
+                    if app.state.borrow().ratings.get(&id) == Some(&rating) {
+                        app.set_rating(&id, undo);
                     }
                     app.toast(tr!("Couldn't rate the song: {}", e));
                 }

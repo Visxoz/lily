@@ -53,6 +53,10 @@ pub struct Track {
     /// as it means nothing elsewhere.
     #[serde(skip)]
     pub set_video_id: Option<String>,
+    /// How the account rated it, as the row's list said. Saved only when set;
+    /// this session's ratings take over from it.
+    #[serde(default, skip_serializing_if = "super::Rating::is_none")]
+    pub rating: super::Rating,
 }
 
 /// What only an episode has; boxed, as songs far outnumber episodes.
@@ -921,6 +925,13 @@ mod tests {
         let saved = serde_json::to_string(&track).unwrap();
         assert!(!saved.contains("upload"), "files stay as they were");
         assert!(!saved.contains("episode"));
+        assert!(!saved.contains("rating"));
+        track.rating = crate::api::Rating::Like;
+        let saved = serde_json::to_string(&track).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Track>(&saved).unwrap().rating,
+            track.rating
+        );
     }
 
     #[test]

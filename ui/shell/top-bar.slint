@@ -137,6 +137,7 @@ export component SearchBox inherits Rectangle {
     if input.text != "": IconButton {
         x: parent.width - self.width - 8px;
         icon: Icons.close;
+        accessible-label: @tr("Clear");
         clicked => {
             input.text = "";
             root.edited("");
@@ -210,6 +211,7 @@ export component SearchBox inherits Rectangle {
                 enabled: root.show-recent;
                 icon: Icons.close;
                 icon-size: 16px;
+                accessible-label: @tr("Remove");
                 clicked => { root.forget(choice); }
             }
         }
@@ -261,6 +263,7 @@ export component TopBar inherits Rectangle {
         color: Theme.text;
         background: Theme.control;
         enabled: root.can-back;
+        accessible-label: @tr("Back");
         clicked => { root.back(); }
     }
 
@@ -271,6 +274,7 @@ export component TopBar inherits Rectangle {
         color: Theme.text;
         background: Theme.control;
         enabled: root.can-forward;
+        accessible-label: @tr("Forward");
         clicked => { root.forward(); }
     }
 
@@ -286,6 +290,7 @@ export component TopBar inherits Rectangle {
             color: root.nav-current == "home" ? Theme.text : Theme.text-secondary;
             background: Theme.control;
             hover-background: Theme.control-hover;
+            accessible-label: @tr("Home");
             clicked => { root.go("home"); }
         }
 

@@ -150,6 +150,7 @@ impl App {
                             state.page_cache.shrink_to_fit();
                             state.home_chips = Vec::new();
                         }
+                        app.clear_ratings();
                         // Cancel any upload started under the previous account.
                         app.cancel_upload();
                         // Its token would go with this account's cookie.
@@ -324,18 +325,29 @@ impl App {
             state.library_generation += 1;
             state.library_generation
         };
+        // Cleared as it tries again, so Retry shows it did something.
+        self.ui().set_library_error(SharedString::new());
         self.spawn(
             async move { api.library_playlists().await },
-            move |app, result| match result {
-                Ok(cards)
-                    if app.state.borrow().account == account
-                        && app.state.borrow().library_generation == generation =>
-                {
-                    app.show_library(cards.clone());
-                    app.spawn(async move { settings::save_library(&cards) }, |_, ()| {});
+            move |app, result| {
+                let current = {
+                    let state = app.state.borrow();
+                    state.account == account && state.library_generation == generation
+                };
+                if !current {
+                    return;
                 }
-                Ok(_) => {}
-                Err(e) => log::warn!("{e}"),
+                match result {
+                    Ok(cards) => {
+                        app.show_library(cards.clone());
+                        app.spawn(async move { settings::save_library(&cards) }, |_, ()| {});
+                    }
+                    Err(e) => {
+                        log::warn!("{e}");
+                        app.ui()
+                            .set_library_error(tr!("Couldn't load your playlists: {}", e).into());
+                    }
+                }
             },
         );
     }
@@ -594,6 +606,7 @@ impl App {
             // load local playlists on sign-out since signed-in startup skips them
             state.local_library = settings::LocalLibrary::load();
         }
+        self.clear_ratings();
         crate::streams::evict_solver();
         crate::streams::evict_po_tokens();
         crate::streams::evict_player();

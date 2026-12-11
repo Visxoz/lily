@@ -66,6 +66,7 @@ impl App {
                 .unwrap_or_default() as i32,
         );
         ui.set_rating_buttons(settings.rating_buttons);
+        ui.set_skip_disliked(settings.skip_disliked);
         ui.set_quality(settings.quality.index());
         // 0 for the same, then each quality.
         ui.set_metered_quality(settings.metered_quality.map_or(0, |q| q.index() + 1));

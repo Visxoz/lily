@@ -635,6 +635,8 @@ pub struct Settings {
     #[serde(deserialize_with = "play_counts_after")]
     pub play_counts_after: u32,
     pub rating_buttons: bool,
+    /// Songs the account disliked are left out of the queue unless picked.
+    pub skip_disliked: bool,
     pub shuffle: bool,
     /// Shuffle with recommended tracks mixed in; a kind of shuffle, so it
     /// goes off with it.
@@ -1060,6 +1062,7 @@ impl Default for Settings {
             history_paused: false,
             play_counts_after: DEFAULT_PLAY_COUNT_SECS,
             rating_buttons: true,
+            skip_disliked: true,
             shuffle: false,
             smart_shuffle: false,
             repeat: 0,

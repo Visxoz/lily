@@ -9,7 +9,7 @@ use serde_json::value::RawValue;
 use time::OffsetDateTime;
 
 use super::{
-    ArtistRef, Card, CardKind, Episode, Track, UPLOADED_ALBUM, UPLOADED_ARTIST,
+    ArtistRef, Card, CardKind, Episode, Rating, Track, UPLOADED_ALBUM, UPLOADED_ARTIST,
     convert::{CARD_THUMB, ROW_THUMB, fit_thumb},
     format::{self, songs},
 };
@@ -597,6 +597,40 @@ pub struct ListItem {
     pub thumbnail: ThumbnailRenderer,
     pub index: Runs,
     pub navigation_endpoint: Navigation,
+    pub menu: LikeMenu,
+}
+
+/// A song's menu, read only for its like button.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LikeMenu {
+    menu_renderer: LikeMenuRenderer,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LikeMenuRenderer {
+    top_level_buttons: Vec<LikeButton>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LikeButton {
+    like_button_renderer: Option<LikeStatus>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LikeStatus {
+    like_status: String,
+}
+
+impl LikeMenu {
+    pub fn rating(&self) -> Rating {
+        let buttons = &self.menu_renderer.top_level_buttons;
+        (buttons.iter().find_map(|b| b.like_button_renderer.as_ref()))
+            .map_or(Rating::None, |b| Rating::from_status(&b.like_status))
+    }
 }
 
 impl ListItem {
@@ -673,6 +707,7 @@ impl ListItem {
             explicit: is_explicit(&self.badges),
             set_video_id: Some(self.playlist_item_data.playlist_set_video_id.clone())
                 .filter(|id| !id.is_empty()),
+            rating: self.menu.rating(),
         })
     }
 
@@ -1275,6 +1310,25 @@ mod tests {
         assert_eq!(track.track_nr, Some(4));
         assert!(!track.video);
         assert_eq!(track.set_video_id.as_deref(), Some("56B4"));
+        assert_eq!(track.rating, Rating::None, "no like button, no rating");
+    }
+
+    #[test]
+    fn reads_a_rows_like_button() {
+        let row = |status: &str| {
+            format!(
+                r#"{{"playlistItemData":{{"videoId":"TjsfgUkT0eg"}},"menu":{{"menuRenderer":{{
+                "topLevelButtons":[{{"buttonRenderer":{{}}}},
+                {{"likeButtonRenderer":{{"likeStatus":"{status}"}}}}]}}}}}}"#
+            )
+        };
+        let rating = |status| {
+            let item: ListItem = serde_json::from_str(&row(status)).unwrap();
+            item.track().unwrap().rating
+        };
+        assert_eq!(rating("LIKE"), Rating::Like);
+        assert_eq!(rating("DISLIKE"), Rating::Dislike);
+        assert_eq!(rating("INDIFFERENT"), Rating::None);
     }
 
     #[test]

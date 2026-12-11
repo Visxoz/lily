@@ -221,8 +221,10 @@ export component Sidebar inherits Rectangle {
     in property <bool> sidebar-collapsed;
     in property <string> nav-current;
     in property <[CardItem]> library;
+    in property <string> library-error;
     in-out property <bool> sign-in-open;
     callback toggle-sidebar();
+    callback retry-library();
     callback go(nav: string);
 
     property <bool> wide: self.width > 200px;
@@ -287,6 +289,29 @@ export component Sidebar inherits Rectangle {
                 width: parent.width - 16px;
                 height: 1px;
                 background: Theme.divider;
+            }
+        }
+
+        // Only wide, as collapsed there's no room for the words.
+        if Api.signed-in && root.wide && root.library-error != "": HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 6px;
+            spacing: 8px;
+            height: 44px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.library-error;
+                overflow: elide;
+                vertical-alignment: center;
+                font-size: 13px;
+                color: Theme.text-secondary;
+            }
+
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Retry");
+                small: true;
+                clicked => { root.retry-library(); }
             }
         }
 

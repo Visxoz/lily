@@ -338,17 +338,20 @@ export component PlayerBar inherits Rectangle {
             }
 
             if !Api.playing-local && root.has-track && Api.signed-in && root.rating-buttons: HorizontalLayout {
+                property <int> rating: Api.rating-of(Api.playing-id, Api.playing-rating);
                 cross-axis-alignment: center;
                 IconButton {
-                    icon: Api.playing-rating == 2 ? Icons.thumb-down-filled : Icons.thumb-down;
-                    color: Api.playing-rating == 2 ? Theme.text : Theme.text-secondary;
-                    clicked => { Api.rate(Api.playing-id, 2); }
+                    icon: parent.rating == 2 ? Icons.thumb-down-filled : Icons.thumb-down;
+                    color: parent.rating == 2 ? Theme.text : Theme.text-secondary;
+                    accessible-label: parent.rating == 2 ? @tr("Remove dislike") : @tr("Dislike");
+                    clicked => { Api.rate(Api.playing-id, 2, parent.rating); }
                 }
 
                 IconButton {
-                    icon: Api.playing-rating == 1 ? Icons.thumb-up-filled : Icons.thumb-up;
-                    color: Api.playing-rating == 1 ? Theme.text : Theme.text-secondary;
-                    clicked => { Api.rate(Api.playing-id, 1); }
+                    icon: parent.rating == 1 ? Icons.thumb-up-filled : Icons.thumb-up;
+                    color: parent.rating == 1 ? Theme.text : Theme.text-secondary;
+                    accessible-label: parent.rating == 1 ? @tr("Remove from liked songs") : @tr("Like");
+                    clicked => { Api.rate(Api.playing-id, 1, parent.rating); }
                 }
             }
         }
@@ -368,6 +371,7 @@ export component PlayerBar inherits Rectangle {
             IconButton {
                 icon: root.smart-shuffle ? Icons.sparkle : Icons.shuffle;
                 active: root.shuffle;
+                accessible-label: @tr("Shuffle");
                 clicked => { root.toggle-shuffle(); }
             }
 
@@ -375,6 +379,7 @@ export component PlayerBar inherits Rectangle {
                 icon: root.np-podcast ? Icons.replay-15 : Icons.previous;
                 icon-size: 22px;
                 enabled: root.has-track;
+                accessible-label: root.np-podcast ? @tr("Back 15 seconds") : @tr("Previous");
                 clicked => {
                     if root.np-podcast {
                         root.skip-by(-15);
@@ -403,6 +408,7 @@ export component PlayerBar inherits Rectangle {
                 icon: root.np-podcast ? Icons.forward-30 : Icons.next;
                 icon-size: 22px;
                 enabled: root.has-track;
+                accessible-label: root.np-podcast ? @tr("Forward 30 seconds") : @tr("Next");
                 clicked => {
                     if root.np-podcast {
                         root.skip-by(30);
@@ -415,6 +421,7 @@ export component PlayerBar inherits Rectangle {
             IconButton {
                 icon: root.repeat-mode == 2 ? Icons.repeat-one : Icons.repeat;
                 active: root.repeat-mode != 0;
+                accessible-label: @tr("Repeat");
                 clicked => { root.cycle-repeat(); }
             }
         }
@@ -536,23 +543,27 @@ export component PlayerBar inherits Rectangle {
         if !Api.playing-local && root.has-track: MinorButton {
             icon: Api.playing-downloaded ? Icons.downloaded : Icons.download;
             active: Api.playing-downloaded;
+            accessible-label: @tr("Download");
             clicked => { Api.download(Api.playing-id, false); }
         }
 
         sleep-button := MinorButton {
             icon: Icons.bedtime;
             active: root.sleep-minutes != 0;
+            accessible-label: @tr("Sleep timer");
             clicked => { sleep-menu.show(); }
         }
 
         MinorButton {
             icon: Icons.mini-player;
             active: root.mini-open;
+            accessible-label: @tr("Mini player");
             clicked => { root.toggle-mini-player(); }
         }
 
         MinorButton {
             icon: root.full-player ? Icons.fullscreen-exit : Icons.fullscreen;
+            accessible-label: @tr("Full player");
             clicked => { root.full-player = !root.full-player; }
         }
 
@@ -565,6 +576,7 @@ export component PlayerBar inherits Rectangle {
             icon-size: 20px;
             color: Theme.text;
             active: root.lyrics-active;
+            accessible-label: (root.np-podcast || root.has-chapters) ? @tr("Chapters") : @tr("Lyrics");
             clicked => { root.open-panel(1); }
         }
 
@@ -573,11 +585,13 @@ export component PlayerBar inherits Rectangle {
             icon-size: 20px;
             color: Theme.text;
             active: root.queue-active;
+            accessible-label: @tr("Queue");
             clicked => { root.open-panel(0); }
         }
 
         IconButton {
             icon: root.muted || root.volume == 0 ? Icons.volume-off : root.volume < 0.5 ? Icons.volume-low : Icons.volume;
+            accessible-label: root.muted ? @tr("Unmute") : @tr("Mute");
             clicked => { root.toggle-mute(); }
         }
 

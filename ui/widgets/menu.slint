@@ -93,6 +93,8 @@ export component LibraryEntry inherits VerticalLayout {
 /// `Api.ask-song-library` as it opens.
 export component SongAccountEntries inherits VerticalLayout {
     in property <string> song;
+    /// `Api.rating-of`'s for the song.
+    in property <int> rating;
     /// Off for the song playing.
     in property <bool> can-clear-rating: true;
     /// `Api.pin-label`'s for the song, asked for as the menu opens.
@@ -101,23 +103,23 @@ export component SongAccountEntries inherits VerticalLayout {
     MenuDivider { }
 
     MenuEntry {
-        text: Api.rating-of(root.song) == 1 ? @tr("Remove from liked songs") : @tr("Like");
-        icon: Api.rating-of(root.song) == 1 ? Icons.thumb-up-filled : Icons.thumb-up;
-        active: Api.rating-of(root.song) == 1;
-        activated => { Api.rate(root.song, 1); }
+        text: root.rating == 1 ? @tr("Remove from liked songs") : @tr("Like");
+        icon: root.rating == 1 ? Icons.thumb-up-filled : Icons.thumb-up;
+        active: root.rating == 1;
+        activated => { Api.rate(root.song, 1, root.rating); }
     }
 
     MenuEntry {
-        text: Api.rating-of(root.song) == 2 ? @tr("Remove dislike") : @tr("Dislike");
-        icon: Api.rating-of(root.song) == 2 ? Icons.thumb-down-filled : Icons.thumb-down;
-        active: Api.rating-of(root.song) == 2;
-        activated => { Api.rate(root.song, 2); }
+        text: root.rating == 2 ? @tr("Remove dislike") : @tr("Dislike");
+        icon: root.rating == 2 ? Icons.thumb-down-filled : Icons.thumb-down;
+        active: root.rating == 2;
+        activated => { Api.rate(root.song, 2, root.rating); }
     }
 
     if root.can-clear-rating: MenuEntry {
         text: @tr("Remove rating");
         icon: Icons.close;
-        activated => { Api.rate(root.song, 0); }
+        activated => { Api.rate(root.song, 0, root.rating); }
     }
 
     LibraryEntry {

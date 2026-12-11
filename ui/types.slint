@@ -23,6 +23,8 @@ export struct TrackItem {
     listened: bool,
     /// Picked in page multi-select mode.
     selected: bool,
+    /// As the page's list rated it: 0 none, 1 like, 2 dislike.
+    rating: int,
 }
 
 export struct CardItem {
@@ -86,6 +88,8 @@ export struct QueueItem {
     selected: bool,
     local: bool,
     downloaded: bool,
+    /// As its list rated it, like `TrackItem`'s.
+    rating: int,
 }
 
 /// A song, playlist or artist on the side panel's Related tab; a shelf's first
@@ -170,9 +174,13 @@ export global Api {
     /// The page's next step waits for a row near its end, so rows with art
     /// ask too.
     in property <bool> more-paused;
-    /// Likes (1) or dislikes (2) a song, or takes that back if it had it;
-    /// 0 removes either.
-    callback rate(id: string, rating: int);
+    /// Likes (1) or dislikes (2) a song shown as rated `before`, or takes that
+    /// back if it had it; 0 removes either.
+    callback rate(id: string, rating: int, before: int);
+    /// A rating set this session, or -1 for none; `revision` only reruns it.
+    pure callback rated(id: string, revision: int) -> int;
+    /// Bumped as `rated` changes.
+    in property <int> ratings-revision;
     callback save-to-playlist(id: string);
     /// A song menu opening asks whether its song is in the library; the
     /// answer lands in `library-song` and `library-song-state`.
@@ -184,9 +192,9 @@ export global Api {
     /// Moves song `from` of the page's own playlist, the song `id`, to `to`.
     callback move-track(from: int, to: int, id: string);
     in property <bool> signed-in;
-    /// How the account rated the playing song: 0 none, 1 like, 2 dislike.
-    in property <int> playing-rating;
     in property <string> playing-id;
+    /// As the playing song's list rated it, like `TrackItem`'s.
+    in property <int> playing-rating;
     in property <bool> playing-local;
     in property <bool> playing-downloaded;
     /// The playing song's most replayed curve as path commands in a 100 by 1
@@ -241,9 +249,10 @@ export global Api {
     callback scroll-letter(fraction: float) -> string;
     callback retry-chapters();
 
-    /// The rating known for `id`: only the playing song's is.
-    public pure function rating-of(id: string) -> int {
-        id == root.playing-id ? root.playing-rating : 0
+    /// How the account rated `id`: 0 none, 1 like, 2 dislike; `listed` is its row's.
+    public pure function rating-of(id: string, listed: int) -> int {
+        let rated = root.rated(id, root.ratings-revision);
+        rated >= 0 ? rated : listed
     }
 
     public pure function library-state-of(id: string) -> int {

@@ -161,8 +161,13 @@ macro_rules! mask {
             ",",
             mask!(play_nav),
             ".",
-            mask!(watch_track_ep)
+            mask!(watch_track_ep),
+            ",",
+            mask!(like_status)
         )
+    };
+    (like_status) => {
+        "menu.menuRenderer.topLevelButtons.likeButtonRenderer.likeStatus"
     };
     (list_item) => {
         concat!(
@@ -446,7 +451,9 @@ macro_rules! mask {
             ",",
             mask!(thumbs),
             ",badges.musicInlineBadgeRenderer.icon.iconType,",
-            "navigationEndpoint.watchEndpoint.watchEndpointMusicSupportedConfigs.watchEndpointMusicConfig.musicVideoType)"
+            "navigationEndpoint.watchEndpoint.watchEndpointMusicSupportedConfigs.watchEndpointMusicConfig.musicVideoType,",
+            mask!(like_status),
+            ")"
         )
     };
     (panel_length) => {

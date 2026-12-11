@@ -86,6 +86,7 @@ export component TrackRow inherits Rectangle {
     property <bool> pressed-shift;
     /// YouTube's own actions, which a local file has none of.
     property <bool> youtube: Api.signed-in && !root.track.local;
+    property <int> rating: root.youtube ? Api.rating-of(root.track.id, root.track.rating) : 0;
     height: 56px;
     border-radius: 6px;
     background: root.dragged ? Theme.highlight
@@ -156,6 +157,7 @@ export component TrackRow inherits Rectangle {
 
         if root.youtube: SongAccountEntries {
             song: root.track.id;
+            rating: root.rating;
             can-clear-rating: root.track.id != Api.playing-id;
             pin-label: root.pin-label;
         }
@@ -388,6 +390,12 @@ export component TrackRow inherits Rectangle {
                     if root.track.listened: Icon {
                         y: (parent.height - self.height) / 2;
                         path: Icons.check;
+                        size: 14px;
+                        color: Theme.accent;
+                    }
+                    if root.rating == 1: Icon {
+                        y: (parent.height - self.height) / 2;
+                        path: Icons.thumb-up-filled;
                         size: 14px;
                         color: Theme.accent;
                     }

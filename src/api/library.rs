@@ -14,7 +14,7 @@ const PLAYLIST_UNCHANGED: &str = "YouTube didn't change the playlist";
 /// Songs or actions YouTube takes in one playlist call.
 const PER_REQUEST: usize = 100;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Rating {
     #[default]
     None,
@@ -23,6 +23,10 @@ pub enum Rating {
 }
 
 impl Rating {
+    pub fn is_none(&self) -> bool {
+        *self == Rating::None
+    }
+
     /// 0 none, 1 like, 2 dislike, as the UI has it.
     pub fn index(self) -> i32 {
         self as i32
@@ -32,6 +36,15 @@ impl Rating {
         match i {
             1 => Rating::Like,
             2 => Rating::Dislike,
+            _ => Rating::None,
+        }
+    }
+
+    /// From a like button's `likeStatus`.
+    pub fn from_status(status: &str) -> Self {
+        match status {
+            "LIKE" => Rating::Like,
+            "DISLIKE" => Rating::Dislike,
             _ => Rating::None,
         }
     }
@@ -601,11 +614,7 @@ fn parse_rating(json: &str) -> Rating {
         v.pointer("/playerOverlayRenderer/actions/0/likeButtonRenderer/likeStatus")?
             .as_str()
     });
-    match status {
-        Some("LIKE") => Rating::Like,
-        Some("DISLIKE") => Rating::Dislike,
-        _ => Rating::None,
-    }
+    status.map_or(Rating::None, Rating::from_status)
 }
 
 fn parse_playlists(json: &str) -> Option<Vec<PlaylistOption>> {

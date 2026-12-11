@@ -449,6 +449,7 @@ impl App {
                 searches: settings::Searches::load(),
                 smart: playback::smart_shuffle::Smart::default(),
                 rating_generation: 0,
+                ratings: HashMap::new(),
                 saving: None,
                 song_library_generation: 0,
                 song_library: None,

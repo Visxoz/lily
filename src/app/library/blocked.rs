@@ -261,7 +261,7 @@ impl App {
     }
 
     /// Removes every queued track matching `pred`, never the current one.
-    fn leave_out(self: &Rc<Self>, pred: impl Fn(&Track) -> bool) {
+    pub(super) fn leave_out(self: &Rc<Self>, pred: impl Fn(&Track) -> bool) {
         let rows = {
             let queue = &self.state.borrow().queue;
             let current = queue.current_index();

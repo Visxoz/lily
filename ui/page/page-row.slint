@@ -67,9 +67,7 @@ component SectionTitle inherits Rectangle {
             icon: Icons.add;
             size: 32px;
             icon-size: 20px;
-            accessible-role: button;
             accessible-label: @tr("New playlist");
-            accessible-action-default => { Api.header-action("new-playlist"); }
             clicked => { Api.header-action("new-playlist"); }
         }
 
@@ -77,9 +75,7 @@ component SectionTitle inherits Rectangle {
             icon: Icons.folder;
             size: 32px;
             icon-size: 20px;
-            accessible-role: button;
             accessible-label: @tr("New folder");
-            accessible-action-default => { Api.header-action("new-folder"); }
             clicked => { Api.header-action("new-folder"); }
         }
 
@@ -99,9 +95,7 @@ component SectionTitle inherits Rectangle {
             icon: Icons.add;
             size: 32px;
             icon-size: 20px;
-            accessible-role: button;
             accessible-label: @tr("New playlist");
-            accessible-action-default => { Api.header-action("new-playlist"); }
             clicked => { Api.header-action("new-playlist"); }
         }
 

@@ -76,6 +76,7 @@ export component Dialog inherits Rectangle {
                 IconButton {
                     icon: Icons.close;
                     icon-size: 20px;
+                    accessible-label: @tr("Close");
                     clicked => { root.close(); }
                 }
             }

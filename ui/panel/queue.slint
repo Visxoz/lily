@@ -166,6 +166,7 @@ export component QueueRow inherits Rectangle {
 
         if root.youtube: SongAccountEntries {
             song: root.item.id;
+            rating: Api.rating-of(root.item.id, root.item.rating);
             can-clear-rating: !root.item.current;
             pin-label: root.pin-label;
         }
@@ -311,6 +312,7 @@ export component QueueRow inherits Rectangle {
             icon: Icons.close;
             enabled: root.hot && !root.item.current;
             visible: self.enabled;
+            accessible-label: @tr("Remove from queue");
             clicked => { root.remove(); }
         }
 

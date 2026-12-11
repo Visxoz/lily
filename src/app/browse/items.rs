@@ -54,6 +54,7 @@ pub(in crate::app) fn track_item_with(
         episode_progress,
         listened: is_episode && episodes.is_listened(&track.id),
         selected: selected_keys.contains(track_select_key(track)),
+        rating: track.rating.index(),
     }
 }
 

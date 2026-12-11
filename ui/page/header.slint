@@ -98,15 +98,18 @@ component HeaderActions inherits HorizontalLayout {
     }
     if PageHeaderState.can-clear: HeaderIcon {
         icon: Icons.delete;
+        accessible-label: @tr("Clear Replay");
         clicked => { Api.header-action("clear-replay"); }
     }
     if PageHeaderState.can-radio: HeaderIcon {
         icon: Icons.radio;
+        accessible-label: @tr("Start radio");
         clicked => { Api.header-action("radio"); }
     }
     if PageHeaderState.can-download: HeaderIcon {
         icon: PageHeaderState.downloaded ? Icons.downloaded : Icons.download;
         active: PageHeaderState.downloaded;
+        accessible-label: @tr("Download");
         clicked => { Api.header-action("download"); }
     }
     if PageHeaderState.download-progress != "": Text {
@@ -122,9 +125,7 @@ component HeaderActions inherits HorizontalLayout {
     if PageHeaderState.can-save: HeaderIcon {
         icon: PageHeaderState.saved ? Icons.in-library : Icons.save-to-playlist;
         active: PageHeaderState.saved;
-        accessible-role: button;
         accessible-label: PageHeaderState.saved ? @tr("Remove from library") : @tr("Save to library");
-        accessible-action-default => { Api.header-action("save"); }
         clicked => { Api.header-action("save"); }
     }
     if PageHeaderState.can-subscribe: PillButton {
@@ -157,16 +158,12 @@ component HeaderActions inherits HorizontalLayout {
     }
     if PageHeaderState.can-manage-folder: HeaderIcon {
         icon: Icons.edit;
-        accessible-role: button;
         accessible-label: @tr("Rename");
-        accessible-action-default => { Api.header-action("folder-rename"); }
         clicked => { Api.header-action("folder-rename"); }
     }
     if PageHeaderState.can-manage-folder: HeaderIcon {
         icon: Icons.delete;
-        accessible-role: button;
         accessible-label: @tr("Delete folder");
-        accessible-action-default => { Api.header-action("folder-delete"); }
         clicked => { Api.header-action("folder-delete"); }
     }
     if PageHeaderState.is-podcast-show && PageHeaderState.can-sort-oldest: PillButton {
@@ -182,6 +179,7 @@ component HeaderActions inherits HorizontalLayout {
     }
     if PageHeaderState.can-share || PageHeaderState.can-dedup || Api.local-playlist: HeaderIcon {
         icon: Icons.more;
+        accessible-label: @tr("More");
         clicked => { root.more({ x: self.absolute-position.x, y: self.absolute-position.y + self.height }); }
     }
 }

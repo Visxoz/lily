@@ -23,7 +23,7 @@ use symphonia::core::{
 };
 
 use super::Song;
-use crate::api::{ArtistRef, Lyrics, Track};
+use crate::api::{ArtistRef, Lyrics, Rating, Track};
 
 /// What the decoders built in play.
 const EXTENSIONS: [&str; 9] = [
@@ -798,6 +798,7 @@ pub(super) fn song(
         explicit: false,
         episode: None,
         set_video_id: None,
+        rating: Rating::None,
     };
     Some(Song {
         by: album_artist.unwrap_or_else(|| track.artist_names()),

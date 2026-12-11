@@ -111,14 +111,12 @@ export component LyricsToggles inherits VerticalLayout {
         if root.has-options: IconButton {
             icon: Icons.tune;
             active: LyricsExtras.options;
-            accessible-role: button;
             accessible-label: @tr("Lyrics options");
             clicked => { LyricsExtras.options = !LyricsExtras.options; }
         }
         if LyricShare.available: IconButton {
             icon: Icons.share;
             active: LyricShare.picking || LyricShare.open;
-            accessible-role: button;
             accessible-label: @tr("Share lyrics");
             clicked => { LyricShare.toggle-picking(); }
         }

@@ -312,6 +312,9 @@ impl App {
         on!(on_toast_acted, |app| app.toast_acted());
         on!(on_set_rating_buttons, |app, value| app
             .update_settings(|s| s.rating_buttons = value));
+        on!(on_set_skip_disliked, |app, value| app
+            .set_skip_disliked(value));
+        on!(on_retry_library, |app| app.load_library());
         let extras = ui.global::<LyricsExtras>();
         on!(extras.on_cycle_translate, |app| app
             .cycle_lyrics_translation());
@@ -599,12 +602,21 @@ impl App {
             .block_label(
                 app.track_artist(section as usize, index as usize)
             ));
-        on!(api.on_rate, |app, id, rating| app
-            .rate(id.to_string(), Rating::from_index(rating)));
         on!(api.on_ask_song_library, |app, id| app
             .ask_song_library(id.to_string()));
         on!(api.on_toggle_song_library, |app, id| app
             .toggle_song_library(id.to_string()));
+        on!(api.on_rate, |app, id, rating, before| app.rate(
+            id.to_string(),
+            Rating::from_index(rating),
+            Rating::from_index(before)
+        ));
+        // Read by bindings as they draw, so it never waits on a borrow.
+        on!(api.on_rated, |app, id, _revision| {
+            let state = app.state.try_borrow().ok();
+            let rated = state.and_then(|s| s.ratings.get(id.as_str()).copied());
+            rated.map_or(-1, Rating::index)
+        });
         on!(api.on_save_to_playlist, |app, id| app
             .open_playlist_picker(id.to_string()));
         on!(on_rename_playlist, |app, id, name, description| app

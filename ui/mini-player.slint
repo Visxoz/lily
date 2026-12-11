@@ -139,6 +139,7 @@ export component MiniPlayer inherits Window {
                     icon: root.podcast ? Icons.replay-15 : Icons.previous;
                     icon-size: 20px;
                     enabled: root.has-track;
+                    accessible-label: root.podcast ? @tr("Back 15 seconds") : @tr("Previous");
                     clicked => {
                         if root.podcast {
                             root.skip-by(-15);
@@ -167,6 +168,7 @@ export component MiniPlayer inherits Window {
                     icon: root.podcast ? Icons.forward-30 : Icons.next;
                     icon-size: 20px;
                     enabled: root.has-track;
+                    accessible-label: root.podcast ? @tr("Forward 30 seconds") : @tr("Next");
                     clicked => {
                         if root.podcast {
                             root.skip-by(30);
@@ -195,6 +197,7 @@ export component MiniPlayer inherits Window {
             size: 28px;
             icon: Icons.open-full;
             icon-size: 16px;
+            accessible-label: @tr("Show Lily");
             clicked => { root.expand(); }
         }
 
@@ -202,6 +205,7 @@ export component MiniPlayer inherits Window {
             size: 28px;
             icon: Icons.close;
             icon-size: 16px;
+            accessible-label: @tr("Close");
             clicked => { root.dismiss(); }
         }
     }

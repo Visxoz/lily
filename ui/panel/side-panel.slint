@@ -203,6 +203,7 @@ export component SidePanel inherits Rectangle {
 
                 IconButton {
                     icon: Icons.close;
+                    accessible-label: @tr("Close");
                     clicked => { root.close(); }
                 }
             }
@@ -242,6 +243,7 @@ export component SidePanel inherits Rectangle {
                         icon: Icons.close;
                         size: 28px;
                         icon-size: 16px;
+                        accessible-label: @tr("Cancel");
                         clicked => { root.queue-clear-selection(); }
                     }
                     if root.queue-selected == 0 && Api.signed-in && root.queue.length > 0: PanelAction {

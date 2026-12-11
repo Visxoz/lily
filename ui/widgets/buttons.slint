@@ -30,6 +30,10 @@ export component IconButton {
     callback clicked();
     width: root.size;
     height: root.size;
+    // Each use names itself with `accessible-label`.
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
 
     Rectangle {
         border-radius: self.height / 2;

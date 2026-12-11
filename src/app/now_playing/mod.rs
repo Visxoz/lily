@@ -70,6 +70,7 @@ fn queue_item_with_art(
         selected,
         local: track.is_local(),
         downloaded: downloads.contains(&track.id),
+        rating: track.rating.index(),
     }
 }
 
@@ -503,6 +504,7 @@ impl App {
         ui.set_np_position(position as f32);
         let api = ui.global::<ApiGlobal>();
         api.set_playing_id(s(&track.id));
+        api.set_playing_rating(track.rating.index());
         api.set_playing_local(track.is_local());
         api.set_playing_downloaded(self.state.borrow().downloads.contains(&track.id));
         self.sync_thumbbar();

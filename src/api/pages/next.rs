@@ -10,8 +10,8 @@ use crate::api::{
     err,
     innertube::{Query, masks},
     parse::{
-        Badge, Navigation, Runs, Sections, Thumbnails, Watch, artists_in, each, episode_in,
-        is_explicit,
+        Badge, LikeMenu, Navigation, Runs, Sections, Thumbnails, Watch, artists_in, each,
+        episode_in, is_explicit,
     },
     video_id,
 };
@@ -201,6 +201,7 @@ struct PanelVideo {
     badges: Vec<Badge>,
     thumbnail: Thumbnails,
     navigation_endpoint: Navigation,
+    menu: LikeMenu,
 }
 
 impl Next {
@@ -293,6 +294,7 @@ impl PanelVideo {
             thumb: self.thumbnail.pick(ROW_THUMB),
             video: watch.is_some_and(Watch::is_video),
             explicit: is_explicit(&self.badges),
+            rating: self.menu.rating(),
             id: self.video_id,
             ..Default::default()
         })

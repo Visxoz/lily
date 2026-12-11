@@ -295,9 +295,7 @@ component RemovableList {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.close;
                 icon-size: 16px;
-                accessible-role: button;
                 accessible-label: @tr("Remove {}", name);
-                accessible-action-default => { root.remove(i); }
                 clicked => { root.remove(i); }
             }
         }
@@ -450,6 +448,7 @@ export component SettingsDialog inherits Dialog {
     in property <bool> history-paused;
     in property <int> play-counts-after;
     in property <bool> rating-buttons;
+    in property <bool> skip-disliked;
     in property <bool> discord;
     in property <int> discord-display;
     in property <bool> discord-show-paused;
@@ -507,6 +506,7 @@ export component SettingsDialog inherits Dialog {
     callback set-history-paused(value: bool);
     callback set-play-counts-after(index: int);
     callback set-rating-buttons(value: bool);
+    callback set-skip-disliked(value: bool);
     callback set-discord(value: bool);
     callback set-discord-display(index: int);
     callback toggle-discord-show-paused(value: bool);
@@ -1128,6 +1128,13 @@ export component SettingsDialog inherits Dialog {
             detail: @tr("Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.");
             checked: root.rating-buttons;
             toggled(v) => { root.set-rating-buttons(v); }
+        }
+
+        if Api.signed-in: ToggleRow {
+            label: @tr("Skip disliked songs");
+            detail: @tr("Songs you've disliked are skipped when they come up, unless you play one yourself.");
+            checked: root.skip-disliked;
+            toggled(v) => { root.set-skip-disliked(v); }
         }
 
         SettingRow {

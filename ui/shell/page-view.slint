@@ -221,6 +221,7 @@ export component PageView inherits Rectangle {
         size: 40px;
         icon-size: 24px;
         icon: Icons.more;
+        accessible-label: @tr("More");
         clicked => { library-menu.show(); }
     }
     library-menu := PopupMenu {
@@ -349,9 +350,7 @@ export component PageView inherits Rectangle {
                 icon: Icons.close;
                 size: 32px;
                 icon-size: 18px;
-                accessible-role: button;
                 accessible-label: @tr("Cancel");
-                accessible-action-default => { UploadBanner.cancel(); }
                 clicked => { UploadBanner.cancel(); }
             }
         }
@@ -512,9 +511,7 @@ export component PageView inherits Rectangle {
                 icon: Icons.close;
                 size: 32px;
                 icon-size: 18px;
-                accessible-role: button;
                 accessible-label: @tr("Cancel");
-                accessible-action-default => { PageSelection.cancel(); }
                 clicked => { PageSelection.cancel(); }
             }
         }
