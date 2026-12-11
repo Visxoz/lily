@@ -365,7 +365,7 @@ impl App {
         if let Some((page, fresh, cached_version)) = self.cached_page(&route) {
             self.show_loaded(page);
             if !fresh {
-                // YouTube's copy would bring back what a held edit took off this one.
+                // YouTube's copy would bring back what an edit, held or sending, took.
                 if !self.undo_touches(&route) {
                     self.refresh_page(route, signed_in, generation, cached_version);
                 }

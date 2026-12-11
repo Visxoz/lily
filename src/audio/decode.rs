@@ -371,16 +371,24 @@ fn edit_list(r: &mut (impl Read + Seek)) -> Option<Edit> {
     if kind != *b"ftyp" {
         return None;
     }
-    let (mut at, moov) = loop {
+    let mut found = None;
+    for _ in 0..mp4::MAX_BOXES {
         let (kind, body, box_end) = mp4::next_box(r, end, u64::MAX)?;
         match &kind {
-            b"moov" => break (body, box_end),
+            b"moov" => {
+                found = Some((body, box_end));
+                break;
+            }
             b"mdat" | b"moof" => return None,
             _ => end = box_end,
         }
-    };
+    }
+    let (mut at, moov) = found?;
     let (mut movie_scale, mut trak) = (None, None);
-    while let Some((kind, body, end)) = mp4::next_box(r, at, moov) {
+    for _ in 0..mp4::MAX_BOXES {
+        let Some((kind, body, end)) = mp4::next_box(r, at, moov) else {
+            break;
+        };
         match &kind {
             b"mvhd" => movie_scale = after_times(&leaf(r, end)?),
             b"trak" if trak.is_none() => trak = track_edit(r, body, end),
@@ -409,7 +417,10 @@ fn edit_list(r: &mut (impl Read + Seek)) -> Option<Edit> {
 /// A trak's id, media timescale and single real edit (start, movie-time duration).
 fn track_edit(r: &mut (impl Read + Seek), mut at: u64, end: u64) -> Option<(u32, u32, u64, u64)> {
     let (mut id, mut timescale, mut edit) = (None, None, None);
-    while let Some((kind, body, child)) = mp4::next_box(r, at, end) {
+    for _ in 0..mp4::MAX_BOXES {
+        let Some((kind, body, child)) = mp4::next_box(r, at, end) else {
+            break;
+        };
         let found = |r: &mut _, kind| mp4::find_child(r, body, child, kind).map(|(_, end)| end);
         match &kind {
             b"tkhd" => id = after_times(&leaf(r, child)?),
@@ -613,6 +624,14 @@ mod tests {
         for len in 0..bytes.len() - 24 {
             assert_eq!(read_edit(&bytes[..len]), None, "cut at {len}");
         }
+
+        // Tiny boxes before the moov: a few are walked past, a flood isn't.
+        let flooded = |n| {
+            let free = mp4_box(b"free", &[]).repeat(n);
+            [&bytes[..moov_at], &free, &bytes[moov_at..]].concat()
+        };
+        assert!(read_edit(&flooded(8)).is_some());
+        assert_eq!(read_edit(&flooded(mp4::MAX_BOXES)), None);
     }
 
     #[test]

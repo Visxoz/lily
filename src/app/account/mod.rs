@@ -142,6 +142,8 @@ impl App {
                 ui.set_signing_in(false);
                 match result {
                     Ok(()) => {
+                        // One made while signing in still goes with the last account.
+                        app.undo_with_account();
                         {
                             let mut state = app.state.borrow_mut();
                             state.signed_in = true;
@@ -153,8 +155,6 @@ impl App {
                         app.clear_ratings();
                         // Cancel any upload started under the previous account.
                         app.cancel_upload();
-                        // An edit would go with this account's cookie.
-                        app.drop_undo();
                         // It may be another account's.
                         settings::remove_account_data();
                         // Fresh, so a restart within the hour renews them no sooner.
@@ -589,6 +589,8 @@ impl App {
     }
 
     fn show_signed_out(self: &Rc<Self>) {
+        // One made while signing out still goes with the last account.
+        self.undo_with_account();
         self.cancel_upload();
         {
             let mut state = self.state.borrow_mut();
@@ -610,8 +612,6 @@ impl App {
         crate::streams::evict_solver();
         crate::streams::evict_po_tokens();
         crate::streams::evict_player();
-        // An edit would go with the next account's cookie.
-        self.drop_undo();
         settings::remove_account_data();
         self.list_library();
         let ui = self.ui();

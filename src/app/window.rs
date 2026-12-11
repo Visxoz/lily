@@ -169,7 +169,8 @@ impl App {
             Action::Quit => self.quit(),
             Action::EndSession => {
                 crate::update::cancel_pending();
-                self.quit();
+                // Windows ends the process about 5 s in, so edits get less.
+                self.quit_within(Duration::from_secs(1));
             }
             Action::SettingChanged => {
                 self.follow_system_look();
@@ -525,6 +526,11 @@ impl App {
     }
 
     pub fn quit(&self) {
+        self.quit_within(super::undo::WAIT);
+    }
+
+    /// Quits, giving edits on their way to YouTube up to `undo_wait`.
+    fn quit_within(&self, undo_wait: Duration) {
         if self.quit_done.replace(true) {
             return;
         }
@@ -533,7 +539,7 @@ impl App {
         self.save_geometry(&ui);
         // Gone at once, rather than left frozen while the app winds down.
         let _ = ui.hide();
-        self.shutdown();
+        self.shutdown(undo_wait);
         let _ = slint::quit_event_loop();
     }
 

@@ -422,24 +422,13 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<Staged,
         .await
         .and_then(|r| r.error_for_status())
         .map_err(fail)?;
+    let size = update.asset.size;
     // Disk work on a blocking thread, so a slow disk never stalls a runtime worker.
-    let (chunks, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
+    let (chunks, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
     let writer = tokio::task::spawn_blocking({
         let path = path.clone();
-        move || -> std::io::Result<String> {
-            if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            let mut file = fs::File::create(&path)?;
-            let mut hasher = Sha256::new();
-            while let Some(chunk) = rx.blocking_recv() {
-                hasher.update(&chunk);
-                file.write_all(&chunk)?;
-            }
-            Ok(format!("{:x}", hasher.finalize()))
-        }
+        move || write_download(&path, size, rx)
     });
-    let size = update.asset.size;
     let mismatch = || "the download did not match its checksum".to_owned();
     // Owns `chunks`, so its end closes the channel and the writer closes the file.
     let streamed = async move {
@@ -472,6 +461,36 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<Staged,
         return Err(e);
     }
     Ok(staged)
+}
+
+/// Writes `chunks` to `path`, returning their hash. Removes the file should
+/// it fail or end short of `size`, as when the download is stopped.
+fn write_download(
+    path: &Path,
+    size: u64,
+    mut chunks: tokio::sync::mpsc::Receiver<bytes::Bytes>,
+) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let written = (|| {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut file = fs::File::create(path)?;
+        let mut written = 0u64;
+        while let Some(chunk) = chunks.blocking_recv() {
+            hasher.update(&chunk);
+            file.write_all(&chunk)?;
+            written += chunk.len() as u64;
+        }
+        Ok(written)
+    })();
+    match written {
+        Ok(n) if n == size => Ok(format!("{:x}", hasher.finalize())),
+        short => {
+            let _ = fs::remove_file(path);
+            short.and(Err(io::Error::other("the download stopped short")))
+        }
+    }
 }
 
 /// Sets the update to take over on exit; `relaunch` opens the new version
@@ -570,6 +589,26 @@ mod tests {
         "lily_0.2.0_x64-setup.exe",
         "SHA256SUMS",
     ];
+
+    #[test]
+    fn a_download_stopped_short_leaves_no_file() {
+        let dir = std::env::temp_dir().join(format!("lily-download-{}", std::process::id()));
+        let path = dir.join("setup.exe");
+        let write = |sent: &[&'static [u8]]| {
+            let (chunks, rx) = tokio::sync::mpsc::channel(4);
+            for chunk in sent {
+                chunks.try_send(bytes::Bytes::from_static(chunk)).unwrap();
+            }
+            // Dropped, as an abort drops the stream.
+            drop(chunks);
+            write_download(&path, 6, rx)
+        };
+        assert!(write(&[b"abc"]).is_err());
+        assert!(!path.exists(), "a partial installer is removed");
+        let whole = write(&[b"abc", b"def"]).unwrap();
+        assert_eq!(whole, file_sha256(&path).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_versions() {

@@ -110,6 +110,8 @@ pub struct Api {
     home_prefetch: Arc<home_feed::HomePrefetch>,
     /// Session LRU caches and in-flight request coalescing.
     cache: Arc<cache::ApiCache>,
+    /// Signs in as one account, whichever signs in later; none follows the store.
+    pin: Option<innertube::Pin>,
 }
 
 impl Api {
@@ -133,6 +135,16 @@ impl Api {
             moods: Arc::new(pages::MoodsCache::new(dir.join("moods"))),
             home_prefetch: Arc::new(home_feed::HomePrefetch::new()),
             cache: Arc::new(cache::ApiCache::new()),
+            pin: None,
+        }
+    }
+
+    /// A copy that keeps the account signed in now, or a pinned copy's own
+    /// with its renewed cookies, for edits that must finish where they began.
+    pub fn pinned(&self) -> Self {
+        Self {
+            pin: Some(self.tube.pin(self.pin.as_ref())),
+            ..self.clone()
         }
     }
 
@@ -151,12 +163,12 @@ impl Api {
 
     /// Requests sent signed out.
     fn query(&self) -> innertube::Query {
-        self.tube.query()
+        self.tube.query().signing_in_as(self.pin.clone())
     }
 
     /// Requests sending the sign-in cookie, should there be one.
     fn user_query(&self) -> innertube::Query {
-        self.tube.query().signed_in()
+        self.query().signed_in()
     }
 
     /// A YouTube visitor ID, which the player endpoint wants.

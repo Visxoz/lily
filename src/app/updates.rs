@@ -174,6 +174,10 @@ impl App {
         let asked = found.clone();
         let download = async move { update::download(&asked, progress).await };
         let handle = self.spawn(download, move |app, result| {
+            // Finished just as a newer release replaced it, so the handle is the newer one's.
+            if (app.update.borrow().as_ref()).is_none_or(|u| u.version != found.version) {
+                return;
+            }
             app.update_download.take();
             if app.ui().get_update_busy() {
                 app.finish_install(&found, result);

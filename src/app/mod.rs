@@ -185,9 +185,10 @@ pub struct App {
     /// An edit while its toast offers Undo; outside `state`, so a toast shown
     /// under a `state` borrow can still send it.
     undo: RefCell<Option<undo::Edit>>,
-    /// Edits on their way, which an account change aborts, as their retries
-    /// would go with the next cookie.
-    undo_send: RefCell<Vec<AbortHandle>>,
+    /// Edits on their way, each finishing under the account it was made in.
+    undo_send: RefCell<Vec<undo::Sending>>,
+    /// The client edits go with, pinned to the account the window shows.
+    edit_api: RefCell<Api>,
     suggest_timer: Timer,
     sign_in_window: RefCell<Option<SignIn>>,
     sign_in_timer: Timer,
@@ -402,6 +403,7 @@ impl App {
         let presence = PresenceHandle::spawn().expect("presence thread spawns");
         let mut queue = Queue::new();
         queue.repeat = Repeat::from_index(settings.repeat);
+        let edit_api = RefCell::new(api.pinned());
 
         let app = Rc::new(Self {
             ui: ui.as_weak(),
@@ -528,6 +530,7 @@ impl App {
             toast_timer: Timer::default(),
             undo: RefCell::new(None),
             undo_send: RefCell::default(),
+            edit_api,
             suggest_timer: Timer::default(),
             sign_in_window: RefCell::new(None),
             sign_in_timer: Timer::default(),
@@ -1197,7 +1200,7 @@ impl App {
         }
     }
 
-    fn shutdown(&self) {
+    fn shutdown(&self, undo_wait: Duration) {
         self.idle_trim_timer.stop();
         self.media_thumb_gen
             .set(self.media_thumb_gen.get().wrapping_add(1));
@@ -1209,7 +1212,7 @@ impl App {
         }
         self.persist();
         self.presence.shutdown();
-        self.commit_undo_on_exit();
+        self.commit_undo_on_exit(undo_wait);
         crate::streams::evict_po_tokens();
         crate::streams::evict_solver();
     }

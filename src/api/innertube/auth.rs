@@ -80,6 +80,13 @@ impl Login {
         self.channel_syncid.is_none() && self.session_index.as_deref().is_none_or(|i| i == "0")
     }
 
+    /// The same Google login and channel, whatever cookies were renewed since.
+    pub fn same_account(&self, other: &Login) -> bool {
+        sapisid(&self.cookie).is_some_and(|id| sapisid(&other.cookie) == Some(id))
+            && self.channel_syncid == other.channel_syncid
+            && self.session_index == other.session_index
+    }
+
     /// Which browser login this session asks as, defaulting to `"0"`.
     pub fn auth_user(&self) -> &str {
         self.session_index.as_deref().unwrap_or("0")
@@ -523,6 +530,25 @@ mod tests {
             "another login in the jar"
         );
         assert!(!login(Some("x"), Some("0")).is_primary(), "a brand channel");
+
+        let signed = |cookie: &str, channel: Option<&str>| Login {
+            cookie: cookie.into(),
+            ..login(channel, Some("0"))
+        };
+        let first = signed("SID=a; SAPISID=one", None);
+        assert!(
+            first.same_account(&signed("SID=b; SAPISID=one", None)),
+            "renewed"
+        );
+        assert!(!first.same_account(&signed("SAPISID=two", None)));
+        assert!(
+            !first.same_account(&signed("SAPISID=one", Some("x"))),
+            "a brand channel"
+        );
+        assert!(
+            !login(None, None).same_account(&login(None, None)),
+            "no login named"
+        );
     }
 
     #[test]

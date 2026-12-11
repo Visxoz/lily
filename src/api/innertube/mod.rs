@@ -245,6 +245,7 @@ impl InnerTube {
             retries: RETRIES,
             needs_visitor: true,
             watches_session: true,
+            pin: None,
         }
     }
 
@@ -258,6 +259,23 @@ impl InnerTube {
 
     pub(in crate::api) fn login(&self) -> Option<Arc<Login>> {
         self.0.store.get()
+    }
+
+    /// The login held now, or `was` renewed while it's still the account held.
+    pub(in crate::api) fn pin(&self, was: Option<&Pin>) -> Pin {
+        match was {
+            Some(Pin(was)) => Pin(was.as_ref().map(|login| self.signing_as(login).0)),
+            None => Pin(self.login()),
+        }
+    }
+
+    /// The stored login while it's `pin`'s account, so with renewed cookies;
+    /// otherwise `pin` as it was. True for the stored one.
+    fn signing_as(&self, pin: &Arc<Login>) -> (Arc<Login>, bool) {
+        match self.login().filter(|held| held.same_account(pin)) {
+            Some(held) => (held, true),
+            None => (Arc::clone(pin), false),
+        }
     }
 
     pub fn is_primary(&self) -> bool {
@@ -533,13 +551,38 @@ pub struct Query {
     retries: u32,
     needs_visitor: bool,
     watches_session: bool,
+    /// Signs in as the pinned account rather than whichever is stored.
+    pin: Option<Pin>,
 }
+
+/// A sign-in as it was, so an edit made under it finishes under that account.
+#[derive(Clone)]
+pub(in crate::api) struct Pin(Option<Arc<Login>>);
 
 impl Query {
     /// Sends the sign-in cookie, should there be one.
     pub fn signed_in(mut self) -> Self {
-        self.signed_in = self.tube.has_login();
+        self.signed_in = match &self.pin {
+            Some(Pin(login)) => login.is_some(),
+            None => self.tube.has_login(),
+        };
         self
+    }
+
+    pub(in crate::api) fn signing_in_as(mut self, pin: Option<Pin>) -> Self {
+        self.pin = pin;
+        self
+    }
+
+    /// The login to sign with, and whether it's the one stored.
+    fn login(&self) -> Option<(Arc<Login>, bool)> {
+        if !self.signed_in {
+            return None;
+        }
+        match &self.pin {
+            Some(Pin(pin)) => pin.as_ref().map(|pin| self.tube.signing_as(pin)),
+            None => self.tube.login().map(|login| (login, true)),
+        }
     }
 
     pub fn is_signed_in(&self) -> bool {
@@ -653,9 +696,12 @@ impl Query {
         // Signed-in calls already carry cookies, so don't stall on a serial visitor fetch.
         let (visitor, visitor_gen) = if self.needs_visitor && !self.signed_in {
             (Some(self.tube.visitor(false).await?), None)
-        } else {
+        } else if self.login().is_none_or(|(_, stored)| stored) {
             let (id, generation) = self.tube.cached_visitor();
             (id, Some(generation))
+        } else {
+            // Another account's now, so neither sends nor takes its visitor.
+            (None, None)
         };
         let locale = self.resolved_locale();
         let mut client_ctx = json!({
@@ -675,12 +721,13 @@ impl Query {
             Some(gz) => (gz, true),
             None => (raw.into_bytes(), false),
         };
-        let watched = self.signed_in && self.watches_session;
         let mut attempt = 0;
         loop {
+            // A pinned login no longer stored leaves the current account's watch alone.
+            let watched = self.watches_session && self.login().is_some_and(|(_, stored)| stored);
             let paused = watched && self.tube.wait_for_turn().await;
             // Signed each attempt, as the hash carries the time.
-            let login = self.signed_in.then(|| self.tube.0.store.get()).flatten();
+            let login = self.login().map(|(login, _)| login);
             let result = self
                 .send(
                     client,
@@ -1034,5 +1081,40 @@ mod tests {
         assert_eq!(unwatched.resolved_locale().gl(), Some("JP"));
         assert_eq!(unwatched.retries, 0);
         assert!(!unwatched.needs_visitor && !unwatched.signed_in);
+    }
+
+    #[test]
+    fn a_pinned_query_keeps_its_account_through_a_switch() {
+        let dir = std::env::temp_dir().join(format!("lily-pin-{}", std::process::id()));
+        let tube = InnerTube::new(&dir);
+        let login = |cookie: &str| serde_json::from_str::<Login>(cookie).unwrap();
+        tube.0
+            .store
+            .set(Some(login(r#"{"cookie":"SID=a; SAPISID=one"}"#)));
+        let pin = tube.pin(None);
+        let signed = |pin: &Pin| {
+            let q = tube.query().signing_in_as(Some(pin.clone())).signed_in();
+            q.login()
+                .map(|(login, stored)| (login.cookie.clone(), stored))
+        };
+
+        // Renewed cookies of the same account are taken up.
+        tube.0
+            .store
+            .set(Some(login(r#"{"cookie":"SID=b; SAPISID=one"}"#)));
+        assert_eq!(signed(&pin), Some(("SID=b; SAPISID=one".into(), true)));
+        let pin = tube.pin(Some(&pin));
+
+        // Signed out or in as another, it keeps its own and isn't watched.
+        tube.0.store.set(None);
+        assert_eq!(signed(&pin), Some(("SID=b; SAPISID=one".into(), false)));
+        tube.0.store.set(Some(login(r#"{"cookie":"SAPISID=two"}"#)));
+        assert_eq!(signed(&pin), Some(("SID=b; SAPISID=one".into(), false)));
+        assert_eq!(
+            signed(&tube.pin(Some(&pin))).unwrap().0,
+            "SID=b; SAPISID=one"
+        );
+        assert_eq!(signed(&Pin(None)), None, "pinned signed out");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

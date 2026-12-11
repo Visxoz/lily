@@ -36,6 +36,8 @@ export component PanelRowBody inherits Rectangle {
     in property <string> subtitle;
     /// A sparkle before the subtitle, for a song autoplay added.
     in property <bool> recommended;
+    /// Keeps the second line even when empty, so rows line up.
+    in property <bool> two-lines;
     /// Kept clear at the right, for the row's own buttons.
     in property <length> end-room: 8px;
     height: Theme.queue-row;
@@ -63,7 +65,7 @@ export component PanelRowBody inherits Rectangle {
             color: root.title-colour;
         }
 
-        if root.subtitle != "" || root.recommended: HorizontalLayout {
+        if root.two-lines || root.subtitle != "" || root.recommended: HorizontalLayout {
             spacing: 4px;
             if root.recommended: Icon {
                 y: (parent.height - self.height) / 2;
@@ -317,6 +319,7 @@ export component QueueRow inherits Rectangle {
         title-colour: root.item.current ? Theme.accent : Theme.text;
         subtitle: root.item.artists;
         recommended: root.item.recommended;
+        two-lines: true;
         end-room: 56px;
 
         if root.item.current: Rectangle {

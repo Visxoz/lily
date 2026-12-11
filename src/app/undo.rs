@@ -1,9 +1,16 @@
 //! Destructive edits show at once and wait behind their toast's Undo; YouTube
 //! hears of one only as the toast goes, another edit comes, or the app quits.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::AbortHandle;
 
 use super::{
     App,
@@ -17,7 +24,7 @@ use crate::{
 };
 
 /// How long quitting, signing in or out, or opening a page waits on YouTube.
-const WAIT: Duration = Duration::from_secs(3);
+pub(super) const WAIT: Duration = Duration::from_secs(3);
 
 /// An edit shown already, held while its toast offers Undo.
 pub(super) enum Edit {
@@ -42,24 +49,36 @@ enum Request {
 }
 
 impl Request {
-    async fn send(self, api: Api) -> api::Result<()> {
-        match self {
+    /// Flags `sent` on success, for an exit that never hears the answer.
+    async fn send(self, api: Api, sent: Arc<AtomicBool>) -> api::Result<()> {
+        let result = match self {
             Request::History(token) => api.remove_from_history(&token).await,
             Request::Songs(id, tracks) => api.remove_from_playlist(&id, &tracks).await,
             Request::Unlike(id) => api.rate(&id, Rating::None).await,
             Request::Delete(id) => api.delete_playlist(&id).await,
-        }
+        };
+        sent.store(result.is_ok(), Ordering::Release);
+        result
     }
 }
 
-/// Waits, at most `WAIT`, for `sends` to finish; they carry on past it.
-async fn finish(sends: Vec<AbortHandle>) {
+/// An edit on its way to YouTube, kept until answered or the app quits.
+pub(super) struct Sending {
+    send: AbortHandle,
+    sent: Arc<AtomicBool>,
+    /// The account it was made in.
+    account: u64,
+    edit: Edit,
+}
+
+/// Waits, at most `wait`, for `sends` to finish; they carry on past it.
+async fn finish(sends: Vec<AbortHandle>, wait: Duration) {
     let finished = async {
         while sends.iter().any(|send| !send.is_finished()) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    let _ = tokio::time::timeout(WAIT, finished).await;
+    let _ = tokio::time::timeout(wait, finished).await;
 }
 
 impl Edit {
@@ -124,8 +143,14 @@ impl App {
         }
     }
 
-    /// Tells YouTube of the held edit.
+    /// Tells YouTube of the held edit, under the account it was made in.
     pub(super) fn commit_undo(self: &Rc<Self>) {
+        // Its renewed cookies, should the account change while this sends.
+        let api = {
+            let mut api = self.edit_api.borrow_mut();
+            *api = api.pinned();
+            api.clone()
+        };
         let Some(edit) = self.undo.borrow_mut().take() else {
             return;
         };
@@ -133,82 +158,143 @@ impl App {
         let Some(request) = edit.request() else {
             return self.edit_sent(edit);
         };
-        let send = request.send(self.api.clone());
-        let sending = self.spawn(send, move |app, result| match result {
-            Ok(()) => app.edit_sent(edit),
-            Err(e) => app.edit_refused(edit, &e),
+        let sent = Arc::new(AtomicBool::new(false));
+        let key = Arc::clone(&sent);
+        let send = self.spawn(request.send(api, Arc::clone(&sent)), move |app, result| {
+            app.edit_answered(&key, result);
         });
-        let mut sends = self.undo_send.borrow_mut();
-        sends.retain(|send| !send.is_finished());
-        sends.push(sending);
+        let account = self.state.borrow().account;
+        self.undo_send.borrow_mut().push(Sending {
+            send,
+            sent,
+            account,
+            edit,
+        });
     }
 
     /// Commits the held edit, then runs `then` once every edit on its way is
     /// answered or `WAIT` has passed.
     pub(super) fn commit_undo_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
         self.commit_undo();
-        let sends = self.undo_send.borrow().clone();
-        if sends.iter().all(AbortHandle::is_finished) {
-            return then(self);
-        }
-        self.spawn(finish(sends), move |app, ()| then(app));
+        self.after_sends(self.sending(|_| true), then);
     }
 
-    /// Whether YouTube's copy of `route` would bring back what the held edit took.
+    /// Whether YouTube's copy of `route` could bring back what an edit, held
+    /// or on its way, took.
     pub(super) fn undo_touches(&self, route: &Route) -> bool {
+        self.held_touches(route) || !self.sending(|edit| edit.touches(route)).is_empty()
+    }
+
+    fn held_touches(&self, route: &Route) -> bool {
         (self.undo.borrow().as_ref()).is_some_and(|edit| edit.touches(route))
     }
 
-    /// Commits first should the held edit touch `route`, so its page leaves it out.
+    /// Unfinished sends of the edits `wanted` picks.
+    fn sending(&self, wanted: impl Fn(&Edit) -> bool) -> Vec<AbortHandle> {
+        (self.undo_send.borrow().iter())
+            .filter(|s| !s.send.is_finished() && wanted(&s.edit))
+            .map(|s| s.send.clone())
+            .collect()
+    }
+
+    fn after_sends(
+        self: &Rc<Self>,
+        sends: Vec<AbortHandle>,
+        then: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        if sends.is_empty() {
+            return then(self);
+        }
+        self.spawn(finish(sends, WAIT), move |app, ()| then(app));
+    }
+
+    /// Waits on any edit touching `route`, so its page leaves out what they
+    /// took; a held edit that doesn't touch it keeps its Undo.
     pub(super) fn commit_undo_for(
         self: &Rc<Self>,
         route: Route,
         then: impl FnOnce(&Rc<Self>, Route) + 'static,
     ) {
-        if self.undo_touches(&route) {
-            self.commit_undo_then(move |app| then(app, route));
-        } else {
-            then(self, route);
+        if self.held_touches(&route) {
+            self.commit_undo();
         }
+        let sends = self.sending(|edit| edit.touches(&route));
+        self.after_sends(sends, move |app| then(app, route));
     }
 
-    /// Stops sends on their way, as the account changes and their retries would
-    /// go with the next cookie; one still held goes with the account.
-    pub(super) fn drop_undo(&self) {
-        self.undo.borrow_mut().take();
-        for sending in self.undo_send.take() {
-            sending.abort();
-        }
+    /// Sends a held edit with the account it was made in, then pins later
+    /// ones to the account now stored. Run before `state.account` moves on.
+    pub(super) fn undo_with_account(self: &Rc<Self>) {
+        self.commit_undo();
+        *self.edit_api.borrow_mut() = self.api.pinned();
     }
 
-    /// The held edit sent, and those on their way given up to `WAIT` before
-    /// the runtime stops.
-    pub(super) fn commit_undo_on_exit(&self) {
+    /// The held edit sent, and those on their way given up to `wait` before
+    /// the runtime stops; their answers never run, so they settle here.
+    pub(super) fn commit_undo_on_exit(&self, wait: Duration) {
+        let account = self.state.borrow().account;
         let held = self.undo.borrow_mut().take();
-        let request = held.as_ref().and_then(Edit::request);
-        if let (Some(edit), None) = (&held, &request) {
-            self.edit_settled(edit);
+        if let Some(edit) = held {
+            match edit.request() {
+                Some(request) => {
+                    let sent = Arc::new(AtomicBool::new(false));
+                    let api = self.edit_api.borrow().pinned();
+                    let task = self.rt.spawn(request.send(api, Arc::clone(&sent)));
+                    self.undo_send.borrow_mut().push(Sending {
+                        send: task.abort_handle(),
+                        sent,
+                        account,
+                        edit,
+                    });
+                }
+                None => self.edit_settled(&edit),
+            }
         }
-        let task = request.map(|request| self.rt.spawn(request.send(self.api.clone())));
-        let mut sends = self.undo_send.take();
-        sends.extend(task.as_ref().map(JoinHandle::abort_handle));
+        let sends = self.undo_send.take();
         if sends.is_empty() {
             return;
         }
-        self.rt.block_on(finish(sends));
+        self.rt
+            .block_on(finish(sends.iter().map(|s| s.send.clone()).collect(), wait));
         // Any cookie their answers renewed.
         self.api.save_session();
-        let (Some(edit), Some(task)) = (held, task) else {
+        for sending in sends {
+            if !sending.sent.load(Ordering::Acquire) {
+                let how = if sending.send.is_finished() {
+                    "was refused"
+                } else {
+                    "went unanswered"
+                };
+                log::warn!("an edit {how} as the app quit");
+            } else if sending.account == account {
+                self.edit_settled(&sending.edit);
+            }
+        }
+    }
+
+    /// Settles a send YouTube answered, unless the exit already has.
+    fn edit_answered(self: &Rc<Self>, sent: &Arc<AtomicBool>, result: api::Result<()>) {
+        let sending = {
+            let mut sends = self.undo_send.borrow_mut();
+            let at = sends.iter().position(|s| Arc::ptr_eq(&s.sent, sent));
+            at.map(|at| sends.swap_remove(at))
+        };
+        let Some(Sending { account, edit, .. }) = sending else {
             return;
         };
-        let sent = if task.is_finished() {
-            (self.rt.block_on(task).map_err(|e| e.to_string())).and_then(|sent| sent)
-        } else {
-            Err("YouTube didn't answer".into())
-        };
-        match sent {
-            Ok(()) => self.edit_settled(&edit),
-            Err(e) => log::warn!("could not send an edit as the app quit: {e}"),
+        let ours = self.state.borrow().account == account;
+        match result {
+            Ok(()) if ours => self.edit_sent(edit),
+            Err(e) if ours => self.edit_refused(edit, &e),
+            other => {
+                if let Err(e) = other {
+                    log::warn!("an edit failed after the account changed: {e}");
+                }
+                // Another account's now, so only its playlist is freed for edits.
+                if let Edit::Delete(deleted) = &edit {
+                    self.playlist_deleted(deleted);
+                }
+            }
         }
     }
 
