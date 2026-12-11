@@ -437,7 +437,8 @@ fn tokens(lyrics: &Lyrics, most: usize, mut id: impl FnMut(&str) -> usize) -> To
     let mut tokens = Tokens::default();
     let timed = lyrics.is_synced();
     let first_start = |words: &[Vec<Word>], line: usize| {
-        (words.get(line).and_then(|words| words.first())).map_or(f64::INFINITY, |w| w.start)
+        (words.get(line).and_then(|words| words.first()))
+            .map_or(f64::INFINITY, |w| f64::from(w.start))
     };
     for (line, text) in lyrics.lines.iter().enumerate() {
         let first = tokens.ids.len();
@@ -862,9 +863,10 @@ mod tests {
     fn a_line_opening_with_its_background_still_gives_its_timing() {
         let reference = lyrics(&["(Ooh) alpha beta", "(Aah) gamma delta"], &[10.0, 14.0]);
         let word = |text: &str, start: f64| Word {
-            text: text.into(),
-            start,
-            end: start + 1.0,
+            byte_start: 0,
+            byte_end: text.len() as u16,
+            start: start as f32,
+            end: (start + 1.0) as f32,
         };
         let candidate = |late: f64| Lyrics {
             words: vec![

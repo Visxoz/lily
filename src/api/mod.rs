@@ -139,6 +139,11 @@ impl Api {
         *self.genres.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    // Trims cold session caches and shrinks memory when the app is idle.
+    pub fn trim_caches(&self) {
+        self.cache.trim_idle();
+    }
+
     /// Requests sent signed out.
     fn query(&self) -> innertube::Query {
         self.tube.query()

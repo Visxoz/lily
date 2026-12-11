@@ -115,12 +115,13 @@ struct Reader<'a> {
     inline: [String; 2],
     begin: Option<f64>,
     end: Option<f64>,
+    line_text: String,
     line_words: Vec<Word>,
+    line_overflow: bool,
     /// Text since the last span boundary, its whitespace collapsed.
     pending: String,
-    /// The words and pending text of whichever of the line and its background
-    /// isn't being read.
-    aside: (Vec<Word>, String),
+    // Saved text, words, pending buffer, and overflow flag for whichever track isn't active.
+    aside: (String, Vec<Word>, String, bool),
     /// How many spans hold the open background span.
     background_depth: Option<usize>,
     spans: Vec<Span>,
@@ -246,8 +247,10 @@ impl<'a> Reader<'a> {
 
     /// As a background span opens or closes.
     fn swap_aside(&mut self) {
-        mem::swap(&mut self.line_words, &mut self.aside.0);
-        mem::swap(&mut self.pending, &mut self.aside.1);
+        mem::swap(&mut self.line_text, &mut self.aside.0);
+        mem::swap(&mut self.line_words, &mut self.aside.1);
+        mem::swap(&mut self.pending, &mut self.aside.2);
+        mem::swap(&mut self.line_overflow, &mut self.aside.3);
     }
 
     /// The innermost timed spans are the words; any other span's text is untimed.
@@ -264,14 +267,31 @@ impl<'a> Reader<'a> {
         if self.pending.starts_with(' ') {
             self.pending.remove(0);
             if let Some(last) = self.line_words.last_mut()
-                && !last.text.ends_with(' ')
+                && !self.line_text.ends_with(' ')
             {
-                last.text.push(' ');
+                self.line_text.push(' ');
+                if let Ok(byte_end) = u16::try_from(self.line_text.len()) {
+                    last.byte_end = byte_end;
+                } else {
+                    self.line_overflow = true;
+                }
             }
         }
         if !self.pending.is_empty() {
-            let text = mem::take(&mut self.pending);
-            self.line_words.push(Word { text, start, end });
+            let lo = self.line_text.len();
+            self.line_text.push_str(&self.pending);
+            let hi = self.line_text.len();
+            self.pending.clear();
+            if let (Ok(byte_start), Ok(byte_end)) = (u16::try_from(lo), u16::try_from(hi)) {
+                self.line_words.push(Word {
+                    byte_start,
+                    byte_end,
+                    start: start as f32,
+                    end: end as f32,
+                });
+            } else {
+                self.line_overflow = true;
+            }
         }
     }
 
@@ -289,7 +309,11 @@ impl<'a> Reader<'a> {
             mem::swap(&mut words, &mut behind_words);
         }
         if !text.is_empty() {
-            let first = |words: &[Word]| words.first().map_or(f64::INFINITY, |word| word.start);
+            let first = |words: &[Word]| {
+                words
+                    .first()
+                    .map_or(f64::INFINITY, |word| f64::from(word.start))
+            };
             let start = (self.begin.unwrap_or(f64::INFINITY))
                 .min(first(&words))
                 .min(first(&behind_words));
@@ -331,16 +355,23 @@ impl<'a> Reader<'a> {
     fn finish(&mut self) -> (String, Vec<Word>) {
         self.flush();
         let mut words = mem::take(&mut self.line_words);
-        if let Some(last) = words.last_mut()
-            && last.text.ends_with(' ')
-        {
-            last.text.pop();
-        }
-        let text = if words.is_empty() {
-            self.pending.trim().to_owned()
+        let mut text = mem::take(&mut self.line_text);
+        let overflow = mem::take(&mut self.line_overflow);
+        if words.is_empty() && text.is_empty() {
+            text = self.pending.trim().to_owned();
         } else {
-            words.iter().map(|word| word.text.as_str()).collect()
-        };
+            if overflow {
+                words.clear();
+            }
+            if text.ends_with(' ') {
+                text.pop();
+                if let Some(last) = words.last_mut()
+                    && let Ok(len) = u16::try_from(text.len())
+                {
+                    last.byte_end = last.byte_end.min(len);
+                }
+            }
+        }
         self.pending.clear();
         (text, words)
     }
@@ -348,10 +379,15 @@ impl<'a> Reader<'a> {
     /// Untimed text, such as a space or comma, joins the word before; before the first word it waits, and is the
     /// whole line if no word comes.
     fn flush(&mut self) {
-        if let Some(last) = self.line_words.last_mut()
-            && !self.pending.is_empty()
-        {
-            collapse(&self.pending, &mut last.text);
+        if !self.pending.is_empty() && (!self.line_words.is_empty() || !self.line_text.is_empty()) {
+            collapse(&self.pending, &mut self.line_text);
+            if let Some(last) = self.line_words.last_mut() {
+                if let Ok(byte_end) = u16::try_from(self.line_text.len()) {
+                    last.byte_end = byte_end;
+                } else {
+                    self.line_overflow = true;
+                }
+            }
             self.pending.clear();
         }
     }
@@ -501,8 +537,7 @@ fn unstamped(body: &str) -> String {
 
 /// `[lineMs,lengthMs]<offsetMs,lengthMs,0>word…`, each word timed from its line's start.
 pub(super) fn krc(text: &str, source: &str) -> Option<Lyrics> {
-    tencent(text, source, |body, line_ms| {
-        let mut words = Vec::new();
+    tencent(text, source, |body, line_ms, line, words| {
         let mut rest = body;
         while let Some((timing, next)) = rest
             .strip_prefix('<')
@@ -510,27 +545,24 @@ pub(super) fn krc(text: &str, source: &str) -> Option<Lyrics> {
         {
             let end = next.find('<').unwrap_or(next.len());
             if let Some((at, length)) = stamp(timing, 3) {
-                append(&next[..end], line_ms + at, length, &mut words);
+                append(&next[..end], line_ms + at, length, line, words);
             }
             rest = &next[end..];
         }
-        words
     })
 }
 
 /// `[lineMs,lengthMs]word(startMs,lengthMs)…`, each word timed from the song's start.
 pub(super) fn qrc(text: &str, source: &str) -> Option<Lyrics> {
-    tencent(text, source, |body, _| {
-        let mut words = Vec::new();
+    tencent(text, source, |body, _, line, words| {
         let mut rest = body;
         // A word's text runs to its stamp; brackets that aren't a stamp, as in "(oh)", are words' own.
         while let Some((text, start, length, after)) = qrc_stamp(rest) {
             if let (Some(start), Some(length)) = (whole(start), whole(length)) {
-                append(text, start, length, &mut words);
+                append(text, start, length, line, words);
             }
             rest = after;
         }
-        words
     })
 }
 
@@ -578,12 +610,16 @@ struct Row {
     start: f64,
     length: f64,
     line: String,
-    words: Vec<Word>,
+    words: Vec<(usize, usize, f64, f64)>,
 }
 
 /// The lines with timed words, less the "title - artist" line and credits both sites open with: those are laid
 /// end to end from the start, all of one made-up length, as sung lines never are.
-fn tencent(text: &str, source: &str, words: impl Fn(&str, f64) -> Vec<Word>) -> Option<Lyrics> {
+fn tencent(
+    text: &str,
+    source: &str,
+    words: impl Fn(&str, f64, &mut String, &mut Vec<(usize, usize, f64, f64)>),
+) -> Option<Lyrics> {
     let mut rows: Vec<Row> = Vec::new();
     let mut offset = 0.0;
     for line in lines(text) {
@@ -599,20 +635,21 @@ fn tencent(text: &str, source: &str, words: impl Fn(&str, f64) -> Vec<Word>) -> 
         let Some((start, length)) = stamp(stamp_text, 2) else {
             continue;
         };
-        let mut found = words(body, start);
-        let Some(first) = found.first_mut() else {
+        let mut line_text = String::new();
+        let mut found = Vec::new();
+        words(body, start, &mut line_text, &mut found);
+        if found.is_empty() {
             continue;
-        };
-        let lead = first.text.len() - first.text.trim_start().len();
-        first.text.drain(..lead);
-        if let Some(last) = found.last_mut() {
-            last.text.truncate(last.text.trim_end().len());
         }
-        let line = found.iter().map(|word| word.text.as_str()).collect();
+        let trimmed = line_text.trim_end().len();
+        line_text.truncate(trimmed);
+        if let Some(last) = found.last_mut() {
+            last.1 = last.1.min(trimmed);
+        }
         rows.push(Row {
             start,
             length,
-            line,
+            line: line_text,
             words: found,
         });
     }
@@ -643,15 +680,26 @@ fn tencent(text: &str, source: &str, words: impl Fn(&str, f64) -> Vec<Word>) -> 
         source: source.to_owned(),
         ..Lyrics::default()
     };
-    for mut row in rows {
-        for word in &mut row.words {
-            word.start = seconds(word.start);
-            word.end = seconds(word.end);
-        }
+    for row in rows {
+        let words = if row.line.len() <= usize::from(u16::MAX) {
+            row.words
+                .into_iter()
+                .filter(|&(lo, hi, _, _)| lo < hi)
+                .map(|(lo, hi, s, e)| Word {
+                    byte_start: lo as u16,
+                    byte_end: hi as u16,
+                    start: seconds(s) as f32,
+                    end: seconds(e) as f32,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         lyrics.lines.push(row.line);
         lyrics.starts.push(seconds(row.start));
-        lyrics.words.push(row.words);
+        lyrics.words.push(words);
     }
+    lyrics.words = or_empty(lyrics.words, Vec::is_empty);
     Some(lyrics)
 }
 
@@ -690,18 +738,29 @@ fn leading_digits(text: &str) -> Option<(&str, &str)> {
 
 /// A space timed alone joins the word before, as a line's text is its words joined. Times stay in milliseconds
 /// for `tencent` to convert.
-fn append(text: &str, start: f64, length: f64, words: &mut Vec<Word>) {
+fn append(
+    text: &str,
+    start: f64,
+    length: f64,
+    line: &mut String,
+    words: &mut Vec<(usize, usize, f64, f64)>,
+) {
     let text = unescaped(text);
     if text.chars().all(char::is_whitespace) {
         if let Some(last) = words.last_mut() {
-            last.text.push_str(&text);
+            line.push_str(&text);
+            last.1 = line.len();
         }
     } else {
-        words.push(Word {
-            text: text.into_owned(),
-            start,
-            end: start + length,
-        });
+        let piece = if words.is_empty() {
+            text.trim_start()
+        } else {
+            text.as_ref()
+        };
+        let lo = line.len();
+        line.push_str(piece);
+        let hi = line.len();
+        words.push((lo, hi, start, start + length));
     }
 }
 
@@ -758,12 +817,21 @@ mod tests {
 
     use super::*;
 
-    fn word(text: &str, start: f64, end: f64) -> Word {
-        Word {
-            text: text.to_owned(),
-            start,
-            end,
-        }
+    fn word_line(parts: &[(&str, f32, f32)]) -> Vec<Word> {
+        let mut offset = 0usize;
+        parts
+            .iter()
+            .map(|&(text, start, end)| {
+                let lo = offset;
+                offset += text.len();
+                Word {
+                    byte_start: lo as u16,
+                    byte_end: offset as u16,
+                    start,
+                    end,
+                }
+            })
+            .collect()
     }
 
     fn owned(lines: &[&str]) -> Vec<String> {
@@ -792,14 +860,14 @@ mod tests {
         )
         .unwrap();
         let words = vec![
-            vec![
-                word("Lorem ", 1.0, 1.5),
-                word("ip", 1.5, 1.75),
-                word("sum ", 1.75, 2.0),
-                word("dolor, ", 2.0, 2.5),
-                word("sit", 2.5, 3.0),
-            ],
-            vec![word("Amet", 4.0, 5.0)],
+            word_line(&[
+                ("Lorem ", 1.0, 1.5),
+                ("ip", 1.5, 1.75),
+                ("sum ", 1.75, 2.0),
+                ("dolor, ", 2.0, 2.5),
+                ("sit", 2.5, 3.0),
+            ]),
+            word_line(&[("Amet", 4.0, 5.0)]),
         ];
         let expected = Lyrics {
             lines: owned(&["Lorem ipsum dolor, sit", "Amet"]),
@@ -821,7 +889,7 @@ mod tests {
 <p begin="5.000" end="6.000" lrc:key="L3">Ipsum</p>"#;
         let read = document(body, head, "Word").unwrap();
         assert_eq!(read.lines, ["Lorem", "Same", "Ipsum"]);
-        assert_eq!(read.words[0], [word("Lorem", 1.0, 2.0)]);
+        assert_eq!(read.words[0], word_line(&[("Lorem", 1.0, 2.0)]));
         assert_eq!(
             read.translations,
             ["Other", "", ""],
@@ -838,11 +906,11 @@ mod tests {
         let head = r#"<translations><translation xml:lang="fr"><text for="L1">Tête</text></translation></translations>"#;
         let read = document(&body.replace("<p ", r#"<p lrc:key="L1" "#), head, "Word").unwrap();
         assert_eq!(read.lines, ["Lorem"]);
-        assert_eq!(read.words, [[word("Lorem", 1.0, 1.5)]]);
+        assert_eq!(read.words, [word_line(&[("Lorem", 1.0, 1.5)])]);
         assert_eq!(read.background, ["(Ip-sum)"]);
         assert_eq!(
             read.background_words,
-            [[word("(Ip-", 1.4, 2.0), word("sum)", 2.0, 2.5)]]
+            [word_line(&[("(Ip-", 1.4, 2.0), ("sum)", 2.0, 2.5)])]
         );
         assert_eq!(
             read.translations,
@@ -864,7 +932,7 @@ mod tests {
         .unwrap();
         assert_eq!(read.lines, ["Lorem", "Amet"]);
         assert_eq!(read.background, ["(Ip)", ""]);
-        assert_eq!(read.words[1], [word("Amet", 3.0, 4.0)]);
+        assert_eq!(read.words[1], word_line(&[("Amet", 3.0, 4.0)]));
     }
 
     #[test]
@@ -891,7 +959,7 @@ mod tests {
             ["", "", "", "", "(Ah)"],
             "alone, it's the line"
         );
-        assert_eq!(read.words[3], [word("(Oh)", 7.0, 8.0)]);
+        assert_eq!(read.words[3], word_line(&[("(Oh)", 7.0, 8.0)]));
         assert_eq!(read.starts[4], 9.0, "from its background");
     }
 
@@ -935,7 +1003,7 @@ mod tests {
         assert_eq!(
             read.words,
             [
-                vec![word("Lorem ", 1.0, 1.5), word("ipsum", 1.5, 2.0)],
+                word_line(&[("Lorem ", 1.0, 1.5), ("ipsum", 1.5, 2.0)]),
                 vec![]
             ]
         );
@@ -1058,12 +1126,12 @@ mod tests {
             lines: owned(&["Alpha beta it's", "晴天"]),
             starts: vec![10.0, 12.0],
             words: vec![
-                vec![
-                    word("Alpha ", 10.0, 10.5),
-                    word("beta ", 10.5, 11.0),
-                    word("it's", 11.25, 12.0),
-                ],
-                vec![word("晴", 12.0, 12.5), word("天", 12.5, 13.0)],
+                word_line(&[
+                    ("Alpha ", 10.0, 10.5),
+                    ("beta ", 10.5, 11.0),
+                    ("it's", 11.25, 12.0),
+                ]),
+                word_line(&[("晴", 12.0, 12.5), ("天", 12.5, 13.0)]),
             ],
             source: "S".to_owned(),
             ..Lyrics::default()
@@ -1096,7 +1164,7 @@ mod tests {
         let expected = Lyrics {
             lines: owned(&["One"]),
             starts: vec![0.5],
-            words: vec![vec![word("One", 0.5, 1.0)]],
+            words: vec![word_line(&[("One", 0.5, 1.0)])],
             ..Lyrics::default()
         };
         assert_eq!(lyrics, Some(expected));
@@ -1138,6 +1206,14 @@ mod tests {
             None,
             "times that aren't whole numbers"
         );
+        // Oversized lines drop word timing cleanly instead of leaving all-empty rows.
+        let huge = format!(
+            "[1000,500]<0,500,0>{}",
+            "a".repeat(usize::from(u16::MAX) + 1)
+        );
+        let parsed = krc(&huge, "S").unwrap();
+        assert!(parsed.words.is_empty());
+        assert!(!parsed.is_word_synced());
     }
 
     #[test]

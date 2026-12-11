@@ -711,7 +711,7 @@ mod tests {
                     title: (*id).to_owned(),
                     subtitle: String::new(),
                     thumb: None,
-                    track: Some(track(id)),
+                    track: Some(Box::new(track(id))),
                 })
                 .collect(),
             layout: CardLayout::Carousel,

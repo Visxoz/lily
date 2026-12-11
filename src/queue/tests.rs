@@ -610,3 +610,34 @@ fn clears_upcoming() {
     q.clear_upcoming();
     assert_eq!(items(&q), [0, 1]);
 }
+
+#[test]
+fn pruning_removals_shrinks_unshuffled_order() {
+    let mut q = queue(200);
+    q.set_shuffle(true);
+    let removed = q.remove_many(1..190);
+    assert_eq!(removed.len(), 189);
+    let order = q.unshuffled.as_ref().unwrap();
+    assert_eq!(order.len(), q.len());
+    assert!(order.capacity() <= 64);
+
+    // Clearing upcoming prunes and shrinks `unshuffled` down to the remaining prefix.
+    let mut q = queue(200);
+    q.jump(3);
+    q.set_shuffle(true);
+    q.clear_upcoming();
+    let order = q.unshuffled.as_ref().unwrap();
+    assert_eq!(order.len(), 4);
+    assert!(order.capacity() <= 64);
+    q.set_shuffle(false);
+    assert_eq!(items(&q), [0, 1, 2, 3]);
+
+    // Removing recommendations also prunes any of them recorded in `unshuffled`.
+    let mut q = queue(100);
+    q.mark_recommended(1..95);
+    q.set_shuffle(true);
+    assert!(q.remove_recommended());
+    let order = q.unshuffled.as_ref().unwrap();
+    assert_eq!(order.len(), q.len());
+    assert!(order.capacity() <= 64);
+}

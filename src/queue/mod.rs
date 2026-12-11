@@ -134,6 +134,21 @@ impl<T: Clone + Spread> Queue<T> {
         {
             self.entries.splice(current + 1..current + 1, queued);
         }
+        self.maybe_shrink();
+    }
+
+    // Shrinks oversized queue buffers once at least three quarters are free.
+    pub(super) fn maybe_shrink(&mut self) {
+        let cap = self.entries.capacity();
+        if cap > 64 && self.entries.len().saturating_mul(4) <= cap {
+            self.entries.shrink_to_fit();
+        }
+        if let Some(order) = &mut self.unshuffled {
+            let order_cap = order.capacity();
+            if order_cap > 64 && order.len().saturating_mul(4) <= order_cap {
+                order.shrink_to_fit();
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {

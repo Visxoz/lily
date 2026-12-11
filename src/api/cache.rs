@@ -17,10 +17,11 @@ use super::{Credit, Lyrics, Page, Rating, Result, SearchKind, lyrics::AndroidLyr
 use crate::lru::LruCache;
 
 const LYRICS_BROWSE_LIMIT: usize = 256;
-const TIMED_LYRICS_LIMIT: usize = 32;
+const TIMED_LYRICS_LIMIT: usize = 8;
+const TIMED_LYRICS_IDLE_KEEP: usize = 2;
 const CREDITS_LIMIT: usize = 64;
 const SUGGESTIONS_LIMIT: usize = 64;
-const SEARCH_SHELVES_LIMIT: usize = 32;
+const SEARCH_SHELVES_LIMIT: usize = 8;
 const SEARCH_SHELF_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -188,6 +189,39 @@ impl ApiCache {
             .clear();
     }
 
+    // Clears cold caches and trims timed lyrics down to the newest few entries.
+    pub(crate) fn trim_idle(&self) {
+        self.search_shelves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.suggestions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.credits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let mut timed = self
+            .timed_lyrics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let drop_count = timed.len().saturating_sub(TIMED_LYRICS_IDLE_KEEP);
+        if drop_count > 0 {
+            let mut dropped = 0;
+            timed.retain(|_, _| {
+                if dropped < drop_count {
+                    dropped += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        timed.shrink_to_fit();
+    }
+
     /// Cached Lyrics tab browse ID: `None` = uncached, `Some(None)` = confirmed unavailable.
     pub fn lyrics_browse_id(&self, video_id: &str) -> Option<Option<String>> {
         self.lyrics_browse_ids
@@ -346,10 +380,14 @@ impl ApiCache {
             hl: hl.to_owned(),
             gl: gl.to_owned(),
         };
-        self.search_shelves
+        let mut cache = self
+            .search_shelves
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(key, (page, now));
+            .unwrap_or_else(PoisonError::into_inner);
+        cache.retain(|_, (_, stored_at)| {
+            now.saturating_duration_since(*stored_at) < SEARCH_SHELF_TTL
+        });
+        cache.set(key, (page, now));
     }
 
     /// Coalesces `/next` (`RATING` mask) and warms `lyrics_browse_ids` from the reply.
@@ -550,6 +588,68 @@ mod tests {
                 .is_none(),
             "expired after 5 minutes"
         );
+
+        // Storing a fresh shelf sweeps older expired entries out of the cache.
+        cache.store_search_shelf_at(
+            "old",
+            SearchKind::Songs,
+            "en",
+            "",
+            dummy_page("s2"),
+            g,
+            start,
+        );
+        cache.store_search_shelf_at(
+            "new",
+            SearchKind::Songs,
+            "en",
+            "",
+            dummy_page("s3"),
+            g,
+            start + SEARCH_SHELF_TTL,
+        );
+        assert_eq!(cache.search_shelves.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn trim_idle_clears_cold_caches_and_keeps_recent_lyrics() {
+        let cache = ApiCache::new();
+        let g = cache.generation();
+        let now = Instant::now();
+        cache.store_search_shelf_at("q", SearchKind::Songs, "en", "", dummy_page("p1"), g, now);
+        cache.store_suggestions("en", "US", "q", vec!["q1".into()], g);
+        cache.store_credits(
+            "en",
+            "v1",
+            vec![Credit {
+                role: "By".into(),
+                names: vec!["A".into()],
+            }],
+            g,
+        );
+        cache.store_lyrics_browse_id("v1", Some("MPLYt_1".into()), g);
+        for i in 0..4 {
+            cache.store_timed_lyrics(
+                &format!("MPLYt_{i}"),
+                Some(Lyrics::plain("hi", "src".into())),
+                g,
+            );
+        }
+
+        cache.trim_idle();
+
+        assert!(
+            cache
+                .search_shelf_at("q", SearchKind::Songs, "en", "", now)
+                .is_none()
+        );
+        assert_eq!(cache.suggestions("en", "US", "q"), None);
+        assert_eq!(cache.credits("en", "v1"), None);
+        assert_eq!(cache.lyrics_browse_id("v1"), Some(Some("MPLYt_1".into())));
+        assert_eq!(cache.timed_lyrics("MPLYt_0"), None);
+        assert_eq!(cache.timed_lyrics("MPLYt_1"), None);
+        assert!(cache.timed_lyrics("MPLYt_2").is_some());
+        assert!(cache.timed_lyrics("MPLYt_3").is_some());
     }
 
     #[tokio::test]

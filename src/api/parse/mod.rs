@@ -570,7 +570,7 @@ impl TwoRow {
                 title: track.title.clone(),
                 subtitle,
                 thumb,
-                track: Some(track),
+                track: Some(Box::new(track)),
             });
         }
         let (kind, id) = self.navigation_endpoint.browse_endpoint?.card()?;

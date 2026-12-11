@@ -200,8 +200,8 @@ pub struct Card {
     #[serde(default)]
     pub subtitle: String,
     pub thumb: Option<String>,
-    /// The song a song card plays.
-    pub track: Option<Track>,
+    // Boxed so non-song cards don't carry a full Track inline.
+    pub track: Option<Box<Track>>,
 }
 
 impl Card {
@@ -225,7 +225,7 @@ impl Card {
             title: track.title.clone(),
             subtitle: track.artist_names(),
             thumb: (track.thumb.as_deref()).map(|url| resize_thumb(url, CARD_THUMB)),
-            track: Some(track.clone()),
+            track: Some(Box::new(track.clone())),
         }
     }
 
@@ -239,7 +239,7 @@ impl Card {
     /// A podcast show, episode card, or YouTube's built-in episode playlists.
     pub fn is_podcast(&self) -> bool {
         self.kind == CardKind::Podcast
-            || self.track.as_ref().is_some_and(Track::is_episode)
+            || self.track.as_deref().is_some_and(Track::is_episode)
             || matches!(self.id.as_str(), "SE" | "RDPN")
     }
 

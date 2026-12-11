@@ -30,14 +30,15 @@ const LISTENER: &str = "addEventListener('message', e => {
 /// Dropping it ends the check and sweeps Turnstile cookies/storage while keeping HTTP cache.
 pub struct Check {
     webview: Option<WebView>,
-    _limit: Timer,
+    limit: Timer,
     /// The only strong reference, so an answer still queued is dropped with it.
     _done: Rc<dyn Fn(Option<String>)>,
 }
 
 impl Drop for Check {
     fn drop(&mut self) {
-        // Release the WebView2 handle first, then sweep site data off the UI thread.
+        // Stop the timeout before releasing WebView2 so COM teardown can't fire it.
+        self.limit.stop();
         drop(self.webview.take());
         google_sign_in::clear_lyrics_pass_site_data_async();
     }
@@ -92,7 +93,7 @@ impl Check {
         limit.start(TimerMode::SingleShot, LIMIT, move || timed_out(None));
         Ok(Self {
             webview: Some(webview),
-            _limit: limit,
+            limit,
             _done: done,
         })
     }

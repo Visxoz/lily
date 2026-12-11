@@ -13,25 +13,26 @@ pub const ROW_THUMB: u32 = 120;
 pub const CARD_THUMB: u32 = 240;
 pub const HEADER_THUMB: u32 = 544;
 
-/// Canonical square artwork tiers shared across rows, cards, headers and Now Playing.
-pub const SMALL_TIER: u32 = 128;
-pub const CARD_TIER: u32 = 384;
-pub const PLAYER_TIER: u32 = 800;
-pub const ARTWORK_TIERS: [u32; 3] = [SMALL_TIER, CARD_TIER, PLAYER_TIER];
+// Canonical square artwork tiers, keeping row and card tiers under Windows' 508 KiB heap cliff.
+pub const SMALL_TIER: u32 = 64;
+pub const CARD_TIER: u32 = 192;
+pub const PLAYER_TIER: u32 = 640;
+pub const ARTWORK_TIERS: [u32; 6] = [SMALL_TIER, 96, CARD_TIER, 256, 384, PLAYER_TIER];
 
 /// Quality 80 trims high-edge wire bytes sharply with no visible loss.
 const FIFE_QUALITY: &str = "l80";
 const BANNER_STEP: u32 = 64;
 const BANNER_MAX: u32 = 2048;
 
-/// Snaps a physical square pixel edge into one of the three canonical artwork tiers.
+/// Snaps a physical square pixel edge to one of our six canonical artwork tiers.
 pub fn snap_artwork_tier(physical_px: u32) -> u32 {
-    if physical_px <= 168 {
-        SMALL_TIER
-    } else if physical_px <= 480 {
-        CARD_TIER
-    } else {
-        PLAYER_TIER
+    match physical_px {
+        0..=64 => SMALL_TIER,
+        65..=112 => 96,
+        113..=208 => CARD_TIER,
+        209..=288 => 256,
+        289..=416 => 384,
+        _ => PLAYER_TIER,
     }
 }
 
@@ -137,7 +138,7 @@ pub fn fit_thumb<'a>(
     Some(resize_thumb(url, edge))
 }
 
-/// Rewrites `=w...` and `=s...` Google FIFE thumbnails to `edge` at quality 80, preserving `-c`.
+/// Rewrites `=w...`, `=h...` and `=s...` Google FIFE thumbs to `edge` at quality 80, keeping `-c`.
 pub fn resize_thumb(url: &str, edge: u32) -> String {
     let url = normalise_scheme(url);
     let Some(eq) = fife_index(&url) else {
@@ -145,7 +146,7 @@ pub fn resize_thumb(url: &str, edge: u32) -> String {
     };
     let suffix = &url[eq + 1..];
     let bytes = suffix.as_bytes();
-    if bytes.len() >= 2 && matches!(bytes[0], b'w' | b's') && bytes[1].is_ascii_digit() {
+    if bytes.len() >= 2 && matches!(bytes[0], b'w' | b'h' | b's') && bytes[1].is_ascii_digit() {
         let crop = bytes[0] == b's' || has_crop_flag(suffix);
         return if crop {
             format!("{}=w{edge}-h{edge}-c-{FIFE_QUALITY}-rj", &url[..eq])
@@ -338,6 +339,14 @@ mod tests {
             "https://lh3.googleusercontent.com/abc=w384-h384-c-l80-rj"
         );
         assert_eq!(
+            resize_thumb("https://lh3.googleusercontent.com/abc=h1200", 256),
+            "https://lh3.googleusercontent.com/abc=w256-h256-l80-rj"
+        );
+        assert_eq!(
+            resize_thumb("https://lh3.googleusercontent.com/abc=h2000-c", 640),
+            "https://lh3.googleusercontent.com/abc=w640-h640-c-l80-rj"
+        );
+        assert_eq!(
             resize_thumb("//yt3.googleusercontent.com/abc=w60-h60-l90-rj", 128),
             "https://yt3.googleusercontent.com/abc=w128-h128-l80-rj"
         );
@@ -349,6 +358,7 @@ mod tests {
             "https://lh3.googleusercontent.com/abc?size=w60",
             "https://lh3.googleusercontent.com/abc#frag=w60",
             "https://lh3.googleusercontent.com/abc=wide",
+            "https://lh3.googleusercontent.com/abc=high",
         ] {
             assert_eq!(resize_thumb(unchanged, 360), unchanged);
         }
@@ -393,10 +403,16 @@ mod tests {
             "https://lh3.googleusercontent.com/x=w640-h256-p-l80-rj"
         );
         assert_eq!(snap_artwork_tier(48), SMALL_TIER);
-        assert_eq!(snap_artwork_tier(168), SMALL_TIER);
-        assert_eq!(snap_artwork_tier(169), CARD_TIER);
-        assert_eq!(snap_artwork_tier(480), CARD_TIER);
-        assert_eq!(snap_artwork_tier(481), PLAYER_TIER);
+        assert_eq!(snap_artwork_tier(64), SMALL_TIER);
+        assert_eq!(snap_artwork_tier(65), 96);
+        assert_eq!(snap_artwork_tier(112), 96);
+        assert_eq!(snap_artwork_tier(113), CARD_TIER);
+        assert_eq!(snap_artwork_tier(208), CARD_TIER);
+        assert_eq!(snap_artwork_tier(209), 256);
+        assert_eq!(snap_artwork_tier(288), 256);
+        assert_eq!(snap_artwork_tier(289), 384);
+        assert_eq!(snap_artwork_tier(416), 384);
+        assert_eq!(snap_artwork_tier(417), PLAYER_TIER);
     }
 
     #[test]

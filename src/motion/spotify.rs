@@ -33,6 +33,9 @@ const CANVASES: &str = "https://spclient.wg.spotify.com/canvaz-cache/v0/canvases
 const BACKOFF: Duration = Duration::from_secs(10 * 60);
 /// The script is about 5 MB; the page (300 KB) and every answer are smaller.
 const SCRIPT_LIMIT: usize = 16 << 20;
+const SCRIPT_OVERLAP: usize = 2 * 1024;
+const SCRIPT_BATCH: usize = 32 * 1024;
+const MAX_SECRET_BYTES: usize = 256;
 const PAGE_LIMIT: usize = 4 << 20;
 const SCRIPT_URL_OVERLAP: usize = 256;
 const ANSWER_LIMIT: usize = 2 << 20;
@@ -456,18 +459,13 @@ impl Spotify {
         {
             return Ok(held);
         }
-        let body = fetch(
-            client.get(script.clone()),
-            "Spotify's player script",
-            SCRIPT_LIMIT,
-        )
-        .await?;
+        let response = send(client.get(script.clone()), "Spotify's player script").await?;
         let config = Config {
             script: script.into(),
-            ..config_in_script(&body)
+            ..stream_script_config(response, SCRIPT_LIMIT)
+                .await?
                 .ok_or_else(|| Fail::Refused("Spotify's player script held no key.".into()))?
         };
-        drop(body);
         if let Some(dir) = self.config_file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -922,13 +920,100 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// The newest of the script's `{secret:'…',version:N}` keys and its queries'
-/// hashes, the search's needed.
+const SEARCH_MARKER: &[u8] = br#""searchSuggestions","query",""#;
+const LIBRARY_MARKER: &[u8] = br#""libraryV3","query",""#;
+const PLAYLIST_MARKER: &[u8] = br#""fetchPlaylistContents","query",""#;
+const LIKED_MARKER: &[u8] = br#""fetchLibraryTracks","query",""#;
+
+// Streams Spotify's player bundle in 32 KiB batches with a 2 KiB overlap tail.
+async fn stream_script_config(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<Config>, Fail> {
+    let mut scan = ScriptConfigScan::default();
+    crate::http::each_chunk(response, limit, |chunk| {
+        scan.push(chunk);
+        Ok(())
+    })
+    .await
+    .map_err(|e| Fail::Network(format!("Spotify's player script couldn't be reached: {e}")))?;
+    Ok(scan.finish())
+}
+
+/// Sliding overlap scanner that keeps the newest secret key and query hashes across chunks.
+#[derive(Default)]
+struct ScriptConfigScan {
+    window: Vec<u8>,
+    best: Option<(u64, Vec<u8>)>,
+    search: Option<String>,
+    library: Option<String>,
+    playlist: Option<String>,
+    liked: Option<String>,
+}
+
+impl ScriptConfigScan {
+    fn push(&mut self, chunk: &[u8]) {
+        // Buffer incoming chunks up to 32 KiB so we scan once per batch and keep a 2 KiB tail.
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let space = SCRIPT_BATCH.saturating_sub(self.window.len()).max(1);
+            let take = rest.len().min(space);
+            self.window.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if self.window.len() >= SCRIPT_BATCH {
+                self.scan(false);
+                let drop_n = self.window.len() - SCRIPT_OVERLAP;
+                self.window.drain(..drop_n);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Option<Config> {
+        self.scan(true);
+        let (version, secret) = self.best?;
+        Some(Config {
+            version,
+            secret: String::from_utf8_lossy(&secret).into_owned(),
+            search: self.search?,
+            script: String::new(),
+            library: self.library,
+            playlist: self.playlist,
+            liked: self.liked,
+            imports_sought: true,
+        })
+    }
+
+    fn scan(&mut self, is_final: bool) {
+        scan_secrets(&self.window, is_final, &mut self.best);
+        if self.search.is_none() {
+            self.search = query_hash(&self.window, SEARCH_MARKER);
+        }
+        if self.library.is_none() {
+            self.library = query_hash(&self.window, LIBRARY_MARKER);
+        }
+        if self.playlist.is_none() {
+            self.playlist = query_hash(&self.window, PLAYLIST_MARKER);
+        }
+        if self.liked.is_none() {
+            self.liked = query_hash(&self.window, LIKED_MARKER);
+        }
+    }
+}
+
+#[cfg(test)]
 fn config_in_script(script: &[u8]) -> Option<Config> {
-    let mut best: Option<(u64, Vec<u8>)> = None;
+    let mut scan = ScriptConfigScan::default();
+    scan.push(script);
+    scan.finish()
+}
+
+fn scan_secrets(script: &[u8], is_final: bool, best: &mut Option<(u64, Vec<u8>)>) {
     let mut rest = script;
     while let Some(at) = find(rest, b"secret:") {
-        rest = rest.get(at + b"secret:".len()..)?;
+        let Some(after_key) = rest.get(at + b"secret:".len()..) else {
+            break;
+        };
+        rest = after_key;
         // Most are a variable's name, not a literal.
         let Some(&quote) = rest
             .first()
@@ -944,58 +1029,70 @@ fn config_in_script(script: &[u8]) -> Option<Config> {
                 end = Some(i);
                 break;
             }
+            if i > MAX_SECRET_BYTES || byte == b'\r' || byte == b'\n' {
+                break;
+            }
             // An escaped character is taken as it is.
             let byte = match byte {
                 b'\\' => match bytes.next() {
-                    Some((_, &escaped)) => escaped,
-                    None => break,
+                    Some((esc_i, &escaped))
+                        if esc_i <= MAX_SECRET_BYTES && escaped != b'\r' && escaped != b'\n' =>
+                    {
+                        escaped
+                    }
+                    _ => break,
                 },
                 byte => byte,
             };
             secret.push(byte);
         }
-        let Some(end) = end else { break };
-        rest = rest.get(end + 1..).unwrap_or_default();
-        let Some(after) = rest.strip_prefix(b",version:".as_slice()) else {
+        let Some(end) = end else {
+            // Skip past a stray quote or oversize literal and keep scanning the buffer.
+            rest = rest.get(1..).unwrap_or_default();
+            continue;
+        };
+        let Some(after) = rest
+            .get(end + 1..)
+            .and_then(|tail| tail.strip_prefix(b",version:".as_slice()))
+        else {
+            rest = rest.get(1..).unwrap_or_default();
             continue;
         };
         let digits = after
             .iter()
             .take_while(|byte| byte.is_ascii_digit())
             .count();
-        let version = std::str::from_utf8(after.get(..digits)?)
-            .ok()?
-            .parse::<u64>()
-            .ok();
+        // Wait for a non-digit terminator unless finished so version digits aren't split.
+        if digits == 0 || (!is_final && digits == after.len()) {
+            rest = rest.get(1..).unwrap_or_default();
+            continue;
+        }
+        rest = &after[digits..];
+        let version = std::str::from_utf8(&after[..digits])
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok());
         if let Some(version) = version
             && best.as_ref().is_none_or(|(newest, _)| version > *newest)
         {
-            best = Some((version, secret));
+            *best = Some((version, secret));
         }
     }
-    let (version, secret) = best?;
-    Some(Config {
-        version,
-        secret: String::from_utf8_lossy(&secret).into_owned(),
-        search: query_hash(script, "searchSuggestions")?,
-        script: String::new(),
-        library: query_hash(script, "libraryV3"),
-        playlist: query_hash(script, "fetchPlaylistContents"),
-        liked: query_hash(script, "fetchLibraryTracks"),
-        imports_sought: true,
-    })
 }
 
 /// A query's hash, only whole and lowercase.
-fn query_hash(script: &[u8], operation: &str) -> Option<String> {
-    let marker = format!(r#""{operation}","query",""#);
-    let hash = script
-        .get(find(script, marker.as_bytes())? + marker.len()..)?
-        .get(..65)?;
-    let (&closing, hex) = hash.split_last()?;
-    let lower_hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
-    (closing == b'"' && hex.iter().all(lower_hex))
-        .then(|| String::from_utf8_lossy(hex).into_owned())
+fn query_hash(script: &[u8], marker: &[u8]) -> Option<String> {
+    let mut rest = script;
+    while let Some(at) = find(rest, marker) {
+        let after = rest.get(at + marker.len()..)?;
+        let hash = after.get(..65)?;
+        let (&closing, hex) = hash.split_last()?;
+        let lower_hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+        if closing == b'"' && hex.iter().all(lower_hex) {
+            return Some(String::from_utf8_lossy(hex).into_owned());
+        }
+        rest = after;
+    }
+    None
 }
 
 /// As the web player derives it: each character's code XOR a rolling 9 to
@@ -1232,6 +1329,74 @@ mod tests {
             None
         );
         assert_eq!(config_in_script(b"{secret:'unterminated"), None);
+    }
+
+    #[test]
+    fn streams_script_config_across_chunk_and_window_boundaries() {
+        let (search, lib, pl, liked) = (
+            hash(),
+            "1111222233334444".repeat(4),
+            "5555666677778888".repeat(4),
+            "9999aaaabbbbcccc".repeat(4),
+        );
+        let small = format!(
+            r#"let a=[{{secret:'q\'w',version:12}},{{secret:"a\\b\"c",version:15}}];("searchSuggestions","query","{search}");("libraryV3","query","{lib}");("fetchPlaylistContents","query","{pl}");("fetchLibraryTracks","query","{liked}");"#
+        );
+        let expected = Config {
+            version: 15,
+            secret: r#"a\b"c"#.into(),
+            search: search.clone(),
+            script: String::new(),
+            library: Some(lib.clone()),
+            playlist: Some(pl.clone()),
+            liked: Some(liked.clone()),
+            imports_sought: true,
+        };
+        for chunk_size in [1, 2, 3, 7, 19, 64, small.len()] {
+            let mut scan = ScriptConfigScan::default();
+            for chunk in small.as_bytes().chunks(chunk_size) {
+                scan.push(chunk);
+            }
+            assert_eq!(scan.finish(), Some(expected.clone()), "chunk {chunk_size}");
+        }
+        // Pad past 32 KiB so secrets and hashes cross batch drains while the window stays bounded.
+        let pad = "x".repeat(SCRIPT_BATCH + 17);
+        let big = format!(
+            r#"{pad}{{secret:'old',version:9}}{pad}("searchSuggestions","query","{search}"){pad}{{secret:'newest',version:42}}{pad}("libraryV3","query","{lib}")"#
+        );
+        let mut scan = ScriptConfigScan::default();
+        for chunk in big.as_bytes().chunks(4096) {
+            scan.push(chunk);
+            assert!(scan.window.len() < SCRIPT_BATCH);
+        }
+        let got = scan.finish().unwrap();
+        assert_eq!(got.version, 42);
+        assert_eq!(got.secret, "newest");
+        assert_eq!(got.search, search);
+        assert_eq!(got.library.as_deref(), Some(lib.as_str()));
+        assert_eq!(got.playlist, None);
+        assert_eq!(got.liked, None);
+
+        // Version digits landing right at EOF still parse on finish.
+        let eof_version =
+            format!(r#"("searchSuggestions","query","{search}");{{secret:'k',version:42"#);
+        let mut scan = ScriptConfigScan::default();
+        for chunk in eof_version.as_bytes().chunks(1) {
+            scan.push(chunk);
+        }
+        let got = scan.finish().unwrap();
+        assert_eq!(got.version, 42);
+        assert_eq!(got.secret, "k");
+
+        // Stray unterminated, newline-broken, and oversized secret quotes never hide real keys.
+        let long_junk = "a".repeat(MAX_SECRET_BYTES + 40);
+        let noisy = format!(
+            r#"{{secret:'stray {long_junk} {{secret:"broken
+{{secret:'also stray {{secret:'real',version:77}};("searchSuggestions","query","{search}")"#
+        );
+        let got = config_in_script(noisy.as_bytes()).unwrap();
+        assert_eq!(got.version, 77);
+        assert_eq!(got.secret, "real");
     }
 
     #[test]

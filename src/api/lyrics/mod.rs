@@ -35,7 +35,7 @@ pub fn with_known_duration(mut track: Track, duration_secs: Option<f64>) -> Trac
 
 /// Kept beside a download as JSON.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "LyricsWire")]
 pub struct Lyrics {
     pub lines: Vec<String>,
     /// Each line's start in seconds when synced, else empty.
@@ -60,12 +60,125 @@ pub struct Lyrics {
     pub source: String,
 }
 
-/// A word or syllable as sung, its text keeping any space after it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Compact byte slice into a line's text with f32 start/end seconds (zero heap allocs).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Word {
-    pub text: String,
-    pub start: f64,
-    pub end: f64,
+    pub byte_start: u16,
+    pub byte_end: u16,
+    pub start: f32,
+    pub end: f32,
+}
+
+impl Word {
+    // Returns this word's slice of `line`, or empty if the byte bounds are invalid.
+    pub fn text<'a>(&self, line: &'a str) -> &'a str {
+        line.get(usize::from(self.byte_start)..usize::from(self.byte_end))
+            .unwrap_or("")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WordWire {
+    Compact(Word),
+    Legacy { text: String, start: f64, end: f64 },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LyricsWire {
+    lines: Vec<String>,
+    starts: Vec<f64>,
+    ends: Vec<f64>,
+    words: Vec<Vec<WordWire>>,
+    translations: Vec<String>,
+    romanised: Vec<String>,
+    trailing: Vec<usize>,
+    background: Vec<String>,
+    background_words: Vec<Vec<WordWire>>,
+    source: String,
+}
+
+// Decodes compact byte-slice and legacy cached JSON words, clearing all-empty tables.
+fn decode_words(lines: &[String], wire: Vec<Vec<WordWire>>) -> Vec<Vec<Word>> {
+    let mut decoded: Vec<Vec<Word>> = wire
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let Some(line) = lines.get(i) else {
+                return Vec::new();
+            };
+            let mut cursor = 0usize;
+            let mut out = Vec::with_capacity(row.len());
+            for item in row {
+                let word = match item {
+                    WordWire::Compact(w) => {
+                        let lo = usize::from(w.byte_start);
+                        let hi = usize::from(w.byte_end);
+                        if lo <= hi
+                            && hi <= line.len()
+                            && line.is_char_boundary(lo)
+                            && line.is_char_boundary(hi)
+                        {
+                            if lo == hi {
+                                continue;
+                            }
+                            w
+                        } else {
+                            return Vec::new();
+                        }
+                    }
+                    WordWire::Legacy { text, start, end } => {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let rest = &line[cursor..];
+                        let Some(rel) = rest.find(&text) else {
+                            return Vec::new();
+                        };
+                        let lo = cursor + rel;
+                        let hi = lo + text.len();
+                        cursor = hi;
+                        let (Ok(byte_start), Ok(byte_end)) = (u16::try_from(lo), u16::try_from(hi))
+                        else {
+                            return Vec::new();
+                        };
+                        Word {
+                            byte_start,
+                            byte_end,
+                            start: start as f32,
+                            end: end as f32,
+                        }
+                    }
+                };
+                out.push(word);
+            }
+            out
+        })
+        .collect();
+    if decoded.iter().all(Vec::is_empty) {
+        decoded.clear();
+    }
+    decoded
+}
+
+impl From<LyricsWire> for Lyrics {
+    fn from(wire: LyricsWire) -> Self {
+        let words = decode_words(&wire.lines, wire.words);
+        let background_words = decode_words(&wire.background, wire.background_words);
+        Self {
+            lines: wire.lines,
+            starts: wire.starts,
+            ends: wire.ends,
+            words,
+            translations: wire.translations,
+            romanised: wire.romanised,
+            trailing: wire.trailing,
+            background: wire.background,
+            background_words,
+            source: wire.source,
+        }
+    }
 }
 
 /// Saved in English for embedded local-file lyrics; the UI translates it.
@@ -244,7 +357,7 @@ impl Lyrics {
             .words
             .get(last)
             .filter(|w| !w.is_empty())
-            .and_then(|words| words.iter().map(|w| w.end).reduce(f64::max))
+            .and_then(|words| words.iter().map(|w| f64::from(w.end)).reduce(f64::max))
             .unwrap_or_else(|| self.line_end(last))
             + CLIP_TAIL;
         // Never empty, even from words timed before their line.
@@ -264,7 +377,7 @@ impl Lyrics {
 
     /// Words keep their trailing spaces; unspaced lines split by grapheme cluster.
     pub fn spread(line: &str, start: f64, end: f64) -> Vec<Word> {
-        if line.is_empty() {
+        if line.is_empty() || line.len() > usize::from(u16::MAX) {
             return Vec::new();
         }
         let spaced = line.chars().any(char::is_whitespace);
@@ -306,9 +419,10 @@ impl Lyrics {
                 let from = start + span * done as f64 / total;
                 done += count;
                 Word {
-                    text: line[lo..hi].to_owned(),
-                    start: from,
-                    end: start + span * done as f64 / total,
+                    byte_start: lo as u16,
+                    byte_end: hi as u16,
+                    start: from as f32,
+                    end: (start + span * done as f64 / total) as f32,
                 }
             })
             .collect()
@@ -324,9 +438,15 @@ impl Lyrics {
         let mut spans = Vec::new();
         for (i, (line, &start)) in self.lines.iter().zip(&self.starts).enumerate() {
             // Background vocals are sung too, so no blend cuts them.
-            spans.extend(self.background_words(i).iter().map(|w| w.start..w.end));
+            spans.extend(
+                self.background_words(i)
+                    .iter()
+                    .map(|w| f64::from(w.start)..f64::from(w.end)),
+            );
             match self.words.get(i).filter(|w| !w.is_empty()) {
-                Some(words) => spans.extend(words.iter().map(|w| w.start..w.end)),
+                Some(words) => {
+                    spans.extend(words.iter().map(|w| f64::from(w.start)..f64::from(w.end)))
+                }
                 // A blank or "♪" line is a break, which still ends the one before.
                 None if !is_break(line) => spans.push(start..self.line_end(i)),
                 None => {}
@@ -786,12 +906,14 @@ mod tests {
             words: if words {
                 vec![
                     vec![Word {
-                        text: "Alpha".into(),
+                        byte_start: 0,
+                        byte_end: 5,
                         start: 1.0,
                         end: 2.0,
                     }],
                     vec![Word {
-                        text: "Beta".into(),
+                        byte_start: 0,
+                        byte_end: 4,
                         start: 3.0,
                         end: 4.0,
                     }],
@@ -813,11 +935,12 @@ mod tests {
         }
     }
 
-    fn words(spans: &[(f64, f64)]) -> Vec<Word> {
+    fn words(spans: &[(f32, f32)]) -> Vec<Word> {
         spans
             .iter()
             .map(|&(start, end)| Word {
-                text: "la ".into(),
+                byte_start: 0,
+                byte_end: 0,
                 start,
                 end,
             })
@@ -838,7 +961,12 @@ mod tests {
         );
         assert_eq!(
             lyrics.sung(),
-            Some(vec![1.0..2.4, 3.1..3.5, 5.0..7.0, 20.0..25.0]),
+            Some(vec![
+                1.0..f64::from(2.4f32),
+                f64::from(3.1f32)..3.5,
+                5.0..7.0,
+                20.0..25.0,
+            ]),
             "a line without words is sung as a line"
         );
     }
@@ -1012,6 +1140,35 @@ mod tests {
             },
             "saved before duets"
         );
+        // Legacy cached word entries with inline strings still deserialize into compact byte slices.
+        let legacy_words = r#"{"lines":["Alpha beta"],"starts":[1.0],"words":[[{"text":"Alpha ","start":1.0,"end":1.5},{"text":"beta","start":1.5,"end":2.0}]],"source":"S"}"#;
+        let decoded: Lyrics = serde_json::from_str(legacy_words).unwrap();
+        assert_eq!(
+            decoded.words[0],
+            [
+                Word {
+                    byte_start: 0,
+                    byte_end: 6,
+                    start: 1.0,
+                    end: 1.5,
+                },
+                Word {
+                    byte_start: 6,
+                    byte_end: 10,
+                    start: 1.5,
+                    end: 2.0,
+                },
+            ]
+        );
+        assert_eq!(decoded.words[0][0].text(&decoded.lines[0]), "Alpha ");
+        assert_eq!(decoded.words[0][1].text(&decoded.lines[0]), "beta");
+
+        // All-empty or invalid word rows clear out so `is_word_synced` stays false.
+        let bad_words = r#"{"lines":["Alpha"],"starts":[1.0],"words":[[{"byte_start":0,"byte_end":99,"start":1.0,"end":2.0}]],"background":["Echo"],"background_words":[[{"byte_start":0,"byte_end":0,"start":1.0,"end":2.0}]],"source":"S"}"#;
+        let cleared: Lyrics = serde_json::from_str(bad_words).unwrap();
+        assert!(cleared.words.is_empty());
+        assert!(cleared.background_words.is_empty());
+        assert!(!cleared.is_word_synced());
     }
 
     #[test]
@@ -1117,23 +1274,26 @@ mod tests {
         assert_eq!(Lyrics::pick_run(1, inverted), 1..=1);
 
         // Combining marks, variation selectors and ZWJ emoji stay intact as single Words.
-        let nfd = Lyrics::spread("e\u{0301}a", 0.0, 2.0);
+        let nfd_line = "e\u{0301}a";
+        let nfd = Lyrics::spread(nfd_line, 0.0, 2.0);
         assert_eq!(
-            nfd.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            nfd.iter().map(|w| w.text(nfd_line)).collect::<Vec<_>>(),
             ["e\u{0301}", "a"]
         );
         assert_eq!((nfd[0].start, nfd[0].end), (0.0, 1.0));
-        let emoji = Lyrics::spread("❤️👨‍👩‍👧歌", 0.0, 3.0);
+        let emoji_line = "❤️👨‍👩‍👧歌";
+        let emoji = Lyrics::spread(emoji_line, 0.0, 3.0);
         assert_eq!(
-            emoji.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            emoji.iter().map(|w| w.text(emoji_line)).collect::<Vec<_>>(),
             ["❤️", "👨‍👩‍👧", "歌"]
         );
         assert_eq!((emoji[0].end, emoji[1].end, emoji[2].end), (1.0, 2.0, 3.0));
-        let devanagari = Lyrics::spread("क\u{0947}ख", 0.0, 2.0);
+        let devanagari_line = "क\u{0947}ख";
+        let devanagari = Lyrics::spread(devanagari_line, 0.0, 2.0);
         assert_eq!(
             devanagari
                 .iter()
-                .map(|w| w.text.as_str())
+                .map(|w| w.text(devanagari_line))
                 .collect::<Vec<_>>(),
             ["क\u{0947}", "ख"]
         );
@@ -1188,12 +1348,14 @@ mod tests {
                 &[5.0],
                 vec![vec![
                     Word {
-                        text: "a ".into(),
+                        byte_start: 0,
+                        byte_end: 2,
                         start: 5.0,
                         end: 6.0,
                     },
                     Word {
-                        text: "b".into(),
+                        byte_start: 2,
+                        byte_end: 3,
                         start: 6.0,
                         end: 7.0,
                     },
@@ -1207,12 +1369,14 @@ mod tests {
             spread,
             [
                 Word {
-                    text: "ab ".into(),
+                    byte_start: 0,
+                    byte_end: 3,
                     start: 10.0,
                     end: 13.0,
                 },
                 Word {
-                    text: "cd".into(),
+                    byte_start: 3,
+                    byte_end: 5,
                     start: 13.0,
                     end: 15.0,
                 },
@@ -1223,12 +1387,14 @@ mod tests {
             cjk,
             [
                 Word {
-                    text: "歌".into(),
+                    byte_start: 0,
+                    byte_end: 3,
                     start: 0.0,
                     end: 1.0,
                 },
                 Word {
-                    text: "う".into(),
+                    byte_start: 3,
+                    byte_end: 6,
                     start: 1.0,
                     end: 2.0,
                 },
@@ -1238,7 +1404,8 @@ mod tests {
         assert_eq!(
             shared.timed_words(0),
             [Word {
-                text: "a".into(),
+                byte_start: 0,
+                byte_end: 1,
                 start: 10.0,
                 end: 11.0,
             }]

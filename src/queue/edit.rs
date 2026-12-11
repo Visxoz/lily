@@ -72,17 +72,25 @@ impl<T: Clone + Spread> Queue<T> {
             .iter()
             .filter(|e| e.recommended)
             .count();
+        let mut removed_uids = self.unshuffled.is_some().then(HashSet::new);
         let mut index = 0;
         self.entries.retain(|e| {
             let keep = !e.recommended || index == current;
+            if !keep && let Some(uids) = &mut removed_uids {
+                uids.insert(e.uid);
+            }
             index += 1;
             keep
         });
         if self.entries.len() == before {
             return false;
         }
+        if let (Some(order), Some(uids)) = (&mut self.unshuffled, removed_uids) {
+            order.retain(|u| !uids.contains(u));
+        }
         self.revision += 1;
         self.current = Some(current - removed_before);
+        self.maybe_shrink();
         true
     }
 
@@ -134,6 +142,15 @@ impl<T: Clone + Spread> Queue<T> {
         if removed.is_empty() {
             return removed;
         }
+        if let Some(order) = &mut self.unshuffled {
+            if removed.len() == 1 {
+                let uid = self.entries[removed[0]].uid;
+                order.retain(|&u| u != uid);
+            } else {
+                let uids: HashSet<u64> = removed.iter().map(|&i| self.entries[i].uid).collect();
+                order.retain(|u| !uids.contains(u));
+            }
+        }
         self.revision += 1;
         let mut index = 0;
         self.entries.retain(|_| {
@@ -143,6 +160,7 @@ impl<T: Clone + Spread> Queue<T> {
         });
         let before = removed.iter().take_while(|&&i| i < current).count();
         self.current = Some(current - before);
+        self.maybe_shrink();
         removed
     }
 
@@ -272,9 +290,26 @@ impl<T: Clone + Spread> Queue<T> {
     }
 
     pub fn clear_upcoming(&mut self) {
-        if let Some(current) = self.current {
+        if let Some(current) = self.current
+            && current + 1 < self.entries.len()
+        {
             self.revision += 1;
+            if let Some(order) = &mut self.unshuffled {
+                let kept = current + 1;
+                if kept == 1 {
+                    let uid = self.entries[0].uid;
+                    order.retain(|&u| u == uid);
+                } else if self.entries.len() - kept < kept {
+                    let dropped: HashSet<u64> =
+                        self.entries[kept..].iter().map(|e| e.uid).collect();
+                    order.retain(|u| !dropped.contains(u));
+                } else {
+                    let keep: HashSet<u64> = self.entries[..kept].iter().map(|e| e.uid).collect();
+                    order.retain(|u| keep.contains(u));
+                }
+            }
             self.entries.truncate(current + 1);
+            self.maybe_shrink();
         }
     }
 }
