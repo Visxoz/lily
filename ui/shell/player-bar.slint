@@ -413,6 +413,7 @@ export component PlayerBar inherits Rectangle {
                     buffered: root.np-buffered;
                     skip-bands: Api.skip-bands;
                     marks: Api.chapter-marks;
+                    surface: root.full-player ? Theme.panel : Theme.background;
                     seek(f) => { root.seek(f); }
                 }
             }

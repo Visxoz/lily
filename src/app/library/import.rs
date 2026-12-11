@@ -50,8 +50,13 @@ impl Import {
     }
 }
 
-struct Run {
-    rows: Vec<ImportRow>,
+/// One search's answer: a song per row asked, or none where it missed.
+type Answer = api::Result<Vec<Option<Track>>>;
+
+/// Rows matched to YouTube Music's songs by searches, a few at a time,
+/// shared by playlist and listening history imports.
+pub(super) struct SearchRun {
+    pub(super) rows: Vec<ImportRow>,
     found: Vec<Found>,
     /// How many rows are in each state, by `Found::kind`.
     counts: [usize; 4],
@@ -63,15 +68,12 @@ struct Run {
     /// Searches in flight, aborted as the run goes.
     tasks: Vec<(usize, AbortHandle)>,
     failures: u32,
-    /// The file held more than a playlist does.
-    cut: bool,
-    /// Create was pressed and YouTube hasn't answered, so the matches are
-    /// kept should it fail.
-    saving: bool,
-    items: Rc<VecModel<ImportItem>>,
+    /// Saving was asked and hasn't answered, so the matches are kept should it fail.
+    pub(super) saving: bool,
+    pub(super) items: Rc<VecModel<ImportItem>>,
 }
 
-enum Found {
+pub(super) enum Found {
     Searching,
     Song(Track),
     Missed,
@@ -89,7 +91,7 @@ impl Found {
     }
 }
 
-impl Drop for Run {
+impl Drop for SearchRun {
     fn drop(&mut self) {
         for (_, task) in &self.tasks {
             task.abort();
@@ -97,8 +99,8 @@ impl Drop for Run {
     }
 }
 
-impl Run {
-    fn new(rows: Vec<ImportRow>, cut: bool) -> Self {
+impl SearchRun {
+    pub(super) fn new(rows: Vec<ImportRow>) -> Self {
         let found: Vec<Found> = (rows.iter())
             .map(|row| match row.video_id {
                 Some(_) => Found::Song(row.track()),
@@ -117,7 +119,6 @@ impl Run {
             next: 0,
             tasks: Vec::new(),
             failures: 0,
-            cut,
             saving: false,
             counts,
             items: Rc::new(VecModel::from(items)),
@@ -126,7 +127,7 @@ impl Run {
         }
     }
 
-    fn settle(&mut self, row: usize, found: Found) {
+    pub(super) fn settle(&mut self, row: usize, found: Found) {
         self.counts[self.found[row].kind()] -= 1;
         self.counts[found.kind()] += 1;
         self.items
@@ -138,42 +139,48 @@ impl Run {
         self.tasks.is_empty() && self.next >= self.asking.len()
     }
 
-    /// Done and not saving, so it can be made or retried.
-    fn ready(&self) -> bool {
+    /// Done and not saving, so it can be saved or retried.
+    pub(super) fn ready(&self) -> bool {
         self.done() && !self.saving
     }
 
-    fn songs(&self) -> impl Iterator<Item = &Track> {
-        self.found.iter().filter_map(|found| match found {
-            Found::Song(track) => Some(track),
-            _ => None,
-        })
+    pub(super) fn can_retry(&self) -> bool {
+        self.ready() && self.counts[Found::Failed.kind()] > 0
     }
 
-    fn status(&self) -> String {
-        let [_, matched, missed, failed] = self.counts;
-        let mut lines = Vec::new();
-        if self.cut {
-            lines.push(trn!(
-                "Only the first {n} song, as many as a playlist holds, is here.",
-                "Only the first {n} songs, as many as a playlist holds, are here.",
-                MAX_ROWS as u64
-            ));
+    /// How much of the rows have been searched, from 0 to 1.
+    pub(super) fn progress(&self) -> f32 {
+        if self.rows.is_empty() {
+            return 1.0;
         }
+        let settled = self.rows.len() - self.counts[Found::Searching.kind()];
+        settled as f32 / self.rows.len() as f32
+    }
+
+    /// Each matched row with its song.
+    pub(super) fn matches(&self) -> impl Iterator<Item = (&ImportRow, &Track)> {
+        self.rows
+            .iter()
+            .zip(&self.found)
+            .filter_map(|(row, found)| match found {
+                Found::Song(track) => Some((row, track)),
+                _ => None,
+            })
+    }
+
+    /// `lines`, then how far the searches got or, once done, `summary` and
+    /// what couldn't be matched.
+    pub(super) fn status(
+        &self,
+        mut lines: Vec<String>,
+        summary: impl FnOnce() -> String,
+    ) -> String {
+        let [_, matched, missed, failed] = self.counts;
         if !self.done() {
             lines.push(tr!("Matched {} of {}", matched, self.rows.len()));
             return lines.join("\n");
         }
-        // A song listed twice is added once.
-        let unique: HashSet<&str> = self.songs().map(|t| t.id.as_str()).collect();
-        lines.push(match unique.len() {
-            0 => tr!("No songs to add").to_owned(),
-            n => trn!(
-                "{n} song will be added",
-                "{n} songs will be added",
-                n as u64
-            ),
-        });
+        lines.push(summary());
         if missed > 0 {
             lines.push(trn!(
                 "{n} song couldn't be matched.",
@@ -189,6 +196,115 @@ impl Run {
             ));
         }
         lines.join("\n")
+    }
+
+    /// Starts searches until `AT_ONCE` are in flight, each answer going to
+    /// `answered` with `generation`.
+    pub(super) fn ask(
+        &mut self,
+        app: &Rc<App>,
+        generation: u64,
+        answered: fn(&Rc<App>, u64, usize, Answer),
+    ) {
+        while self.tasks.len() < AT_ONCE && self.next < self.asking.len() {
+            let search = self.asking[self.next];
+            self.next += 1;
+            let rows: Vec<ImportRow> = (self.searches[search].iter())
+                .map(|&i| self.rows[i].clone())
+                .collect();
+            let api = app.api.clone();
+            let task = app.spawn(
+                async move { api.find_songs(&rows).await },
+                move |app, found| answered(app, generation, search, found),
+            );
+            self.tasks.push((search, task));
+        }
+    }
+
+    /// Settles `search`'s rows by its answer, giving up on the rest after
+    /// `FAILURES_TO_STOP` failures in a row.
+    pub(super) fn answer(&mut self, search: usize, found: Answer) {
+        self.tasks.retain(|&(asked, _)| asked != search);
+        let rows = self.searches[search].clone();
+        match found {
+            Ok(songs) => {
+                self.failures = 0;
+                for (row, song) in rows.into_iter().zip(songs) {
+                    self.settle(row, song.map_or(Found::Missed, Found::Song));
+                }
+            }
+            Err(e) => {
+                log::debug!("an import's search failed: {e}");
+                self.failures += 1;
+                for row in rows {
+                    self.settle(row, Found::Failed);
+                }
+                if self.failures >= FAILURES_TO_STOP {
+                    let left: Vec<usize> = (self.asking[self.next..].iter())
+                        .flat_map(|&s| self.searches[s].iter().copied())
+                        .collect();
+                    for row in left {
+                        self.settle(row, Found::Failed);
+                    }
+                    self.next = self.asking.len();
+                }
+            }
+        }
+    }
+
+    /// Asks again the searches that failed, once ready; returns whether it did.
+    pub(super) fn retry(&mut self) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        let failed =
+            |rows: &Vec<usize>| rows.iter().any(|&i| matches!(self.found[i], Found::Failed));
+        self.asking = (0..self.searches.len())
+            .filter(|&s| failed(&self.searches[s]))
+            .collect();
+        self.next = 0;
+        self.failures = 0;
+        let rows: Vec<usize> = (self.asking.iter())
+            .flat_map(|&s| self.searches[s].iter().copied())
+            .collect();
+        for row in rows {
+            self.settle(row, Found::Searching);
+        }
+        true
+    }
+}
+
+struct Run {
+    search: SearchRun,
+    /// The file held more than a playlist does.
+    cut: bool,
+}
+
+impl Run {
+    fn songs(&self) -> impl Iterator<Item = &Track> {
+        self.search.matches().map(|(_, track)| track)
+    }
+
+    fn status(&self) -> String {
+        let cut = self.cut.then(|| {
+            trn!(
+                "Only the first {n} song, as many as a playlist holds, is here.",
+                "Only the first {n} songs, as many as a playlist holds, are here.",
+                MAX_ROWS as u64
+            )
+        });
+        self.search.status(cut.into_iter().collect(), || {
+            // A song listed twice is added once.
+            let unique: HashSet<&str> = self.songs().map(|t| t.id.as_str()).collect();
+            match unique.len() {
+                0 => tr!("No songs to add").to_owned(),
+                n => trn!(
+                    "{n} song will be added",
+                    "{n} songs will be added",
+                    n as u64
+                ),
+            }
+        })
     }
 }
 
@@ -323,11 +439,14 @@ impl App {
             self.close_import();
             return self.toast(tr!("Found no songs in \u{201c}{}\u{201d}", name));
         }
-        let run = Run::new(rows, cut);
+        let run = Run {
+            search: SearchRun::new(rows),
+            cut,
+        };
         let ui = self.ui();
         let global = ui.global::<PlaylistImport>();
         global.set_name(name.into());
-        global.set_items(ModelRc::from(run.items.clone()));
+        global.set_items(ModelRc::from(run.search.items.clone()));
         global.set_choosing(false);
         {
             let mut import = self.import.borrow_mut();
@@ -346,33 +465,15 @@ impl App {
         let Some(run) = import.run.as_mut() else {
             return;
         };
-        while run.tasks.len() < AT_ONCE && run.next < run.asking.len() {
-            let search = run.asking[run.next];
-            run.next += 1;
-            let rows: Vec<ImportRow> = (run.searches[search].iter())
-                .map(|&i| run.rows[i].clone())
-                .collect();
-            let api = self.api.clone();
-            let task = self.spawn(
-                async move { api.find_songs(&rows).await },
-                move |app, found| app.searched(generation, search, found),
-            );
-            run.tasks.push((search, task));
-        }
+        run.search.ask(self, generation, Self::searched);
         let ui = self.ui();
         let global = ui.global::<PlaylistImport>();
         global.set_status(run.status().into());
-        let ready = run.ready();
-        global.set_done(ready);
-        global.set_can_retry(ready && run.counts[Found::Failed.kind()] > 0);
+        global.set_done(run.search.ready());
+        global.set_can_retry(run.search.can_retry());
     }
 
-    fn searched(
-        self: &Rc<Self>,
-        generation: u64,
-        search: usize,
-        found: api::Result<Vec<Option<Track>>>,
-    ) {
+    fn searched(self: &Rc<Self>, generation: u64, search: usize, found: Answer) {
         {
             let mut import = self.import.borrow_mut();
             if import.generation != generation {
@@ -381,58 +482,17 @@ impl App {
             let Some(run) = import.run.as_mut() else {
                 return;
             };
-            run.tasks.retain(|&(asked, _)| asked != search);
-            let rows = run.searches[search].clone();
-            match found {
-                Ok(songs) => {
-                    run.failures = 0;
-                    for (row, song) in rows.into_iter().zip(songs) {
-                        run.settle(row, song.map_or(Found::Missed, Found::Song));
-                    }
-                }
-                Err(e) => {
-                    log::debug!("an import's search failed: {e}");
-                    run.failures += 1;
-                    for row in rows {
-                        run.settle(row, Found::Failed);
-                    }
-                    if run.failures >= FAILURES_TO_STOP {
-                        let left: Vec<usize> = (run.asking[run.next..].iter())
-                            .flat_map(|&s| run.searches[s].iter().copied())
-                            .collect();
-                        for row in left {
-                            run.settle(row, Found::Failed);
-                        }
-                        run.next = run.asking.len();
-                    }
-                }
-            }
+            run.search.answer(search, found);
         }
         self.ask_searches();
     }
 
     /// Searches again for the songs whose search failed.
     pub(in crate::app) fn retry_import(self: &Rc<Self>) {
-        {
-            let mut import = self.import.borrow_mut();
-            let Some(run) = import.run.as_mut().filter(|run| run.ready()) else {
-                return;
-            };
-            let failed =
-                |rows: &Vec<usize>| rows.iter().any(|&i| matches!(run.found[i], Found::Failed));
-            run.asking = (0..run.searches.len())
-                .filter(|&s| failed(&run.searches[s]))
-                .collect();
-            run.next = 0;
-            run.failures = 0;
-            let rows: Vec<usize> = (run.asking.iter())
-                .flat_map(|&s| run.searches[s].iter().copied())
-                .collect();
-            for row in rows {
-                run.settle(row, Found::Searching);
-            }
+        let retried = (self.import.borrow_mut().run.as_mut()).is_some_and(|run| run.search.retry());
+        if retried {
+            self.ask_searches();
         }
-        self.ask_searches();
     }
 
     pub(in crate::app) fn create_import(self: &Rc<Self>, name: &str) {
@@ -443,11 +503,11 @@ impl App {
         let (generation, ids, thumb): (_, Vec<String>, _) = {
             let mut import = self.import.borrow_mut();
             let generation = import.generation;
-            let Some(run) = import.run.as_mut().filter(|run| run.ready()) else {
+            let Some(run) = import.run.as_mut().filter(|run| run.search.ready()) else {
                 return;
             };
             let ids: Vec<String> = run.songs().map(|t| t.id.clone()).collect();
-            run.saving = !ids.is_empty();
+            run.search.saving = !ids.is_empty();
             (generation, ids, run.songs().find_map(|t| t.thumb.clone()))
         };
         if ids.is_empty() {
@@ -463,7 +523,7 @@ impl App {
             }
             // Kept open, so Create can be pressed again without searching anew.
             if let Some(run) = app.import.borrow_mut().run.as_mut() {
-                run.saving = false;
+                run.search.saving = false;
             }
             app.ask_searches();
         });
@@ -503,20 +563,30 @@ mod tests {
             video_id: Some("dQw4w9WgXcQ".into()),
             ..Default::default()
         };
-        let mut run = Run::new(vec![row("A"), id, row("B"), row("A")], false);
-        assert_eq!(run.searches, [vec![0, 3], vec![2]]);
-        assert_eq!(run.counts, [3, 1, 0, 0], "a video ID needs no search");
-        run.next = run.asking.len();
+        let mut run = Run {
+            search: SearchRun::new(vec![row("A"), id, row("B"), row("A")]),
+            cut: false,
+        };
+        let search = &mut run.search;
+        assert_eq!(search.searches, [vec![0, 3], vec![2]]);
+        assert_eq!(search.counts, [3, 1, 0, 0], "a video ID needs no search");
+        search.next = search.asking.len();
         let song = Track {
             id: "kJQP7kiw5Fk".into(),
             ..row("A").track()
         };
-        run.settle(0, Found::Song(song));
-        run.settle(3, Found::Missed);
-        run.settle(2, Found::Failed);
-        assert_eq!(run.counts, [0, 2, 1, 1]);
-        assert_eq!(run.items.row_data(3).unwrap().note, "No match");
-        assert!(!run.items.row_data(0).unwrap().dim);
+        search.settle(0, Found::Song(song));
+        search.settle(3, Found::Missed);
+        search.settle(2, Found::Failed);
+        assert_eq!(search.counts, [0, 2, 1, 1]);
+        assert_eq!(search.items.row_data(3).unwrap().note, "No match");
+        assert!(!search.items.row_data(0).unwrap().dim);
+        assert!(search.can_retry());
+        assert!(search.retry());
+        assert_eq!(search.asking, [1], "only the failed search goes again");
+        assert_eq!(search.counts, [1, 2, 1, 0]);
+        search.next = search.asking.len();
+        search.settle(2, Found::Failed);
         assert_eq!(
             run.status(),
             "2 songs will be added\n1 song couldn't be matched.\n\

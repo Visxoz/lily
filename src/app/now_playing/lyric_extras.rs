@@ -78,7 +78,7 @@ impl App {
     }
 
     /// Applies a specific 3-state translation mode, keeping legacy `lyrics_translations` in sync.
-    pub(in crate::app) fn set_lyrics_translation_mode(self: &Rc<Self>, mode: LyricsTranslation) {
+    fn set_lyrics_translation_mode(self: &Rc<Self>, mode: LyricsTranslation) {
         let was_on = self.state.borrow().settings.lyrics_translation.is_on();
         if !was_on && mode.is_on() {
             self.state.borrow_mut().lyrics.made.translation.made = false;
@@ -92,17 +92,6 @@ impl App {
         extras.set_translate(mode.is_on());
         extras.set_translate_only(mode == LyricsTranslation::Only);
         self.make_lyrics_extras();
-    }
-
-    /// Turning Translation on asks again, as the last ask may have found no
-    /// service answering.
-    pub(in crate::app) fn set_lyrics_translations(self: &Rc<Self>, on: bool) {
-        let mode = if on {
-            LyricsTranslation::Under
-        } else {
-            LyricsTranslation::Off
-        };
-        self.set_lyrics_translation_mode(mode);
     }
 
     /// Makes what the toggles turned on that the lyrics shown lack.

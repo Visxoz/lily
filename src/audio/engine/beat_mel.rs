@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use super::{fft::RealFft, periodic_hann, resample};
+use super::{fft::RealFft, periodic_hann, resample::Kernel};
 
 const RATE: f64 = 22_050.0;
 const LENGTH: usize = 1_024;
@@ -284,16 +284,12 @@ static FILTERS: LazyLock<FilterBank> = LazyLock::new(|| {
 /// Zero-delay mono polyphase Kaiser-windowed sinc resampler.
 pub(super) struct Resampler {
     ratio: f64,
-    half_width: usize,
-    taps: usize,
-    /// `(PHASES + 1) * taps` flat table for linear phase interpolation.
-    table: Vec<f32>,
+    kernel: Kernel,
     buf: Vec<f32>,
     base: usize,
     out_index: u64,
     ended: bool,
     chunk: Vec<f32>,
-    use_avx2: bool,
 }
 
 const RESAMPLE_PHASES: usize = 128;
@@ -307,45 +303,16 @@ impl Resampler {
         let ratio = from / to;
         let cutoff = 0.95 * (to / from).min(1.0);
         let half_width = (16.0 * ratio.max(1.0)).ceil() as usize;
-        let taps = 2 * half_width;
-        let beta = 7.0;
-        let inv_i0 = 1.0 / resample::bessel_i0(beta);
-        let half = half_width as f64;
-
-        let mut table = Vec::with_capacity((RESAMPLE_PHASES + 1) * taps);
-        let mut row = vec![0.0f64; taps];
-        for p in 0..=RESAMPLE_PHASES {
-            let frac = p as f64 / RESAMPLE_PHASES as f64;
-            let mut sum = 0.0;
-            for (j, slot) in row.iter_mut().enumerate() {
-                let d = (j as f64 + 1.0 - half) - frac;
-                let u = d / half;
-                let w = if u.abs() >= 1.0 {
-                    0.0
-                } else {
-                    resample::bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) * inv_i0
-                };
-                let val = cutoff * resample::sinc(cutoff * d) * w;
-                *slot = val;
-                sum += val;
-            }
-            let norm = if sum > 0.0 { 1.0 / sum } else { 1.0 };
-            for &val in &row {
-                table.push((val * norm) as f32);
-            }
-        }
-
+        let kernel = Kernel::new(RESAMPLE_PHASES, 7.0, half_width, cutoff);
+        let taps = kernel.taps;
         Some(Self {
             ratio,
-            half_width,
-            taps,
-            table,
+            kernel,
             buf: Vec::with_capacity(SPENT + taps),
             base: 0,
             out_index: 0,
             ended: false,
             chunk: Vec::with_capacity(RESAMPLE_CHUNK),
-            use_avx2: resample::has_avx2_fma(),
         })
     }
 
@@ -355,8 +322,8 @@ impl Resampler {
         }
         self.buf.extend_from_slice(samples);
         let total = (self.base + self.buf.len()) as isize;
-        let half = self.half_width as isize;
-        let taps = self.taps as isize;
+        let half = self.kernel.half_width as isize;
+        let taps = self.kernel.taps as isize;
 
         loop {
             let pos = self.out_index as f64 * self.ratio;
@@ -365,7 +332,9 @@ impl Resampler {
             if first + taps > total {
                 break;
             }
-            let sample = self.eval(pos - whole as f64, first);
+            let sample = self
+                .kernel
+                .mono(pos - whole as f64, first, self.base, &self.buf);
             self.chunk.push(sample);
             self.out_index += 1;
             if self.chunk.len() == RESAMPLE_CHUNK {
@@ -393,12 +362,14 @@ impl Resampler {
         }
         self.ended = true;
         let total = self.base + self.buf.len();
-        let half = self.half_width as isize;
+        let half = self.kernel.half_width as isize;
         while (self.out_index as f64 * self.ratio) < total as f64 {
             let pos = self.out_index as f64 * self.ratio;
             let whole = pos.floor() as isize;
             let first = whole + 1 - half;
-            let sample = self.eval(pos - whole as f64, first);
+            let sample = self
+                .kernel
+                .mono(pos - whole as f64, first, self.base, &self.buf);
             self.chunk.push(sample);
             self.out_index += 1;
             if self.chunk.len() == RESAMPLE_CHUNK {
@@ -410,29 +381,6 @@ impl Resampler {
             sink(&self.chunk);
             self.chunk.clear();
         }
-    }
-
-    fn eval(&self, frac: f64, first: isize) -> f32 {
-        let phase = frac * RESAMPLE_PHASES as f64;
-        let row = (phase as usize).min(RESAMPLE_PHASES - 1);
-        let alpha = ((phase - row as f64) as f32).clamp(0.0, 1.0);
-
-        let base = self.base as isize;
-        let end = base + self.buf.len() as isize;
-        let lo = (base - first).clamp(0, self.taps as isize) as usize;
-        let hi = (end - first).clamp(lo as isize, self.taps as isize) as usize;
-        let len = hi - lo;
-        if len == 0 {
-            return 0.0;
-        }
-
-        let start = (first + lo as isize - base) as usize;
-        let row0 = row * self.taps;
-        let row1 = (row + 1) * self.taps;
-        let k0 = &self.table[row0 + lo..row0 + hi];
-        let k1 = &self.table[row1 + lo..row1 + hi];
-        let slice = &self.buf[start..start + len];
-        resample::dot_mono(k0, k1, alpha, slice, self.use_avx2)
     }
 }
 

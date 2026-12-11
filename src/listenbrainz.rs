@@ -83,7 +83,10 @@ async fn call(request: RequestBuilder, token: &str) -> Result<String, Error> {
         .await
         .map_err(failed)?;
     let status = response.status();
-    let body = response.text().await.map_err(failed)?;
+    // Its answers are a few hundred bytes.
+    let body = crate::http::read_text(response, 1 << 20)
+        .await
+        .map_err(failed)?;
     if status.is_success() {
         return Ok(body);
     }

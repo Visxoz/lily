@@ -16,7 +16,7 @@ use windows::{
             SIGDN_FILESYSPATH,
         },
     },
-    core::{HSTRING, PCWSTR, w},
+    core::{HSTRING, Interface, PCWSTR, w},
 };
 
 use crate::i18n::tr;
@@ -38,17 +38,18 @@ pub enum Pick {
 /// On a thread of its own, as the dialog runs its own message loop; owned by
 /// `owner` to stay in front of it. `done` gets `None` on a cancel.
 pub fn pick(owner: isize, kind: Pick, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
-    std::thread::Builder::new()
-        .name("file-dialog".into())
-        .spawn(move || done(show(HWND(owner as *mut _), kind)))
-        .expect("file dialog thread spawns");
+    spawn(owner, kind, false, move |mut paths| done(paths.pop()));
 }
 
 /// Like `pick`, allowing multiple files via `FOS_ALLOWMULTISELECT`; empty on cancel.
 pub fn pick_many(owner: isize, kind: Pick, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+    spawn(owner, kind, true, done);
+}
+
+fn spawn(owner: isize, kind: Pick, multi: bool, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
     std::thread::Builder::new()
         .name("file-dialog".into())
-        .spawn(move || done(show_many(HWND(owner as *mut _), kind)))
+        .spawn(move || done(show(HWND(owner as *mut _), kind, multi)))
         .expect("file dialog thread spawns");
 }
 
@@ -81,15 +82,19 @@ unsafe fn item_path(item: &IShellItem) -> Option<PathBuf> {
     }
 }
 
-fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
+/// What was picked, empty on a cancel; only an open dialog takes `multi`.
+fn show(owner: HWND, kind: Pick, multi: bool) -> Vec<PathBuf> {
     // SAFETY: COM is up on this thread for the dialog's life, and the dialog
-    // and its result are released before it shuts down. The filter's strings
-    // outlive the dialog, and the path is copied out before its string is freed, once.
+    // and its results are released before it shuts down. The filter's strings
+    // outlive the dialog, and each path is copied out before its string is freed, once.
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
             .ok()
-            .ok()?;
-        let picked = (|| {
+            .is_err()
+        {
+            return Vec::new();
+        }
+        let picked = (|| -> Option<Vec<PathBuf>> {
             let class = match kind {
                 Pick::Save(_) => &FileSaveDialog,
                 Pick::Folder | Pick::Open | Pick::Csv | Pick::JsonFiles | Pick::AudioFiles => {
@@ -100,6 +105,9 @@ fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
             let filter_name: HSTRING;
             let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER).ok()?;
             let mut options = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
+            if multi {
+                options |= FOS_ALLOWMULTISELECT;
+            }
             if let Pick::Folder = kind {
                 options |= FOS_PICKFOLDERS;
             } else {
@@ -118,47 +126,10 @@ fn show(owner: HWND, kind: Pick) -> Option<PathBuf> {
             dialog.SetOptions(options).ok()?;
             // Cancelling answers with an error.
             dialog.Show(Some(owner)).ok()?;
-            let item = dialog.GetResult().ok()?;
-            item_path(&item)
-        })();
-        CoUninitialize();
-        picked
-    }
-}
-
-fn show_many(owner: HWND, kind: Pick) -> Vec<PathBuf> {
-    // SAFETY: COM is initialised for the dialog's lifetime and released after every
-    // shell interface (`IFileOpenDialog`, `IShellItemArray`, `IShellItem`) drops.
-    unsafe {
-        if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
-            .ok()
-            .is_err()
-        {
-            return Vec::new();
-        }
-        let picked = (|| -> Option<Vec<PathBuf>> {
-            // Before the dialog, so it outlives it.
-            let filter_name: HSTRING;
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-            let mut options =
-                dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT;
-            if matches!(kind, Pick::Folder) {
-                options |= FOS_PICKFOLDERS;
-            } else {
-                let (name, spec, extension) = filter_for(&kind);
-                filter_name = HSTRING::from(name);
-                let filter = COMDLG_FILTERSPEC {
-                    pszName: PCWSTR(filter_name.as_ptr()),
-                    pszSpec: spec,
-                };
-                dialog.SetFileTypes(&[filter]).ok()?;
-                dialog.SetDefaultExtension(extension).ok()?;
+            if !multi {
+                return item_path(&dialog.GetResult().ok()?).map(|path| vec![path]);
             }
-            dialog.SetOptions(options).ok()?;
-            // Cancelling answers with an error.
-            dialog.Show(Some(owner)).ok()?;
-            let results = dialog.GetResults().ok()?;
+            let results = dialog.cast::<IFileOpenDialog>().ok()?.GetResults().ok()?;
             let count = results.GetCount().ok()?;
             let mut paths = Vec::with_capacity(count as usize);
             for i in 0..count {

@@ -190,13 +190,7 @@ impl App {
     }
 
     /// Toggles or range-selects page tracks for the floating multi-select action bar.
-    pub(in crate::app) fn track_select(
-        self: &Rc<Self>,
-        section: usize,
-        index: usize,
-        _control: bool,
-        shift: bool,
-    ) {
+    pub(in crate::app) fn track_select(self: &Rc<Self>, section: usize, index: usize, shift: bool) {
         let anchor = self.state.borrow().page_select_anchor;
         if shift
             && let Some((anchor_sec, anchor_idx)) = anchor
@@ -565,14 +559,21 @@ impl App {
     }
 
     fn play_radio(self: &Rc<Self>, radio_id: String) {
+        let queue_generation = self.state.borrow().queue_generation;
         let api = self.api.clone();
         self.spawn(
             async move { api.radio(&radio_id).await },
-            |app, result| match result {
-                Ok(tracks) if tracks.is_empty() => app.play_tracks(tracks, false),
-                // Only blocking empties it, which `play_queue` says.
-                Ok(tracks) => app.play_queue(app.radio_picks(tracks, false), None),
-                Err(e) => app.toast(tr!("Couldn't start the radio: {}", e)),
+            move |app, result| {
+                // A queue chosen meanwhile stands.
+                if app.state.borrow().queue_generation != queue_generation {
+                    return;
+                }
+                match result {
+                    Ok(tracks) if tracks.is_empty() => app.play_tracks(tracks, false),
+                    // Only blocking empties it, which `play_queue` says.
+                    Ok(tracks) => app.play_queue(app.radio_picks(tracks, false), None),
+                    Err(e) => app.toast(tr!("Couldn't start the radio: {}", e)),
+                }
             },
         );
     }
@@ -916,12 +917,19 @@ impl App {
             then(self, shown);
             return;
         };
+        let queue_generation = self.state.borrow().queue_generation;
         let api = self.api.clone();
         self.spawn(
             async move { api.playlist_tracks(&playlist).await },
-            move |app, result| match result {
-                Ok(found) if !found.is_empty() => then(app, found),
-                _ => then(app, shown),
+            move |app, result| {
+                // A queue chosen meanwhile stands.
+                if app.state.borrow().queue_generation != queue_generation {
+                    return;
+                }
+                match result {
+                    Ok(found) if !found.is_empty() => then(app, found),
+                    _ => then(app, shown),
+                }
             },
         );
     }
@@ -989,6 +997,8 @@ impl App {
             CardKind::Podcast if radio => return,
             _ => {}
         }
+        // A queue chosen while it loads stands.
+        let queue_generation = self.state.borrow().queue_generation;
         let route = match kind {
             CardKind::Album => Route::Album(id),
             CardKind::Playlist => Route::Playlist(id),
@@ -997,9 +1007,14 @@ impl App {
                 let api = self.api.clone();
                 self.spawn(
                     async move { api.card_tracks(kind, &id).await },
-                    move |app, result| match result {
-                        Ok(tracks) => app.play_card_tracks(tracks, radio),
-                        Err(e) => app.toast(tr!("Couldn't load: {}", e)),
+                    move |app, result| {
+                        if app.state.borrow().queue_generation != queue_generation {
+                            return;
+                        }
+                        match result {
+                            Ok(tracks) => app.play_card_tracks(tracks, radio),
+                            Err(e) => app.toast(tr!("Couldn't load: {}", e)),
+                        }
                     },
                 );
                 return;
@@ -1018,16 +1033,22 @@ impl App {
         let asked = route.clone();
         self.spawn(
             async move { api.page(&asked, signed_in).await },
-            move |app, result| match result {
-                Ok(page) => {
-                    let page = Rc::new(page);
-                    // So opening it next shows it at once.
-                    if app.state.borrow().account == account {
-                        app.cache_page(route.clone(), Rc::clone(&page));
+            move |app, result| {
+                let wanted = app.state.borrow().queue_generation == queue_generation;
+                match result {
+                    Ok(page) => {
+                        let page = Rc::new(page);
+                        // So opening it next shows it at once.
+                        if app.state.borrow().account == account {
+                            app.cache_page(route.clone(), Rc::clone(&page));
+                        }
+                        if wanted {
+                            app.play_page(route, page, radio);
+                        }
                     }
-                    app.play_page(route, page, radio);
+                    Err(e) if wanted => app.toast(tr!("Couldn't load: {}", e)),
+                    Err(_) => {}
                 }
-                Err(e) => app.toast(tr!("Couldn't load: {}", e)),
             },
         );
     }
@@ -1208,7 +1229,7 @@ impl App {
             "remove-from-history" if section == 0 => self.remove_from_history(index, track),
             "delete-upload" if section == 0 => self.ask_delete_upload(Some(track)),
             "block" => self.toggle_block(track.artists.into_iter().next()),
-            "select" => self.track_select(section, index, true, false),
+            "select" => self.track_select(section, index, false),
             "block-song" | "credits" | "versions" | "listened" => {
                 self.apply_song_action(action, track);
             }

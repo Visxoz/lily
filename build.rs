@@ -27,6 +27,10 @@ fn check_vendored(lock: &str) {
         ("i-slint-core", slint.clone()),
         ("i-slint-backend-winit", slint.clone()),
         ("i-slint-renderer-skia", slint),
+        (
+            "symphonia-format-mkv",
+            quoted_after(lock, "name = \"symphonia-format-mkv\"\nversion = \""),
+        ),
     ];
     for (name, version) in wanted {
         let vendored = vendored_version(&dir, name);
@@ -36,6 +40,10 @@ fn check_vendored(lock: &str) {
                 version.as_deref().unwrap_or("unknown"),
                 vendored.as_deref().unwrap_or("missing"),
             );
+        }
+        // Version alone misses a vendor/ left from older patches.
+        if read(&format!("{dir}/{name}.patch")) != read(&format!("patches/{name}.patch")) {
+            panic!("{dir}/{name} was vendored from other patches; run scripts/vendor-patched.ps1");
         }
     }
 }

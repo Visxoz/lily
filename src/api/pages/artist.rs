@@ -123,7 +123,7 @@ async fn discography(q: &Query, id: &str) -> Result<Vec<Release>> {
         add_releases(&mut releases, &grid, &artist, &lang);
         token = token.or_else(|| grid.next());
     }
-    let next_q = q.clone().field_mask(masks::next_batch(false));
+    let next_q = q.clone().field_mask(masks::NEXT_BATCH);
     while let Some(asked) = token {
         let body = next_q.continuation("browse", &asked).await.map_err(err)?;
         let grid = continued(&body)?.unwrap_or_default();

@@ -9,11 +9,11 @@ use std::{
 
 use tokio::{sync::mpsc, task::JoinSet};
 
-use crate::app::App;
+use crate::app::{App, browse::page::any_credit_run};
 use crate::{
     api::{
-        self, AlbumType, ArtistRef, Card, CardKind, LibraryList, LibrarySort, Page, Route, Section,
-        Track,
+        self, AlbumType, ArtistRef, Card, CardKind, LibraryList, LibrarySort, More, Page, Route,
+        Section, Track,
     },
     http::FetchError,
     i18n::{self, tr},
@@ -70,41 +70,8 @@ fn release_blocked(card: &Card, blocked: &Blocked) -> bool {
     if artist.is_empty() {
         return false;
     }
-    if artist_blocked(blocked, None, artist) {
-        return true;
-    }
-    // Check individual credits separated by ", " or " & " while keeping names like "Tyler, The Creator".
-    let mut starts = vec![0usize];
-    let mut ends = Vec::new();
-    let mut i = 0;
-    while i < artist.len() {
-        if artist[i..].starts_with(", ") {
-            ends.push(i);
-            i += 2;
-            if artist[i..].starts_with("& ") {
-                i += 2;
-            }
-            starts.push(i);
-        } else if artist[i..].starts_with(" & ") {
-            ends.push(i);
-            i += 3;
-            starts.push(i);
-        } else {
-            i += artist[i..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    ends.push(artist.len());
-    for &start in &starts {
-        for &end in &ends {
-            if start < end && (start > 0 || end < artist.len()) {
-                let part = artist[start..end].trim();
-                if !part.is_empty() && artist_blocked(blocked, None, part) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    artist_blocked(blocked, None, artist)
+        || any_credit_run(artist, |part| artist_blocked(blocked, None, part))
 }
 
 /// Drops blocked artists' release cards from `radar`'s page, returning `None` if nothing stays.
@@ -284,7 +251,7 @@ impl App {
     /// what that read finds incrementally per chunk.
     fn read_radar(self: &Rc<Self>, mut radar: Radar, account: u64) {
         let now = now();
-        let (subscribed, heard, blocked, fetch_unsorted_artists) = {
+        let (subscribed, heard, blocked, fetch_unsorted_artists, artists_complete) = {
             let state = self.state.borrow();
             if state.radar_reading {
                 return;
@@ -310,7 +277,11 @@ impl App {
             let fetch_unsorted = library.is_some()
                 && LibraryList::Artists.sorted_by_youtube(artists_sort)
                 && radar.reads_left(now) > 0;
-            (subscribed, heard, blocked, fetch_unsorted)
+            let artists_complete = library.is_some_and(|page| {
+                !matches!(&page.more, Some(More::Library(rest))
+                    if rest.iter().any(|(kind, _)| *kind == CardKind::Artist))
+            });
+            (subscribed, heard, blocked, fetch_unsorted, artists_complete)
         };
 
         self.state.borrow_mut().radar_reading = true;
@@ -335,8 +306,29 @@ impl App {
 
         self.spawn(
             async move {
-                let mut subscribed = subscribed;
+                let replay_top: Vec<String> = tokio::task::spawn_blocking(|| {
+                    Replay::load()
+                        .ok()
+                        .map(|r| r.top_artists(REPLAY_ARTISTS))
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| !artist_blocked(&blocked, Some(id.as_str()), ""))
+                .collect();
+                let due_of = |subscribed: &[String]| {
+                    let pool = Radar::artists(
+                        subscribed.iter().map(String::as_str),
+                        replay_top.iter().map(String::as_str),
+                        heard.iter(),
+                    );
+                    radar.due(&pool, now)
+                };
+                let mut due = due_of(&subscribed);
+                // A complete cached list already holds every artist the unsorted one could add.
                 if fetch_unsorted_artists
+                    && !(artists_complete && due.is_empty())
                     && let Ok(page) = api
                         .library_list_page(LibraryList::Artists, LibrarySort::Added)
                         .await
@@ -352,26 +344,9 @@ impl App {
                         .map(|c| c.id.clone())
                         .collect();
                     if !fresh.is_empty() {
-                        subscribed = fresh;
+                        due = due_of(&fresh);
                     }
                 }
-                let replay_top: Vec<String> = tokio::task::spawn_blocking(|| {
-                    Replay::load()
-                        .ok()
-                        .map(|r| r.top_artists(REPLAY_ARTISTS))
-                        .unwrap_or_default()
-                })
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|id| !artist_blocked(&blocked, Some(id.as_str()), ""))
-                .collect();
-                let pool = Radar::artists(
-                    subscribed.iter().map(String::as_str),
-                    replay_top.iter().map(String::as_str),
-                    heard.iter(),
-                );
-                let due = radar.due(&pool, now);
                 if due.is_empty() {
                     return api::Result::Ok((radar, false, false));
                 }

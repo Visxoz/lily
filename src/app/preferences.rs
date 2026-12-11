@@ -20,8 +20,8 @@ use crate::{
         network,
     },
     settings::{
-        self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, DiscordDisplay, ExplicitFilter,
-        LibraryLayout, Look, LyricsTranslation, PLAY_COUNT_SECS, Quality, RADIO_MINUTES, Settings,
+        self, AUDIO_CACHE_MB, Accent, Blocked, CROSSFADE_SECS, DiscordDisplay, LibraryLayout, Look,
+        LyricsTranslation, PLAY_COUNT_SECS, Quality, RADIO_MINUTES, Settings,
     },
     sponsorblock::{self, SegmentCategory},
 };
@@ -222,7 +222,9 @@ impl App {
 
     pub(super) fn update_settings(&self, change: impl FnOnce(&mut Settings)) {
         change(&mut self.state.borrow_mut().settings);
-        self.state.borrow().settings.save();
+        if !self.restoring.get() {
+            self.state.borrow().settings.save();
+        }
         self.apply_settings_to_ui(&self.ui());
     }
 
@@ -628,12 +630,14 @@ impl App {
             }
             return;
         }
-        // Library skipped its Podcasts shelf while hidden, and Search needs podcast filters back.
+        // Library skipped its Podcasts shelf while hidden, a fetch in flight too,
+        // and Search needs podcast filters back.
+        self.forget_page(&Route::Library);
         let route = {
             let mut state = self.state.borrow_mut();
             state
                 .page_cache
-                .retain(|route, _| !matches!(route, Route::Library | Route::Search(..)));
+                .retain(|route, _| !matches!(route, Route::Search(..)));
             state.route.clone()
         };
         match route {
@@ -671,6 +675,7 @@ impl App {
     fn apply_backup(self: &Rc<Self>, backup: settings::Fields) {
         let new = self.state.borrow().settings.with_backup(backup);
         let mut old = new.clone();
+        self.restoring.set(true);
         self.update_settings(|s| std::mem::swap(s, &mut old));
         let ui = self.ui();
         // Set once, as their switches hold them.
@@ -701,14 +706,8 @@ impl App {
                 .collect();
             self.leave_out_blocked_songs(&added);
         }
-        if new.explicit_filter != old.explicit_filter {
-            if new.explicit_filter != ExplicitFilter::Off {
-                self.leave_out_explicit();
-            }
-            if new.explicit_filter.hides_explicit() != old.explicit_filter.hides_explicit() {
-                self.state.borrow_mut().page_cache.clear();
-            }
-        }
+        let explicit_reload = new.explicit_filter != old.explicit_filter
+            && self.follow_explicit_filter(old.explicit_filter, new.explicit_filter);
         if new.pinned != old.pinned {
             self.list_library();
             self.show_pins();
@@ -738,7 +737,8 @@ impl App {
         }
         let locale_changed = (&new.content_language, &new.content_region)
             != (&old.content_language, &old.content_region);
-        if locale_changed {
+        // One reload covers the explicit filter, the locale and podcasts.
+        if locale_changed || explicit_reload {
             if new.hides_podcasts {
                 let mut state = self.state.borrow_mut();
                 match &state.route {
@@ -749,7 +749,11 @@ impl App {
                     _ => {}
                 }
             }
-            self.apply_content_locale();
+            if locale_changed {
+                self.apply_content_locale();
+            } else {
+                self.reload();
+            }
         } else if new.hides_podcasts != old.hides_podcasts {
             self.apply_hides_podcasts(new.hides_podcasts);
         }
@@ -797,7 +801,7 @@ impl App {
         {
             self.make_lyrics_extras();
         }
-        // These save again, so only on a change.
+        // These act beyond the setting, so only on a change.
         if new.check_updates != old.check_updates {
             self.set_check_updates(new.check_updates);
         }
@@ -816,6 +820,8 @@ impl App {
         if new.own_flacs != old.own_flacs {
             self.set_own_flacs(new.own_flacs);
         }
+        self.restoring.set(false);
+        self.state.borrow().settings.save_restored();
         self.toast(tr!("Settings restored"));
     }
 

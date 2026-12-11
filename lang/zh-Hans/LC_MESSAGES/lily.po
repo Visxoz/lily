@@ -82,9 +82,6 @@ msgstr "校正数据来自 AutoEq，它根据每款型号已公开的测量结�
 msgid "Share lyrics"
 msgstr "分享歌词"
 
-msgid "Pick up to five lines"
-msgstr "最多选择五行"
-
 msgid "Copy"
 msgstr "复制"
 
@@ -390,12 +387,6 @@ msgstr "在“本地文件”中播放这些文件夹里你自己的音乐。"
 msgid "Add folder"
 msgstr "添加文件夹"
 
-msgid "Play your FLAC files"
-msgstr "播放你的 FLAC 文件"
-
-msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr "这些文件夹中以 FLAC 文件存在的歌曲将从文件播放，而不是从 YouTube 播放。"
-
 msgid "Block AI music"
 msgstr "屏蔽 AI 音乐"
 
@@ -407,9 +398,6 @@ msgstr "已屏蔽的艺人"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
 msgstr "除非你亲自选择，否则不会播放这些艺人的歌曲。可在歌曲或艺人的菜单中屏蔽艺人。"
-
-msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr "除非你亲自选择，否则不会播放这些艺人的歌曲。在此移除即可取消屏蔽。"
 
 msgid "Theme"
 msgstr "主题"
@@ -446,12 +434,6 @@ msgstr "关闭时最小化到系统托盘"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "关闭窗口后音乐会继续播放，可通过系统托盘中的 Lily 图标重新打开或退出。"
-
-msgid "Albums by artist"
-msgstr "专辑按艺人排序"
-
-msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
-msgstr "将资料库中的专辑按艺人、再按标题排序，而不是按 YouTube Music 列出的顺序。"
 
 msgid "Animated artwork"
 msgstr "动态插图"
@@ -545,9 +527,6 @@ msgstr "ListenBrainz 用户令牌"
 
 msgid "Discord Rich Presence"
 msgstr "Discord Rich Presence"
-
-msgid "Shows what you are listening to on Discord."
-msgstr "在 Discord 上显示你正在听的内容。"
 
 msgid "Proxy"
 msgstr "代理"
@@ -731,8 +710,9 @@ msgstr "待播清单"
 msgid "Lyrics"
 msgstr "歌词"
 
-msgid "{} selected"
-msgstr "已选择 {} 项"
+msgid "{n} selected"
+msgid_plural "{n} selected"
+msgstr[0] "已选择 {n} 项"
 
 msgid "Queue  •  {n} song"
 msgid_plural "Queue  •  {n} songs"
@@ -1297,14 +1277,8 @@ msgstr "无法取消订阅：{}"
 msgid "Couldn't load your playlists: {}"
 msgstr "无法载入你的播放列表：{}"
 
-msgid "Already in “{}”"
-msgstr "已在“{}”中"
-
 msgid "Saved to “{}”"
 msgstr "已保存到“{}”"
-
-msgid "Couldn't save to “{}”: {}"
-msgstr "无法保存到“{}”：{}"
 
 msgid "Already downloading"
 msgstr "已在下载"
@@ -1985,8 +1959,9 @@ msgstr "跟随应用语言"
 msgid "Found no listening history in those files"
 msgstr "这些文件中没有找到收听历史"
 
-msgid "Friday"
-msgstr "星期五"
+msgctxt "Friday"
+msgid "F"
+msgstr "五"
 
 msgid "From Spotify, Google Takeout or Last.fm."
 msgstr "来自 Spotify、Google Takeout 或 Last.fm。"
@@ -2061,8 +2036,9 @@ msgstr "3月"
 msgid "Milestones"
 msgstr "里程碑"
 
-msgid "Monday"
-msgstr "星期一"
+msgctxt "Monday"
+msgid "M"
+msgstr "一"
 
 msgid "Most around {}"
 msgstr "收听高峰：{} 左右"
@@ -2161,8 +2137,9 @@ msgstr[0] "已移除 {n} 首重复歌曲"
 msgid "Run again"
 msgstr "再次运行"
 
-msgid "Saturday"
-msgstr "星期六"
+msgctxt "Saturday"
+msgid "S"
+msgstr "六"
 
 msgid "Saved on this PC"
 msgstr "保存在此电脑上"
@@ -2222,11 +2199,9 @@ msgstr "储存空间"
 msgid "Streaming"
 msgstr "流播放"
 
-msgid "Sunday"
-msgstr "星期日"
-
-msgid "T"
-msgstr "二"
+msgctxt "Sunday"
+msgid "S"
+msgstr "日"
 
 msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
 msgstr "从主页、资料库和搜索中移除节目和单集。历史记录和音乐回忆会保留你播放过的内容。"
@@ -2237,6 +2212,63 @@ msgstr "测试"
 msgid "Testing…"
 msgstr "正在测试…"
 
+msgid "Stream client {}"
+msgstr "音频流客户端 {}"
+
+msgid "Premium player"
+msgstr "Premium 播放器"
+
+msgid "Better Lyrics' hub"
+msgstr "Better Lyrics 歌词中心"
+
+msgid "No internet connection."
+msgstr "无网络连接。"
+
+msgid "It failed."
+msgstr "失败了。"
+
+msgid "Reached YouTube."
+msgstr "已连接到 YouTube。"
+
+msgid "YouTube returned an error."
+msgstr "YouTube 返回了错误。"
+
+msgid "YouTube stopped sending the stream."
+msgstr "YouTube 停止发送音频流。"
+
+msgid "YouTube cut the stream off past 1 MB."
+msgstr "YouTube 在超过 1 MB 后切断了音频流。"
+
+msgid "Gave a stream that downloads."
+msgstr "提供了可以下载的音频流。"
+
+msgid "Unknown stream client."
+msgstr "未知的音频流客户端。"
+
+msgid "Could not prepare YouTube's player."
+msgstr "无法准备 YouTube 的播放器。"
+
+msgid "YouTube's player didn't unscramble a test URL."
+msgstr "YouTube 的播放器未能解密测试 URL。"
+
+msgid "Unscrambles YouTube's streams, as Premium needs."
+msgstr "可按 Premium 的需要解密 YouTube 的音频流。"
+
+msgid "Answers with lyrics."
+msgstr "能返回歌词。"
+
+msgid "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
+msgstr "歌词中心返回了空结果，因此暂时从其他网站获取歌词。"
+
+msgid "The hub didn't answer, so lyrics come from the other sites meanwhile."
+msgstr "歌词中心没有响应，因此暂时从其他网站获取歌词。"
+
+msgid "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
+msgstr "歌词中心要求 Lily 稍等一会儿，因此暂时从其他网站获取歌词。"
+
+msgid "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile."
+msgstr "歌词中心的 Cloudflare 验证最近未通过，因此暂时从其他网站获取歌词。"
+
 msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
 msgstr "在此电脑上测试 YouTube 的音频流、Premium 播放器和歌词中心，以便随错误报告一起分享。"
 
@@ -2245,6 +2277,12 @@ msgstr "这不是歌曲文件。"
 
 msgid "The file is empty."
 msgstr "文件为空。"
+
+msgid "That file has no usable name."
+msgstr "该文件没有可用的名称。"
+
+msgid "Sign in to upload songs."
+msgstr "登录后即可上传歌曲。"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
 msgstr "除非你亲自选择，否则不会播放这些艺人的歌曲。在此取消屏蔽即可恢复播放。"
@@ -2261,8 +2299,9 @@ msgstr "除非你亲自选择，否则不会播放这些歌曲。在此取消屏
 msgid "This playlist isn't on this PC."
 msgstr "此播放列表不在此电脑上。"
 
-msgid "Thursday"
-msgstr "星期四"
+msgctxt "Thursday"
+msgid "T"
+msgstr "四"
 
 msgid "Tone"
 msgstr "音效"
@@ -2276,8 +2315,9 @@ msgstr "歌曲过渡"
 msgid "Troubleshooting"
 msgstr "故障排除"
 
-msgid "Tuesday"
-msgstr "星期二"
+msgctxt "Tuesday"
+msgid "T"
+msgstr "二"
 
 msgid "Unblock"
 msgstr "取消屏蔽"
@@ -2295,11 +2335,9 @@ msgstr "已上传。YouTube 处理完成后歌曲就会显示。"
 msgid "Visit"
 msgstr "访问"
 
+msgctxt "Wednesday"
 msgid "W"
 msgstr "三"
-
-msgid "Wednesday"
-msgstr "星期三"
 
 msgid "Your longest run"
 msgstr "最长连续收听"

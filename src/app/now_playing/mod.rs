@@ -62,15 +62,14 @@ fn queue_item_with_art(
     }
 }
 
-/// The queue row for `track`, deferring thumbnail attachment until the row is shown.
+/// The unselected queue row for `track`, deferring thumbnail attachment until the row is shown.
 pub(super) fn queue_item(
     track: &Track,
     downloads: &Downloads,
     current: bool,
     recommended: bool,
-    selected: bool,
 ) -> QueueItem {
-    queue_item_with_art(track, downloads, current, recommended, selected, false)
+    queue_item_with_art(track, downloads, current, recommended, false, false)
 }
 
 impl App {

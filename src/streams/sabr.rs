@@ -12,11 +12,14 @@ use std::{
     time::Duration,
 };
 
-use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, LOCATION, USER_AGENT};
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT};
 use tokio::sync::Notify;
 use url::Url;
 
-use super::premium::WEB_REMIX_VERSION;
+use super::{
+    head::{HopError, follow_googlevideo},
+    premium::WEB_REMIX_VERSION,
+};
 use crate::proto::{
     Value as PbValue, decode_base64url, parse_fields, push_bytes_field, push_varint_field,
     read_varint,
@@ -32,7 +35,6 @@ const MAX_SEGMENTS: usize = 4096;
 const LEAD_MS: i64 = 2000;
 const MAX_STALLS: u32 = 3;
 const MAX_RESTARTS: u32 = 6;
-const MAX_REDIRECTS: usize = 10;
 const MAX_BACKOFF_MS: u64 = 10_000;
 const MAX_FIELD_VALUE: i64 = 1 << 40;
 /// WEB_REMIX client number in SABR's `ClientInfo`.
@@ -1125,50 +1127,30 @@ fn is_transient_status(code: u16) -> bool {
     matches!(code, 408 | 429 | 500 | 502 | 503 | 504)
 }
 
-fn resolve_googlevideo_redirect(base: &Url, location: &str) -> Result<Url, SabrError> {
-    let next = base.join(location).map_err(|_| SabrError::Malformed)?;
-    if !crate::http::within(&next, &["googlevideo.com"]) {
-        return Err(SabrError::Malformed);
-    }
-    Ok(next)
-}
-
 fn live_transport(
     url: &str,
     user_agent: &str,
     body: Vec<u8>,
 ) -> Result<(u16, Box<dyn io::Read + Send>), SabrError> {
-    let mut current = Url::parse(url).map_err(|_| SabrError::Malformed)?;
-    if !crate::http::within(&current, &["googlevideo.com"]) {
+    if !Url::parse(url).is_ok_and(|url| crate::http::within(&url, &["googlevideo.com"])) {
         return Err(SabrError::Malformed);
     }
-    for hop in 0..=MAX_REDIRECTS {
-        let request = crate::http::googlevideo_client()
-            .post(current.as_str())
+    let request = |url: &str| {
+        crate::http::googlevideo_client()
+            .post(url)
             .header(CONTENT_TYPE, "application/x-protobuf")
             .header(ACCEPT, "application/vnd.yt-ump")
             .header(ACCEPT_ENCODING, "identity")
             .header(USER_AGENT, user_agent)
-            .body(body.clone());
-        let response = crate::http::send_sync(request)
-            .map_err(|e| SabrError::Io(io::Error::other(e.without_url().to_string())))?;
-        let status = response.status().as_u16();
-        // Follow only POST-preserving redirects within `googlevideo.com`.
-        if matches!(status, 307 | 308) {
-            if hop == MAX_REDIRECTS {
-                return Err(SabrError::Malformed);
-            }
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .ok_or(SabrError::Malformed)?;
-            current = resolve_googlevideo_redirect(&current, location)?;
-            continue;
-        }
-        return Ok((status, Box::new(response)));
+            .body(body.clone())
+    };
+    // Only POST-preserving redirects.
+    let follows = |s: reqwest::StatusCode| matches!(s.as_u16(), 307 | 308);
+    match follow_googlevideo(url, request, follows, None) {
+        Ok(response) => Ok((response.status().as_u16(), Box::new(response))),
+        Err(HopError::Send(e)) => Err(SabrError::Io(io::Error::other(e.to_string()))),
+        Err(HopError::Refused(_)) => Err(SabrError::Malformed),
     }
-    Err(SabrError::Malformed)
 }
 
 #[cfg(test)]
@@ -1177,6 +1159,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use crate::proto::push_varint;
+    use crate::streams::head::googlevideo_hop;
 
     fn write_ump_varint(buf: &mut Vec<u8>, value: usize) {
         if value < 0x80 {
@@ -1429,20 +1412,11 @@ mod tests {
             Err(SabrError::Malformed)
         ));
 
-        let base = Url::parse("https://rr1.googlevideo.com/videoplayback?a=1").unwrap();
-        assert!(
-            resolve_googlevideo_redirect(&base, "https://rr2.googlevideo.com/videoplayback")
-                .is_ok()
-        );
-        assert!(resolve_googlevideo_redirect(&base, "/videoplayback?b=2").is_ok());
-        assert!(matches!(
-            resolve_googlevideo_redirect(&base, "https://www.youtube.com/watch"),
-            Err(SabrError::Malformed)
-        ));
-        assert!(matches!(
-            resolve_googlevideo_redirect(&base, "http://rr2.googlevideo.com/videoplayback"),
-            Err(SabrError::Malformed)
-        ));
+        let base = "https://rr1.googlevideo.com/videoplayback?a=1";
+        assert!(googlevideo_hop(base, "https://rr2.googlevideo.com/videoplayback").is_ok());
+        assert!(googlevideo_hop(base, "/videoplayback?b=2").is_ok());
+        assert!(googlevideo_hop(base, "https://www.youtube.com/watch").is_err());
+        assert!(googlevideo_hop(base, "http://rr2.googlevideo.com/videoplayback").is_err());
     }
 
     #[test]

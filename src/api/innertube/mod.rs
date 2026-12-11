@@ -88,6 +88,8 @@ pub const WEB: Client = Client {
 };
 
 const RETRIES: u32 = 2;
+/// Far past the largest browse answer, so a hostile one can't fill the memory.
+const BODY_LIMIT: usize = 16 << 20;
 
 #[derive(Debug, Clone)]
 pub enum Error {
@@ -202,17 +204,13 @@ impl InnerTube {
             .clone()
     }
 
-    /// Updates the default content locale; reports whether `hl` or `gl` changed.
-    pub fn set_locale(&self, locale: ContentLocale) -> (bool, bool) {
-        let mut current = self
+    /// Updates the default content locale.
+    pub fn set_locale(&self, locale: ContentLocale) {
+        *self
             .0
             .locale
             .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let lang_changed = current.hl() != locale.hl();
-        let region_changed = current.gl() != locale.gl();
-        *current = locale;
-        (lang_changed, region_changed)
+            .unwrap_or_else(PoisonError::into_inner) = locale;
     }
 
     /// Requests sent signed out.
@@ -733,7 +731,7 @@ impl Query {
             self.tube.take_cookies(&login.cookie, response.headers());
         }
         let status = response.status();
-        let text = response.text().await.map_err(Error::request)?;
+        let text = crate::http::read_text(response, BODY_LIMIT).await?;
         if status.is_success() {
             Ok(text)
         } else {
@@ -814,7 +812,7 @@ async fn fetch_visitor() -> Result<String, Error> {
             "the visitor ID was refused".into(),
         ));
     }
-    let text = response.text().await.map_err(Error::request)?;
+    let text = crate::http::read_text(response, BODY_LIMIT).await?;
     if let Ok(answer) = serde_json::from_str::<Answer>(&text)
         && usable_visitor(&answer.response_context.visitor_data)
     {
@@ -982,7 +980,7 @@ mod tests {
         let invalid = ContentLocale::new(Some("xx".into()), Some("ZZ".into()));
         assert_eq!(invalid.hl(), i18n::youtube_language());
         assert_eq!(invalid.gl(), None);
-        assert_eq!(i18n::youtube_language_for("zh-CN"), "zh-Hans");
+        assert_eq!(i18n::youtube_language_for("zh-Hans"), "zh-Hans");
         assert_eq!(i18n::youtube_language_for("es"), "es-419");
         assert!(!i18n::content_language_name("ja").is_empty());
         assert!(!i18n::content_region_name("JP").is_empty());
@@ -994,7 +992,17 @@ mod tests {
         let tube = InnerTube::new(&dir);
         let q = tube.query();
         assert!(q.watches_session);
+        let jp = ContentLocale::new(Some("ja".into()), Some("JP".into()));
+        let q = q
+            .field_mask("contents")
+            .locale(jp)
+            .no_retries()
+            .without_visitor();
         let unwatched = q.no_session_watch();
         assert!(!unwatched.watches_session);
+        assert_eq!(unwatched.field_mask, Some("contents"));
+        assert_eq!(unwatched.resolved_locale().gl(), Some("JP"));
+        assert_eq!(unwatched.retries, 0);
+        assert!(!unwatched.needs_visitor && !unwatched.signed_in);
     }
 }

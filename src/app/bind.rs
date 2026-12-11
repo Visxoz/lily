@@ -300,8 +300,6 @@ impl App {
         on!(on_set_rating_buttons, |app, value| app
             .update_settings(|s| s.rating_buttons = value));
         let extras = ui.global::<LyricsExtras>();
-        on!(extras.on_set_translate, |app, on| app
-            .set_lyrics_translations(on));
         on!(extras.on_cycle_translate, |app| app
             .cycle_lyrics_translation());
         on!(extras.on_report_wrong, |app| app.report_wrong_lyrics());
@@ -428,6 +426,8 @@ impl App {
         on!(
             on_media_action,
             |app, action, value| match action.as_str() {
+                // After a stop, Play reloads the track like the in-app button.
+                "play" if app.stopped() => app.toggle_play(),
                 "play" => app.set_paused(false),
                 "pause" => app.set_paused(true),
                 "next" => {
@@ -487,15 +487,8 @@ impl App {
             };
             app.navigate(route, true);
         });
-        on!(
-            api.on_track_select,
-            |app, section, index, control, shift| app.track_select(
-                section as usize,
-                index as usize,
-                control,
-                shift
-            )
-        );
+        on!(api.on_track_select, |app, section, index, shift| app
+            .track_select(section as usize, index as usize, shift));
         on!(api.on_section_sort, |app, target, index| app
             .set_section_sort(&target, index as usize));
         on!(api.on_section_more, |app, route| app

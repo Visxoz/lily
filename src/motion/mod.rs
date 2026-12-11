@@ -520,9 +520,15 @@ impl Motion {
             .await
             .map_err(|e| format!("could not download a clip: {e}"))?;
         let keep_failed = |e: std::io::Error| format!("could not keep a clip: {e}");
-        std::fs::create_dir_all(&self.dir).map_err(keep_failed)?;
         let partial = crate::settings::partial(path, "part");
-        let mut file = std::fs::File::create(&partial).map_err(keep_failed)?;
+        let (dir, open) = (self.dir.clone(), partial.clone());
+        let mut file = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::File::create(&open)
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+        .map_err(keep_failed)?;
         // If a server ignored `Range` and answered 200 OK, stop after `end` bytes.
         let written = if response.status() == reqwest::StatusCode::OK
             && let Some(end) = ranged
@@ -556,15 +562,20 @@ impl Motion {
             .await
         }
         .map_err(|e| format!("could not download a clip: {e}"));
-        // Closed first, as Windows renames no open file.
-        drop(file);
-        let kept = written.and_then(|()| std::fs::rename(&partial, path).map_err(keep_failed));
-        if kept.is_err() {
-            let _ = std::fs::remove_file(&partial);
-        }
-        kept?;
-        prune(&self.dir, path, DISK_BUDGET);
-        Ok(())
+        let (dir, path) = (self.dir.clone(), path.to_path_buf());
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            // Closed first, as Windows renames no open file.
+            drop(file);
+            let kept = written.and_then(|()| std::fs::rename(&partial, &path).map_err(keep_failed));
+            if kept.is_err() {
+                let _ = std::fs::remove_file(&partial);
+            }
+            kept?;
+            prune(&dir, &path, DISK_BUDGET);
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|e| Err(keep_failed(std::io::Error::other(e))))
     }
 }
 

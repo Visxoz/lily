@@ -18,7 +18,7 @@ use tokio::{
 mod colour;
 mod disk;
 
-use colour::{Decoded, downscale, look_for_edge};
+use colour::{Decoded, Pixels, downscale, look_for_edge};
 pub use colour::{accent_from_rgba, frost_from_rgba, frost_scrim, look_from_rgba, readable, vivid};
 pub(crate) use colour::{decode, valid_image_dimensions};
 pub use disk::prune_disk;
@@ -175,33 +175,26 @@ impl Cache {
             .saturating_sub(old.as_ref().map_or(0, image_bytes));
     }
 
-    // Computes accent and backdrop lazily when a plain edge loaded the tier before `PLAYER` or `HEADER`.
-    fn ensure_look(&mut self, key: &str, edge: u32) {
+    // True when a plain edge decoded this tier first, so `PLAYER` or `HEADER` lacks its look.
+    fn needs_look(&self, key: &str, edge: u32) -> bool {
         let need_accent =
             matches!(edge, PLAYER | HEADER | BANNER) && !self.accents.contains_key(key);
         let need_backdrop = matches!(edge, PLAYER | HEADER)
             && self.backdrops.get(key).and_then(|b| b.get(edge)).is_none();
-        if !need_accent && !need_backdrop {
-            return;
+        (need_accent || need_backdrop) && self.images.contains_key(key)
+    }
+
+    fn set_look(
+        &mut self,
+        key: &str,
+        edge: u32,
+        (accent, backdrop): (Option<Color>, Option<Pixels>),
+    ) {
+        if let Some(accent) = accent {
+            self.accents.insert(key.to_owned(), accent);
         }
-        let Some(entry) = self.images.get_mut(key) else {
-            return;
-        };
-        let now = Instant::now();
-        if now > entry.used {
-            entry.used = now;
-        }
-        let Some(rgba) = entry.image.to_rgba8() else {
-            return;
-        };
-        if let Some((accent, backdrop)) = look_for_edge(&rgba, edge) {
-            if let Some(accent) = accent {
-                self.accents.insert(key.to_owned(), accent);
-            }
-            if let Some(backdrop) = backdrop {
-                self.set_backdrop(key.to_owned(), edge, Image::from_rgba8(backdrop));
-                self.shrink();
-            }
+        if let Some(backdrop) = backdrop {
+            self.set_backdrop(key.to_owned(), edge, Image::from_rgba8(backdrop));
         }
     }
 
@@ -361,8 +354,13 @@ fn claim_in_flight(url: &str) -> Claim {
 }
 
 /// Returns a cached image without fetching. `edge` is in logical pixels.
+/// None while its look is missing, so callers go through `load`, which works it out off-thread.
 pub fn cached(url: &str, edge: u32) -> Option<Image> {
-    cached_key(&key(url, edge))
+    let key = key(url, edge);
+    if CACHE.with(|c| c.borrow().needs_look(&key, edge)) {
+        return None;
+    }
+    cached_key(&key)
 }
 
 fn cached_key(key: &str) -> Option<Image> {
@@ -372,7 +370,8 @@ fn cached_key(key: &str) -> Option<Image> {
 /// The cached artwork for `url`, or an empty image, which the UI shows as a
 /// placeholder until it loads.
 pub fn cached_or_empty(url: Option<&str>, edge: u32) -> Image {
-    url.and_then(|url| cached(url, edge)).unwrap_or_default()
+    url.and_then(|url| cached_key(&key(url, edge)))
+        .unwrap_or_default()
 }
 
 // Reads the largest already-cached cover bytes from disk without network or decoding.
@@ -410,11 +409,7 @@ fn cached_bytes_in(dir: &Path, url: &str) -> Option<Vec<u8>> {
 /// A colour from the artwork for backgrounds behind it, once loaded.
 pub fn accent(url: &str, edge: u32) -> Option<Color> {
     let key = key(url, edge);
-    CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        cache.ensure_look(&key, edge);
-        cache.accents.get(&key).copied()
-    })
+    CACHE.with(|c| c.borrow().accents.get(&key).copied())
 }
 
 /// What is drawn behind artwork at `edge`, once loaded: the player's colours
@@ -422,9 +417,11 @@ pub fn accent(url: &str, edge: u32) -> Option<Color> {
 pub fn backdrop(url: &str, edge: u32) -> Option<Image> {
     let key = key(url, edge);
     CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        cache.ensure_look(&key, edge);
-        cache.backdrops.get(&key).and_then(|b| b.get(edge)).cloned()
+        c.borrow()
+            .backdrops
+            .get(&key)
+            .and_then(|b| b.get(edge))
+            .cloned()
     })
 }
 
@@ -501,6 +498,7 @@ pub async fn load(
     let pixels = physical(edge);
     let key = key_for(url, edge, pixels);
     if let Some(image) = cached_key(&key) {
+        fill_look(rt, &key, edge, &image).await;
         return Some(image);
     }
     let waiting = PENDING.with(|p| {
@@ -518,7 +516,10 @@ pub async fn load(
         }
     });
     if let Some(rx) = waiting {
-        return rx.await.ok().flatten();
+        // A plain edge sharing this tier may have fetched it without the look.
+        let image = rx.await.ok().flatten()?;
+        fill_look(rt, &key, edge, &image).await;
+        return Some(image);
     }
 
     // Large single images skip the queue rather than wait behind thumbnails.
@@ -561,12 +562,7 @@ pub async fn load(
         let image = Image::from_rgba8(buffer);
         CACHE.with(|c| {
             let mut cache = c.borrow_mut();
-            if let Some(accent) = accent {
-                cache.accents.insert(key.clone(), accent);
-            }
-            if let Some(backdrop) = backdrop {
-                cache.set_backdrop(key.clone(), edge, Image::from_rgba8(backdrop));
-            }
+            cache.set_look(&key, edge, (accent, backdrop));
             cache.insert(key.clone(), image.clone(), Instant::now());
         });
         image
@@ -576,6 +572,33 @@ pub async fn load(
         let _ = tx.send(image.clone());
     }
     image
+}
+
+/// Works out the look a plain edge skipped for this tier, off the UI thread.
+async fn fill_look(rt: &Handle, key: &str, edge: u32, image: &Image) {
+    if !CACHE.with(|c| c.borrow().needs_look(key, edge)) {
+        return;
+    }
+    let Some(rgba) = image.to_rgba8() else {
+        return;
+    };
+    let Some(slot) = acquire_decode_slot().await else {
+        return;
+    };
+    let look = rt.spawn_blocking(move || {
+        let _slot = slot;
+        look_for_edge(&rgba, edge)
+    });
+    if let Ok(Some(look)) = look.await {
+        CACHE.with(|c| {
+            let mut cache = c.borrow_mut();
+            // Evicted meanwhile, so don't keep an orphan backdrop.
+            if cache.images.contains_key(key) {
+                cache.set_look(key, edge, look);
+                cache.shrink();
+            }
+        });
+    }
 }
 
 /// True when `req_url` or any larger canonical square tier already sits on disk.
@@ -638,16 +661,7 @@ pub fn prefetch(rt: &Handle, url: &str, edge: u32) -> Option<AbortHandle> {
         let Claim::Owned(_guard) = claim_in_flight(&req_url) else {
             return;
         };
-        let Ok(response) = crate::http::client()
-            .get(&req_url)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-        else {
-            return;
-        };
-        let Ok(bytes) = response.bytes().await else {
+        let Some(bytes) = download(&req_url).await else {
             return;
         };
         let Some(slot) = acquire_decode_slot().await else {
@@ -712,6 +726,19 @@ async fn read_disk_tier_bounded(
     .ok()?
 }
 
+/// The artwork at `req_url`, capped so a misbehaving host can't balloon memory.
+async fn download(req_url: &str) -> Option<Vec<u8>> {
+    const LIMIT: usize = 16 << 20;
+    let response = crate::http::client()
+        .get(req_url)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .ok()?;
+    crate::http::body(response, LIMIT).await.ok()
+}
+
 async fn fetch(
     rt: &Handle,
     url: String,
@@ -769,16 +796,7 @@ async fn fetch(
                 }
             }
         };
-        let bytes = crate::http::client()
-            .get(&req_url)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .ok()?
-            .bytes()
-            .await
-            .ok()?;
+        let bytes = download(&req_url).await?;
         let slot = acquire_decode_slot().await?;
         // Release the decode slot right after decoding so disk save and prune never hold it.
         tokio::task::spawn_blocking(move || {
@@ -803,6 +821,13 @@ mod tests {
 
     fn blank(edge: u32) -> Image {
         Image::from_rgba8(SharedPixelBuffer::new(edge, edge))
+    }
+
+    // What `fill_look` does, minus the blocking pool.
+    fn fill(cache: &mut Cache, key: &str, edge: u32) {
+        let rgba = cache.images[key].image.to_rgba8().unwrap();
+        cache.set_look(key, edge, look_for_edge(&rgba, edge).unwrap());
+        cache.shrink();
     }
 
     #[test]
@@ -912,7 +937,7 @@ mod tests {
         for i in 0..8 {
             bounded.insert(i.to_string(), blank(512), start + Duration::from_secs(i));
         }
-        bounded.ensure_look("7", PLAYER);
+        fill(&mut bounded, "7", PLAYER);
         assert!(bounded.bytes <= CACHE_BUDGET);
         assert!(bounded.backdrops.contains_key("7"));
     }
@@ -991,8 +1016,10 @@ mod tests {
         let key64 = square_key(&canon, crate::api::SMALL_TIER);
         cache.insert(key64.clone(), Image::from_rgba8(small), Instant::now());
         assert!(!cache.accents.contains_key(&key64));
+        assert!(cache.needs_look(&key64, PLAYER) && !cache.needs_look(&key64, ROW));
         let before_bytes = cache.bytes;
-        cache.ensure_look(&key64, PLAYER);
+        fill(&mut cache, &key64, PLAYER);
+        assert!(!cache.needs_look(&key64, PLAYER));
         assert!(cache.accents.contains_key(&key64));
         assert!(
             cache

@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime},
 };
@@ -35,24 +35,49 @@ pub fn data_dir() -> PathBuf {
 /// Run once from `main` while holding the single-instance lock, so no other
 /// copy has files open; should the move fail, the old folder stays in use.
 pub fn move_data_dir() {
-    let (old, new) = (app_data().join("ytm-native"), app_data().join("Lily"));
-    let dir = if !new.exists() && old.exists() {
-        match std::fs::rename(&old, &new) {
-            Ok(()) => new,
-            Err(e) => {
-                log::warn!("could not move {} to {}: {e}", old.display(), new.display());
-                old
-            }
-        }
-    } else {
-        new
-    };
+    let _ = DATA_DIR.set(moved_data_dir(
+        app_data().join("ytm-native"),
+        app_data().join("Lily"),
+    ));
+}
+
+/// The folder `move_data_dir` settled on, handed to a helper process.
+pub fn set_data_dir(dir: PathBuf) {
     let _ = DATA_DIR.set(dir);
 }
 
+fn old_in_use(old: &Path, new: &Path) -> bool {
+    // Only a Lily folder holding nothing past a stamp gives way to the old one.
+    old.exists()
+        && match std::fs::read_dir(new) {
+            Ok(mut entries) => {
+                entries.all(|e| e.is_ok_and(|e| e.file_name() == crate::platform::jump_list::STAMP))
+            }
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        }
+}
+
+fn moved_data_dir(old: PathBuf, new: PathBuf) -> PathBuf {
+    if !old_in_use(&old, &new) {
+        return new;
+    }
+    // An older jump-list helper could leave a Lily folder holding only its stamp.
+    let _ = std::fs::remove_file(new.join(crate::platform::jump_list::STAMP));
+    if new.exists() && std::fs::remove_dir(&new).is_err() {
+        return old;
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => new,
+        Err(e) => {
+            log::warn!("could not move {} to {}: {e}", old.display(), new.display());
+            old
+        }
+    }
+}
+
 /// Renames a temporary file over `path`, so a failed write leaves the old file
-/// whole. Not flushed, as most saves run on the UI thread. A temporary file
-/// per write, as any worker may save.
+/// whole. Not flushed to disk (bar settings.json), as most saves run on the UI
+/// thread. A temporary file per write, as any worker may save.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_parts(path, |file| io::Write::write_all(file, bytes))
 }
@@ -86,7 +111,72 @@ pub fn partial(path: &Path, extension: &str) -> PathBuf {
 pub enum ReadJsonError {
     Io(io::Error),
     TooLarge,
-    Invalid(serde_json::Error),
+    Invalid,
+}
+
+/// Reads a file the next save must never wipe blind: `None` when missing, a
+/// corrupt one renamed aside first, and an `Err` when it can't be read or moved.
+pub(super) fn read_or_set_aside<T: DeserializeOwned>(
+    path: &Path,
+    max: u64,
+    what: &str,
+) -> io::Result<Option<T>> {
+    match try_read_json_within(path, max) {
+        Ok(value) => return Ok(Some(value)),
+        Err(ReadJsonError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(ReadJsonError::Io(e)) => return Err(e),
+        Err(ReadJsonError::TooLarge | ReadJsonError::Invalid) => {}
+    }
+    // Named by the time, numbered past any taken, as rename replaces a file.
+    let secs =
+        (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)).map_or(0, |t| t.as_secs());
+    let mut aside = path.with_extension(format!("unreadable-{secs}.json"));
+    for n in 1.. {
+        if !aside.exists() {
+            break;
+        }
+        aside = path.with_extension(format!("unreadable-{secs}-{n}.json"));
+    }
+    std::fs::rename(path, aside)?;
+    log::warn!("{what} wouldn't read, so it was set aside");
+    Ok(None)
+}
+
+/// Keeps saves off a file a load found but couldn't read, so defaults never
+/// go over it.
+pub(super) struct SaveHold {
+    held: AtomicBool,
+    warned: AtomicBool,
+}
+
+impl SaveHold {
+    pub(super) const fn new() -> Self {
+        Self {
+            held: AtomicBool::new(false),
+            warned: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn set(&self, held: bool) {
+        self.held.store(held, Ordering::Relaxed);
+        self.warned.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether a save may go over `path`, read as the load read it: one gone
+    /// or set aside lifts the hold, but one that reads now still wasn't loaded.
+    pub(super) fn allows<T: DeserializeOwned>(&self, path: &Path, max: u64, what: &str) -> bool {
+        if !self.held.load(Ordering::Relaxed) {
+            return true;
+        }
+        if let Ok(None) = read_or_set_aside::<T>(path, max, what) {
+            self.held.store(false, Ordering::Relaxed);
+            return true;
+        }
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            log::warn!("{what} wasn't loaded, so nothing is saved over it until Lily restarts");
+        }
+        false
+    }
 }
 
 // Streams JSON from `path` up to `max` bytes without buffering the raw file twice.
@@ -113,7 +203,7 @@ pub fn try_read_json_within<T: DeserializeOwned>(
         }
         Err(err) if err.is_io() => Err(ReadJsonError::Io(err.into())),
         Err(_) if reader.get_ref().limit() == 0 => Err(ReadJsonError::TooLarge),
-        Err(err) => Err(ReadJsonError::Invalid(err)),
+        Err(_) => Err(ReadJsonError::Invalid),
     }
 }
 
@@ -140,7 +230,12 @@ pub(super) fn try_write_json<T: Serialize + ?Sized>(
             serde_json::to_writer(&mut writer, value)
         };
         written.map_err(io::Error::other)?;
-        writer.flush()
+        writer.flush()?;
+        // Pretty is only settings.json: tiny, and a power cut mustn't leave it zero-filled.
+        if pretty {
+            writer.get_ref().sync_all()?;
+        }
+        Ok(())
     })
 }
 
@@ -153,7 +248,7 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T, what: &str) -> 
     written.is_ok()
 }
 
-// Writes pretty JSON atomically via a buffered temp file and logs a warning if it fails.
+// Writes pretty JSON atomically, flushed to disk first, and logs a warning if it fails.
 pub fn write_json_pretty<T: Serialize + ?Sized>(path: &Path, value: &T, what: &str) -> bool {
     let written = try_write_json(path, value, true);
     if let Err(e) = &written {
@@ -177,20 +272,7 @@ pub fn prune(
     remove: impl Fn(&Path) -> bool,
     counts: impl Fn(&Path) -> bool,
 ) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let path = e.path();
-            if !counts(&path) {
-                return None;
-            }
-            let meta = e.metadata().ok()?;
-            Some((meta.modified().ok()?, meta.len(), path))
-        })
-        .collect();
+    let mut files = scan(dir, counts);
     files.sort_unstable_by_key(|(modified, ..)| *modified);
     let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
     let now = SystemTime::now();
@@ -205,6 +287,36 @@ pub fn prune(
             total -= size;
         }
     }
+}
+
+/// Deletes all but the newest `max` files in `dir` that `counts` takes.
+pub fn prune_count(dir: &Path, max: usize, counts: impl Fn(&Path) -> bool) {
+    let mut files = scan(dir, counts);
+    if files.len() <= max {
+        return;
+    }
+    files.sort_unstable_by_key(|(modified, ..)| *modified);
+    let excess = files.len() - max;
+    for (.., path) in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn scan(dir: &Path, counts: impl Fn(&Path) -> bool) -> Vec<(SystemTime, u64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let path = e.path();
+            if !counts(&path) {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            Some((meta.modified().ok()?, meta.len(), path))
+        })
+        .collect()
 }
 
 /// Marks a kept file as just used, for the prune's order; false when there
@@ -325,6 +437,73 @@ pub fn remove_old_cookie() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_settingless_new_folder_still_gets_the_old_one_moved_in() {
+        let root = std::env::temp_dir().join(format!("lily-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("ytm-native"), root.join("Lily"));
+        assert!(!old_in_use(&old, &new), "neither there yet");
+        std::fs::create_dir_all(&old).unwrap();
+        assert!(old_in_use(&old, &new));
+        std::fs::write(old.join("settings.json"), b"{}").unwrap();
+        // Lily data without settings.json (one set aside) keeps Lily, every launch.
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("history.json"), b"[]").unwrap();
+        assert_eq!(moved_data_dir(old.clone(), new.clone()), new);
+        assert_eq!(moved_data_dir(old.clone(), new.clone()), new);
+        assert!(
+            old.join("settings.json").exists(),
+            "the old folder is left be"
+        );
+        std::fs::remove_file(new.join("history.json")).unwrap();
+        // A lone stamp from an older helper counts as empty.
+        std::fs::write(new.join(crate::platform::jump_list::STAMP), b"").unwrap();
+        assert_eq!(moved_data_dir(old.clone(), new.clone()), new);
+        assert!(new.join("settings.json").exists() && !old.exists());
+        assert!(!old_in_use(&old, &new));
+        assert_eq!(moved_data_dir(old, new.clone()), new);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn set_asides_never_replace_each_other() {
+        let dir = std::env::temp_dir().join(format!("lily-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("locals.json");
+        for _ in 0..3 {
+            std::fs::write(&path, b"{").unwrap();
+            assert!(matches!(
+                read_or_set_aside::<u8>(&path, 64, "a test"),
+                Ok(None)
+            ));
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hold_lifts_only_once_the_file_is_gone() {
+        let dir = std::env::temp_dir().join(format!("lily-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A folder in its place opens with an error other than NotFound.
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let hold = SaveHold::new();
+        hold.set(true);
+        assert!(!hold.allows::<u8>(&path, 64, "a test"));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"1").unwrap();
+        assert!(
+            !hold.allows::<u8>(&path, 64, "a test"),
+            "it reads, unloaded"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(hold.allows::<u8>(&path, 64, "a test"));
+        assert!(hold.allows::<u8>(&path, 64, "a test"), "lifted for good");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_late_older_save_does_not_overwrite_a_newer_one() {

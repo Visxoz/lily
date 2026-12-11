@@ -108,10 +108,6 @@ msgstr ""
 msgid "Share lyrics"
 msgstr ""
 
-#: ui/dialogs/lyric-card.slint
-msgid "Pick up to five lines"
-msgstr ""
-
 #: ui/dialogs/lyric-card.slint ui/dialogs/replay-story.slint
 msgid "Copy"
 msgstr ""
@@ -520,14 +516,6 @@ msgid "Add folder"
 msgstr ""
 
 #: ui/dialogs/settings.slint
-msgid "Play your FLAC files"
-msgstr ""
-
-#: ui/dialogs/settings.slint
-msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr ""
-
-#: ui/dialogs/settings.slint
 msgid "Block AI music"
 msgstr ""
 
@@ -541,10 +529,6 @@ msgstr ""
 
 #: ui/dialogs/settings.slint
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
-msgstr ""
-
-#: ui/dialogs/settings.slint
-msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
 msgstr ""
 
 #: ui/dialogs/settings.slint
@@ -593,14 +577,6 @@ msgstr ""
 
 #: ui/dialogs/settings.slint
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
-msgstr ""
-
-#: ui/dialogs/settings.slint
-msgid "Albums by artist"
-msgstr ""
-
-#: ui/dialogs/settings.slint
-msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
 msgstr ""
 
 #: ui/dialogs/settings.slint
@@ -727,10 +703,6 @@ msgstr ""
 
 #: ui/dialogs/settings.slint
 msgid "Discord Rich Presence"
-msgstr ""
-
-#: ui/dialogs/settings.slint
-msgid "Shows what you are listening to on Discord."
 msgstr ""
 
 #: ui/dialogs/settings.slint
@@ -979,9 +951,11 @@ msgstr ""
 msgid "Lyrics"
 msgstr ""
 
-#: ui/panel/side-panel.slint
-msgid "{} selected"
-msgstr ""
+#: ui/panel/side-panel.slint ui/shell/page-view.slint
+msgid "{n} selected"
+msgid_plural "{n} selected"
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/panel/side-panel.slint
 msgid "Queue  •  {n} song"
@@ -1792,15 +1766,7 @@ msgid "Couldn't load your playlists: {}"
 msgstr ""
 
 #: src/app/library/mod.rs
-msgid "Already in “{}”"
-msgstr ""
-
-#: src/app/library/mod.rs
 msgid "Saved to “{}”"
-msgstr ""
-
-#: src/app/library/mod.rs
-msgid "Couldn't save to “{}”: {}"
 msgstr ""
 
 #: src/app/library/offline.rs
@@ -2418,7 +2384,7 @@ msgstr ""
 msgid "Story"
 msgstr ""
 
-#: src/app/now_playing/lyric_card.rs src/app/now_playing/lyric_video.rs
+#: src/app/now_playing/lyric_card.rs
 msgid "The video couldn't be made."
 msgstr ""
 
@@ -2667,7 +2633,8 @@ msgid "Found no listening history in those files"
 msgstr ""
 
 #: ui/page/replay.slint
-msgid "Friday"
+msgctxt "Friday"
+msgid "F"
 msgstr ""
 
 #: ui/page/replay.slint
@@ -2769,7 +2736,8 @@ msgid "Milestones"
 msgstr ""
 
 #: ui/page/replay.slint
-msgid "Monday"
+msgctxt "Monday"
+msgid "M"
 msgstr ""
 
 #: src/app/library/replay.rs
@@ -2784,7 +2752,7 @@ msgstr ""
 msgid "Music region"
 msgstr ""
 
-#: ui/dialogs/settings.slint
+#: src/self_test.rs ui/dialogs/settings.slint
 msgid "Network"
 msgstr ""
 
@@ -2903,7 +2871,8 @@ msgid "Run again"
 msgstr ""
 
 #: ui/page/replay.slint
-msgid "Saturday"
+msgctxt "Saturday"
+msgid "S"
 msgstr ""
 
 #: src/app/library/local_library.rs
@@ -2985,11 +2954,8 @@ msgid "Streaming"
 msgstr ""
 
 #: ui/page/replay.slint
-msgid "Sunday"
-msgstr ""
-
-#: ui/page/replay.slint
-msgid "T"
+msgctxt "Sunday"
+msgid "S"
 msgstr ""
 
 #: ui/dialogs/settings.slint
@@ -3004,6 +2970,82 @@ msgstr ""
 msgid "Testing…"
 msgstr ""
 
+#: src/app/self_test.rs
+msgid "Stream client {}"
+msgstr ""
+
+#: src/self_test.rs
+msgid "Premium player"
+msgstr ""
+
+#: src/self_test.rs
+msgid "Better Lyrics' hub"
+msgstr ""
+
+#: src/self_test.rs
+msgid "No internet connection."
+msgstr ""
+
+#: src/self_test.rs
+msgid "It failed."
+msgstr ""
+
+#: src/self_test.rs
+msgid "Reached YouTube."
+msgstr ""
+
+#: src/self_test.rs
+msgid "YouTube returned an error."
+msgstr ""
+
+#: src/self_test.rs
+msgid "YouTube stopped sending the stream."
+msgstr ""
+
+#: src/self_test.rs
+msgid "YouTube cut the stream off past 1 MB."
+msgstr ""
+
+#: src/self_test.rs
+msgid "Gave a stream that downloads."
+msgstr ""
+
+#: src/self_test.rs
+msgid "Unknown stream client."
+msgstr ""
+
+#: src/self_test.rs
+msgid "Could not prepare YouTube's player."
+msgstr ""
+
+#: src/self_test.rs
+msgid "YouTube's player didn't unscramble a test URL."
+msgstr ""
+
+#: src/self_test.rs
+msgid "Unscrambles YouTube's streams, as Premium needs."
+msgstr ""
+
+#: src/self_test.rs
+msgid "Answers with lyrics."
+msgstr ""
+
+#: src/self_test.rs
+msgid "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
+msgstr ""
+
+#: src/self_test.rs
+msgid "The hub didn't answer, so lyrics come from the other sites meanwhile."
+msgstr ""
+
+#: src/self_test.rs
+msgid "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
+msgstr ""
+
+#: src/self_test.rs
+msgid "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile."
+msgstr ""
+
 #: ui/dialogs/settings.slint
 msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
 msgstr ""
@@ -3012,8 +3054,16 @@ msgstr ""
 msgid "That isn't a song file."
 msgstr ""
 
-#: src/app/library/uploads.rs
+#: src/api/upload_file.rs
 msgid "The file is empty."
+msgstr ""
+
+#: src/api/upload_file.rs
+msgid "That file has no usable name."
+msgstr ""
+
+#: src/api/upload_file.rs
+msgid "Sign in to upload songs."
 msgstr ""
 
 #: ui/dialogs/settings.slint
@@ -3037,7 +3087,8 @@ msgid "This playlist isn't on this PC."
 msgstr ""
 
 #: ui/page/replay.slint
-msgid "Thursday"
+msgctxt "Thursday"
+msgid "T"
 msgstr ""
 
 #: ui/dialogs/settings.slint
@@ -3057,7 +3108,8 @@ msgid "Troubleshooting"
 msgstr ""
 
 #: ui/page/replay.slint
-msgid "Tuesday"
+msgctxt "Tuesday"
+msgid "T"
 msgstr ""
 
 #: ui/dialogs/settings.slint
@@ -3083,11 +3135,8 @@ msgid "Visit"
 msgstr ""
 
 #: ui/page/replay.slint
+msgctxt "Wednesday"
 msgid "W"
-msgstr ""
-
-#: ui/page/replay.slint
-msgid "Wednesday"
 msgstr ""
 
 #: src/app/library/replay.rs
@@ -3162,7 +3211,7 @@ msgstr ""
 msgid "Automatic match"
 msgstr ""
 
-#: src/app/browse/actions.rs ui/page/cards.slint
+#: src/app/browse/actions.rs
 msgid "Block song"
 msgstr ""
 

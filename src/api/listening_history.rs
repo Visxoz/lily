@@ -140,7 +140,7 @@ impl ListeningHistory {
             Err(crate::settings::ReadJsonError::TooLarge) => {
                 return Err(tr!("That file is too large to read as listening history.").to_owned());
             }
-            Err(crate::settings::ReadJsonError::Invalid(_)) => return Ok(false),
+            Err(crate::settings::ReadJsonError::Invalid) => return Ok(false),
         };
         Ok(self.apply_parsed(parsed))
     }

@@ -1,0 +1,130 @@
+diff --git a/src/demuxer.rs b/src/demuxer.rs
+index 14b7780..2328c4c 100644
+--- a/src/demuxer.rs
++++ b/src/demuxer.rs
+@@ -44,6 +44,8 @@ pub struct TrackState {
+     pub(crate) track_time_base: TimeBase,
+     /// The track's timestamp scale.
+     pub(crate) track_timestamp_scale: f64,
++    /// Opus, whose DiscardPadding becomes trim_end in 48 kHz frames.
++    opus: bool,
+ }
+ 
+ /// Matroska (MKV) and WebM demultiplexer.
+@@ -295,6 +297,7 @@ impl<'s> MkvReader<'s> {
+                 codec_delay: track.codec_delay,
+                 track_time_base,
+                 track_timestamp_scale: track.track_timestamp_scale,
++                opus: track.codec_id == "A_OPUS",
+             };
+ 
+             // Create the track.
+@@ -517,11 +520,11 @@ impl<'s> MkvReader<'s> {
+                         };
+ 
+                         // Get block data and duration.
+-                        let (data, duration) = match block_type {
+-                            MkvElement::SimpleBlock => (self.iter.read_binary()?, None),
++                        let (data, duration, padding) = match block_type {
++                            MkvElement::SimpleBlock => (self.iter.read_binary()?, None, None),
+                             MkvElement::BlockGroup => {
+                                 let group = self.iter.read_master_element::<BlockGroupElement>()?;
+-                                (group.data, group.duration)
++                                (group.data, group.duration, group.discard_padding)
+                             }
+                             _ => unreachable!(),
+                         };
+@@ -537,6 +540,14 @@ impl<'s> MkvReader<'s> {
+                             warn!("pts for block is too large");
+                             return Ok(false);
+                         }
++
++                        // Padding ends the block's last frame. Rounded down so no real audio is cut.
++                        if let (Some(padding), Some(last)) = (padding, self.frames.back_mut())
++                            && self.track_states.get(&last.track_num).is_some_and(|t| t.opus)
++                        {
++                            last.trim_end = u64::try_from(padding.0)
++                                .map_or(0, |ns| (u128::from(ns) * 48_000 / 1_000_000_000) as u64);
++                        }
+                     }
+                     // All other elements.
+                     other => {
+@@ -634,12 +645,14 @@ impl FormatReader for MkvReader<'_> {
+     fn next_packet(&mut self) -> Result<Option<Packet>> {
+         loop {
+             if let Some(frame) = self.frames.pop_front() {
+-                return Ok(Some(Packet::new(
++                let mut packet = Packet::new(
+                     frame.track_num,
+                     frame.pts.into_ts(),
+                     frame.dur.into_dur(),
+                     frame.data,
+-                )));
++                );
++                packet.trim_end = frame.trim_end.into();
++                return Ok(Some(packet));
+             }
+ 
+             if !self.next_element()? {
+diff --git a/src/lacing.rs b/src/lacing.rs
+index 9ef4831..6b390e7 100644
+--- a/src/lacing.rs
++++ b/src/lacing.rs
+@@ -81,6 +81,8 @@ pub(crate) struct Frame {
+     pub(crate) dur: TrackTicks,
+     /// Frame data.
+     pub(crate) data: Box<[u8]>,
++    /// Decoded frames to trim from the end, from the block's DiscardPadding.
++    pub(crate) trim_end: u64,
+ }
+ 
+ /// Calculate the PTS of a block. This is the PTS of the first frame in the block.
+@@ -162,7 +164,7 @@ pub(crate) fn extract_frames(
+         Lacing::None => {
+             let data = reader.read_boxed_slice_exact(block.len() - reader.pos() as usize)?;
+             let dur = FrameDurationIter::new(block_duration, track, 1).next();
+-            frames.push_back(Frame { track_num, pts, data, dur });
++            frames.push_back(Frame { track_num, pts, data, dur, trim_end: 0 });
+         }
+         Lacing::Xiph | Lacing::Ebml => {
+             // Read number of stored sizes which is actually `number of frames` - 1
+@@ -189,7 +191,7 @@ pub(crate) fn extract_frames(
+                 let data = reader.read_boxed_slice_exact(frame_size as usize)?;
+                 let dur = dur_it.next();
+ 
+-                frames.push_back(Frame { track_num, pts, data, dur });
++                frames.push_back(Frame { track_num, pts, data, dur, trim_end: 0 });
+ 
+                 // If PTS overflows, end the stream.
+                 pts = match pts.checked_add_unsigned(dur) {
+@@ -201,7 +203,7 @@ pub(crate) fn extract_frames(
+             // Size of last frame is not provided so we read to the end of the block.
+             let size = block.len() - reader.pos() as usize;
+             let data = reader.read_boxed_slice_exact(size)?;
+-            frames.push_back(Frame { track_num, pts, data, dur: dur_it.next() });
++            frames.push_back(Frame { track_num, pts, data, dur: dur_it.next(), trim_end: 0 });
+         }
+         Lacing::FixedSize => {
+             let num_frames = reader.read_byte()? as usize + 1;
+@@ -217,7 +219,7 @@ pub(crate) fn extract_frames(
+                 let data = reader.read_boxed_slice_exact(frame_size)?;
+                 let dur = dur_it.next();
+ 
+-                frames.push_back(Frame { track_num, pts, data, dur });
++                frames.push_back(Frame { track_num, pts, data, dur, trim_end: 0 });
+ 
+                 // If PTS overflows, end the stream.
+                 pts = match pts.checked_add_unsigned(dur) {
+diff --git a/src/segment.rs b/src/segment.rs
+index 86aead1..a064926 100644
+--- a/src/segment.rs
++++ b/src/segment.rs
+@@ -175,7 +175,7 @@ impl From<NonZeroU64> for NonZeroMatroskaTicks {
+ ///
+ /// Matroska ticks are timestamps or durations stored in nanoseconds.
+ #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+-pub struct SignedMatroskaTicks(i64);
++pub struct SignedMatroskaTicks(pub(crate) i64);
+ 
+ impl From<i64> for SignedMatroskaTicks {
+     #[inline]

@@ -131,12 +131,7 @@ pub struct SkipSegment {
 
 /// First `PREFIX_LEN` lowercase hex digits of the video ID's SHA-256 digest.
 pub fn hash_prefix(video_id: &str) -> String {
-    let digest = Sha256::digest(video_id.as_bytes());
-    let mut out = String::with_capacity(PREFIX_LEN + 1);
-    for &byte in &digest[..PREFIX_LEN.div_ceil(2)] {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
+    let mut out = format!("{:x}", Sha256::digest(video_id.as_bytes()));
     out.truncate(PREFIX_LEN);
     out
 }

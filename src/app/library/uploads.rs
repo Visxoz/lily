@@ -20,10 +20,7 @@ use crate::app::{App, s};
 use crate::i18n::tr;
 use crate::{
     Api as ApiGlobal, AppWindow, UploadBanner,
-    api::{
-        self, CardKind, Page, Route, Section, Track, UPLOAD_LIMIT, UPLOAD_TYPES, UPLOADED_ALBUM,
-        UPLOADED_SONG, UploadList,
-    },
+    api::{self, CardKind, Page, Route, Section, Track, UPLOADED_ALBUM, UPLOADED_SONG, UploadList},
     platform::file_dialog::Pick,
 };
 
@@ -97,24 +94,6 @@ fn file_display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-/// Checks a candidate file's extension and byte size against YouTube Music's upload limits.
-pub(in crate::app) fn validate_upload_size(path: &Path, size: u64) -> Result<(), String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    if !ext.as_deref().is_some_and(|e| UPLOAD_TYPES.contains(&e)) {
-        return Err(tr!("YouTube Music takes MP3, M4A, WMA, FLAC and OGG files.").to_owned());
-    }
-    if size == 0 {
-        return Err(tr!("The file is empty.").to_owned());
-    }
-    if size >= UPLOAD_LIMIT {
-        return Err(tr!("YouTube Music takes files under 300 MB.").to_owned());
-    }
-    Ok(())
-}
-
 /// Splits candidate upload paths into valid files and `(filename, error)` rejections. Blocking.
 pub(in crate::app) fn filter_upload_files(
     paths: Vec<PathBuf>,
@@ -123,17 +102,8 @@ pub(in crate::app) fn filter_upload_files(
     let mut rejected = Vec::new();
     for path in paths {
         let name = file_display_name(&path);
-        // Check the extension first so unsupported files never touch disk metadata.
-        let ext_ok = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .is_some_and(|e| UPLOAD_TYPES.contains(&e.as_str()));
-        if !ext_ok {
-            rejected.push((
-                name,
-                tr!("YouTube Music takes MP3, M4A, WMA, FLAC and OGG files.").to_owned(),
-            ));
+        if let Err(err) = api::check_upload_type(&path) {
+            rejected.push((name, err));
             continue;
         }
         let meta = match std::fs::metadata(&path) {
@@ -147,8 +117,8 @@ pub(in crate::app) fn filter_upload_files(
                 continue;
             }
         };
-        match validate_upload_size(&path, meta.len()) {
-            Ok(()) => valid.push(path),
+        match api::check_upload_size(meta.len()) {
+            Ok(_) => valid.push(path),
             Err(err) => rejected.push((name, err)),
         }
     }
@@ -665,13 +635,13 @@ mod tests {
         assert_eq!(bare_album.header.unwrap().meta, "1 song • 4 min");
 
         // Partially-loaded uploaded album decrements its total count without leaving a bare year.
-        let mut partial = page(&songs, "2015 • 20 songs • 9 min");
+        let mut partial = page(&songs, "2015 • 20 songs");
         partial.header.as_mut().unwrap().count = Some(20);
         partial.more = Some(api::More::Search(String::new()));
         take_songs(&Route::Album("A".into()), &mut partial, in_a).unwrap();
         let partial_header = partial.header.unwrap();
         assert_eq!(partial_header.count, Some(18));
-        assert_eq!(partial_header.meta, "2015 • 18 songs • 4 min");
+        assert_eq!(partial_header.meta, "2015 • 18 songs");
 
         // Unexpected album meta stays untouched rather than corrupting custom wording.
         let mut custom = page(&songs, "2015 • Custom");
@@ -682,16 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_upload_extensions_sizes_and_filters_files() {
-        for ext in ["mp3", "MP3", "m4a", "wma", "flac", "ogg"] {
-            assert!(validate_upload_size(Path::new(&format!("track.{ext}")), 1024).is_ok());
-        }
-        assert!(validate_upload_size(Path::new("track.flac"), UPLOAD_LIMIT - 1).is_ok());
-        assert!(validate_upload_size(Path::new("track.flac"), UPLOAD_LIMIT).is_err());
-        assert!(validate_upload_size(Path::new("track.mp3"), 0).is_err());
-        assert!(validate_upload_size(Path::new("track.wav"), 1024).is_err());
-        assert!(validate_upload_size(Path::new("mp3"), 1024).is_err());
-
+    fn filters_upload_files() {
         let dir = std::env::temp_dir().join(format!("lily-upload-val-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

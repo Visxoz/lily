@@ -27,10 +27,8 @@ use crate::audio::{
     AutomixKey, AutomixStore, Opening, PlayerEvent, SILENCE_TRIM_SECS, Sung, Transition,
     decode::{Decoded, Decoder},
     loudness_gain,
-    opus::MAX_FRAME,
     output::{Output, Warp},
     source::Download,
-    stretch::most_out,
 };
 
 /// Audio the device is always given, out of a hold if need be, so a slow download
@@ -40,48 +38,16 @@ pub(super) const LOW_WATER_SECS: f64 = 1.0;
 const SKIP_FADE_SECS: f64 = 0.4;
 /// Frames downmixed to mono at a time so meter, tone, and beat mel share one L1-hot pass.
 const MONO_CHUNK_FRAMES: usize = 8_192;
-const PCM_SCALE: f32 = 32_768.0;
-const MAX_HEADROOM_SHIFT: u8 = 4;
 const HELD_BLOCK_SAMPLES: usize = 4_096;
 
-#[inline]
-fn encode_pcm(sample: f32, scale: f32) -> i16 {
-    if !sample.is_finite() {
-        return 0;
-    }
-    (sample * scale)
-        .round()
-        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
-}
-
-#[inline]
-fn shift_for_peak(peak: f32) -> u8 {
-    let mut shift = 0u8;
-    while shift < MAX_HEADROOM_SHIFT && peak > (1u32 << shift) as f32 {
-        shift += 1;
-    }
-    shift
-}
-
-#[inline]
-fn encode_scale(shift: u8) -> f32 {
-    PCM_SCALE / (1u32 << shift) as f32
-}
-
-#[inline]
-fn decode_scale(shift: u8) -> f32 {
-    (1u32 << shift) as f32 / PCM_SCALE
-}
-
 struct PcmBlock {
-    samples: Vec<i16>,
+    samples: Vec<f32>,
     head: usize,
-    shift: u8,
 }
 
 impl PcmBlock {
     #[inline]
-    fn active(&self) -> &[i16] {
+    fn active(&self) -> &[f32] {
         &self.samples[self.head..]
     }
 
@@ -96,7 +62,7 @@ impl PcmBlock {
     }
 }
 
-// Block-ring of compact i16 PCM where each block carries its own headroom shift.
+// Block ring of f32 PCM: drained blocks free as they go, and nothing gets requantised.
 #[derive(Default)]
 pub(super) struct HeldPcm {
     blocks: VecDeque<PcmBlock>,
@@ -116,27 +82,10 @@ impl HeldPcm {
         self.len == 0
     }
 
-    pub(super) fn capacity(&self) -> usize {
-        let block_cap: usize = self.blocks.iter().map(|b| b.samples.capacity()).sum();
-        let queue_cap = self.blocks.capacity().saturating_mul(HELD_BLOCK_SAMPLES);
-        block_cap.max(queue_cap)
-    }
-
     pub(super) fn clear(&mut self) {
         self.blocks.clear();
         self.blocks.shrink_to_fit();
         self.len = 0;
-    }
-
-    pub(super) fn shrink_to(&mut self, min_capacity: usize) {
-        self.blocks
-            .shrink_to(min_capacity.div_ceil(HELD_BLOCK_SAMPLES));
-    }
-
-    #[cfg(test)]
-    pub(super) fn reserve_exact(&mut self, additional: usize) {
-        self.blocks
-            .reserve_exact(additional.div_ceil(HELD_BLOCK_SAMPLES));
     }
 
     pub(super) fn truncate(&mut self, len: usize) {
@@ -164,47 +113,18 @@ impl HeldPcm {
     }
 
     pub(super) fn extend_from_f32(&mut self, mut samples: &[f32]) {
+        self.len += samples.len();
         while !samples.is_empty() {
-            // Merge into the tail block only when it has room and the same headroom shift.
-            let back_room = self.blocks.back().map_or(0, PcmBlock::room);
-            if back_room > 0 {
-                let take = samples.len().min(back_room);
-                let chunk = &samples[..take];
-                let peak = chunk
-                    .iter()
-                    .copied()
-                    .filter(|s| s.is_finite())
-                    .fold(0.0f32, |m, s| m.max(s.abs()));
-                let shift = shift_for_peak(peak);
-                if self.blocks.back().unwrap().shift == shift {
-                    let scale = encode_scale(shift);
-                    let back = self.blocks.back_mut().unwrap();
-                    back.samples
-                        .extend(chunk.iter().map(|&s| encode_pcm(s, scale)));
-                    self.len += take;
-                    samples = &samples[take..];
-                    continue;
-                }
+            if self.blocks.back().is_none_or(|b| b.room() == 0) {
+                self.blocks.push_back(PcmBlock {
+                    samples: Vec::with_capacity(HELD_BLOCK_SAMPLES),
+                    head: 0,
+                });
             }
-            let take = samples.len().min(HELD_BLOCK_SAMPLES);
-            let chunk = &samples[..take];
-            let peak = chunk
-                .iter()
-                .copied()
-                .filter(|s| s.is_finite())
-                .fold(0.0f32, |m, s| m.max(s.abs()));
-            let shift = shift_for_peak(peak);
-            let scale = encode_scale(shift);
-            let cap = if shift == 0 { HELD_BLOCK_SAMPLES } else { take };
-            let mut buf = Vec::with_capacity(cap);
-            buf.extend(chunk.iter().map(|&s| encode_pcm(s, scale)));
-            self.blocks.push_back(PcmBlock {
-                samples: buf,
-                head: 0,
-                shift,
-            });
-            self.len += take;
-            samples = &samples[take..];
+            let back = self.blocks.back_mut().expect("just pushed");
+            let (chunk, rest) = samples.split_at(samples.len().min(back.room()));
+            back.samples.extend_from_slice(chunk);
+            samples = rest;
         }
     }
 
@@ -243,7 +163,6 @@ impl HeldPcm {
             rest_blocks.push_back(PcmBlock {
                 samples: right_samples,
                 head: 0,
-                shift: split_block.shift,
             });
         }
         rest_blocks.extend(tail);
@@ -267,9 +186,7 @@ impl HeldPcm {
             let front = self.blocks.front_mut().expect("len matches blocks");
             let avail = front.len();
             let count = take.min(avail);
-            let scale = decode_scale(front.shift);
-            let slice = &front.samples[front.head..front.head + count];
-            dst.extend(slice.iter().map(|&q| f32::from(q) * scale));
+            dst.extend(&front.samples[front.head..front.head + count]);
             front.head += count;
             take -= count;
             if front.head == front.samples.len() {
@@ -316,8 +233,7 @@ impl HeldPcm {
             }
             let slice = &active[skip..];
             let count = rem.min(slice.len());
-            let scale = decode_scale(block.shift);
-            dst.extend(slice[..count].iter().map(|&q| f32::from(q) * scale));
+            dst.extend_from_slice(&slice[..count]);
             skip = 0;
             rem -= count;
             if rem == 0 {
@@ -332,10 +248,11 @@ impl HeldPcm {
             return 0;
         }
         let max_frames = limit.min(self.len) / channels;
-        let mut rev = self.blocks.iter().rev().flat_map(|b| {
-            let scale = decode_scale(b.shift);
-            b.active().iter().rev().map(move |&q| f32::from(q) * scale)
-        });
+        let mut rev = self
+            .blocks
+            .iter()
+            .rev()
+            .flat_map(|b| b.active().iter().rev());
         let mut silent_frames = 0;
         while silent_frames < max_frames {
             if (0..channels).any(|_| rev.next().is_none_or(|s| s.abs() >= SILENCE)) {
@@ -596,7 +513,7 @@ fn feed_meters(
     }
 }
 
-// Streams compact held PCM blocks into Meter, ToneMeter, and BeatMel using contiguous slices.
+// Streams held PCM blocks into Meter, ToneMeter, and BeatMel using contiguous slices.
 fn feed_meters_held(
     held: &HeldPcm,
     channels: usize,
@@ -618,14 +535,11 @@ fn feed_meters_held(
     let mut carry_ch = 0usize;
 
     for block in &held.blocks {
-        let scale = decode_scale(block.shift);
         let mut slice = block.active();
         if carry_ch > 0 {
             let need = ch - carry_ch;
             let take = need.min(slice.len());
-            for &q in &slice[..take] {
-                carry_sum += f32::from(q) * scale;
-            }
+            carry_sum += slice[..take].iter().sum::<f32>();
             carry_ch += take;
             slice = &slice[take..];
             if carry_ch == ch {
@@ -643,24 +557,9 @@ fn feed_meters_held(
         while off < whole_frames {
             let room = MONO_CHUNK_FRAMES - mono.len();
             let take = (whole_frames - off).min(room);
-            let src = &slice[off * ch..(off + take) * ch];
-            if ch == 1 {
-                mono.extend(src.iter().map(|&q| f32::from(q) * scale));
-            } else if ch == 2 {
-                let half = 0.5 * scale;
-                mono.extend(
-                    src.as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|&[l, r]| (f32::from(l) + f32::from(r)) * half),
-                );
-            } else {
-                let scaled = inv_ch * scale;
-                mono.extend(
-                    src.chunks_exact(ch)
-                        .map(|frame| frame.iter().map(|&q| f32::from(q)).sum::<f32>() * scaled),
-                );
-            }
+            let start = mono.len();
+            mono.resize(start + take, 0.0);
+            downmix_mono(&slice[off * ch..(off + take) * ch], ch, &mut mono[start..]);
             off += take;
             if mono.len() == MONO_CHUNK_FRAMES {
                 feed_mono_chunk(mono, meter, tone, mel);
@@ -669,9 +568,7 @@ fn feed_meters_held(
         }
         let rem = &slice[whole_frames * ch..];
         if !rem.is_empty() {
-            for &q in rem {
-                carry_sum += f32::from(q) * scale;
-            }
+            carry_sum += rem.iter().sum::<f32>();
             carry_ch = rem.len();
         }
     }
@@ -2238,17 +2135,6 @@ impl Engine {
         self.next_hold().max(self.silence_hold())
     }
 
-    fn hold_room(&self) -> usize {
-        let hold = self.hold();
-        if hold == 0 {
-            return 0;
-        }
-        let Some(track) = &self.track else {
-            return hold;
-        };
-        hold + most_out(MAX_FRAME, track.speed, track.output_rate()) * track.decoder.channels
-    }
-
     fn note_spilled(&mut self) {
         let first = self.track.as_mut().is_some_and(|t| {
             t.spilled = true;
@@ -2442,12 +2328,6 @@ impl Engine {
         }
         if self.held.is_empty() {
             self.held.clear();
-        } else if self.next.is_none() && self.previous.is_none() {
-            // Shrink post-Automix `held` back down under `skip_silence` so it doesn't keep 6+ MiB.
-            let target = self.hold_room().max(self.held.len());
-            if self.held.capacity() > target.saturating_mul(2) {
-                self.held.shrink_to(target);
-            }
         }
     }
 
@@ -2623,7 +2503,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::audio::{Shared, output::fill};
+    use crate::audio::{Shared, output::fill, stretch::most_out};
     use crate::settings::AutomixMemory;
 
     fn track(name: &str, seed: u32, secs: f64) -> (PathBuf, Vec<f32>) {
@@ -4226,62 +4106,63 @@ mod tests {
     }
 
     #[test]
-    fn held_shrinks_after_automix_under_skip_silence_and_resets_on_seek() {
-        let (a, _) = track("held-shrink-a", 31, 10.0);
-        let (b, _) = track("held-shrink-b", 32, 10.0);
+    fn held_keeps_samples_exact_and_frees_on_seek() {
+        let (a, _) = track("held-exact-a", 31, 10.0);
+        let (b, _) = track("held-exact-b", 32, 10.0);
         let mut run = run_loaded(&a, 0.0, true);
-        assert_eq!(run.engine.held.capacity(), 0, "starts empty");
+        assert_eq!(run.engine.held.blocks.capacity(), 0, "starts empty");
         run.queue(&b, Transition::Automix, None);
         assert_eq!(
-            run.engine.held.capacity(),
+            run.engine.held.blocks.capacity(),
             0,
             "queueing defers held allocation until samples arrive"
         );
         run.engine.drop_next();
-
-        let big = samples_in(34.0, 8_000, 1);
-        run.engine.held.reserve_exact(big);
-        assert!(run.engine.held.capacity() >= big);
-        run.engine.spill();
-        assert!(
-            run.engine.held.capacity() < big / 2,
-            "held shrunk down from Automix capacity under skip_silence"
-        );
-
-        run.engine.held.reserve_exact(big);
+        run.engine
+            .held
+            .extend_from_f32(&[0.25; 3 * HELD_BLOCK_SAMPLES]);
         run.engine.seek(1.0);
-        assert_eq!(run.engine.held.capacity(), 0, "seek frees held capacity");
+        assert!(run.engine.held.is_empty());
+        assert_eq!(run.engine.held.blocks.capacity(), 0, "seek frees held");
 
-        // Verify exact i16 PCM roundtrip and per-block headroom recovery after transient peaks.
-        let mut pcm = HeldPcm::new();
-        let exact: Vec<f32> = [i16::MIN, -12_345, -1, 0, 1, 12_345, i16::MAX]
-            .into_iter()
-            .map(|k| f32::from(k) / PCM_SCALE)
+        // Loud peaks and sub-16-bit detail come back bit for bit, across blocks.
+        let exact: Vec<f32> = (0..10_000)
+            .map(|i| match i % 4 {
+                0 => 2.5,
+                1 => -1.5e-7,
+                2 => i as f32 / 10_000.0,
+                _ => -0.999_999,
+            })
             .collect();
-        pcm.extend_from_f32(&exact);
+        let mut pcm = HeldPcm::new();
+        for chunk in exact.chunks(1_001) {
+            pcm.extend_from_f32(chunk);
+        }
+        let mut pulled = Vec::new();
+        assert_eq!(pcm.pull_f32(3, &mut pulled, 5_000), 5_000);
+        assert_eq!(pulled, exact[3..5_003]);
         let mut back = VecDeque::new();
         pcm.drain_into_deque(pcm.len(), &mut back);
         assert_eq!(Vec::from(back), exact);
-        pcm.clear();
-        assert_eq!(pcm.capacity(), 0);
-
-        let lsb = 1.0 / PCM_SCALE;
-        pcm.extend_from_f32(&[0.5, -0.5]);
-        pcm.extend_from_f32(&[1.5, -2.5]);
-        pcm.extend_from_f32(&[lsb, -lsb]);
-        let mut loud = VecDeque::new();
-        pcm.drain_into_deque(pcm.len(), &mut loud);
-        let loud = Vec::from(loud);
-        assert_eq!(loud[0..2], [0.5, -0.5]);
-        for (&got, want) in loud[2..4].iter().zip([1.5f32, -2.5]) {
-            assert!((got - want).abs() < 1e-3, "got {got} vs {want}");
-        }
-        assert_eq!(
-            loud[4..6],
-            [lsb, -lsb],
-            "subsequent blocks recover full 16-bit precision"
-        );
         let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+    }
+
+    #[test]
+    fn steady_playback_sleeps_until_the_queue_wants_topping_up() {
+        use super::super::{IDLE_POLL, REFILL_SECS};
+        let (a, _) = track("steady-wait", 33, 10.0);
+        let run = run_loaded(&a, 0.0, false);
+        let full = samples_in(BUFFER_AHEAD_SECS, 8_000, 1);
+        run.shared.output.lock().unwrap().samples = vec![0.0; full].into();
+        let wait = run.engine.playing_wait().as_secs_f64();
+        assert!(
+            (wait - (BUFFER_AHEAD_SECS - REFILL_SECS)).abs() < 1e-3,
+            "{wait}"
+        );
+        // A switch about to be heard keeps the short poll for its Advanced event.
+        run.shared.output.lock().unwrap().switch_at = Some(1);
+        assert_eq!(run.engine.playing_wait(), IDLE_POLL);
+        let _ = std::fs::remove_file(a);
     }
 
     #[test]

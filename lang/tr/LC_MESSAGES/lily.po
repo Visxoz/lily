@@ -82,9 +82,6 @@ msgstr "Düzeltmeler AutoEq projesinden gelir; AutoEq bunları her modelin yayı
 msgid "Share lyrics"
 msgstr "Sözleri paylaş"
 
-msgid "Pick up to five lines"
-msgstr "En fazla beş satır seçin"
-
 msgid "Copy"
 msgstr "Kopyala"
 
@@ -392,12 +389,6 @@ msgstr "Seçtiğiniz klasörlerdeki kendi müziklerinizi Yerel dosyalar bölüm�
 msgid "Add folder"
 msgstr "Klasör ekle"
 
-msgid "Play your FLAC files"
-msgstr "FLAC dosyalarınızı çal"
-
-msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr "Bu klasörlerde FLAC dosyası olarak bulunan şarkılar, YouTube'unkiler yerine bu dosyalardan çalınır."
-
 msgid "Block AI music"
 msgstr "Yapay zekâ müziklerini engelle"
 
@@ -409,9 +400,6 @@ msgstr "Engellenen sanatçılar"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
 msgstr "Bu sanatçıların şarkıları, siz kendiniz seçip çalmadığınız sürece oynatma sırasına alınmaz. Bir şarkının veya sanatçının menüsünden sanatçıyı engelleyin."
-
-msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr "Bu sanatçıların şarkıları, siz kendiniz seçip çalmadığınız sürece oynatma sırasına alınmaz. Engeli kaldırmak için sanatçıyı buradan silin."
 
 msgid "Theme"
 msgstr "Tema"
@@ -448,12 +436,6 @@ msgstr "Sistem tepsisine küçült"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "Pencereyi kapattığınızda müzik çalmaya devam eder. Lily'yi yeniden açmak veya uygulamadan çıkmak için sistem tepsisindeki simgesini kullanın."
-
-msgid "Albums by artist"
-msgstr "Albümleri sanatçıya göre sırala"
-
-msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
-msgstr "Kitaplık'taki albümleri YouTube Music'teki sıralama yerine önce sanatçıya, ardından albüm adına göre sıralar."
 
 msgid "Animated artwork"
 msgstr "Hareketli kapak görseli"
@@ -547,9 +529,6 @@ msgstr "ListenBrainz kullanıcı belirteci"
 
 msgid "Discord Rich Presence"
 msgstr "Discord Zengin Durum"
-
-msgid "Shows what you are listening to on Discord."
-msgstr "Dinlediğiniz müziği Discord durumunuzda gösterir."
 
 msgid "Proxy"
 msgstr "Proxy"
@@ -733,8 +712,10 @@ msgstr "Sıradaki"
 msgid "Lyrics"
 msgstr "Şarkı sözleri"
 
-msgid "{} selected"
-msgstr "{} seçili"
+msgid "{n} selected"
+msgid_plural "{n} selected"
+msgstr[0] "{n} seçili"
+msgstr[1] "{n} seçili"
 
 msgid "Queue  •  {n} song"
 msgid_plural "Queue  •  {n} songs"
@@ -1310,14 +1291,8 @@ msgstr "Abonelikten çıkılamadı: {}"
 msgid "Couldn't load your playlists: {}"
 msgstr "Oynatma listeleriniz yüklenemedi: {}"
 
-msgid "Already in “{}”"
-msgstr "Zaten listede: “{}”"
-
 msgid "Saved to “{}”"
 msgstr "“{}” listesine kaydedildi"
-
-msgid "Couldn't save to “{}”: {}"
-msgstr "“{}” listesine kaydedilemedi: {}"
 
 msgid "Already downloading"
 msgstr "Zaten indiriliyor"
@@ -2007,8 +1982,9 @@ msgstr "Uygulama diline uy"
 msgid "Found no listening history in those files"
 msgstr "Bu dosyalarda dinleme geçmişi bulunamadı"
 
-msgid "Friday"
-msgstr "Cuma"
+msgctxt "Friday"
+msgid "F"
+msgstr "C"
 
 msgid "From Spotify, Google Takeout or Last.fm."
 msgstr "Spotify’dan, Google Takeout’tan ya da Last.fm’den."
@@ -2084,8 +2060,9 @@ msgstr "Mar"
 msgid "Milestones"
 msgstr "Dönüm Noktaları"
 
-msgid "Monday"
-msgstr "Pazartesi"
+msgctxt "Monday"
+msgid "M"
+msgstr "P"
 
 msgid "Most around {}"
 msgstr "En çok {} civarında"
@@ -2185,8 +2162,9 @@ msgstr[1] "{n} kopya kaldırıldı"
 msgid "Run again"
 msgstr "Yeniden Çalıştır"
 
-msgid "Saturday"
-msgstr "Cumartesi"
+msgctxt "Saturday"
+msgid "S"
+msgstr "C"
 
 msgid "Saved on this PC"
 msgstr "Bu bilgisayara kaydedilenler"
@@ -2247,11 +2225,9 @@ msgstr "Saklama Alanı"
 msgid "Streaming"
 msgstr "Akış"
 
-msgid "Sunday"
-msgstr "Pazar"
-
-msgid "T"
-msgstr "S"
+msgctxt "Sunday"
+msgid "S"
+msgstr "P"
 
 msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
 msgstr "Podcast’leri ve bölümleri Ana Sayfa’dan, Arşivden ve aramadan kaldırır. Geçmiş ve Dinlediklerin, çaldıklarınızı saklamaya devam eder."
@@ -2262,6 +2238,63 @@ msgstr "Test Et"
 msgid "Testing…"
 msgstr "Test ediliyor…"
 
+msgid "Stream client {}"
+msgstr "Akış istemcisi {}"
+
+msgid "Premium player"
+msgstr "Premium oynatıcı"
+
+msgid "Better Lyrics' hub"
+msgstr "Better Lyrics servisi"
+
+msgid "No internet connection."
+msgstr "İnternet bağlantısı yok."
+
+msgid "It failed."
+msgstr "Başarısız oldu."
+
+msgid "Reached YouTube."
+msgstr "YouTube’a ulaşıldı."
+
+msgid "YouTube returned an error."
+msgstr "YouTube bir hata döndürdü."
+
+msgid "YouTube stopped sending the stream."
+msgstr "YouTube akışı göndermeyi bıraktı."
+
+msgid "YouTube cut the stream off past 1 MB."
+msgstr "YouTube akışı 1 MB’tan sonra kesti."
+
+msgid "Gave a stream that downloads."
+msgstr "İndirilebilen bir akış verdi."
+
+msgid "Unknown stream client."
+msgstr "Bilinmeyen akış istemcisi."
+
+msgid "Could not prepare YouTube's player."
+msgstr "YouTube oynatıcısı hazırlanamadı."
+
+msgid "YouTube's player didn't unscramble a test URL."
+msgstr "YouTube oynatıcısı bir test URL’sini çözemedi."
+
+msgid "Unscrambles YouTube's streams, as Premium needs."
+msgstr "Premium’un gerektirdiği gibi YouTube akışlarını çözer."
+
+msgid "Answers with lyrics."
+msgstr "Şarkı sözleriyle yanıt veriyor."
+
+msgid "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
+msgstr "Servis şarkı sözü olmadan yanıt verdi, bu yüzden şarkı sözleri şimdilik diğer sitelerden geliyor."
+
+msgid "The hub didn't answer, so lyrics come from the other sites meanwhile."
+msgstr "Servis yanıt vermedi, bu yüzden şarkı sözleri şimdilik diğer sitelerden geliyor."
+
+msgid "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
+msgstr "Servis Lily’den bir süre beklemesini istedi, bu yüzden şarkı sözleri şimdilik diğer sitelerden geliyor."
+
+msgid "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile."
+msgstr "Servisin Cloudflare denetimi son zamanlarda geçilemiyor, bu yüzden şarkı sözleri şimdilik diğer sitelerden geliyor."
+
 msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
 msgstr "Bir hata bildirimiyle paylaşmak üzere bu bilgisayardan YouTube akışlarını, Premium oynatıcıyı ve şarkı sözü servisini test eder."
 
@@ -2270,6 +2303,12 @@ msgstr "Bu bir şarkı dosyası değil."
 
 msgid "The file is empty."
 msgstr "Dosya boş."
+
+msgid "That file has no usable name."
+msgstr "Bu dosyanın kullanılabilir bir adı yok."
+
+msgid "Sign in to upload songs."
+msgstr "Şarkı yüklemek için oturum aç."
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
 msgstr "Bu sanatçıların şarkıları, siz kendiniz seçip çalmadığınız sürece oynatma sırasına alınmaz. Geri getirmek için birinin engelini buradan kaldırın."
@@ -2286,8 +2325,9 @@ msgstr "Bu şarkılar, siz kendiniz seçip çalmadığınız sürece oynatma sı
 msgid "This playlist isn't on this PC."
 msgstr "Bu oynatma listesi bu bilgisayarda yok."
 
-msgid "Thursday"
-msgstr "Perşembe"
+msgctxt "Thursday"
+msgid "T"
+msgstr "P"
 
 msgid "Tone"
 msgstr "Ton"
@@ -2301,8 +2341,9 @@ msgstr "Geçişler"
 msgid "Troubleshooting"
 msgstr "Sorun giderme"
 
-msgid "Tuesday"
-msgstr "Salı"
+msgctxt "Tuesday"
+msgid "T"
+msgstr "S"
 
 msgid "Unblock"
 msgstr "Engeli Kaldır"
@@ -2321,11 +2362,9 @@ msgstr "Yüklendi. Parçalar, YouTube onları işledikten sonra görünür."
 msgid "Visit"
 msgstr "Ziyaret Et"
 
+msgctxt "Wednesday"
 msgid "W"
 msgstr "Ç"
-
-msgid "Wednesday"
-msgstr "Çarşamba"
 
 msgid "Your longest run"
 msgstr "En uzun seriniz"

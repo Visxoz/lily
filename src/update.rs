@@ -87,7 +87,9 @@ fn client() -> reqwest::Client {
     crate::http::pooled(crate::http::proxied(reqwest::Client::builder()))
         // GitHub's API refuses requests without one.
         .user_agent(format!("Lily/{CURRENT}"))
-        .timeout(Duration::from_secs(120))
+        // Stall limits rather than a total one, so a slow link can still fetch the ~40 MB exe.
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(30))
         .redirect(crate::http::redirects(DOMAINS))
         .build()
         .expect("HTTP client builds")
@@ -318,23 +320,51 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf
         .await
         .and_then(|r| r.error_for_status())
         .map_err(fail)?;
-    let mut file =
-        fs::File::create(&path).map_err(|e| format!("could not save the update: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut done = 0u64;
-    while let Some(chunk) = response.chunk().await.map_err(fail)? {
-        hasher.update(&chunk);
-        file.write_all(&chunk)
-            .map_err(|e| format!("could not save the update: {e}"))?;
-        done += chunk.len() as u64;
-        progress((done as f32 / update.asset.size.max(1) as f32).min(1.0));
+    // Disk work on a blocking thread, so a slow disk never stalls a runtime worker.
+    let (chunks, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
+    let writer = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || -> std::io::Result<String> {
+            let mut file = fs::File::create(&path)?;
+            let mut hasher = Sha256::new();
+            while let Some(chunk) = rx.blocking_recv() {
+                hasher.update(&chunk);
+                file.write_all(&chunk)?;
+            }
+            Ok(format!("{:x}", hasher.finalize()))
+        }
+    });
+    let size = update.asset.size;
+    let mismatch = || "the download did not match its checksum".to_owned();
+    // Owns `chunks`, so its end closes the channel and the writer closes the file.
+    let streamed = async move {
+        let mut done = 0u64;
+        while let Some(chunk) = response.chunk().await.map_err(fail)? {
+            done += chunk.len() as u64;
+            if done > size {
+                return Err(mismatch());
+            }
+            // Fails only once the writer has quit, and its join below says why.
+            if chunks.send(chunk).await.is_err() {
+                break;
+            }
+            progress((done as f32 / size.max(1) as f32).min(1.0));
+        }
+        Ok(done)
     }
-    drop(file);
-
-    let actual = format!("{:x}", hasher.finalize());
-    if actual != expected || done != update.asset.size {
+    .await;
+    let written = writer
+        .await
+        .unwrap_or_else(|e| Err(e.into()))
+        .map_err(|e| format!("could not save the update: {e}"));
+    let checked = streamed.and_then(|done| {
+        (written? == expected && done == size)
+            .then_some(())
+            .ok_or_else(mismatch)
+    });
+    if let Err(e) = checked {
         let _ = fs::remove_file(&path);
-        return Err("the download did not match its checksum".into());
+        return Err(e);
     }
     Ok(path)
 }

@@ -115,67 +115,64 @@ impl App {
         Some(PathBuf::from(path))
     }
 
-    /// Caches embedded cover art first in `LocalCache`, falling back to YouTube only when absent.
+    /// Keeps YouTube's cover in `LocalCache` for a matched file with none of its
+    /// own; embedded art is read from the file when shown, never copied.
     pub(in crate::app) fn keep_matched_cover(self: &Rc<Self>, track: &Track) {
         let Some(local_file) = self.matched_local_file(track) else {
             return;
         };
-        let id = track.id.clone();
         let checked_key = local_file.to_string_lossy().into_owned();
-        let check_embedded = !self.embedded_cover_checked.borrow().contains(&checked_key);
+        if self.embedded_cover_checked.borrow().contains(&checked_key) {
+            return;
+        }
+        let id = track.id.clone();
         let url = track.large_thumb().filter(|u| crate::http::allowed(u));
         let rt = self.rt.clone();
         self.spawn(
             async move {
                 let cache = LocalCache::default();
                 let path = cache.cover_path(&id)?;
-                if rt
-                    .spawn_blocking(move || path.is_file())
+                let (probe, probe_id) = (cache.clone(), id.clone());
+                // Some(true): the file has its own cover; Some(false): YouTube's is kept already.
+                // Only its own cover or no thumbnail settles it; a kept one can be removed.
+                let found = rt
+                    .spawn_blocking(move || {
+                        if path.is_file() {
+                            return Some(false);
+                        }
+                        probe.read_cover(&probe_id, Some(&local_file)).map(|_| true)
+                    })
                     .await
-                    .unwrap_or(false)
+                    .ok()
+                    .flatten();
+                if let Some(embedded) = found {
+                    return embedded.then_some(());
+                }
+                // No cover of its own and no thumbnail either: nothing to retry.
+                let Some(url) = url else {
+                    return Some(());
+                };
+                let bytes = match crate::http::client()
+                    .get(&url)
+                    .timeout(Duration::from_secs(20))
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
                 {
-                    return None;
-                }
-                let mut missing_embedded = false;
-                if check_embedded {
-                    let cache_local = cache.clone();
-                    let id_local = id.clone();
-                    let file_local = local_file.clone();
-                    let kept = rt
-                        .spawn_blocking(move || {
-                            cache_local.keep_cover_or_embedded(&id_local, None, &file_local)
-                        })
-                        .await
-                        .unwrap_or(false);
-                    if kept {
-                        return None;
-                    }
-                    missing_embedded = true;
-                }
-                let bytes = match url {
-                    Some(url) => match crate::http::client()
-                        .get(&url)
-                        .timeout(Duration::from_secs(20))
-                        .send()
-                        .await
-                        .and_then(reqwest::Response::error_for_status)
-                    {
-                        Ok(response) => crate::http::body(response, 10 << 20).await.ok(),
-                        Err(_) => None,
-                    },
-                    None => None,
+                    Ok(response) => crate::http::body(response, 10 << 20).await.ok(),
+                    Err(_) => None,
                 };
                 if let Some(bytes) = bytes {
                     let _ = rt
                         .spawn_blocking(move || {
-                            cache.keep_cover_or_embedded(&id, Some(&bytes), &local_file);
+                            cache.keep_cover(&id, &bytes);
                         })
                         .await;
                 }
-                missing_embedded.then_some(())
+                None
             },
-            move |app, missing_embedded| {
-                if missing_embedded.is_some() {
+            move |app, settled| {
+                if settled.is_some() {
                     app.embedded_cover_checked.borrow_mut().insert(checked_key);
                 }
             },
@@ -306,7 +303,7 @@ impl App {
         if !on {
             self.embedded_cover_checked.borrow_mut().clear();
             self.rt.spawn_blocking(|| {
-                LocalCache::default().keep_only(&HashSet::new());
+                LocalCache::default().clear();
             });
         }
         self.local_files_changed();
@@ -365,7 +362,7 @@ impl App {
     fn download_next(self: &Rc<Self>) {
         let (track, quality, allow_premium) = {
             let mut state = self.state.borrow_mut();
-            if state.downloading {
+            if state.downloading || state.removing_downloads > 0 {
                 return;
             }
             let Some(track) = state.download_queue.front().cloned() else {
@@ -476,18 +473,30 @@ impl App {
     /// Removes multiple downloaded tracks in one save and UI refresh.
     pub(in crate::app) fn remove_downloads_batch(self: &Rc<Self>, ids: &[String]) {
         let mut removed = Vec::new();
+        let mut taken = Vec::new();
         {
             let mut state = self.state.borrow_mut();
             for id in ids {
                 state.playback.prefetched.remove(id.as_str());
-                if state.downloads.remove(id) {
+                if let Some(saved) = state.downloads.take(id) {
+                    taken.push(saved);
                     removed.push(id.clone());
                 }
             }
+            if removed.is_empty() {
+                return;
+            }
+            state.removing_downloads += 1;
         }
-        if removed.is_empty() {
-            return;
-        }
+        // A big batch deletes many files, so not on the UI thread. Files are
+        // named by id, so a re-download waits for the delete to finish.
+        let delete = self
+            .rt
+            .spawn_blocking(move || taken.iter().for_each(Saved::remove_files));
+        self.spawn(delete, |app, _| {
+            app.state.borrow_mut().removing_downloads -= 1;
+            app.download_next();
+        });
         for id in &removed {
             self.drop_download_lyrics(id);
         }

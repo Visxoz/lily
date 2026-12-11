@@ -128,7 +128,8 @@ impl Saved {
         // Fetch cover before moving audio so a mid-fetch exit leaves the cache intact.
         let cover = track.large_thumb().and_then(|url| fetch_cover(&url));
         let audio = audio_path_in(base, &track.id, &stream.mime);
-        move_file_into(&src_path, &audio).map_err(|e| {
+        // Same volume as the cache, so a rename; on failure the caller downloads it afresh.
+        std::fs::rename(&src_path, &audio).map_err(|e| {
             log::debug!("could not adopt a cached song into downloads: {e}");
             format!("couldn't adopt cached audio: {e}")
         })?;
@@ -206,7 +207,7 @@ impl Saved {
         });
     }
 
-    fn remove_files(&self) {
+    pub fn remove_files(&self) {
         let id = &self.track.id;
         let audio = audio_path(id, &self.stream.mime);
         for path in [audio, cover_path(id), lyrics_path(id)] {
@@ -221,27 +222,6 @@ fn remove_file(path: &Path) {
     {
         log::warn!("could not delete a download: {e}");
     }
-}
-
-/// Moves `src` to `dst` via rename, falling back to an atomic copy on failure (e.g. cross-device).
-fn move_file_into(src: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(src, dst) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices || src.is_file() => {
-            copy_file_atomic(src, dst)?;
-            let _ = std::fs::remove_file(src);
-            Ok(())
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn copy_file_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
-    let mut input = std::fs::File::open(src)?;
-    settings::write_atomic_parts(dst, |output| {
-        std::io::copy(&mut input, output)?;
-        Ok(())
-    })
 }
 
 fn save_cover_in(base: &Path, id: &str, bytes: Option<impl AsRef<[u8]>>) -> bool {
@@ -319,12 +299,19 @@ impl Downloads {
 
     /// Deletes `id`'s files; returns whether it was downloaded.
     pub fn remove(&mut self, id: &str) -> bool {
-        let removed = self.songs.remove(id);
-        if let Some(saved) = &removed {
-            saved.show_cover(false);
-            saved.remove_files();
-        }
-        removed.is_some()
+        self.take(id).map(|s| s.remove_files()).is_some()
+    }
+
+    /// Forgets `id` but leaves its files, for the caller to delete off the UI thread.
+    pub fn take(&mut self, id: &str) -> Option<Saved> {
+        let saved = self.songs.remove(id)?;
+        saved.show_cover(false);
+        Some(saved)
+    }
+
+    /// Without the stat `stream` does, for the UI thread.
+    pub fn duration(&self, id: &str) -> Option<f64> {
+        self.songs.get(id)?.stream.duration
     }
 }
 
@@ -363,14 +350,6 @@ mod tests {
         let untouched = root.join("missing-dest");
         assert!(Saved::adopt_in(&untouched, track, stream.clone(), src).is_err());
         assert!(!untouched.exists(), "bailed before touching downloads dir");
-
-        // Atomic copy fallback copies bytes cleanly and fails cleanly if source is missing.
-        let copy_src = root.join("fallback.webm");
-        let copy_dst = downloads_dir.join("fallback.webm");
-        std::fs::write(&copy_src, b"copied-audio").unwrap();
-        copy_file_atomic(&copy_src, &copy_dst).unwrap();
-        assert_eq!(std::fs::read(&copy_dst).unwrap(), b"copied-audio");
-        assert!(copy_file_atomic(&root.join("gone.webm"), &copy_dst).is_err());
 
         // Non-YouTube ID is rejected before touching disk.
         let bad = Track {

@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::app::{App, HistoryEntry, HomeAheadOutcome, library, s, state::PageStamp};
 use crate::{
@@ -1002,7 +1002,10 @@ impl App {
                         super::page::keep_library_state(&mut page, Some(cached.as_ref()));
                     }
                     let ours = stamp.version == cached_version;
-                    let current = state.page_generation == generation;
+                    // Back on the page with its copy untouched, the screen still shows that
+                    // copy, and a later visit's refresh would only compare with this one.
+                    let current =
+                        state.page_generation == generation || (ours && state.route == route);
                     if !ours && !current {
                         return;
                     }
@@ -1206,7 +1209,7 @@ impl App {
         if !settings::keeps_page(route) {
             return;
         }
-        let (page, no_overwrite_full, language, region) = {
+        let (page, language, region) = {
             let state = self.state.borrow();
             let page = state
                 .page_cache
@@ -1214,10 +1217,8 @@ impl App {
                 .map(|(page, _)| page.as_ref())
                 .filter(|page| settings::worth_saving(page))
                 .cloned();
-            let no_overwrite_full = *route == Route::Library && state.settings.hides_podcasts;
             (
                 page,
-                no_overwrite_full,
                 state.settings.content_language.clone(),
                 state.settings.content_region.clone(),
             )
@@ -1225,14 +1226,7 @@ impl App {
         let ticket = settings::page_ticket(route);
         let route = route.clone();
         self.rt.spawn_blocking(move || {
-            settings::save_page_with_flags(
-                &route,
-                page,
-                ticket,
-                no_overwrite_full,
-                language.as_deref(),
-                region.as_deref(),
-            );
+            settings::save_page(&route, page, ticket, language.as_deref(), region.as_deref());
         });
     }
 
@@ -1465,24 +1459,21 @@ impl App {
             state.suggest_generation
         };
         // Restarting the timer drops the previous keystroke's request.
-        let weak = Rc::downgrade(self);
-        self.suggest_timer
-            .start(TimerMode::SingleShot, SUGGEST_DELAY, move || {
-                let Some(app) = weak.upgrade() else { return };
-                let api = app.api.clone();
-                let query = query.clone();
-                app.spawn(
-                    async move { api.suggestions(&query).await },
-                    move |app, terms| {
-                        if app.state.borrow().suggest_generation != generation {
-                            return;
-                        }
-                        let terms: Vec<SharedString> = terms.iter().take(8).map(s).collect();
-                        app.ui()
-                            .set_suggestions(ModelRc::from(Rc::new(VecModel::from(terms))));
-                    },
-                );
-            });
+        self.after(&self.suggest_timer, SUGGEST_DELAY, move |app| {
+            let api = app.api.clone();
+            let query = query.clone();
+            app.spawn(
+                async move { api.suggestions(&query).await },
+                move |app, terms| {
+                    if app.state.borrow().suggest_generation != generation {
+                        return;
+                    }
+                    let terms: Vec<SharedString> = terms.iter().take(8).map(s).collect();
+                    app.ui()
+                        .set_suggestions(ModelRc::from(Rc::new(VecModel::from(terms))));
+                },
+            );
+        });
     }
 }
 

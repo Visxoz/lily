@@ -13,9 +13,9 @@ use std::{
 
 use slint::{ComponentHandle, Image, Model, SharedString, Timer, TimerMode};
 
-use super::{App, browse::items::bare_card, now_playing::lyrics::PassCheck};
+use super::{App, artwork, browse::items::bare_card, now_playing::lyrics::PassCheck};
 use crate::{
-    Api as ApiGlobal, AppWindow, CardItem,
+    Api as ApiGlobal, CardItem,
     api::{Api, Card, Route},
     google_sign_in::{self, SignIn, Site},
     i18n::tr,
@@ -34,12 +34,6 @@ const ACCOUNT_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const SIDEBAR_ROW_HEIGHT: f32 = 64.0;
 // Cap populated sidebar icons so scrolling long libraries stays light in RAM.
 const SIDEBAR_KEEP_ART: usize = 32;
-
-fn sidebar_visible_rows(ui: &AppWindow) -> usize {
-    let scale = ui.window().scale_factor().max(1.0);
-    let logical_h = ui.window().size().height as f32 / scale;
-    ((logical_h / SIDEBAR_ROW_HEIGHT).ceil() as usize).saturating_add(2)
-}
 
 #[derive(Default)]
 struct SidebarArt {
@@ -476,7 +470,7 @@ impl App {
                 {
                     item.art = image;
                     app.library.set_row_data(index, item);
-                    let visible = sidebar_visible_rows(&app.ui());
+                    let visible = artwork::visible_rows(&app.ui(), SIDEBAR_ROW_HEIGHT);
                     let evicted =
                         SIDEBAR_ART.with_borrow_mut(|slot| slot.mark_populated(index, visible));
                     for old in evicted {
@@ -685,13 +679,9 @@ impl App {
     }
 
     fn renew_sign_in_after(self: &Rc<Self>, after: Duration) {
-        let weak = Rc::downgrade(self);
-        self.cookie_timer
-            .start(TimerMode::SingleShot, after, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.renew_sign_in_when_due();
-                }
-            });
+        self.after(&self.cookie_timer, after, |app| {
+            app.renew_sign_in_when_due()
+        });
     }
 
     pub(super) fn sign_out(self: &Rc<Self>) {

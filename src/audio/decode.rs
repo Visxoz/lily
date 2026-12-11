@@ -6,11 +6,14 @@ use super::{
     stretch::Stretch,
 };
 use symphonia::core::{
-    codecs::audio::{AudioDecoder, AudioDecoderOptions, well_known::CODEC_ID_OPUS},
+    codecs::audio::{
+        AudioDecoder, AudioDecoderOptions,
+        well_known::{CODEC_ID_AAC, CODEC_ID_OPUS},
+    },
     errors::Error as SymphoniaError,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
     io::{MediaSource, MediaSourceStream},
-    meta::MetadataOptions,
+    meta::{MetadataOptions, RawValue},
     units::Time,
 };
 
@@ -25,6 +28,9 @@ enum Codec {
     Symphonia {
         decoder: Box<dyn AudioDecoder>,
         buf: Vec<f32>,
+        /// Real audio as packet timestamps `start..end`, past AAC's priming and
+        /// padding, when the file states them; the AAC decoder never trims.
+        keep: Option<(u64, u64)>,
     },
     Opus {
         decoder: OpusDecoder,
@@ -55,7 +61,7 @@ impl Decoder {
         let mut hint = Hint::new();
         hint.mime_type(mime.split(';').next().unwrap_or(mime).trim());
         let mss = MediaSourceStream::new(Box::new(reader), Default::default());
-        let format = symphonia::default::get_probe()
+        let mut format = symphonia::default::get_probe()
             .probe(
                 &hint,
                 mss,
@@ -68,6 +74,7 @@ impl Decoder {
             .default_track(TrackType::Audio)
             .ok_or("stream has no audio track")?;
         let track_id = track.id;
+        let (num_frames, delay, padding) = (track.num_frames, track.delay, track.padding);
         let params = track
             .codec_params
             .as_ref()
@@ -102,10 +109,23 @@ impl Decoder {
             if !(8_000..=384_000).contains(&rate) {
                 return Err(format!("unsupported sample rate: {rate} Hz"));
             }
+            // Only AAC: MP3 and Vorbis decoders trim themselves. `num_frames` is
+            // only set when timestamps count frames.
+            let keep = num_frames
+                .filter(|_| params.codec == CODEC_ID_AAC)
+                .and_then(|total| {
+                    let stated = delay
+                        .zip(padding)
+                        .map(|(d, p)| (u64::from(d), u64::from(p)));
+                    stated
+                        .or_else(|| itunes_gap(&mut *format, total))
+                        .and_then(|(delay, padding)| real_span(delay, padding, total))
+                });
             (
                 Codec::Symphonia {
                     decoder,
                     buf: Vec::new(),
+                    keep,
                 },
                 rate,
             )
@@ -158,11 +178,23 @@ impl Decoder {
                 continue;
             }
             match &mut self.codec {
-                Codec::Symphonia { decoder, buf } => match decoder.decode(&packet) {
+                Codec::Symphonia { decoder, buf, keep } => match decoder.decode(&packet) {
                     Ok(decoded) => {
-                        let channels = decoded.spec().channels().count();
+                        let channels = decoded.spec().channels().count().max(1);
                         decoded.copy_to_vec_interleaved::<f32>(buf);
-                        push_channels(out, buf, channels, self.channels);
+                        let frames = buf.len() / channels;
+                        // A packet that decodes to other than its stated length stays whole.
+                        let (from, to) = keep
+                            .filter(|_| frames as u64 == packet.dur.get())
+                            .map_or((0, frames), |(start, end)| {
+                                kept(packet.pts.get(), frames, start, end)
+                            });
+                        push_channels(
+                            out,
+                            &buf[from * channels..to * channels],
+                            channels,
+                            self.channels,
+                        );
                     }
                     Err(SymphoniaError::DecodeError(e)) => {
                         log::debug!("skipped undecodable packet: {e}");
@@ -178,7 +210,12 @@ impl Decoder {
                     Ok(frames) => {
                         let skip = (*pre_skip).min(frames);
                         *pre_skip -= skip;
-                        out.extend_from_slice(&buf[skip * self.channels..frames * self.channels]);
+                        // End padding (Ogg's, or WebM's via the patched demuxer), in
+                        // 48 kHz frames like every Opus length.
+                        let end = frames
+                            .saturating_sub(packet.trim_end.get() as usize)
+                            .max(skip);
+                        out.extend_from_slice(&buf[skip * self.channels..end * self.channels]);
                     }
                     Err(e) => {
                         log::debug!("skipped undecodable Opus packet: {e}");
@@ -193,11 +230,17 @@ impl Decoder {
     /// Seeks to `secs` and returns the position actually reached.
     pub fn seek(&mut self, secs: f64) -> Result<f64, String> {
         let secs = secs.max(0.0);
-        let opus = matches!(self.codec, Codec::Opus { .. });
-        let target = if opus {
-            (secs - OPUS_PRE_ROLL_SECS).max(0.0)
-        } else {
-            secs
+        // Trimmed priming moves song time this far behind the file's timestamps.
+        let lead = match self.codec {
+            Codec::Symphonia {
+                keep: Some((start, _)),
+                ..
+            } => start as f64 / f64::from(self.rate),
+            _ => 0.0,
+        };
+        let target = match self.codec {
+            Codec::Opus { .. } => (secs - OPUS_PRE_ROLL_SECS).max(0.0),
+            Codec::Symphonia { .. } => secs + lead,
         };
         let time = Time::try_from_secs_f64(target).ok_or("invalid seek time")?;
         let seeked = self
@@ -224,7 +267,7 @@ impl Decoder {
         match &mut self.codec {
             Codec::Symphonia { decoder, .. } => {
                 decoder.reset();
-                Ok(reached)
+                Ok((reached - lead).max(0.0))
             }
             Codec::Opus {
                 decoder, pre_skip, ..
@@ -244,6 +287,48 @@ fn opus_pre_skip(head: &[u8]) -> Option<usize> {
         return None;
     }
     Some(u16::from_le_bytes([head[10], head[11]]) as usize)
+}
+
+/// `start..end` past `delay` priming and `padding` frames of `total`, if that leaves any.
+fn real_span(delay: u64, padding: u64, total: u64) -> Option<(u64, u64)> {
+    let end = total.checked_sub(padding)?;
+    (delay < end).then_some((delay, end))
+}
+
+/// iTunes' gapless tag (`iTunSMPB`: delay, padding and length in hex), trusted only
+/// when its three parts add up to the track's length.
+fn itunes_gap(format: &mut dyn FormatReader, total: u64) -> Option<(u64, u64)> {
+    let mut metadata = format.metadata();
+    loop {
+        let smpb = metadata.current().and_then(|revision| {
+            (revision.media.tags.iter())
+                .chain(revision.per_track.iter().flat_map(|t| &t.metadata.tags))
+                .find_map(|tag| match &tag.raw.value {
+                    RawValue::String(s) if tag.raw.key.ends_with(":iTunSMPB") => Some(s.clone()),
+                    _ => None,
+                })
+        });
+        if let Some(smpb) = smpb {
+            return parse_smpb(&smpb, total);
+        }
+        metadata.pop()?;
+    }
+}
+
+fn parse_smpb(smpb: &str, total: u64) -> Option<(u64, u64)> {
+    let mut fields = smpb
+        .split_whitespace()
+        .skip(1)
+        .map(|f| u64::from_str_radix(f, 16).ok());
+    let (delay, padding, length) = (fields.next()??, fields.next()??, fields.next()??);
+    (delay.checked_add(padding)?.checked_add(length)? == total).then_some((delay, padding))
+}
+
+/// The frames of a packet at `pts` that fall inside `start..end`.
+fn kept(pts: i64, frames: usize, start: u64, end: u64) -> (usize, usize) {
+    let at = |edge: u64| (i128::from(edge) - i128::from(pts)).clamp(0, frames as i128) as usize;
+    let from = at(start);
+    (from, at(end).max(from))
 }
 
 /// Appends `samples` (interleaved, `from` channels) as `to` channels.
@@ -274,6 +359,28 @@ mod tests {
         head.extend_from_slice(&[1, 2, 0x38, 0x01, 0x80, 0xBB, 0, 0, 0, 0, 0]);
         assert_eq!(opus_pre_skip(&head), Some(312));
         assert_eq!(opus_pre_skip(b"OpusTags"), None);
+    }
+
+    #[test]
+    fn trims_only_stated_aac_priming_and_padding() {
+        // 2112 priming, 448 padding, 4_141_046 real frames, as iTunes writes it.
+        let smpb = " 00000000 00000840 000001C0 00000000003F2FF6 00000000 00000000";
+        let total = 2_112 + 448 + 4_141_046;
+        assert_eq!(parse_smpb(smpb, total), Some((2_112, 448)));
+        // Parts that don't add up to the track, or no tag at all, trim nothing.
+        assert_eq!(parse_smpb(smpb, total + 1024), None);
+        assert_eq!(parse_smpb(" 00000000 00000840", total), None);
+        assert_eq!(real_span(2_112, 448, total), Some((2_112, total - 448)));
+        assert_eq!(real_span(10, 10, 20), None);
+
+        // Packets at 0, 1024, 2048 and the last, trimmed to 2112..end.
+        let end = total - 448;
+        assert_eq!(kept(0, 1_024, 2_112, end), (1_024, 1_024));
+        assert_eq!(kept(1_024, 1_024, 2_112, end), (1_024, 1_024));
+        assert_eq!(kept(2_048, 1_024, 2_112, end), (64, 1_024));
+        assert_eq!(kept(4_096, 1_024, 2_112, end), (0, 1_024));
+        let last = (total - 1_024) as i64;
+        assert_eq!(kept(last, 1_024, 2_112, end), (0, 1_024 - 448));
     }
 
     #[test]

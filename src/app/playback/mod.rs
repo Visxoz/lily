@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use slint::{ComponentHandle, SharedString, Timer, TimerMode};
+use slint::{ComponentHandle, SharedString, Timer};
 use tokio::task::AbortHandle;
 
 use super::{App, State};
@@ -34,7 +34,6 @@ use crate::{
     streams::{ResolvedStream, premium},
 };
 use premium_state::{PREMIUM_NO, PREMIUM_YES, premium_dry_run};
-use sleep::Sleep;
 
 /// Longer ceiling while waiting on a network resolve so deferred requests don't crowd it.
 const INITIAL_DEFERRED_FALLBACK: Duration = Duration::from_millis(800);
@@ -272,7 +271,7 @@ impl App {
         let resolved_at = prefetched.as_ref().map_or_else(Instant::now, |(_, at)| *at);
         let prefetched = prefetched.map(|(stream, _)| stream);
         let resolve = self.resolve_future(&track, prefetched, false);
-        self.spawn(resolve, move |app, result| {
+        let handle = self.spawn(resolve, move |app, result| {
             if app.state.borrow().playback.generation != generation {
                 return;
             }
@@ -289,16 +288,15 @@ impl App {
                 Err(e) => app.playback_failed(&track.title, &e),
             }
         });
+        if let Some(old) = self.stream_resolve.replace(Some(handle)) {
+            old.abort();
+        }
     }
 
     pub(super) fn arm_deferred_timer(self: &Rc<Self>, generation: u64, delay: Duration) {
-        let weak = Rc::downgrade(self);
-        self.deferred_timer
-            .start(TimerMode::SingleShot, delay, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.flush_deferred(Some(generation));
-                }
-            });
+        self.after(&self.deferred_timer, delay, move |app| {
+            app.flush_deferred(Some(generation))
+        });
     }
 
     /// Shortens the deferred fallback to 300 ms once a network-resolved stream begins loading.
@@ -837,20 +835,17 @@ impl App {
             return;
         }
         self.prefetch_pending.set(true);
-        let weak = Rc::downgrade(self);
-        self.prefetch_timer
-            .start(TimerMode::SingleShot, delay, move || {
-                let Some(app) = weak.upgrade() else { return };
-                let ready = {
-                    let playback = &app.state.borrow().playback;
-                    playback.generation == generation && playback.started
-                };
-                if !ready || app.player.is_paused() {
-                    return;
-                }
-                app.prefetch_pending.set(false);
-                app.run_prefetch_next();
-            });
+        self.after(&self.prefetch_timer, delay, move |app| {
+            let ready = {
+                let playback = &app.state.borrow().playback;
+                playback.generation == generation && playback.started
+            };
+            if !ready || app.player.is_paused() {
+                return;
+            }
+            app.prefetch_pending.set(false);
+            app.run_prefetch_next();
+        });
         self.prefetch_sung();
     }
 
@@ -1197,15 +1192,13 @@ impl App {
             self.maybe_extend_autoplay(position, duration);
         }
         self.maybe_schedule_automix_save();
-        self.check_sleep();
         self.sync_mini();
-        // Paused, the bar still fills as the download goes on; Settings shows
-        // the Premium status, which changes off the UI thread.
+        // Paused, the bar still fills as the download goes on; Settings on
+        // screen shows the Premium status, which changes off the UI thread.
         let busy = ui.global::<ApiGlobal>().get_is_playing()
             || filling
-            || matches!(self.state.borrow().sleep, Some(Sleep::At(_)))
             || self.mini.borrow().is_some()
-            || ui.get_settings_open();
+            || (ui.get_settings_open() && super::window::is_shown(&ui));
         let idle = if busy { 0 } else { self.tick_idle.get() + 1 };
         self.tick_idle.set(idle);
         if idle >= IDLE_TICKS {

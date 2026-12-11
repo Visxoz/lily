@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, TimerMode};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use super::super::App;
 use crate::{Api as ApiGlobal, motion::video, settings};
@@ -20,6 +20,8 @@ const FRAME_TICK: Duration = Duration::from_millis(8);
 const PAUSE_GRACE: Duration = Duration::from_secs(2);
 /// A tick held up longer than this, as by a stall, doesn't skip the clip on.
 const MAX_STEP: Duration = Duration::from_millis(100);
+/// How often a clip on a cloaked window, as on another desktop, checks it's back.
+const CLOAKED_POLL: Duration = Duration::from_secs(1);
 /// Settle delay before fetching animated artwork over the network.
 const MOTION_SETTLE: Duration = Duration::from_millis(1500);
 
@@ -34,6 +36,8 @@ pub(in crate::app) struct Playing {
     /// Time the clip has played, which stops while the song is paused.
     played: Duration,
     last_tick: Instant,
+    /// When cloaking was last asked and the answer, asked at most once per `CLOAKED_POLL`.
+    cloaked: Option<(Instant, bool)>,
     shown: bool,
     pause_grace: bool,
 }
@@ -119,51 +123,48 @@ impl App {
             return;
         }
         let generation = self.motion_generation.get();
-        let weak = Rc::downgrade(self);
-        self.motion_delay_timer
-            .start(TimerMode::SingleShot, MOTION_SETTLE, move || {
-                let Some(app) = weak.upgrade() else { return };
-                if app.motion_generation.get() != generation {
-                    return;
-                }
-                let ui = app.ui();
-                let still_playing = ui.global::<ApiGlobal>().get_is_playing()
-                    && !app.player.is_paused()
-                    && !app.stopped();
-                if !still_playing
-                    || app.skips_prefetch()
-                    || !ui.get_full_player()
-                    || !super::super::window::is_shown(&ui)
-                {
-                    return;
-                }
-                let motion = app.motion.clone();
-                let track = track.clone();
-                let handle = app.spawn(
-                    async move { motion.clip(&track).await },
-                    move |app, found| {
-                        if app.motion_generation.get() != generation {
-                            return;
-                        }
-                        app.motion_fetch.set(None);
-                        // Spotify may have taken its sign-in back.
-                        app.ui()
-                            .set_spotify_signed_in(app.motion.spotify_signed_in());
-                        match found {
-                            Ok(Some(clip)) => app.start_motion(clip),
-                            Ok(None) => {}
-                            Err(e) => log::warn!("{e}"),
-                        }
-                    },
-                );
-                if app.motion_generation.get() == generation {
-                    if let Some(old) = app.motion_fetch.replace(Some(handle)) {
-                        old.abort();
+        self.after(&self.motion_delay_timer, MOTION_SETTLE, move |app| {
+            if app.motion_generation.get() != generation {
+                return;
+            }
+            let ui = app.ui();
+            let still_playing = ui.global::<ApiGlobal>().get_is_playing()
+                && !app.player.is_paused()
+                && !app.stopped();
+            if !still_playing
+                || app.skips_prefetch()
+                || !ui.get_full_player()
+                || !super::super::window::is_shown(&ui)
+            {
+                return;
+            }
+            let motion = app.motion.clone();
+            let track = track.clone();
+            let handle = app.spawn(
+                async move { motion.clip(&track).await },
+                move |app, found| {
+                    if app.motion_generation.get() != generation {
+                        return;
                     }
-                } else {
-                    handle.abort();
+                    app.motion_fetch.set(None);
+                    // Spotify may have taken its sign-in back.
+                    app.ui()
+                        .set_spotify_signed_in(app.motion.spotify_signed_in());
+                    match found {
+                        Ok(Some(clip)) => app.start_motion(clip),
+                        Ok(None) => {}
+                        Err(e) => log::warn!("{e}"),
+                    }
+                },
+            );
+            if app.motion_generation.get() == generation {
+                if let Some(old) = app.motion_fetch.replace(Some(handle)) {
+                    old.abort();
                 }
-            });
+            } else {
+                handle.abort();
+            }
+        });
     }
 
     pub(in crate::app) fn stop_motion(&self) {
@@ -241,6 +242,7 @@ impl App {
             held: [None, None],
             played: Duration::ZERO,
             last_tick: Instant::now(),
+            cloaked: None,
             shown: false,
             pause_grace: false,
         });
@@ -252,13 +254,7 @@ impl App {
         let Some(wait) = self.motion_frame() else {
             return;
         };
-        let weak = Rc::downgrade(self);
-        self.motion_timer
-            .start(TimerMode::SingleShot, wait, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.motion_tick();
-                }
-            });
+        self.after(&self.motion_timer, wait, |app| app.motion_tick());
     }
 
     /// Draws the frame due and says how long until the next, or None once
@@ -276,6 +272,21 @@ impl App {
             // Drop decoding right away and let resume_motion kick it back off on restore.
             clip.drop_decoder();
             return None;
+        }
+        // Uncloaking sends no event, so check back now and then instead of decoding unseen.
+        if clip.shown {
+            let cloaked = match clip.cloaked {
+                Some((at, cloaked)) if now.duration_since(at) < CLOAKED_POLL => cloaked,
+                _ => {
+                    let cloaked = super::super::window::is_cloaked(&ui);
+                    clip.cloaked = Some((now, cloaked));
+                    cloaked
+                }
+            };
+            if cloaked {
+                clip.drop_decoder();
+                return playing.then_some(CLOAKED_POLL);
+            }
         }
         // The first frame is drawn even while paused, then held.
         let first = !clip.shown;

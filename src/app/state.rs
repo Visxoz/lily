@@ -342,6 +342,8 @@ pub(super) struct State {
     /// Songs waiting to download; the first is downloading while `downloading`.
     pub(super) download_queue: VecDeque<Track>,
     pub(super) downloading: bool,
+    /// Batch deletes under way; downloads wait so a late delete can't take a fresh file.
+    pub(super) removing_downloads: u32,
     /// The sidebar's playlists in YouTube's order; `list_library` puts the pinned first.
     pub(super) library: Vec<Card>,
     /// IDs whose save or subscribe is still being answered, so a second click
@@ -496,7 +498,8 @@ impl State {
         if !matches!(active, Route::Replay(_)) {
             self.replay_story = None;
         }
-        if active != Route::Explore {
+        // Only once hidden: after a like, Explore would page the whole library to rebuild them.
+        if hidden && active != Route::Explore {
             self.library_artists_ids.clear();
             self.library_artists_ids.shrink_to_fit();
             self.library_artists_names.clear();

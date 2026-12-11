@@ -241,7 +241,7 @@ export component TrackRow inherits Rectangle {
         clicked => {
             if !root.dragging {
                 if PageSelection.active || root.pressed-ctrl || root.pressed-shift {
-                    Api.track-select(root.section, root.index, root.pressed-ctrl, root.pressed-shift);
+                    Api.track-select(root.section, root.index, root.pressed-shift);
                 } else {
                     Api.play-track(root.section, root.index);
                 }

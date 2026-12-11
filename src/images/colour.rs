@@ -8,7 +8,7 @@ use slint::{Color, Rgba8Pixel, SharedPixelBuffer};
 
 use super::{BANNER, HEADER, PLAYER};
 
-type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+pub(super) type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 type RgbaView<'a> = image::ImageBuffer<image::Rgba<u8>, &'a [u8]>;
 /// The artwork, and its accent and backdrop where `edge` needs them.
 pub(super) type Decoded = (Pixels, Option<Color>, Option<Pixels>);

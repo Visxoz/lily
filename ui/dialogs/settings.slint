@@ -278,9 +278,7 @@ component BlockedArtistList {
                 y: (parent.height - self.height) / 2;
                 text: @tr("Unblock");
                 small: true;
-                accessible-role: button;
                 accessible-label: @tr("Unblock {}", name);
-                accessible-action-default => { root.unblock(i); }
                 clicked => { root.unblock(i); }
             }
         }
@@ -323,9 +321,7 @@ component BlockedSongList {
                 y: (parent.height - self.height) / 2;
                 text: @tr("Unblock");
                 small: true;
-                accessible-role: button;
                 accessible-label: @tr("Unblock {}", song.title);
-                accessible-action-default => { root.unblock(i); }
                 clicked => { root.unblock(i); }
             }
         }

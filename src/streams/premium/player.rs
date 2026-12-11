@@ -23,8 +23,8 @@ use crate::http::{ConditionalReply, FetchError};
 
 const IFRAME_API: &str = "https://www.youtube.com/iframe_api";
 const IFRAME_API_LIMIT: usize = 512 * 1024;
-/// Well under the thread's stack, so deep recursion throws in QuickJS instead
-/// of aborting the app.
+/// Well under the 2 MB solver thread and 8 MB runtime threads it runs on, so
+/// deep recursion throws in QuickJS instead of aborting the app.
 const QUICKJS_STACK: usize = 1024 * 1024;
 /// A solve takes under 2 MB, so a broken player fails instead of bloating.
 const QUICKJS_MEMORY: usize = 32 * 1024 * 1024;

@@ -118,29 +118,10 @@ pub(in crate::app) fn create_playlist(
         .ok_or_else(|| tr!("A playlist needs a name").to_owned())
 }
 
-/// Renames a local playlist, returning whether its title changed.
-pub(in crate::app) fn rename_playlist(library: &mut LocalLibrary, id: &str, title: &str) -> bool {
-    library.rename(id, title)
-}
-
 /// Deletes a local playlist, returning its title if it existed.
-pub(in crate::app) fn delete_playlist(library: &mut LocalLibrary, id: &str) -> Option<String> {
+fn delete_playlist(library: &mut LocalLibrary, id: &str) -> Option<String> {
     let title = library.playlist(id)?.title.clone();
     library.delete(id).then_some(title)
-}
-
-/// Appends unique tracks to local playlist `id`, returning whether any were added.
-pub(in crate::app) fn add_tracks(library: &mut LocalLibrary, id: &str, tracks: Vec<Track>) -> bool {
-    library.add(id, tracks)
-}
-
-/// Removes tracks matching `track_ids` from local playlist `id`, returning whether any went.
-pub(in crate::app) fn remove_tracks<S: AsRef<str>>(
-    library: &mut LocalLibrary,
-    id: &str,
-    track_ids: &[S],
-) -> bool {
-    library.remove(id, track_ids)
 }
 
 /// Saves or unsaves an album/playlist card locally, returning whether it is now saved.
@@ -180,6 +161,23 @@ pub(in crate::app) fn migration_video_ids(playlist: &LocalPlaylist) -> (Vec<Stri
     (ids, skipped_local)
 }
 
+/// The card a playlist just made on YouTube shows in Library until it's listed there.
+pub(super) fn created_playlist_card(
+    id: String,
+    title: String,
+    songs: usize,
+    thumb: Option<String>,
+) -> Card {
+    Card {
+        kind: CardKind::Playlist,
+        id,
+        title,
+        subtitle: tr!("Playlist \u{2022} {}", api::songs(songs as u64)),
+        thumb,
+        track: None,
+    }
+}
+
 fn build_migrated_playlist(
     playlist: &LocalPlaylist,
     id: String,
@@ -193,16 +191,8 @@ fn build_migrated_playlist(
         .find(|t| api::is_video_id(&t.id))
         .and_then(|t| t.thumb.as_deref())
         .map(|url| api::resize_thumb(url, CARD_THUMB));
-    let card = Card {
-        kind: CardKind::Playlist,
-        id,
-        title: playlist.title.trim().to_owned(),
-        subtitle: tr!("Playlist \u{2022} {}", api::songs(saved as u64)),
-        thumb,
-        track: None,
-    };
     MigratedPlaylist {
-        card,
+        card: created_playlist_card(id, playlist.title.trim().to_owned(), saved, thumb),
         saved,
         skipped_local,
         failed,
@@ -307,7 +297,7 @@ impl App {
     /// Renames a local playlist on this PC and refreshes its page if open.
     pub(in crate::app) fn rename_local_playlist(self: &Rc<Self>, id: String, title: String) {
         let changed = self.edit_local_library(|lib| {
-            let changed = rename_playlist(lib, &id, &title);
+            let changed = lib.rename(&id, &title);
             (changed, changed)
         });
         if changed {
@@ -342,7 +332,7 @@ impl App {
         track_ids: Vec<String>,
     ) -> bool {
         let changed = self.edit_local_library(|lib| {
-            let changed = remove_tracks(lib, &id, &track_ids);
+            let changed = lib.remove(&id, &track_ids);
             (changed, changed)
         });
         if changed {
@@ -485,17 +475,7 @@ mod tests {
         let mut lib = LocalLibrary::default();
         assert!(create_playlist(&mut lib, "   ", Vec::new()).is_err());
 
-        let id = create_playlist(&mut lib, "Mix", vec![song("aaaaaaaaaaa", 120)]).unwrap();
-        assert!(add_tracks(
-            &mut lib,
-            &id,
-            vec![song("aaaaaaaaaaa", 120), song("bbbbbbbbbbb", 90)]
-        ));
-        assert!(!add_tracks(&mut lib, &id, vec![song("bbbbbbbbbbb", 90)]));
-        assert!(remove_tracks(&mut lib, &id, &["aaaaaaaaaaa"]));
-        assert!(!remove_tracks(&mut lib, &id, &["missing"]));
-        assert!(rename_playlist(&mut lib, &id, "Road Trip"));
-        assert!(!rename_playlist(&mut lib, &id, "  "));
+        let id = create_playlist(&mut lib, "Road Trip", vec![song("aaaaaaaaaaa", 120)]).unwrap();
         assert_eq!(delete_playlist(&mut lib, &id), Some("Road Trip".into()));
         assert_eq!(delete_playlist(&mut lib, &id), None);
 

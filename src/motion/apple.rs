@@ -123,7 +123,8 @@ impl Apple {
                 .is_some_and(|kept| kept.jwt == token.jwt)
             {
                 state.token = None;
-                let _ = std::fs::remove_file(&self.token_file);
+                let file = self.token_file.clone();
+                let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(file)).await;
             }
             if refreshed || token.fetched.is_some_and(|at| at.elapsed() <= BACKOFF) {
                 state.withdrawn = true;
@@ -169,7 +170,9 @@ impl Apple {
         if state.failed.is_some_and(|at| at.elapsed() < BACKOFF) {
             return Err("Apple Music's player script held no token a moment ago.".to_owned());
         }
-        if let Ok(jwt) = std::fs::read_to_string(&self.token_file)
+        let file = self.token_file.clone();
+        let saved = tokio::task::spawn_blocking(move || std::fs::read_to_string(file)).await;
+        if let Ok(Ok(jwt)) = saved
             && let Some(expires) = web_play_expiry(&jwt).filter(|&expires| expires > now)
         {
             let token = Token {
@@ -219,10 +222,14 @@ impl Apple {
             state.failed = Some(Instant::now());
             return Err("Apple Music's player script held no token.".to_owned());
         };
-        if let Some(dir) = self.token_file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = crate::settings::write_atomic(&self.token_file, jwt.as_bytes());
+        let (file, saved) = (self.token_file.clone(), jwt.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = crate::settings::write_atomic(&file, saved.as_bytes());
+        })
+        .await;
         let token = Token {
             jwt,
             expires,

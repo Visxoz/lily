@@ -109,29 +109,11 @@ impl MoodsCache {
     }
 
     fn prune_excess(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        let mut files: Vec<(SystemTime, PathBuf)> = entries
-            .filter_map(|e| {
-                let entry = e.ok()?;
-                let path = entry.path();
-                let name = path.file_name()?.to_str()?;
-                if !name.starts_with("moods-") || !name.ends_with(".json") {
-                    return None;
-                }
-                let modified = entry.metadata().ok()?.modified().ok()?;
-                Some((modified, path))
-            })
-            .collect();
-        if files.len() <= MOODS_CAP {
-            return;
-        }
-        files.sort_unstable_by_key(|(modified, _)| *modified);
-        let excess = files.len() - MOODS_CAP;
-        for (_, path) in files.into_iter().take(excess) {
-            let _ = std::fs::remove_file(path);
-        }
+        crate::settings::prune_count(&self.dir, MOODS_CAP, |path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("moods-") && n.ends_with(".json"))
+        });
     }
 }
 
@@ -409,7 +391,7 @@ fn read_new_release_albums(page: &Browsed, language: &str, limit: usize) -> Resu
     Ok(albums)
 }
 
-pub(super) async fn new_albums(q: &Query, limit: usize) -> Result<Vec<Card>> {
+pub(super) async fn new_albums(q: &Query) -> Result<Vec<Card>> {
     let q = q.pinned();
     let lang = q.hl();
     let page = browse_with_mask(
@@ -421,11 +403,11 @@ pub(super) async fn new_albums(q: &Query, limit: usize) -> Result<Vec<Card>> {
     .await?;
     let list = first_list(&page)?;
     let albums = list.items().filter_map(|item| item.card_in(&lang));
-    let albums = albums.filter(|c| c.kind == CardKind::Album);
-    Ok(albums.take(limit).collect())
+    Ok(albums.filter(|c| c.kind == CardKind::Album).collect())
 }
 
-pub(super) async fn new_videos(q: &Query, limit: usize) -> Result<Vec<Track>> {
+/// The whole list, so filtering on the page never cuts it to a handful.
+pub(super) async fn new_videos(q: &Query) -> Result<Vec<Track>> {
     let q = q.pinned();
     let lang = q.hl();
     let page = browse_with_mask(
@@ -439,7 +421,6 @@ pub(super) async fn new_videos(q: &Query, limit: usize) -> Result<Vec<Track>> {
     Ok(list
         .items()
         .filter_map(|item| item.track_in(&lang))
-        .take(limit)
         .collect())
 }
 
@@ -462,9 +443,9 @@ mod tests {
         .unwrap()
     }
 
-    fn button(name: &str, params: &str, colour: &str) -> String {
+    fn button(name: &str, params: &str) -> String {
         format!(
-            r#"{{"musicNavigationButtonRenderer":{{"buttonText":{{"runs":[{{"text":"{name}"}}]}},{colour}
+            r#"{{"musicNavigationButtonRenderer":{{"buttonText":{{"runs":[{{"text":"{name}"}}]}},
             "clickCommand":{{"browseEndpoint":{{"browseId":"FEmusic_moods_and_genres_category","params":"{params}"}}}}}}}}"#
         )
     }
@@ -473,14 +454,12 @@ mod tests {
         format!(r#"{{"gridRenderer":{{"items":[{}]}}}}"#, items.join(","))
     }
 
-    const RED: &str = r#""solid":{"leftStripeColor":4293020416},"#;
-
     #[test]
     fn splits_moods_from_genres_past_the_accounts_pick() {
         let sections = [
-            grid(&[button("For you", "pick", RED)]),
-            grid(&[button("Chill", "chill", RED), button("Odd", "", RED)]),
-            grid(&[button("Jazz", "jazz", ""), r#"{"somethingElse":{}}"#.into()]),
+            grid(&[button("For you", "pick")]),
+            grid(&[button("Chill", "chill"), button("Odd", "")]),
+            grid(&[button("Jazz", "jazz"), r#"{"somethingElse":{}}"#.into()]),
         ];
         let genres = read_genres(&page(&sections.join(","))).unwrap();
         let shown: Vec<_> = (genres.iter())
@@ -494,7 +473,7 @@ mod tests {
         assert_eq!(genres[0].card.kind, CardKind::Genre);
         assert_eq!(genres[0].card.title, "Chill");
 
-        let lone = page(&grid(&[button("Chill", "chill", RED)]));
+        let lone = page(&grid(&[button("Chill", "chill")]));
         assert!(read_genres(&lone).unwrap()[0].mood, "a lone grid is moods");
         assert!(read_genres(&Browsed::read("{}").unwrap()).is_err());
     }
@@ -662,7 +641,7 @@ mod tests {
         let sections = [
             shelf("Popular episodes", &[ep], ""),
             shelf("New albums", &[album], more_albums),
-            shelf("Moods", &[button("Chill", "chill", RED)], more_genres),
+            shelf("Moods", &[button("Chill", "chill")], more_genres),
             shelf("Trending", &[song], more_pl),
         ];
         let feed = read_explore_feed(&page(&sections.join(",")), "en").unwrap();
@@ -677,7 +656,7 @@ mod tests {
     #[test]
     fn explore_feed_ignores_charts_nav_button_and_two_row_video_tiles() {
         let charts_nav = r#"{"musicNavigationButtonRenderer":{"buttonText":{"runs":[{"text":"Charts"}]},"clickCommand":{"browseEndpoint":{"browseId":"FEmusic_charts","params":"sgYPRkVtdXNpY19leHBsb3Jl"}}}}"#.to_owned();
-        let blank_genre = button("", "empty_title", RED);
+        let blank_genre = button("", "empty_title");
         let video_tile = r#"{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"New MV"}]},"subtitle":{"runs":[{"text":"Artist"}]},"navigationEndpoint":{"watchEndpoint":{"videoId":"vid_mv_0001","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}}}}}}"#.to_owned();
         let album = tile("LP", &run("Album"), "MPREb_nr", "ALBUM");
         let more_nr = r#","moreContentButton":{"buttonRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"FEmusic_new_releases"}}}}"#;

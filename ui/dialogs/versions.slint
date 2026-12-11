@@ -45,6 +45,10 @@ export component VersionsDialog inherits Dialog {
             background: touch.has-hover ? Theme.hover : transparent;
             touch := TouchArea {
                 mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: item.title;
+                accessible-description: item.artists;
+                accessible-action-default => { VersionsDialogState.pick(i); }
                 clicked => { VersionsDialogState.pick(i); }
             }
 

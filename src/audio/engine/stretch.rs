@@ -8,127 +8,68 @@ use super::{fft::RealFft, periodic_hann};
 /// A curve point: frames played from the stretch's start, and song frames per frame played.
 pub type Point = (f64, f64);
 
-const INLINE_POINTS: usize = 8;
-
-#[derive(Debug, Clone, PartialEq)]
-enum CurveData {
-    /// Inline storage avoids heap allocation/deallocation inside the audio callback.
-    Inline {
-        len: usize,
-        frames: [f64; INLINE_POINTS],
-        speeds: [f64; INLINE_POINTS],
-        songs: [f64; INLINE_POINTS],
-        slopes: [f64; INLINE_POINTS],
-    },
-    Heap {
-        frames: Vec<f64>,
-        speeds: Vec<f64>,
-        songs: Vec<f64>,
-        slopes: Vec<f64>,
-    },
-}
-
-impl CurveData {
-    fn slices(&self) -> (&[f64], &[f64], &[f64], &[f64]) {
-        match self {
-            Self::Inline {
-                len,
-                frames,
-                speeds,
-                songs,
-                slopes,
-            } => (
-                &frames[..*len],
-                &speeds[..*len],
-                &songs[..*len],
-                &slopes[..*len],
-            ),
-            Self::Heap {
-                frames,
-                speeds,
-                songs,
-                slopes,
-            } => (frames, speeds, songs, slopes),
-        }
-    }
-}
+/// Plenty for Automix's curves, which have 2 or 3 points.
+const MAX_POINTS: usize = 8;
 
 /// Piecewise-linear tempo curve held outside its endpoints, keeping pitch fixed.
+/// Stored inline, so dropping one in the audio callback never frees memory.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Stretch {
-    data: CurveData,
+    len: usize,
+    frames: [f64; MAX_POINTS],
+    speeds: [f64; MAX_POINTS],
+    songs: [f64; MAX_POINTS],
+    slopes: [f64; MAX_POINTS],
 }
 
 impl Stretch {
-    /// `None` unless frames rise from 0 with speeds in `0.7..=1.3` (past which vocoding smears).
+    /// `None` unless 1 to `MAX_POINTS` frames rise from 0 with speeds in `0.7..=1.3`
+    /// (past which vocoding smears).
     pub(crate) fn new(points: &[Point]) -> Option<Self> {
         let first = *points.first()?;
-        if first.0 < 0.0
+        let n = points.len();
+        if n > MAX_POINTS
+            || first.0 < 0.0
             || !points
                 .iter()
                 .all(|&(frame, speed)| frame.is_finite() && (0.7..=1.3).contains(&speed))
         {
             return None;
         }
-        let n = points.len();
-        if n <= INLINE_POINTS {
-            let mut frames = [0.0; INLINE_POINTS];
-            let mut speeds = [0.0; INLINE_POINTS];
-            let mut songs = [0.0; INLINE_POINTS];
-            let mut slopes = [0.0; INLINE_POINTS];
-            frames[0] = Self::on_grid(points[0].0);
-            speeds[0] = points[0].1;
-            songs[0] = Self::on_grid(frames[0] * speeds[0]);
-            for i in 1..n {
-                frames[i] = Self::on_grid(points[i].0);
-                speeds[i] = points[i].1;
-                let span = frames[i] - frames[i - 1];
-                if span <= 0.0 {
-                    return None;
-                }
-                songs[i] = Self::on_grid(songs[i - 1] + span * (speeds[i - 1] + speeds[i]) / 2.0);
-                slopes[i - 1] = (speeds[i] - speeds[i - 1]) / span;
-            }
-            return Some(Self {
-                data: CurveData::Inline {
-                    len: n,
-                    frames,
-                    speeds,
-                    songs,
-                    slopes,
-                },
-            });
-        }
-
-        let mut frames = Vec::with_capacity(n);
-        let mut speeds = Vec::with_capacity(n);
-        let mut songs = Vec::with_capacity(n);
-        let mut slopes = Vec::with_capacity(n);
-        frames.push(Self::on_grid(points[0].0));
-        speeds.push(points[0].1);
-        songs.push(Self::on_grid(frames[0] * speeds[0]));
-        for &(f, s) in &points[1..] {
-            let gf = Self::on_grid(f);
-            let span = gf - frames[frames.len() - 1];
+        let mut frames = [0.0; MAX_POINTS];
+        let mut speeds = [0.0; MAX_POINTS];
+        let mut songs = [0.0; MAX_POINTS];
+        let mut slopes = [0.0; MAX_POINTS];
+        frames[0] = Self::on_grid(first.0);
+        speeds[0] = first.1;
+        songs[0] = Self::on_grid(frames[0] * speeds[0]);
+        for i in 1..n {
+            frames[i] = Self::on_grid(points[i].0);
+            speeds[i] = points[i].1;
+            let span = frames[i] - frames[i - 1];
             if span <= 0.0 {
                 return None;
             }
-            let prev_s = speeds[speeds.len() - 1];
-            let prev_song = songs[songs.len() - 1];
-            songs.push(Self::on_grid(prev_song + span * (prev_s + s) / 2.0));
-            slopes.push((s - prev_s) / span);
-            frames.push(gf);
-            speeds.push(s);
+            songs[i] = Self::on_grid(songs[i - 1] + span * (speeds[i - 1] + speeds[i]) / 2.0);
+            slopes[i - 1] = (speeds[i] - speeds[i - 1]) / span;
         }
-        slopes.push(0.0);
         Some(Self {
-            data: CurveData::Heap {
-                frames,
-                speeds,
-                songs,
-                slopes,
-            },
+            len: n,
+            frames,
+            speeds,
+            songs,
+            slopes,
         })
+    }
+
+    fn slices(&self) -> (&[f64], &[f64], &[f64], &[f64]) {
+        let n = self.len;
+        (
+            &self.frames[..n],
+            &self.speeds[..n],
+            &self.songs[..n],
+            &self.slopes[..n],
+        )
     }
 
     /// Snaps to a 2^-20 frame grid so played and song frames keep an exact offset at speed 1.
@@ -138,7 +79,7 @@ impl Stretch {
 
     /// Song frames heard over the first `t` played frames.
     pub(crate) fn song_frames(&self, t: f64) -> f64 {
-        let (frames, speeds, songs, slopes) = self.data.slices();
+        let (frames, speeds, songs, slopes) = self.slices();
         let i = Self::segment(frames, t);
         let d = t - frames[i];
         if d <= 0.0 {
@@ -150,7 +91,7 @@ impl Stretch {
 
     /// Played frames elapsed by the time `s` song frames are heard.
     pub(crate) fn played_frames(&self, s: f64) -> f64 {
-        let (frames, speeds, songs, slopes) = self.data.slices();
+        let (frames, speeds, songs, slopes) = self.slices();
         let i = Self::segment(songs, s);
         let d = s - songs[i];
         if d <= 0.0 {
@@ -199,6 +140,8 @@ impl Stretch {
 struct Input {
     left: Vec<f32>,
     right: Vec<f32>,
+    /// Fed one channel, copied to both, so analysis can skip the right's FFTs.
+    mono: bool,
     start: usize,
     kept: isize,
     end: isize,
@@ -209,6 +152,7 @@ impl Input {
         Self {
             left: vec![0.0; capacity],
             right: vec![0.0; capacity],
+            mono: false,
             start: 0,
             kept: 0,
             end: 0,
@@ -240,6 +184,7 @@ impl Input {
         self.reserve_for(count);
         let held = (self.end - self.kept) as usize;
         let dst = self.start + held;
+        self.mono = channels == 1;
         if channels == 1 {
             self.left[dst..dst + count].copy_from_slice(&samples[..count]);
             self.right[dst..dst + count].copy_from_slice(&samples[..count]);
@@ -439,11 +384,13 @@ impl Onsets {
             *dst = (r * r + i * i).sqrt();
         }
 
-        for (x, &w) in self.right[..Self::SIZE].iter_mut().zip(self.window) {
-            *x *= w;
+        if !input.mono {
+            for (x, &w) in self.right[..Self::SIZE].iter_mut().zip(self.window) {
+                *x *= w;
+            }
+            self.fft
+                .forward(&self.right[..Self::SIZE], &mut self.real, &mut self.imag);
         }
-        self.fft
-            .forward(&self.right[..Self::SIZE], &mut self.real, &mut self.imag);
 
         // 200/N matches vDSP's 2x forward scale with 100/N.
         let scale = 200.0 / Self::SIZE as f32;
@@ -455,7 +402,12 @@ impl Onsets {
             .zip(&self.imag[lo..Self::HALF])
             .zip(&mut self.previous[lo..Self::HALF])
         {
-            let lvl = ((left_mag + (r * r + i * i).sqrt()) * scale).ln_1p();
+            let right_mag = if input.mono {
+                left_mag
+            } else {
+                (r * r + i * i).sqrt()
+            };
+            let lvl = ((left_mag + right_mag) * scale).ln_1p();
             if count_rise {
                 rise += (lvl - *prev).max(0.0);
             }
@@ -709,15 +661,22 @@ impl Vocoder {
         self.add_frame(y, input);
         self.frame += 1;
         let keep = self.discards == 0;
+        let right = if input.mono {
+            &self.sum_left
+        } else {
+            &self.sum_right
+        };
         if keep {
             out_l[..VOCODER_HOP].copy_from_slice(&self.sum_left[..VOCODER_HOP]);
-            out_r[..VOCODER_HOP].copy_from_slice(&self.sum_right[..VOCODER_HOP]);
+            out_r[..VOCODER_HOP].copy_from_slice(&right[..VOCODER_HOP]);
             self.next += VOCODER_HOP as isize;
         } else {
             self.discards -= 1;
         }
         shift_hop(&mut self.sum_left);
-        shift_hop(&mut self.sum_right);
+        if !input.mono {
+            shift_hop(&mut self.sum_right);
+        }
         if keep
             && let Some(clean_since) = self.clean_since
             && clean_since <= self.next - VOCODER_HOP as isize
@@ -840,6 +799,10 @@ impl Vocoder {
             &mut self.frame_left,
             &mut self.sum_left,
         );
+        // Mono's right would only repeat the left; `step` copies it instead.
+        if input.mono {
+            return;
+        }
         synthesise_channel(
             self.fft,
             self.synthesis,
@@ -1035,6 +998,11 @@ fn load_spectra(
         *x *= w;
     }
     fft.forward(frame_left, &mut spectra.left_re, &mut spectra.left_im);
+    if input.mono {
+        spectra.right_re.copy_from_slice(&spectra.left_re);
+        spectra.right_im.copy_from_slice(&spectra.left_im);
+        return;
+    }
     for (x, &w) in frame_right.iter_mut().zip(window) {
         *x *= w;
     }
@@ -1181,7 +1149,7 @@ pub(super) struct Reader {
 
 impl Reader {
     const CAPACITY: usize = 4_096;
-    /// Rates where the vocoder's settle back to dry outlasts Automix's shortest bar.
+    /// Rates where the vocoder settles back to dry within Automix's shortest bar.
     pub(super) const RATES: RangeInclusive<f64> = 16_000.0..=384_000.0;
 
     /// `None` if `rate` is outside `RATES` (below 16 kHz settle outlasts a bar).
@@ -1459,6 +1427,43 @@ mod tests {
     }
 
     #[test]
+    fn mono_sounds_as_its_left_would_in_stereo() {
+        let mut rng = super::super::automix::tests::white(5);
+        let mut mono: Vec<f32> = (0..120_000).map(|_| rng()).collect();
+        for click in (6_000..120_000).step_by(9_000) {
+            mono[click] += 0.8;
+        }
+        let ramp = [
+            (0.0, 1.0),
+            (12_000.0, 1.3),
+            (30_000.0, 0.7),
+            (48_000.0, 1.0),
+        ];
+        let curve = Stretch::new(&ramp).unwrap();
+        let both = (mono.clone(), mono.clone());
+        let dual = stretch(&both, curve.clone(), 0, RATE, usize::MAX, 4_096, usize::MAX);
+
+        let mut reader = Reader::new(curve, RATE).unwrap();
+        let (mut fed, mut out) = (0, Vec::new());
+        loop {
+            let ready = reader.render();
+            if ready > 0 {
+                reader.take_interleaved(&mut out, ready, 1);
+            } else if reader.input_ended() {
+                break;
+            } else if fed < mono.len() {
+                let end = (fed + 4_096).min(mono.len());
+                reader.append_interleaved(&mono[fed..end], 1);
+                fed = end;
+            } else {
+                reader.end_input();
+            }
+        }
+        let raw = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(raw(&out), raw(&dual.0));
+    }
+
+    #[test]
     fn sounds_the_same_however_it_is_fed_or_taken() {
         for rate in [16_000.0, 44_100.0, 48_000.0, 192_000.0] {
             let mut rng = super::super::automix::tests::white(3);
@@ -1542,6 +1547,12 @@ mod tests {
         assert!(Stretch::new(&[(-1.0, 1.0)]).is_none());
         assert!(Stretch::new(&[(0.0, 1.0), (f64::INFINITY, 1.1)]).is_none());
         assert!(Stretch::new(&[(0.0, f64::NAN)]).is_none());
+        let points: Vec<Point> = (0..=MAX_POINTS).map(|i| (i as f64, 1.0)).collect();
+        assert!(Stretch::new(&points[..MAX_POINTS]).is_some());
+        assert!(
+            Stretch::new(&points).is_none(),
+            "more points than fit inline"
+        );
         let curve = Stretch::new(&[(0.0, 1.0)]).unwrap();
         for bad_rate in [15_999.0, 384_001.0, f64::NAN] {
             assert!(Reader::new(curve.clone(), bad_rate).is_none());

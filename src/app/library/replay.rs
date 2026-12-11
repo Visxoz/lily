@@ -6,7 +6,7 @@ mod history_import;
 
 use std::{rc::Rc, time::Duration};
 
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 pub(in crate::app) use history_import::HistoryImportState;
 
@@ -618,13 +618,7 @@ impl App {
         if self.replay_timer.running() {
             return;
         }
-        let weak = Rc::downgrade(self);
-        self.replay_timer
-            .start(TimerMode::SingleShot, SAVE_AFTER, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.save_replay();
-                }
-            });
+        self.after(&self.replay_timer, SAVE_AFTER, |app| app.save_replay());
     }
 
     /// Handed over here, so Replay opened while it writes still counts them.

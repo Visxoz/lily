@@ -39,6 +39,8 @@ use super::{
 };
 
 const BUFFER_AHEAD_SECS: f64 = 2.0;
+/// Steady playback sleeps until the queue drains to this, then tops it up in one go.
+const REFILL_SECS: f64 = 1.5;
 const IDLE_POLL: Duration = Duration::from_millis(20);
 /// Drop a prepared silent stream if nothing loads in time.
 const PREPARE_IDLE: Duration = Duration::from_secs(8);
@@ -322,7 +324,12 @@ impl Engine {
                     Err(_) => return,
                 }
             } else {
-                let wait = if settled { self.poll_wait() } else { IDLE_POLL };
+                // Unsettled, the next pass settles at once, so a burst's end sleeps the long wait.
+                let wait = if settled {
+                    self.poll_wait()
+                } else {
+                    Duration::ZERO
+                };
                 match self.rx.recv_timeout(wait) {
                     Ok(command) => Some(command),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -366,6 +373,8 @@ impl Engine {
                 Some(Command::AutomixStore(store)) => self.automix_store = store,
                 Some(Command::UpdateNextSung(sung)) => self.update_next_sung(sung),
                 Some(Command::TrimIdle) => self.trim_idle(),
+                // `reopen_lost_device` above already handled it.
+                Some(Command::Wake) => {}
                 None => {
                     self.expire_prepared();
                     self.recheck_device();
@@ -463,9 +472,35 @@ impl Engine {
             if stopped || self.shared.paused.load(Ordering::Relaxed) {
                 return wait;
             }
-            return wait.min(IDLE_POLL);
+            return wait.min(self.playing_wait());
         }
-        IDLE_POLL
+        self.playing_wait()
+    }
+
+    /// While a track just plays on, sleeps until the queue nears `REFILL_SECS`
+    /// rather than waking every 20 ms; anything due sooner keeps the short poll.
+    fn playing_wait(&self) -> Duration {
+        let steady = self.track.as_ref().is_some_and(|t| !t.finished)
+            && self.previous.is_none()
+            && self.fade.is_none()
+            && self.planned_automix.is_none()
+            && self.skip.is_none()
+            && self.blend == 0
+            && !self.shared.device_lost.load(Ordering::Relaxed);
+        if !steady {
+            return IDLE_POLL;
+        }
+        let output = self
+            .shared
+            .output
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let per_sec = f64::from(output.rate) * output.channels as f64;
+        if per_sec == 0.0 || output.switch_at.is_some() {
+            return IDLE_POLL;
+        }
+        let ahead = output.samples.len() as f64 / per_sec;
+        Duration::from_secs_f64((ahead - REFILL_SECS).clamp(0.0, BUFFER_AHEAD_SECS)).max(IDLE_POLL)
     }
 
     fn set_loaded(&self, loaded: bool) {

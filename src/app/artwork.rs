@@ -18,10 +18,13 @@ use crate::{
     images,
 };
 
-/// Waiting row art older than this many newer asks was scrolled past already.
-const RECENT_ASKS: u64 = 24;
+/// Least span of rows around the last ask kept on screen, and of newer asks
+/// a waiting download outlives; tall windows widen it to their row count.
+const RECENT_ASKS: usize = 24;
 /// Row thumbnails kept per list model before dropping the oldest off-screen ones.
 const KEEP_ROW_ART: usize = 48;
+/// Shortest list row (nav chips in `layout.slint`'s `Rows`), so no screen holds more.
+const ART_ROW_HEIGHT: f32 = 48.0;
 /// First-viewport Home artwork prefetch bounds.
 const HOME_CARD_SHELVES: usize = 2;
 const HOME_CARDS_PER_SHELF: usize = 6;
@@ -114,24 +117,34 @@ impl RowArt {
     }
 
     /// Notes `row` given art (deduped to the back) and returns rows whose art to drop.
-    fn keep(&self, row: usize) -> Vec<usize> {
+    fn keep(&self, row: usize, span: usize) -> Vec<usize> {
         let mut kept = self.kept.borrow_mut();
         if let Some(pos) = kept.iter().position(|&r| r == row) {
             kept.remove(pos);
         }
         kept.push_back(row);
-        overflow(&mut kept, self.last.get())
+        overflow(&mut kept, self.last.get(), span)
     }
 }
 
-/// Takes the oldest of `kept` past `KEEP_ROW_ART`, skipping those within
-/// `RECENT_ASKS` rows of `last`, which may be on screen and keep theirs.
-fn overflow(kept: &mut VecDeque<usize>, last: usize) -> Vec<usize> {
+/// Rows of `row_height` the window is tall enough to show, plus one partly
+/// shown at each end.
+pub(super) fn visible_rows(ui: &AppWindow, row_height: f32) -> usize {
+    let scale = ui.window().scale_factor().max(1.0);
+    let logical_height = ui.window().size().height as f32 / scale;
+    ((logical_height / row_height).ceil() as usize).saturating_add(2)
+}
+
+/// Takes the oldest of `kept` past the cap, skipping those within `span`
+/// rows of `last`, which may be on screen and keep theirs. `span` must cover
+/// the screen's rows, or its ends release each other's art forever.
+fn overflow(kept: &mut VecDeque<usize>, last: usize, span: usize) -> Vec<usize> {
+    let cap = KEEP_ROW_ART.max(span * 2);
     let mut released = Vec::new();
     let mut near = 0;
-    while kept.len() > KEEP_ROW_ART && near < kept.len() {
+    while kept.len() > cap && near < kept.len() {
         let Some(row) = kept.pop_front() else { break };
-        if row.abs_diff(last) <= RECENT_ASKS as usize {
+        if row.abs_diff(last) <= span {
             kept.push_back(row);
             near += 1;
         } else {
@@ -197,9 +210,9 @@ impl App {
     }
 
     /// A list row's artwork, asked for by `row` once on screen, put in by
-    /// `apply` while the row still `wants` it. Skipped should `RECENT_ASKS`
+    /// `apply` while the row still `wants` it. Skipped should a screenful
     /// more rows of the `list` ask before its download's turn comes. Rows
-    /// past `KEEP_ROW_ART` lose theirs to `release`, to ask again if shown.
+    /// past the cap lose theirs to `release`, to ask again if shown.
     pub(super) fn load_row_image(
         self: &Rc<Self>,
         url: Option<String>,
@@ -219,6 +232,7 @@ impl App {
         if !shown(self) {
             return;
         }
+        let span = RECENT_ASKS.max(visible_rows(&self.ui(), ART_ROW_HEIGHT));
         let ask = list(self).asks.get() + 1;
         list(self).asks.set(ask);
         list(self).last.set(row);
@@ -226,11 +240,11 @@ impl App {
         self.load_image_while(
             url,
             images::ROW,
-            move |app| list(app).asks.get() - ask < RECENT_ASKS && shown(app) && still(app),
+            move |app| list(app).asks.get() - ask < span as u64 && shown(app) && still(app),
             move |app, image| {
                 if shown(app) && wants(app) {
                     apply(app, image);
-                    for old in list(app).keep(row) {
+                    for old in list(app).keep(row, span) {
                         release(app, old);
                     }
                 }
@@ -429,19 +443,19 @@ mod tests {
 
     #[test]
     fn lets_go_of_old_row_art_away_from_the_screen() {
-        let near = RECENT_ASKS as usize;
+        let near = RECENT_ASKS;
         // Rows 0.. given art in order, the screen now at the last of them.
         let mut kept: VecDeque<usize> = (0..=KEEP_ROW_ART).collect();
-        assert_eq!(overflow(&mut kept, KEEP_ROW_ART), [0]);
+        assert_eq!(overflow(&mut kept, KEEP_ROW_ART, near), [0]);
         assert_eq!(kept.len(), KEEP_ROW_ART);
         // Scrolled back to the top: the oldest are near it, so the newest go.
         kept.push_back(1_000);
-        let released = overflow(&mut kept, 1);
+        let released = overflow(&mut kept, 1, near);
         assert_eq!(released, [near + 2], "the first one far from the screen");
         assert!(kept.contains(&1) && kept.contains(&1_000));
         // Every row near the screen: none go, and the loop ends.
         let mut all_near: VecDeque<usize> = (0..=KEEP_ROW_ART).map(|_| 5).collect();
-        assert!(overflow(&mut all_near, 5).is_empty());
+        assert!(overflow(&mut all_near, 5, near).is_empty());
     }
 
     #[test]
@@ -449,14 +463,38 @@ mod tests {
         let art = RowArt::default();
         art.last.set(1_000);
         for row in 0..KEEP_ROW_ART {
-            assert!(art.keep(row).is_empty());
+            assert!(art.keep(row, RECENT_ASKS).is_empty());
         }
         // Re-keeping row 0 moves it to the back without adding a duplicate or evicting.
-        assert!(art.keep(0).is_empty());
+        assert!(art.keep(0, RECENT_ASKS).is_empty());
         assert_eq!(art.kept.borrow().len(), KEEP_ROW_ART);
         assert_eq!(art.kept.borrow().back().copied(), Some(0));
         // Next new row evicts row 1 (now oldest), not row 0.
-        assert_eq!(art.keep(1_000), [1]);
+        assert_eq!(art.keep(1_000, RECENT_ASKS), [1]);
+    }
+
+    #[test]
+    fn tall_screens_never_release_their_own_rows() {
+        // Rows on screen ask as they show or lose their art, as Slint's rows do.
+        for shown in [26, 40, 60] {
+            let span = RECENT_ASKS.max(shown + 2);
+            let art = RowArt::default();
+            let mut with_art = HashSet::new();
+            let tops = (0..=120).chain((0..120).rev());
+            for top in tops {
+                let screen = top..top + shown;
+                for row in screen.clone() {
+                    if with_art.insert(row) {
+                        art.last.set(row);
+                        for old in art.keep(row, span) {
+                            assert!(!screen.contains(&old), "{shown} rows: {old} went on screen");
+                            with_art.remove(&old);
+                        }
+                    }
+                }
+            }
+            assert!(art.kept.borrow().len() <= span * 2);
+        }
     }
 
     #[test]

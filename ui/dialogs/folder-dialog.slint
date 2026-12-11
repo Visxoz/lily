@@ -91,6 +91,11 @@ export component FolderDialog inherits Dialog {
                 background: folder-touch.has-hover ? Theme.hover : transparent;
                 folder-touch := TouchArea {
                     mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: item.name;
+                    accessible-checkable: true;
+                    accessible-checked: item.checked;
+                    accessible-action-default => { FolderDialogState.toggle(i); }
                     clicked => { FolderDialogState.toggle(i); }
                 }
 
@@ -143,6 +148,9 @@ export component FolderDialog inherits Dialog {
             background: remove-touch.has-hover ? Theme.hover : transparent;
             remove-touch := TouchArea {
                 mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: @tr("Remove from “{}”", FolderDialogState.current-folder-name);
+                accessible-action-default => { FolderDialogState.remove-from-folder(); }
                 clicked => { FolderDialogState.remove-from-folder(); }
             }
 
@@ -215,6 +223,11 @@ export component FolderDialog inherits Dialog {
                 background: playlist-touch.has-hover ? Theme.hover : transparent;
                 playlist-touch := TouchArea {
                     mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: item.name;
+                    accessible-checkable: true;
+                    accessible-checked: item.checked;
+                    accessible-action-default => { FolderDialogState.toggle(i); }
                     clicked => { FolderDialogState.toggle(i); }
                 }
 

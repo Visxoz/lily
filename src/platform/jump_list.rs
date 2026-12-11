@@ -28,6 +28,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use crate::i18n::tr_noop;
 
 pub const UPDATE_ARG: &str = "--update-jump-list";
+pub const STAMP: &str = "jump-list.stamp";
 
 /// A task's name, which it shows only with; not in the feature this crate builds.
 const TITLE: PROPERTYKEY = PROPERTYKEY {
@@ -42,7 +43,7 @@ const TASKS: [(&str, &str); 3] = [
 ];
 
 fn stamp_path() -> PathBuf {
-    crate::settings::data_dir().join("jump-list.stamp")
+    crate::settings::data_dir().join(STAMP)
 }
 
 fn stamp_contents(exe: &Path, language: &str, version: &str) -> String {
@@ -64,6 +65,7 @@ pub fn ensure_updated() {
     }
     let spawned = Command::new(&exe)
         .arg(UPDATE_ARG)
+        .arg(crate::settings::data_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -13,7 +13,9 @@ component SelectionAction inherits Rectangle {
     in property <string> icon;
     in property <string> text;
     callback clicked();
-    width: inner.preferred-width;
+    // Can squeeze its label to an ellipsis so a narrow page keeps every action.
+    min-width: inner.min-width;
+    preferred-width: inner.preferred-width;
     height: 34px;
     border-radius: 17px;
     background: touch.has-hover ? Theme.hover : transparent;
@@ -34,6 +36,7 @@ component SelectionAction inherits Rectangle {
         }
         Text {
             text: root.text;
+            overflow: elide;
             font-size: 13px;
             font-weight: 600;
             color: Theme.text;
@@ -462,7 +465,7 @@ export component PageView inherits Rectangle {
             cross-axis-alignment: center;
 
             Text {
-                text: @tr("{} selected", PageSelection.count);
+                text: @tr("{n} selected" | "{n} selected" % PageSelection.count);
                 font-size: 13px;
                 font-weight: 700;
                 color: Theme.text;

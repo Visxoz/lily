@@ -527,6 +527,18 @@ fn stands_alone(c: char) -> bool {
 /// Lower case, without accents, with full-width forms made plain and Chinese
 /// in Simplified characters, as "ROSÉ" is "rose" and 周杰倫 is 周杰伦.
 fn folded(text: &str) -> String {
+    let mut plain = folded_plain(text);
+    // ASCII holds no Chinese, so skip the scan.
+    if !plain.is_ascii()
+        && let Cow::Owned(simple) = simplified(&plain)
+    {
+        plain = simple;
+    }
+    plain
+}
+
+/// `folded` without the Simplified Chinese step, as artist names are matched.
+pub(crate) fn folded_plain(text: &str) -> String {
     // Most lines are ASCII, which none of the rest would change.
     if text.is_ascii() {
         return text.to_ascii_lowercase();
@@ -544,9 +556,6 @@ fn folded(text: &str) -> String {
     // Decomposing split hangul syllables into letters, which would each be a word.
     if let Cow::Owned(composed) = ComposingNormalizerBorrowed::new_nfc().normalize(&plain) {
         plain = composed;
-    }
-    if let Cow::Owned(simple) = simplified(&plain) {
-        plain = simple;
     }
     plain
 }

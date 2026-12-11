@@ -8,6 +8,8 @@ export component Slider {
     in property <bool> enabled: true;
     in property <[SeekBand]> skip-bands;
     in property <[float]> marks;
+    /// What lies behind the slider, so the chapter ticks read as gaps.
+    in property <color> surface: Theme.background;
     callback changed(float);
     callback seek(float);
     property <bool> dragging;
@@ -50,7 +52,7 @@ export component Slider {
         for mark in root.marks: Rectangle {
             x: parent.width * clamp(mark, 0, 1) - 1px;
             width: 2px;
-            background: Theme.panel;
+            background: root.surface;
         }
     }
 

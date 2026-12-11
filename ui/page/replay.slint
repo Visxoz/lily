@@ -388,9 +388,7 @@ export component ReplayExtrasView inherits VerticalLayout {
                 y: (parent.height - self.height) / 2;
                 text: @tr("Import");
                 small: true;
-                accessible-role: button;
                 accessible-label: @tr("Import listening history");
-                accessible-action-default => { ReplayExtras.open-import(); }
                 clicked => { ReplayExtras.open-import(); }
             }
         }

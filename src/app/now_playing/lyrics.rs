@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use tokio::task::AbortHandle;
 
 use super::super::{App, TICK, window};
@@ -218,13 +218,7 @@ fn known_duration(state: &crate::app::State, track: &Track) -> Option<f64> {
                 .get(&track.id)
                 .and_then(|(stream, _)| stream.duration)
         })
-        .or_else(|| {
-            state
-                .downloads
-                .contains(&track.id)
-                .then(|| state.downloads.stream(&track.id).and_then(|s| s.duration))
-                .flatten()
-        })
+        .or_else(|| state.downloads.duration(&track.id))
 }
 
 /// The lyrics hub's pass being checked for, one check at a time.
@@ -1005,16 +999,10 @@ impl App {
         if let Some(wait) = wait.filter(|&wait| wait > 0.0 && wait < TICK.as_secs_f64())
             && playing
         {
-            let weak = Rc::downgrade(self);
-            self.lyric_timer.start(
-                TimerMode::SingleShot,
-                Duration::from_secs_f64(wait).max(MIN_LYRIC_WAIT),
-                move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.show_lyric_line(app.position());
-                    }
-                },
-            );
+            let wait = Duration::from_secs_f64(wait).max(MIN_LYRIC_WAIT);
+            self.after(&self.lyric_timer, wait, |app| {
+                app.show_lyric_line(app.position())
+            });
         } else {
             self.lyric_timer.stop();
         }
@@ -1219,36 +1207,6 @@ mod tests {
         assert!(!LyricsTranslation::Off.is_on());
         assert!(LyricsTranslation::Under.is_on());
         assert!(LyricsTranslation::Only.is_on());
-
-        // Mirrors UI rule in `lyrics.slint`: Only displays translation (falling back to original)
-        // and suppresses word sweep & romanisation.
-        let line_for = |orig: &'static str, trans: &'static str, mode: LyricsTranslation| {
-            let main = if mode == LyricsTranslation::Only && !trans.is_empty() {
-                trans
-            } else {
-                orig
-            };
-            let under = (mode == LyricsTranslation::Under && !trans.is_empty()).then_some(trans);
-            let show_words = mode != LyricsTranslation::Only;
-            (main, under, show_words)
-        };
-        assert_eq!(
-            line_for("Hola", "Hello", LyricsTranslation::Off),
-            ("Hola", None, true)
-        );
-        assert_eq!(
-            line_for("Hola", "Hello", LyricsTranslation::Under),
-            ("Hola", Some("Hello"), true)
-        );
-        assert_eq!(
-            line_for("Hola", "Hello", LyricsTranslation::Only),
-            ("Hello", None, false)
-        );
-        assert_eq!(
-            line_for("Instrumental", "", LyricsTranslation::Only),
-            ("Instrumental", None, false),
-            "falls back to original when translation is missing"
-        );
 
         // Reporting wrong records the source and excludes it from automatic selection.
         let mut picks = settings::LyricsPicks::default();

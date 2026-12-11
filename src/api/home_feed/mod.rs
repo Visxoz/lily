@@ -129,27 +129,16 @@ fn refused(e: &Error) -> bool {
     matches!(e, Error::Status(400, _))
 }
 
-async fn browse_home(q: &Query, attempts: u32) -> Result<String, PageError> {
+/// The feed's first page, or the one `token` names, asked again while refused.
+async fn browse_feed(q: &Query, token: Option<&str>, attempts: u32) -> Result<String, PageError> {
     let q = q.clone().field_mask(masks::browse(true));
     let mut attempt = 1;
     loop {
-        match q.browse("FEmusic_home", None).await {
-            Ok(json) => return Ok(json),
-            Err(e) if attempt < attempts && refused(&e) => {
-                log::debug!("the home feed was refused, asking again: {e}");
-                tokio::time::sleep(Duration::from_millis(300 * u64::from(attempt))).await;
-                attempt += 1;
-            }
-            Err(e) => return Err(PageError::from_innertube(e)),
-        }
-    }
-}
-
-async fn browse_continuation(q: &Query, token: &str, attempts: u32) -> Result<String, PageError> {
-    let q = q.clone().field_mask(masks::browse(true));
-    let mut attempt = 1;
-    loop {
-        match q.continuation("browse", token).await {
+        let answer = match token {
+            Some(token) => q.continuation("browse", token).await,
+            None => q.browse("FEmusic_home", None).await,
+        };
+        match answer {
             Ok(json) => return Ok(json),
             Err(e) if attempt < attempts && refused(&e) => {
                 log::debug!("the home feed was refused, asking again: {e}");
@@ -167,7 +156,7 @@ async fn fetch_continuation_page(
     language: String,
     attempts: u32,
 ) -> Result<RawPage, PageError> {
-    let body = browse_continuation(&q, &token, attempts).await?;
+    let body = browse_feed(&q, Some(&token), attempts).await?;
     next_page(&body, &language).map_err(PageError::parse)
 }
 
@@ -428,7 +417,9 @@ impl Feed {
     ) -> Result<(Self, Vec<Section>), String> {
         let q = q.pinned();
         let locale = q.resolved_locale();
-        let body = browse_home(&q, ATTEMPTS).await.map_err(|e| e.message)?;
+        let body = browse_feed(&q, None, ATTEMPTS)
+            .await
+            .map_err(|e| e.message)?;
         let (held, token) = first_page(&body, locale.hl())?;
         let mut feed = Self {
             held,

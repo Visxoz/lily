@@ -1057,6 +1057,8 @@ impl List {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ListHeader {
+    // An immersive carousel's header has the same shape, and a list has only one.
+    #[serde(alias = "musicImmersiveCarouselShelfBasicHeaderRenderer")]
     pub music_carousel_shelf_basic_header_renderer: ShelfHeader,
     pub grid_header_renderer: Titled,
 }
@@ -1210,6 +1212,14 @@ mod tests {
         for text in ["", "3", "a:bc", "1:", "3:210", "1.2M plays", "1:2:3:4"] {
             assert_eq!(seconds(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn reads_an_immersive_carousels_title() {
+        let shelf = r#"{"musicImmersiveCarouselShelfRenderer":{"header":{
+            "musicImmersiveCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Hits"}]}}}}}"#;
+        let shelf: Shelf = serde_json::from_str(shelf).unwrap();
+        assert_eq!(shelf.list().unwrap().title(), "Hits");
     }
 
     #[test]

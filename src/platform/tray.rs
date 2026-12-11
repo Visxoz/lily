@@ -30,8 +30,8 @@ use windows_sys::{
                 MF_SEPARATOR, MF_STRING, PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW,
                 RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
                 TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_COPYDATA,
-                WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
-                WNDCLASSW, WS_OVERLAPPED,
+                WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP,
+                WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
             },
         },
     },
@@ -69,6 +69,9 @@ pub enum Action {
     SettingChanged,
     /// Battery Saver turned on or off.
     PowerChanged,
+    /// Windows is signing out or shutting down; run straight away, as the
+    /// process can be killed once the window proc returns.
+    EndSession,
 }
 
 /// Read as the menu opens.
@@ -216,6 +219,11 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             // As `taskkill` sends; destroying this window would leave the app out of reach.
             WM_CLOSE => {
                 handler.defer(Action::Quit);
+                return 0;
+            }
+            // Not deferred: Windows can end the process as soon as this returns.
+            WM_ENDSESSION if wparam != 0 => {
+                (handler.on_action)(Action::EndSession);
                 return 0;
             }
             WM_ICON => {

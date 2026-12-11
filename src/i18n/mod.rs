@@ -67,11 +67,8 @@ pub fn youtube_language() -> &'static str {
 }
 
 pub fn youtube_language_for(code: &str) -> &'static str {
-    match code {
-        "es" => return "es-419",
-        "zh-CN" | "zh-SG" => return "zh-Hans",
-        "zh-TW" | "zh-HK" | "zh-MO" => return "zh-Hant",
-        _ => {}
+    if code == "es" {
+        return "es-419";
     }
     CONTENT_LANGUAGES
         .iter()
@@ -408,7 +405,7 @@ pub fn day_month_year(day_month: &str, year: i32) -> String {
 
 fn day_month_year_in(lang: &str, day_month: &str, year: i32) -> String {
     match lang {
-        "ja" | "zh" | "zh-Hans" | "zh-Hant" => format!("{year}年{day_month}"),
+        "ja" | "zh-Hans" => format!("{year}年{day_month}"),
         "ko" => format!("{year}년 {day_month}"),
         "es" | "pt" => format!("{day_month} de {year}"),
         _ => format!("{day_month} {year}"),
@@ -540,10 +537,13 @@ mod tests {
         }
     }
 
-    /// Each call of one of `markers` in `text`: its string literals, Rust's or
-    /// Slint's escapes undone, with a context or plural after `=>` or `|`,
-    /// and the text after them.
-    fn calls<'a>(text: &'a str, markers: &[&str]) -> Vec<(Vec<String>, &'a str)> {
+    /// A string as lily.pot keys it: context, id and plural.
+    type Key = (Option<String>, String, Option<String>);
+
+    /// Each call of one of `markers` in `text`: its key, Rust's or Slint's
+    /// escapes undone, a context before `=>` and a plural after `|`, and the
+    /// text after them.
+    fn calls<'a>(text: &'a str, markers: &[&str]) -> Vec<(Key, &'a str)> {
         fn literal(text: &str) -> Option<(String, &str)> {
             let mut out = String::new();
             let mut chars = text.strip_prefix('"')?.char_indices();
@@ -578,10 +578,17 @@ mod tests {
                     continue;
                 }
                 let mut rest = text[at + marker.len()..].trim_start();
-                let mut ids = Vec::new();
+                let (mut context, mut id, mut plural) = (None, None, None);
                 while let Some((value, after)) = literal(rest) {
-                    ids.push(value);
                     rest = after.trim_start();
+                    let slot = if id.is_some() {
+                        &mut plural
+                    } else if rest.starts_with("=>") {
+                        &mut context
+                    } else {
+                        &mut id
+                    };
+                    *slot = Some(value);
                     rest = match rest.strip_prefix("=>").or_else(|| rest.strip_prefix('|')) {
                         Some(next) => next.trim_start(),
                         // `trn!`'s plural follows a comma.
@@ -592,8 +599,8 @@ mod tests {
                         None => break,
                     };
                 }
-                if !ids.is_empty() {
-                    found.push((ids, rest));
+                if let Some(id) = id {
+                    found.push(((context, id, plural), rest));
                 }
             }
         }
@@ -647,23 +654,27 @@ mod tests {
     fn template_lists_every_string() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let template = read(&lang().join("lily.pot"));
-        let listed: HashSet<&str> = (template.iter())
-            .flat_map(|e| [Some(&e.id), e.context.as_ref(), e.plural.as_ref()])
-            .flatten()
-            .map(String::as_str)
+        let listed: HashSet<Key> = (template.iter())
+            .filter(|e| !e.id.is_empty())
+            .map(|e| (e.context.clone(), e.id.clone(), e.plural.clone()))
             .collect();
         let (mut ui, mut rust) = (Vec::new(), Vec::new());
         sources(&root.join("ui"), "slint", &mut ui);
         sources(&root.join("src"), "rs", &mut rust);
-        let used = (ui.iter().flat_map(|t| calls(t, &["@tr("])))
+        let used: HashSet<Key> = (ui.iter().flat_map(|t| calls(t, &["@tr("])))
             .chain(
                 rust.iter()
                     .flat_map(|t| calls(t, &["tr!(", "trn!(", "tr_noop!("])),
             )
-            .flat_map(|(ids, _)| ids);
-        for id in used {
-            assert!(listed.contains(id.as_str()), "{id:?} is not in lily.pot");
-        }
+            .map(|(key, _)| key)
+            .collect();
+        let missing: Vec<_> = used.difference(&listed).collect();
+        assert!(missing.is_empty(), "not in lily.pot: {missing:?}");
+        let unused: Vec<_> = listed.difference(&used).collect();
+        assert!(
+            unused.is_empty(),
+            "lily.pot lists unused strings: {unused:?}"
+        );
     }
 
     /// Rust's strings are in its tables only where lily.pot names a `src/`
@@ -679,19 +690,20 @@ mod tests {
             found.len()
         };
         for text in &rust {
-            for (ids, rest) in calls(text, &["tr!(", "tr_noop!("]) {
-                let id = ids[0].as_str();
+            for ((_, id, _), rest) in calls(text, &["tr!(", "tr_noop!("]) {
+                let id = id.as_str();
                 let bundled = STRINGS.binary_search_by(|(k, _)| k.cmp(&id)).is_ok();
                 assert!(bundled, "{id:?} is not bundled");
                 // None where the template is filled later.
                 let given = arguments(rest);
                 assert!(given == 0 || given == taken(id), "{id:?} takes {given}");
             }
-            for (ids, rest) in calls(text, &["trn!("]) {
-                let one = ids[0].as_str();
+            for ((_, one, other), rest) in calls(text, &["trn!("]) {
+                let one = one.as_str();
                 let bundled = PLURALS.binary_search_by(|(k, _)| k.cmp(&one)).is_ok();
                 assert!(bundled, "{one:?} is not bundled");
-                assert_eq!(arguments(rest), 1 + taken(&ids[1]), "{one:?}'s arguments");
+                let other = other.unwrap_or_else(|| panic!("{one:?} has no plural"));
+                assert_eq!(arguments(rest), 1 + taken(&other), "{one:?}'s arguments");
             }
         }
     }

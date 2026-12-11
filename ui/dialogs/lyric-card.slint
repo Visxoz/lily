@@ -596,12 +596,8 @@ export component ShareLyricsDialog inherits Dialog {
             PillButton {
                 text: root.is-video && LyricShare.saving ? @tr("Saving…") : @tr("Save");
                 primary: true;
-                opacity: root.is-video && LyricShare.saving ? 0.55 : 1;
-                clicked => {
-                    if !LyricShare.saving {
-                        LyricShare.save();
-                    }
-                }
+                enabled: !LyricShare.saving;
+                clicked => { LyricShare.save(); }
             }
         }
     }

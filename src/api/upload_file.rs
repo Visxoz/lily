@@ -32,17 +32,24 @@ const UPLOAD_START_URL: &str = "https://upload.youtube.com/upload/usermusic/http
 const MUSIC_REFERER: &str = "https://music.youtube.com/";
 const CHUNK_SIZE: usize = 64 << 10;
 
-/// Checks extension and file size before any bytes go over the wire.
-pub(crate) fn check_upload(path: &Path, size: u64) -> Result<u64> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    if !ext.as_deref().is_some_and(|e| UPLOAD_TYPES.contains(&e)) {
+/// Checks the extension alone, so a picked file can be turned away before touching disk.
+pub(crate) fn check_upload_type(path: &Path) -> Result<()> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if !UPLOAD_TYPES.iter().any(|t| ext.eq_ignore_ascii_case(t)) {
         return Err(tr!("YouTube Music takes MP3, M4A, WMA, FLAC and OGG files.").to_owned());
     }
+    Ok(())
+}
+
+/// Checks extension and file size before any bytes go over the wire.
+fn check_upload(path: &Path, size: u64) -> Result<u64> {
+    check_upload_type(path)?;
+    check_upload_size(size)
+}
+
+pub(crate) fn check_upload_size(size: u64) -> Result<u64> {
     if size == 0 {
-        return Err("The file is empty.".into());
+        return Err(tr!("The file is empty.").to_owned());
     }
     if size >= UPLOAD_LIMIT {
         return Err(tr!("YouTube Music takes files under 300 MB.").to_owned());
@@ -267,12 +274,9 @@ impl Api {
             .file_name()
             .and_then(|n| n.to_str())
             .filter(|n| !n.is_empty())
-            .ok_or("That file has no usable name.")?
+            .ok_or(tr!("That file has no usable name."))?
             .to_owned();
-        let login = self
-            .tube
-            .login()
-            .ok_or_else(|| "Sign in to upload songs.".to_owned())?;
+        let login = self.tube.login().ok_or(tr!("Sign in to upload songs."))?;
         if cancel.load(Ordering::Relaxed) {
             return Err("upload cancelled".into());
         }
@@ -398,6 +402,7 @@ mod tests {
         }
         assert!(check_upload(Path::new("song.wav"), 1024).is_err());
         assert!(check_upload(Path::new("song.exe"), 1024).is_err());
+        assert!(check_upload(Path::new("mp3"), 1024).is_err());
         assert!(check_upload(Path::new("song.mp3"), 0).is_err());
         assert!(check_upload(Path::new("song.mp3"), UPLOAD_LIMIT).is_err());
         assert_eq!(
@@ -416,7 +421,7 @@ mod tests {
         let unicode = upload_form("米津玄師 & Lemon.flac");
         assert!(unicode.is_ascii());
         assert_eq!(
-            http::percent_decode(unicode.strip_prefix("filename=").unwrap(), false),
+            http::percent_decode(unicode.strip_prefix("filename=").unwrap()),
             "米津玄師 & Lemon.flac"
         );
     }

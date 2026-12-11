@@ -329,6 +329,7 @@ fn crossfade<'a>(
 
 /// The most frames one decode of up to `frames` can come out as at `speed`,
 /// the end's flush of all `run` holds back included.
+#[cfg(test)]
 pub fn most_out(frames: usize, speed: f64, rate: u32) -> usize {
     if speed == 1.0 {
         return frames;

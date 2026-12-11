@@ -108,6 +108,8 @@ fn parse_file(path: &Path) -> Option<Listed> {
     (reader.get_ref().limit() > 0).then_some(listed)
 }
 
+/// `artist,id` lines under a header, the ID Spotify's; split at the last
+/// comma, as a name may hold one. Bytes that aren't UTF-8 give None.
 fn parse_reader(mut reader: impl BufRead) -> Option<Listed> {
     let mut line = String::new();
     // Skip the CSV header line.
@@ -158,9 +160,7 @@ fn apply_reply(
         }
         ConditionalReply::Modified { bytes, etag } => {
             // Validate UTF-8 and CSV rows before touching the copy on disk.
-            let listed = std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(parse)
+            let listed = parse_reader(bytes.as_slice())
                 .ok_or_else(|| "the list of AI artists did not read".to_owned())?;
             match write_atomic(path, &bytes) {
                 Ok(()) => write_etag(path, etag.as_deref()),
@@ -171,36 +171,28 @@ fn apply_reply(
     }
 }
 
-fn parse(csv: &str) -> Option<Listed> {
-    let listed: Listed = names(csv).collect();
-    (listed.len() >= MIN_NAMES).then_some(listed)
-}
-
-/// `artist,id` lines under a header, the ID Spotify's; split at the last
-/// comma, as a name may hold one.
-fn names(csv: &str) -> impl Iterator<Item = &str> {
-    (csv.lines().skip(1))
-        .filter_map(|line| Some(line.rsplit_once(',')?.0.trim()))
-        .filter(|name| !name.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn reads_names_but_never_a_short_list() {
-        let csv = "artist,id\n Aria Vale\u{3000},1a\nSmith, Jones,2b\n,3c\nno id\r\nLast,4d\n";
-        assert_eq!(
-            names(csv).collect::<Vec<_>>(),
-            ["Aria Vale", "Smith, Jones", "Last"]
+        let tricky = "artist,id\n Aria Vale\u{3000},1a\nSmith, Jones,2b\n,3c\nno id\r\nLast,4d\n";
+        assert!(
+            parse_reader(tricky.as_bytes()).is_none(),
+            "too few to trust"
         );
-        assert!(parse(csv).is_none(), "too few to trust");
-        let long: String = std::iter::once("artist,id\n".to_owned())
-            .chain((0..MIN_NAMES).map(|n| format!("Artist {n},{n}\n")))
+        let filler: Vec<String> = (0..MIN_NAMES).map(|n| format!("Artist {n}")).collect();
+        let csv: String = std::iter::once(tricky.to_owned())
+            .chain(filler.iter().map(|name| format!("{name},{name}\n")))
             .collect();
-        assert_eq!(parse(&long).map(|l| l.len()), Some(MIN_NAMES));
-        assert_eq!(parse_reader(long.as_bytes()), parse(&long));
+        let expected: Listed = ["Aria Vale", "Smith, Jones", "Last"]
+            .into_iter()
+            .chain(filler.iter().map(String::as_str))
+            .collect();
+        assert_eq!(parse_reader(csv.as_bytes()), Some(expected));
+        let not_utf8 = [csv.as_bytes(), b"\xff,1\n".as_slice()].concat();
+        assert!(parse_reader(not_utf8.as_slice()).is_none());
     }
 
     #[test]
@@ -312,7 +304,7 @@ mod tests {
         else {
             panic!("unexpected 304 without an ETag");
         };
-        let listed = parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let listed = parse_reader(bytes.as_slice()).unwrap();
         assert!(listed.len() > 1_000, "{} names", listed.len());
     }
 }

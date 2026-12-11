@@ -15,7 +15,7 @@ use tokio::task::AbortHandle;
 use super::App;
 use crate::{
     SelfTest, SelfTestRow,
-    i18n::tr,
+    i18n::{self, tr},
     self_test::{self, Outcome, Probe},
 };
 
@@ -45,18 +45,23 @@ impl Drop for SelfTestState {
     }
 }
 
+// Titles and summaries stay English for the copied report, so they're translated here.
 fn probe_row(probe: &Probe, outcome: Option<&Outcome>) -> SelfTestRow {
+    let title: SharedString = match probe {
+        Probe::Client(name) => tr!("Stream client {}", name).into(),
+        _ => i18n::text(&probe.title()).into(),
+    };
     match outcome {
         None => SelfTestRow {
-            title: probe.title().into(),
+            title,
             summary: tr!("Testing…").into(),
             detail: SharedString::new(),
             elapsed: SharedString::new(),
             status: 0,
         },
         Some(outcome) => SelfTestRow {
-            title: probe.title().into(),
-            summary: outcome.summary.as_str().into(),
+            title,
+            summary: i18n::text(&outcome.summary).into(),
             detail: outcome.detail.as_str().into(),
             elapsed: tr!("{} ms", outcome.elapsed_ms).into(),
             status: if outcome.passed { 1 } else { 2 },

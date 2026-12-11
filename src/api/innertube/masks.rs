@@ -49,16 +49,10 @@ macro_rules! mask {
         )
     };
     (thumbs) => {
-        "thumbnail.thumbnails(url,width,height)"
+        "thumbnail.thumbnails(url,width)"
     };
     (thumb_renderer) => {
-        concat!(
-            "(musicThumbnailRenderer.",
-            mask!(thumbs),
-            ",croppedSquareThumbnailRenderer.",
-            mask!(thumbs),
-            ")"
-        )
+        concat!(".musicThumbnailRenderer.", mask!(thumbs))
     };
     // `nextRadioContinuationData` is invalid on sectionList, musicShelf and grid continuations.
     (cont_data) => {
@@ -244,7 +238,7 @@ macro_rules! mask {
         concat!(
             "musicNavigationButtonRenderer(buttonText",
             mask!(text_plain),
-            ",solid.leftStripeColor,clickCommand.browseEndpoint(browseId,params))"
+            ",clickCommand.browseEndpoint(browseId,params))"
         )
     };
     // Plain carousels use basic headers; immersive carousels use their own whole header renderer.
@@ -751,17 +745,8 @@ pub const GENRE_PAGE: &str = concat!(
     mask!(section_list, list_item)
 );
 
-const NEXT_BATCH_AUTH: &str = mask!(next_batch_with, ctx_auth);
-const NEXT_BATCH_ANON: &str = mask!(next_batch_with, ctx_anon);
-
-/// Shelf and grid continuation batches from `/browse`.
-pub fn next_batch(authenticated: bool) -> &'static str {
-    if authenticated {
-        NEXT_BATCH_AUTH
-    } else {
-        NEXT_BATCH_ANON
-    }
-}
+/// Shelf and grid continuation batches from `/browse`, always asked signed out.
+pub const NEXT_BATCH: &str = mask!(next_batch_with, ctx_anon);
 
 // Playlists, Albums, Artists & Podcasts
 
@@ -1203,7 +1188,7 @@ pub const FEEDBACK_RESPONSE: &str =
 pub const GUIDE_PHOTO: &str = "userProfile.accountPhoto.thumbnails(url,width)";
 
 /// Profile picture fallback from `REMIX /account/account_menu`.
-pub const ACCOUNT_MENU: &str = "actions.openPopupAction.popup.multiPageMenuRenderer.header.activeAccountHeaderRenderer(accountName,channelHandle,accountPhoto.thumbnails(url,width)),responseContext.serviceTrackingParams";
+pub const ACCOUNT_MENU: &str = "actions.openPopupAction.popup.multiPageMenuRenderer.header.activeAccountHeaderRenderer(accountName,accountPhoto.thumbnails(url,width)),responseContext.serviceTrackingParams";
 
 /// Lightweight session validity check via `REMIX /account/account_menu`.
 pub const SESSION_CHECK: &str = "actions.openPopupAction.popup.multiPageMenuRenderer.header.activeAccountHeaderRenderer.accountName,responseContext.serviceTrackingParams";
@@ -1242,8 +1227,7 @@ mod tests {
             ("browse(anon)", browse(false)),
             ("MOODS_AND_GENRES", MOODS_AND_GENRES),
             ("GENRE_PAGE", GENRE_PAGE),
-            ("next_batch(auth)", next_batch(true)),
-            ("next_batch(anon)", next_batch(false)),
+            ("NEXT_BATCH", NEXT_BATCH),
             ("playlist_tracks(auth,false)", playlist_tracks(true, false)),
             ("playlist_tracks(anon,false)", playlist_tracks(false, false)),
             ("playlist_tracks(auth,true)", playlist_tracks(true, true)),
@@ -1402,7 +1386,7 @@ mod tests {
             browse(false),
             MOODS_AND_GENRES,
             GENRE_PAGE,
-            next_batch(false),
+            NEXT_BATCH,
             playlist_tracks(false, false),
             video_ids_only(false),
             playlist_page(false),

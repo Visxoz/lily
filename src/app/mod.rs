@@ -24,7 +24,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -81,11 +81,15 @@ struct AutomixStoreBridge {
 
 impl AutomixStore for AutomixStoreBridge {
     fn get(&self, key: &str, bytes: u64) -> Option<AutomixAnalyses> {
-        self.memory
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(AutomixMemory::load)
-            .analyses(key, bytes)
+        let mut guard = self.memory.lock().unwrap_or_else(PoisonError::into_inner);
+        let memory = guard.get_or_insert_with(AutomixMemory::load);
+        let revision = memory.revision();
+        let analyses = memory.analyses(key, bytes);
+        // A hit a day or more on bumps the revision, so its LRU stamp gets saved.
+        if memory.revision() != revision {
+            self.dirty.store(true, Ordering::Release);
+        }
+        analyses
     }
 
     fn put(&self, key: &str, bytes: u64, analyses: AutomixAnalyses) {
@@ -96,6 +100,14 @@ impl AutomixStore for AutomixStoreBridge {
             .keep(analyses, key, bytes);
         self.dirty.store(true, Ordering::Release);
     }
+}
+
+/// A copy of unsaved analyses with its revision and save ticket, the ticket
+/// taken under the lock so a later copy never loses to an earlier one.
+fn automix_unsaved(memory: &Mutex<Option<AutomixMemory>>) -> Option<(AutomixMemory, u64, u64)> {
+    let memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    let (copy, revision) = memory.as_ref()?.unsaved()?;
+    Some((copy, revision, settings::AUTOMIX_SAVES.ticket()))
 }
 
 /// Download and installation status of the optional neural beat tracker.
@@ -142,6 +154,8 @@ pub struct App {
     idle_trim_timer: Timer,
     /// Stops itself once idle; `wake_tick` starts it again.
     tick: Timer,
+    /// Wakes a timed sleep as its minutes shown change.
+    sleep_timer: Timer,
     /// Ticks in a row with nothing to do.
     tick_idle: Cell<u8>,
     /// Runs only while playing on screen (`sync_eq`).
@@ -186,6 +200,8 @@ pub struct App {
     ai_artists_purge_owed: Cell<bool>,
     /// A song stopped offline, waiting for the network.
     network_wait: Cell<Option<AbortHandle>>,
+    /// The current song's stream resolve, aborted once another starts or playback stops.
+    stream_resolve: Cell<Option<AbortHandle>>,
     guess: playback::ahead::Guess,
     persist_timer: Timer,
     /// Saves Replay's plays a while after the first since the last save.
@@ -202,7 +218,8 @@ pub struct App {
     prefetch_handles: RefCell<HashMap<String, AbortHandle>>,
     /// Debounces writes to `song-versions.json`.
     song_versions_timer: Timer,
-    /// Local files confirmed to have no embedded cover art this run.
+    /// Local files found this run to carry their own cover art, or to have none
+    /// anywhere, so they aren't probed again.
     embedded_cover_checked: RefCell<HashSet<String>>,
     /// Serialises Explore's "Your artists" library refresh queue.
     explore_artists_ticket: Cell<u64>,
@@ -246,6 +263,10 @@ pub struct App {
     saving_power: Cell<bool>,
     /// Set as the window minimises on its way to the tray.
     hide_pending: Cell<bool>,
+    /// Set once `quit` has run, as Windows' end of session can call it again.
+    quit_done: Cell<bool>,
+    /// Set while a restore applies, so settings.json is saved once at its end.
+    restoring: Cell<bool>,
     mini: RefCell<Option<MiniPlayer>>,
     /// Disk-backed Automix analysis cache shared with the audio thread.
     automix: Arc<Mutex<Option<AutomixMemory>>>,
@@ -340,7 +361,8 @@ impl App {
         player.set_pause_on_unplug(settings.pause_on_unplug);
         player.set_output_device(settings.output_device.as_ref().map(|d| d.id.clone()));
         let sponsor_on = !settings.sponsor_block.is_empty();
-        let automix = Arc::new(Mutex::new(settings.automix.then(AutomixMemory::load)));
+        // Loaded off the UI thread by `follow_beat_model` once the window is up.
+        let automix = Arc::new(Mutex::new(None));
         let automix_dirty = Arc::new(AtomicBool::new(false));
         player.set_automix_store(Some(Arc::new(AutomixStoreBridge {
             memory: Arc::clone(&automix),
@@ -404,6 +426,7 @@ impl App {
                 downloads: Downloads::load(),
                 download_queue: VecDeque::new(),
                 downloading: false,
+                removing_downloads: 0,
                 library: Vec::new(),
                 library_edits: HashSet::new(),
                 library_revision: 0,
@@ -453,6 +476,7 @@ impl App {
             art_trim_timer: Timer::default(),
             idle_trim_timer: Timer::default(),
             tick: Timer::default(),
+            sleep_timer: Timer::default(),
             tick_idle: Cell::new(0),
             eq_timer: Timer::default(),
             lyric_timer: Timer::default(),
@@ -480,6 +504,7 @@ impl App {
             ai_artists_load: Cell::new(None),
             ai_artists_purge_owed: Cell::new(false),
             network_wait: Cell::new(None),
+            stream_resolve: Cell::new(None),
             guess: Default::default(),
             persist_timer: Timer::default(),
             replay_timer: Timer::default(),
@@ -513,6 +538,8 @@ impl App {
             tray: OnceCell::new(),
             saving_power: Cell::new(crate::platform::battery_saver()),
             hide_pending: Cell::new(false),
+            quit_done: Cell::new(false),
+            restoring: Cell::new(false),
             mini: RefCell::new(None),
             automix,
             automix_dirty,
@@ -633,14 +660,39 @@ impl App {
         self.saving_power.get() || crate::platform::network::metered()
     }
 
+    /// Runs `then` once after `delay` if the app is still alive; restarting `timer` drops the last.
+    pub(super) fn after(
+        self: &Rc<Self>,
+        timer: &Timer,
+        delay: Duration,
+        then: impl Fn(&Rc<Self>) + 'static,
+    ) {
+        let weak = Rc::downgrade(self);
+        timer.start(TimerMode::SingleShot, delay, move || {
+            if let Some(app) = weak.upgrade() {
+                then(&app);
+            }
+        });
+    }
+
     // Trims idle artwork, state slack, and heap once after 15 quiet seconds.
     pub(super) fn arm_idle_trim(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.idle_trim_timer
             .start(TimerMode::SingleShot, IDLE_TRIM_AFTER, move || {
                 if let Some(app) = weak.upgrade() {
-                    let playing = app.ui().global::<ApiGlobal>().get_is_playing();
+                    let ui = app.ui();
+                    let playing = ui.global::<ApiGlobal>().get_is_playing();
                     app.shrink_idle_state(playing, false);
+                    // Paused or stopped a while with no stream on its way: the
+                    // minter's WebView2 goes now rather than after its own idle.
+                    let resolving = ui.get_np_loading() || {
+                        let state = app.state.borrow();
+                        state.downloading || !state.playback.prefetching.is_empty()
+                    };
+                    if !playing && !resolving {
+                        crate::streams::evict_po_tokens();
+                    }
                 }
                 images::trim_idle();
                 crate::platform::trim_heap();
@@ -691,29 +743,18 @@ impl App {
         if !self.automix_dirty.swap(false, Ordering::AcqRel) {
             return;
         }
-        let weak = Rc::downgrade(self);
-        self.automix_timer
-            .start(TimerMode::SingleShot, AUTOMIX_SAVE_AFTER, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.save_automix_in_background();
-                }
-            });
+        self.after(&self.automix_timer, AUTOMIX_SAVE_AFTER, |app| {
+            app.save_automix_in_background()
+        });
     }
 
     fn save_automix_in_background(self: &Rc<Self>) {
-        let unsaved = self
-            .automix
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .and_then(AutomixMemory::unsaved);
-        let Some((copy, revision)) = unsaved else {
-            return;
-        };
-        let ticket = settings::AUTOMIX_SAVES.ticket();
-        let save = self
-            .rt
-            .spawn_blocking(move || copy.save(ticket).then_some(revision));
+        let automix = Arc::clone(&self.automix);
+        // Copied off the UI thread, as the map can run to megabytes.
+        let save = self.rt.spawn_blocking(move || {
+            let (copy, revision, ticket) = automix_unsaved(&automix)?;
+            copy.save(ticket).then_some(revision)
+        });
         self.spawn(save, |app, saved| {
             if let Ok(Some(revision)) = saved
                 && let Some(memory) = app
@@ -731,14 +772,8 @@ impl App {
     pub(super) fn save_automix_now(&self) {
         self.automix_timer.stop();
         self.automix_dirty.store(false, Ordering::Release);
-        let unsaved = self
-            .automix
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .and_then(AutomixMemory::unsaved);
-        if let Some((copy, revision)) = unsaved
-            && copy.save(settings::AUTOMIX_SAVES.ticket())
+        if let Some((copy, revision, ticket)) = automix_unsaved(&self.automix)
+            && copy.save(ticket)
             && let Some(memory) = self
                 .automix
                 .lock()
@@ -756,20 +791,19 @@ impl App {
     /// Attaches the neural beat tracker only while Automix is enabled and weights exist.
     pub(super) fn follow_beat_model(&self) {
         let automix_on = self.state.borrow().settings.automix;
-        if automix_on
-            && self
-                .automix
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_none()
-        {
+        // Busy means loading or in use; loading under the lock reads the file once.
+        let unloaded = match self.automix.try_lock() {
+            Ok(guard) => guard.is_none(),
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().is_none(),
+            Err(TryLockError::WouldBlock) => false,
+        };
+        if automix_on && unloaded {
             let automix = Arc::clone(&self.automix);
             self.rt.spawn_blocking(move || {
-                let loaded = AutomixMemory::load();
-                let mut guard = automix.lock().unwrap_or_else(PoisonError::into_inner);
-                if guard.is_none() {
-                    *guard = Some(loaded);
-                }
+                automix
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert_with(AutomixMemory::load);
             });
         }
         let path = match &*self.beat_model.borrow() {
@@ -923,15 +957,11 @@ impl App {
         ui.set_toast(message.into());
         ui.set_toast_action(action.into());
         ui.set_toast_visible(true);
-        let weak = Rc::downgrade(self);
-        self.toast_timer
-            .start(TimerMode::SingleShot, TOAST_FOR, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.ui().set_toast_visible(false);
-                    app.sponsor_undo.set(None);
-                    app.send_history_removal(false, |_| {});
-                }
-            });
+        self.after(&self.toast_timer, TOAST_FOR, |app| {
+            app.ui().set_toast_visible(false);
+            app.sponsor_undo.set(None);
+            app.send_history_removal(false, |_| {});
+        });
     }
 
     fn toast_acted(self: &Rc<Self>) {
@@ -952,6 +982,7 @@ impl App {
         self.load_ai_artists(false);
         // Files deleted while the app was closed.
         self.local_files_changed();
+        self.follow_beat_model();
         // Check off-thread whether optional neural beat-tracking weights are installed.
         let beat_gen = self.beat_model_generation.load(Ordering::Acquire);
         let beat_check = self.rt.spawn_blocking(beat_model::installed);

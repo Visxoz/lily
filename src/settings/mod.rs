@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
-    io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -44,8 +43,8 @@ pub use files::{
     AUTOMIX_SAVES, EPISODES_SAVES, HISTORY_SAVES, LIBRARY_ARTISTS_SAVES, LOCAL_LIBRARY_SAVES,
     LOCAL_MATCHES_SAVES, LYRICS_PICKS_SAVES, ReadJsonError, SEGMENTS_SAVES, SESSION_SAVES,
     SONG_VERSIONS_SAVES, VERSIONS_SAVES, data_dir, etag_is_valid, move_data_dir, partial, prune,
-    read_etag, remove_old_cookie, touch, try_read_json_within, write_atomic, write_atomic_parts,
-    write_etag, write_json_pretty,
+    prune_count, read_etag, remove_old_cookie, set_data_dir, touch, try_read_json_within,
+    write_atomic, write_atomic_parts, write_etag, write_json_pretty,
 };
 pub(crate) use files::{read_json, read_json_within, save_json};
 pub use history::History;
@@ -54,13 +53,13 @@ pub use local_library::{LocalLibrary, LocalPlaylist};
 pub use lyrics_picks::{LyricsPicks, MAX_TENTHS, Pick};
 pub use pages::{
     keeps_page, kept_alike, load_page_with_age, page_is_fresh, page_ticket, page_ttl, remove_pages,
-    save_page_with_flags, sweep_pages, worth_saving,
+    save_page, sweep_pages, worth_saving,
 };
 pub use pins::Pins;
 pub use radar::Radar;
 #[cfg(test)]
 pub use replay::{MilestoneSong, MilestoneYear};
-pub use replay::{Milestones, Plays, Replay, Summary};
+pub use replay::{Milestones, Plays, Replay, Summary, local_offset_at};
 pub use searches::Searches;
 pub use session::Session;
 pub use song_versions::SongVersionsCache;
@@ -69,6 +68,8 @@ pub use versions::Versions;
 fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
 }
+
+static KEEP_SETTINGS_FILE: files::SaveHold = files::SaveHold::new();
 
 /// Names Lily, as any JSON object would read as settings.
 #[derive(Serialize, Deserialize)]
@@ -703,8 +704,8 @@ pub struct Settings {
     /// The full player plays the song's Spotify Canvas or its album's Apple
     /// Music motion cover, where there is one.
     pub animated_art: bool,
-    /// Asks the translation services for lyrics without their own; renamed
-    /// from `lyrics_translation` so sending lines away is a fresh choice.
+    /// Legacy mirror of `lyrics_translation` for older versions, which read
+    /// this bool; kept in sync on load and on change.
     pub lyrics_translations: bool,
     /// How translated lyrics show: off, under each line, or replacing it.
     #[serde(deserialize_with = "lyrics_translation_mode")]
@@ -1065,18 +1066,27 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        match try_read_json_within::<Fields>(&settings_path(), SETTINGS_MAX) {
-            Ok(file) => Self::read(&file, None, &Fields::new()),
-            Err(ReadJsonError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(ReadJsonError::Invalid(e)) => {
-                log::warn!("settings.json could not be read ({e}); using the defaults");
-                Self::default()
-            }
-            Err(_) => {
-                log::warn!("settings.json could not be read; using the defaults");
+        let read =
+            files::read_or_set_aside::<Fields>(&settings_path(), SETTINGS_MAX, "settings.json");
+        KEEP_SETTINGS_FILE.set(read.is_err());
+        match read {
+            Ok(file) => Self::from_fields(file),
+            Err(e) => {
+                log::warn!("settings.json could not be read ({e}); not saving over it");
                 Self::default()
             }
         }
+    }
+
+    /// `load` without its side effects, for a helper process.
+    pub fn peek() -> Self {
+        Self::from_fields(files::read_json_within(&settings_path(), SETTINGS_MAX))
+    }
+
+    fn from_fields(file: Option<Fields>) -> Self {
+        file.map_or_else(Self::default, |file| {
+            Self::read(&file, None, &Fields::new())
+        })
     }
 
     #[cfg(test)]
@@ -1225,7 +1235,7 @@ impl Settings {
             Err(ReadJsonError::TooLarge) => {
                 return Err(tr!("This file is too large to be a settings backup.").into());
             }
-            Err(ReadJsonError::Invalid(_)) => {
+            Err(ReadJsonError::Invalid) => {
                 return Err(tr!("This file isn't a Lily settings backup.").into());
             }
         };
@@ -1428,12 +1438,22 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        if !KEEP_SETTINGS_FILE.allows::<Fields>(&settings_path(), SETTINGS_MAX, "settings.json") {
+            return;
+        }
         if let Err(e) = std::fs::create_dir_all(data_dir()) {
             log::warn!("could not save settings: {e}");
             return;
         }
         // Pretty, as people open this file to look at it.
         write_json_pretty(&settings_path(), self, "settings");
+    }
+
+    /// `save` for a backup the user chose to restore, which may replace a
+    /// file the load couldn't read.
+    pub fn save_restored(&self) {
+        KEEP_SETTINGS_FILE.set(false);
+        self.save();
     }
 }
 

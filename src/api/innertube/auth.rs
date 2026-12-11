@@ -243,17 +243,18 @@ pub(super) async fn session(cookie: String) -> Result<Option<Login>, Error> {
         .get("https://www.youtube.com/results?search_query=")
         .header(USER_AGENT, WEB_USER_AGENT)
         .header(COOKIE, &cookie);
-    let fail =
-        |e: reqwest::Error| Error::Failed(format!("the sign-in check: {}", e.without_url()).into());
+    let fail = |e: crate::http::FetchError| Error::Failed(format!("the sign-in check: {e}").into());
     let unexpected = || Error::Failed("YouTube's page has changed".into());
     let response = (request.send().await)
         .and_then(reqwest::Response::error_for_status)
-        .map_err(fail)?;
+        .map_err(|e| fail(e.into()))?;
     // A redirect elsewhere drops the cookie, so its page can't say.
     if response.url().host_str() != Some("www.youtube.com") {
         return Err(unexpected());
     }
-    let html = response.text().await.map_err(fail)?;
+    let html = crate::http::read_text(response, 16 << 20)
+        .await
+        .map_err(fail)?;
     if !html.contains("\"USER_SESSION_ID\":\"") {
         // Only a page saying so signs out, not a consent page or a renamed key.
         let signed_out = html.contains("\"LOGGED_IN\":false");

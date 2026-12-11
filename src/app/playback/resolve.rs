@@ -141,7 +141,7 @@ fn source(stream: ResolvedStream, rt: &tokio::runtime::Handle, api: &Api) -> Sou
                     res = async {
                         let visitor = api.visitor_data(false).await.map_err(reload_error)?;
                         let fresh =
-                            streams::resolve_token(&video_id, &visitor, None, Some(itag), true)
+                            streams::resolve_token(&video_id, &visitor, Some(itag))
                                 .await
                                 .map_err(reload_error)?;
                         let sabr = fresh.sabr.ok_or(streams::sabr::SabrError::Refused)?;

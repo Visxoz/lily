@@ -82,9 +82,6 @@ msgstr "보정값은 AutoEq에서 제공하며, 각 모델의 공개된 측정�
 msgid "Share lyrics"
 msgstr "가사 공유"
 
-msgid "Pick up to five lines"
-msgstr "최대 5줄 선택"
-
 msgid "Copy"
 msgstr "복사"
 
@@ -390,12 +387,6 @@ msgstr "이 폴더에 있는 내 음악을 ‘로컬 파일’에서 재생합�
 msgid "Add folder"
 msgstr "폴더 추가"
 
-msgid "Play your FLAC files"
-msgstr "FLAC 파일 재생"
-
-msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr "이 폴더에 FLAC 파일로 있는 노래는 YouTube 대신 해당 파일로 재생합니다."
-
 msgid "Block AI music"
 msgstr "AI 음악 차단"
 
@@ -407,9 +398,6 @@ msgstr "차단된 아티스트"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
 msgstr "차단된 아티스트의 노래는 직접 선택하지 않으면 재생되지 않습니다. 노래나 아티스트 메뉴에서 아티스트를 차단할 수 있습니다."
-
-msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr "차단된 아티스트의 노래는 직접 선택하지 않으면 재생되지 않습니다. 여기에서 제거하면 차단이 해제됩니다."
 
 msgid "Theme"
 msgstr "테마"
@@ -446,12 +434,6 @@ msgstr "닫으면 시스템 트레이로 최소화"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "창을 닫아도 음악이 계속 재생되며, 시스템 트레이의 Lily 아이콘으로 창을 다시 열거나 종료할 수 있습니다."
-
-msgid "Albums by artist"
-msgstr "아티스트순 앨범 정렬"
-
-msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
-msgstr "보관함의 앨범을 YouTube Music의 순서 대신 아티스트순, 그다음 제목순으로 정렬합니다."
 
 msgid "Animated artwork"
 msgstr "움직이는 아트워크"
@@ -545,9 +527,6 @@ msgstr "ListenBrainz 사용자 토큰"
 
 msgid "Discord Rich Presence"
 msgstr "Discord Rich Presence"
-
-msgid "Shows what you are listening to on Discord."
-msgstr "듣고 있는 음악을 Discord에 표시합니다."
 
 msgid "Proxy"
 msgstr "프록시"
@@ -731,8 +710,9 @@ msgstr "재생 대기"
 msgid "Lyrics"
 msgstr "가사"
 
-msgid "{} selected"
-msgstr "{}개 선택됨"
+msgid "{n} selected"
+msgid_plural "{n} selected"
+msgstr[0] "{n}개 선택됨"
 
 msgid "Queue  •  {n} song"
 msgid_plural "Queue  •  {n} songs"
@@ -1297,14 +1277,8 @@ msgstr "구독을 취소할 수 없습니다: {}"
 msgid "Couldn't load your playlists: {}"
 msgstr "플레이리스트를 불러올 수 없습니다: {}"
 
-msgid "Already in “{}”"
-msgstr "이미 ‘{}’ 플레이리스트에 있음"
-
 msgid "Saved to “{}”"
 msgstr "‘{}’ 플레이리스트에 저장됨"
-
-msgid "Couldn't save to “{}”: {}"
-msgstr "‘{}’ 플레이리스트에 저장할 수 없습니다: {}"
 
 msgid "Already downloading"
 msgstr "이미 다운로드 중"
@@ -1985,8 +1959,9 @@ msgstr "앱 언어 따름"
 msgid "Found no listening history in those files"
 msgstr "해당 파일에서 감상 기록을 찾을 수 없습니다"
 
-msgid "Friday"
-msgstr "금요일"
+msgctxt "Friday"
+msgid "F"
+msgstr "금"
 
 msgid "From Spotify, Google Takeout or Last.fm."
 msgstr "Spotify, Google Takeout 또는 Last.fm에서 가져옵니다."
@@ -2061,8 +2036,9 @@ msgstr "3월"
 msgid "Milestones"
 msgstr "주요 기록"
 
-msgid "Monday"
-msgstr "월요일"
+msgctxt "Monday"
+msgid "M"
+msgstr "월"
 
 msgid "Most around {}"
 msgstr "가장 많이 들은 시간: {}"
@@ -2161,8 +2137,9 @@ msgstr[0] "중복 항목 {n}개 제거됨"
 msgid "Run again"
 msgstr "다시 실행"
 
-msgid "Saturday"
-msgstr "토요일"
+msgctxt "Saturday"
+msgid "S"
+msgstr "토"
 
 msgid "Saved on this PC"
 msgstr "이 PC에 저장됨"
@@ -2222,11 +2199,9 @@ msgstr "저장 공간"
 msgid "Streaming"
 msgstr "스트리밍"
 
-msgid "Sunday"
-msgstr "일요일"
-
-msgid "T"
-msgstr "화"
+msgctxt "Sunday"
+msgid "S"
+msgstr "일"
 
 msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
 msgstr "홈, 보관함 및 검색에서 프로그램과 에피소드를 숨깁니다. 기록과 리플레이에는 재생한 항목이 그대로 남습니다."
@@ -2237,6 +2212,63 @@ msgstr "테스트"
 msgid "Testing…"
 msgstr "테스트 중…"
 
+msgid "Stream client {}"
+msgstr "스트림 클라이언트 {}"
+
+msgid "Premium player"
+msgstr "Premium 플레이어"
+
+msgid "Better Lyrics' hub"
+msgstr "Better Lyrics 허브"
+
+msgid "No internet connection."
+msgstr "인터넷에 연결되어 있지 않습니다."
+
+msgid "It failed."
+msgstr "실패했습니다."
+
+msgid "Reached YouTube."
+msgstr "YouTube에 연결했습니다."
+
+msgid "YouTube returned an error."
+msgstr "YouTube에서 오류를 반환했습니다."
+
+msgid "YouTube stopped sending the stream."
+msgstr "YouTube에서 스트림 전송을 멈췄습니다."
+
+msgid "YouTube cut the stream off past 1 MB."
+msgstr "YouTube에서 1MB를 넘기자 스트림을 끊었습니다."
+
+msgid "Gave a stream that downloads."
+msgstr "다운로드되는 스트림을 받았습니다."
+
+msgid "Unknown stream client."
+msgstr "알 수 없는 스트림 클라이언트입니다."
+
+msgid "Could not prepare YouTube's player."
+msgstr "YouTube 플레이어를 준비하지 못했습니다."
+
+msgid "YouTube's player didn't unscramble a test URL."
+msgstr "YouTube 플레이어가 테스트 URL을 해독하지 못했습니다."
+
+msgid "Unscrambles YouTube's streams, as Premium needs."
+msgstr "Premium에 필요한 대로 YouTube 스트림을 해독합니다."
+
+msgid "Answers with lyrics."
+msgstr "가사로 응답합니다."
+
+msgid "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
+msgstr "허브가 가사 없이 응답해서 당분간 다른 사이트에서 가사를 가져옵니다."
+
+msgid "The hub didn't answer, so lyrics come from the other sites meanwhile."
+msgstr "허브가 응답하지 않아 당분간 다른 사이트에서 가사를 가져옵니다."
+
+msgid "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
+msgstr "허브가 Lily에게 잠시 기다려 달라고 요청해서 당분간 다른 사이트에서 가사를 가져옵니다."
+
+msgid "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile."
+msgstr "최근 허브의 Cloudflare 확인을 통과하지 못해 당분간 다른 사이트에서 가사를 가져옵니다."
+
 msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
 msgstr "이 PC에서 YouTube 스트림, Premium 플레이어 및 가사 허브를 테스트하여 버그 보고서와 함께 공유할 수 있게 합니다."
 
@@ -2245,6 +2277,12 @@ msgstr "노래 파일이 아닙니다."
 
 msgid "The file is empty."
 msgstr "파일이 비어 있습니다."
+
+msgid "That file has no usable name."
+msgstr "이 파일에는 사용할 수 있는 이름이 없습니다."
+
+msgid "Sign in to upload songs."
+msgstr "노래를 업로드하려면 로그인하세요."
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
 msgstr "차단된 아티스트의 노래는 직접 선택하지 않으면 재생되지 않습니다. 여기에서 차단을 해제하면 다시 재생됩니다."
@@ -2261,8 +2299,9 @@ msgstr "차단된 노래는 직접 선택하지 않으면 재생되지 않습니
 msgid "This playlist isn't on this PC."
 msgstr "이 플레이리스트는 이 PC에 없습니다."
 
-msgid "Thursday"
-msgstr "목요일"
+msgctxt "Thursday"
+msgid "T"
+msgstr "목"
 
 msgid "Tone"
 msgstr "음색"
@@ -2276,8 +2315,9 @@ msgstr "전환"
 msgid "Troubleshooting"
 msgstr "문제 해결"
 
-msgid "Tuesday"
-msgstr "화요일"
+msgctxt "Tuesday"
+msgid "T"
+msgstr "화"
 
 msgid "Unblock"
 msgstr "차단 해제"
@@ -2295,11 +2335,9 @@ msgstr "업로드했습니다. YouTube에서 처리가 끝나면 노래가 표�
 msgid "Visit"
 msgstr "방문"
 
+msgctxt "Wednesday"
 msgid "W"
 msgstr "수"
-
-msgid "Wednesday"
-msgstr "수요일"
 
 msgid "Your longest run"
 msgstr "최장 연속 기록"

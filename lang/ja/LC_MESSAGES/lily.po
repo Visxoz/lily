@@ -82,9 +82,6 @@ msgstr "補正データはAutoEqによるもので、各モデルの公開され
 msgid "Share lyrics"
 msgstr "歌詞を共有"
 
-msgid "Pick up to five lines"
-msgstr "最大5行を選択"
-
 msgid "Copy"
 msgstr "コピー"
 
@@ -390,12 +387,6 @@ msgstr "これらのフォルダにある自分の音楽を「ローカルファ
 msgid "Add folder"
 msgstr "フォルダを追加"
 
-msgid "Play your FLAC files"
-msgstr "FLACファイルを再生"
-
-msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr "これらのフォルダにFLACファイルとしてある曲は、YouTubeの代わりにそのファイルから再生します。"
-
 msgid "Block AI music"
 msgstr "AI音楽をブロック"
 
@@ -407,9 +398,6 @@ msgstr "ブロックしたアーティスト"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
 msgstr "自分で選ばない限り、これらのアーティストの曲は再生されません。アーティストは曲やアーティストのメニューからブロックできます。"
-
-msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr "自分で選ばない限り、これらのアーティストの曲は再生されません。ここで削除するとブロックを解除できます。"
 
 msgid "Theme"
 msgstr "テーマ"
@@ -446,12 +434,6 @@ msgstr "閉じるとシステム トレイに格納"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "ウィンドウを閉じても音楽は再生を続けます。システム トレイのLilyのアイコンから、ウィンドウを戻したり終了したりできます。"
-
-msgid "Albums by artist"
-msgstr "アルバムをアーティスト順に表示"
-
-msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
-msgstr "ライブラリのアルバムを、YouTube Musicの並び順ではなく、アーティスト順、次にタイトル順に並べます。"
 
 msgid "Animated artwork"
 msgstr "アニメーションアートワーク"
@@ -545,9 +527,6 @@ msgstr "ListenBrainzユーザトークン"
 
 msgid "Discord Rich Presence"
 msgstr "Discord Rich Presence"
-
-msgid "Shows what you are listening to on Discord."
-msgstr "聴いている曲をDiscordに表示します。"
 
 msgid "Proxy"
 msgstr "プロキシ"
@@ -731,8 +710,9 @@ msgstr "キュー"
 msgid "Lyrics"
 msgstr "歌詞"
 
-msgid "{} selected"
-msgstr "{}曲を選択中"
+msgid "{n} selected"
+msgid_plural "{n} selected"
+msgstr[0] "{n}曲を選択中"
 
 msgid "Queue  •  {n} song"
 msgid_plural "Queue  •  {n} songs"
@@ -1297,14 +1277,8 @@ msgstr "チャンネル登録を解除できませんでした:{}"
 msgid "Couldn't load your playlists: {}"
 msgstr "プレイリストを読み込めませんでした:{}"
 
-msgid "Already in “{}”"
-msgstr "「{}」に追加済み"
-
 msgid "Saved to “{}”"
 msgstr "「{}」に保存しました"
-
-msgid "Couldn't save to “{}”: {}"
-msgstr "「{}」に保存できませんでした:{}"
 
 msgid "Already downloading"
 msgstr "すでにダウンロード中です"
@@ -1985,8 +1959,9 @@ msgstr "アプリの言語に従う"
 msgid "Found no listening history in those files"
 msgstr "これらのファイルに再生履歴が見つかりませんでした"
 
-msgid "Friday"
-msgstr "金曜日"
+msgctxt "Friday"
+msgid "F"
+msgstr "金"
 
 msgid "From Spotify, Google Takeout or Last.fm."
 msgstr "Spotify、Google Takeout、Last.fmから読み込みます。"
@@ -2061,8 +2036,9 @@ msgstr "3月"
 msgid "Milestones"
 msgstr "達成記録"
 
-msgid "Monday"
-msgstr "月曜日"
+msgctxt "Monday"
+msgid "M"
+msgstr "月"
 
 msgid "Most around {}"
 msgstr "最も多い時間帯:{}"
@@ -2161,8 +2137,9 @@ msgstr[0] "重複した{n}曲を削除しました"
 msgid "Run again"
 msgstr "再実行"
 
-msgid "Saturday"
-msgstr "土曜日"
+msgctxt "Saturday"
+msgid "S"
+msgstr "土"
 
 msgid "Saved on this PC"
 msgstr "このPCに保存済み"
@@ -2222,11 +2199,9 @@ msgstr "ストレージ"
 msgid "Streaming"
 msgstr "ストリーミング"
 
-msgid "Sunday"
-msgstr "日曜日"
-
-msgid "T"
-msgstr "火"
+msgctxt "Sunday"
+msgid "S"
+msgstr "日"
 
 msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
 msgstr "ホーム、ライブラリ、検索から番組とエピソードを取り除きます。「履歴」と「Replay」には再生したものが残ります。"
@@ -2237,6 +2212,63 @@ msgstr "テスト"
 msgid "Testing…"
 msgstr "テスト中…"
 
+msgid "Stream client {}"
+msgstr "ストリームクライアント {}"
+
+msgid "Premium player"
+msgstr "Premiumプレーヤー"
+
+msgid "Better Lyrics' hub"
+msgstr "Better Lyricsのハブ"
+
+msgid "No internet connection."
+msgstr "インターネットに接続されていません。"
+
+msgid "It failed."
+msgstr "失敗しました。"
+
+msgid "Reached YouTube."
+msgstr "YouTubeに接続できました。"
+
+msgid "YouTube returned an error."
+msgstr "YouTubeがエラーを返しました。"
+
+msgid "YouTube stopped sending the stream."
+msgstr "YouTubeがストリームの送信を止めました。"
+
+msgid "YouTube cut the stream off past 1 MB."
+msgstr "YouTubeが1 MBを超えたところでストリームを切断しました。"
+
+msgid "Gave a stream that downloads."
+msgstr "ダウンロードできるストリームを返しました。"
+
+msgid "Unknown stream client."
+msgstr "不明なストリームクライアントです。"
+
+msgid "Could not prepare YouTube's player."
+msgstr "YouTubeのプレーヤーを準備できませんでした。"
+
+msgid "YouTube's player didn't unscramble a test URL."
+msgstr "YouTubeのプレーヤーがテストURLを復号できませんでした。"
+
+msgid "Unscrambles YouTube's streams, as Premium needs."
+msgstr "Premiumに必要なYouTubeのストリームの復号ができます。"
+
+msgid "Answers with lyrics."
+msgstr "歌詞を返します。"
+
+msgid "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
+msgstr "ハブが歌詞なしで応答したため、当面は他のサイトから歌詞を取得します。"
+
+msgid "The hub didn't answer, so lyrics come from the other sites meanwhile."
+msgstr "ハブが応答しなかったため、当面は他のサイトから歌詞を取得します。"
+
+msgid "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
+msgstr "ハブからしばらく待つよう求められたため、当面は他のサイトから歌詞を取得します。"
+
+msgid "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile."
+msgstr "ハブのCloudflareチェックを最近通過できていないため、当面は他のサイトから歌詞を取得します。"
+
 msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
 msgstr "YouTubeのストリーム、Premiumプレーヤー、歌詞ハブをこのPCからテストし、結果をバグ報告と一緒に共有できます。"
 
@@ -2245,6 +2277,12 @@ msgstr "音楽ファイルではありません。"
 
 msgid "The file is empty."
 msgstr "ファイルが空です。"
+
+msgid "That file has no usable name."
+msgstr "このファイルには使用できる名前がありません。"
+
+msgid "Sign in to upload songs."
+msgstr "曲をアップロードするにはログインしてください。"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
 msgstr "自分で選ばない限り、これらのアーティストの曲は再生されません。ここでブロックを解除すると再び再生されるようになります。"
@@ -2261,8 +2299,9 @@ msgstr "自分で選ばない限り、これらの曲は再生されません。
 msgid "This playlist isn't on this PC."
 msgstr "このプレイリストはこのPCにありません。"
 
-msgid "Thursday"
-msgstr "木曜日"
+msgctxt "Thursday"
+msgid "T"
+msgstr "木"
 
 msgid "Tone"
 msgstr "トーン"
@@ -2276,8 +2315,9 @@ msgstr "曲のつなぎ"
 msgid "Troubleshooting"
 msgstr "トラブルシューティング"
 
-msgid "Tuesday"
-msgstr "火曜日"
+msgctxt "Tuesday"
+msgid "T"
+msgstr "火"
 
 msgid "Unblock"
 msgstr "ブロックを解除"
@@ -2295,11 +2335,9 @@ msgstr "アップロードしました。YouTubeでの処理が終わると曲�
 msgid "Visit"
 msgstr "サイトを開く"
 
+msgctxt "Wednesday"
 msgid "W"
 msgstr "水"
-
-msgid "Wednesday"
-msgstr "水曜日"
 
 msgid "Your longest run"
 msgstr "最長連続記録"

@@ -196,12 +196,14 @@ impl<'a> Sink<'a> {
                     return None;
                 }
                 state.put(at, slice);
-                // Jump immediately if the reader sought away; finish boundary segments so SABR saves continuation.
+                // Jump immediately if the reader sought away or left (an eager range can run to the end);
+                // finish boundary segments so SABR saves continuation.
                 let next_at = at + slice.len() as u64;
                 let keep_going = if next_at < end && total > 0 {
-                    state.next_range().is_some_and(|wanted| {
-                        (next_at..next_at.saturating_add(CHUNK).min(end)).contains(&wanted)
-                    })
+                    !(state.abandoned && state.readers == 0)
+                        && state.next_range().is_some_and(|wanted| {
+                            (next_at..next_at.saturating_add(CHUNK).min(end)).contains(&wanted)
+                        })
                 } else {
                     true
                 };
@@ -1255,7 +1257,7 @@ mod tests {
                 paced: true,
                 paused: false,
                 upcoming_cap: None,
-                needed_byte: 0,
+                ..Pacing::default()
             },
         };
         for block in 3..16 {

@@ -163,15 +163,23 @@ export component PillButton {
     in property <string> text;
     in property <bool> primary;
     in property <bool> small;
+    in property <bool> enabled: true;
     callback clicked();
     height: root.small ? 32px : 40px;
     min-width: label.preferred-width + (root.small ? 32px : 48px);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    // Fades the brushes rather than the opacity, which would need an offscreen layer.
+    property <float> alpha: root.enabled ? 1 : 0.45;
 
     Rectangle {
         border-radius: self.height / 2;
-        background: root.primary ? Theme.text : transparent;
+        background: root.primary ? Theme.text.with-alpha(root.alpha) : transparent;
         border-width: root.primary ? 0 : 1px;
-        border-color: touch.has-hover ? Theme.text : Theme.ink.with-alpha(0.44);
+        border-color: touch.has-hover ? Theme.text : Theme.ink.with-alpha(0.44 * root.alpha);
         transform-scale: touch.pressed ? 0.96 : touch.has-hover && root.primary ? 1.04 : 1.0;
         animate transform-scale { duration: Theme.fast; }
         animate border-color { duration: Theme.fast; }
@@ -181,10 +189,11 @@ export component PillButton {
         text: root.text;
         font-size: root.small ? 13px : 14px;
         font-weight: 700;
-        color: root.primary ? Theme.text-inverse : Theme.text;
+        color: root.primary ? Theme.text-inverse.with-alpha(root.alpha) : Theme.text.with-alpha(root.alpha);
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }

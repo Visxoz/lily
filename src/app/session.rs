@@ -3,8 +3,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::TimerMode;
-
 use super::{App, State, TICK, library::playlist_edit::songs};
 use crate::{
     api::{Page, Track, Watched, Watchtime},
@@ -545,13 +543,9 @@ impl App {
     }
 
     pub(super) fn persist_soon(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.persist_timer
-            .start(TimerMode::SingleShot, PERSIST_AFTER, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.persist_in_background();
-                }
-            });
+        self.after(&self.persist_timer, PERSIST_AFTER, |app| {
+            app.persist_in_background()
+        });
     }
 
     /// The UI thread only takes copies, so a scroll never waits on the disk.

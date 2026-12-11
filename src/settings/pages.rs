@@ -33,9 +33,6 @@ struct Kept {
     /// Unix seconds when fetched; absent in legacy files (treated as stale).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fetched_at: Option<u64>,
-    /// True when filtered (e.g. podcasts hidden), so it never overwrites a full copy.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    stripped: bool,
     /// Content language override active when fetched (`None` = app default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
@@ -46,7 +43,6 @@ struct Kept {
 
 struct SaveOpts<'a> {
     fetched_at: Option<u64>,
-    no_overwrite_full: bool,
     language: Option<&'a str>,
     region: Option<&'a str>,
 }
@@ -59,7 +55,6 @@ impl Kept {
             header,
             sections: page.sections,
             fetched_at: opts.fetched_at,
-            stripped: opts.no_overwrite_full,
             language: opts.language.map(str::to_owned),
             region: opts.region.map(str::to_owned),
         }
@@ -373,8 +368,8 @@ pub fn page_ticket(route: &Route) -> u64 {
     ticket
 }
 
-/// Loads a kept page together with its fetch timestamp (`None` for legacy,
-/// stripped, or different-locale copies, which callers should revalidate).
+/// Loads a kept page together with its fetch timestamp (`None` for legacy
+/// or different-locale copies, which callers should revalidate).
 pub fn load_page_with_age(
     route: &Route,
     language: Option<&str>,
@@ -383,13 +378,11 @@ pub fn load_page_with_age(
     load_in(&pages_dir(), route, language, region)
 }
 
-/// Saves `page` with its fetch timestamp and locale; when `no_overwrite_full`
-/// is true (e.g. a filtered copy), an existing full copy is left untouched.
-pub fn save_page_with_flags(
+/// Saves `page` with its fetch timestamp and locale.
+pub fn save_page(
     route: &Route,
     page: Option<Page>,
     ticket: u64,
-    no_overwrite_full: bool,
     language: Option<&str>,
     region: Option<&str>,
 ) {
@@ -400,7 +393,6 @@ pub fn save_page_with_flags(
         ticket,
         SaveOpts {
             fetched_at: Some(unix_now()),
-            no_overwrite_full,
             language,
             region,
         },
@@ -438,11 +430,7 @@ fn load_in(
     // mtime tracks LRU eviction only; freshness uses the stored `fetched_at`.
     touch(&path);
     let same_locale = kept.language.as_deref() == language && kept.region.as_deref() == region;
-    let fetched_at = if kept.stripped || !same_locale {
-        None
-    } else {
-        kept.fetched_at
-    };
+    let fetched_at = kept.fetched_at.filter(|_| same_locale);
     Some((
         Page {
             header: kept.header,
@@ -502,27 +490,8 @@ fn save_in(dir: &Path, route: &Route, page: Option<Page>, ticket: u64, opts: Sav
         finish(&mut order);
         return;
     };
-    let added = match fs::read(&path) {
-        // Never let a filtered copy replace an existing full disk cache for the same locale.
-        Ok(saved)
-            if opts.no_overwrite_full
-                && serde_json::from_slice::<Kept>(&saved).is_ok_and(|k| {
-                    !k.stripped
-                        && k.language.as_deref() == opts.language
-                        && k.region.as_deref() == opts.region
-                }) =>
-        {
-            finish(&mut order);
-            return;
-        }
-        // Unchanged refreshes carry a newer `fetched_at`, so they rewrite the envelope.
-        Ok(saved) if saved == json => {
-            finish(&mut order);
-            return;
-        }
-        Ok(_) => false,
-        Err(_) => true,
-    };
+    // Always rewritten, even unchanged, as the new `fetched_at` keeps it fresh.
+    let added = !path.exists();
     if let Err(e) = fs::create_dir_all(dir).and_then(|()| write_atomic(&path, &json)) {
         log::warn!("could not save a page: {e}");
         // An older copy would show what the user since changed.
@@ -625,10 +594,9 @@ mod tests {
         }
     }
 
-    fn opts(fetched_at: u64, no_overwrite_full: bool) -> SaveOpts<'static> {
+    fn opts(fetched_at: u64) -> SaveOpts<'static> {
         SaveOpts {
             fetched_at: Some(fetched_at),
-            no_overwrite_full,
             language: None,
             region: None,
         }
@@ -640,7 +608,7 @@ mod tests {
             route,
             Some(page).filter(worth_saving),
             page_ticket(route),
-            opts(1_000, false),
+            opts(1_000),
         );
     }
 
@@ -653,8 +621,7 @@ mod tests {
         let alike =
             |a: &Page, b: &Page| kept_alike((&a.header, &a.sections), (&b.header, &b.sections));
         let fresh = page("Mine", 2);
-        let json =
-            serde_json::to_string(&Kept::from_page(fresh.clone(), &opts(1_000, false))).unwrap();
+        let json = serde_json::to_string(&Kept::from_page(fresh.clone(), &opts(1_000))).unwrap();
         let kept: Kept = serde_json::from_str(&json).unwrap();
         let read = Page {
             header: kept.header,
@@ -697,20 +664,8 @@ mod tests {
 
         let (older, newer) = (page_ticket(&mine), page_ticket(&mine));
         assert_eq!(title(&dir, &mine), None, "a save on its way");
-        save_in(
-            &dir,
-            &mine,
-            Some(page("Newer", 1)),
-            newer,
-            opts(2_000, false),
-        );
-        save_in(
-            &dir,
-            &mine,
-            Some(page("Older", 1)),
-            older,
-            opts(1_500, false),
-        );
+        save_in(&dir, &mine, Some(page("Newer", 1)), newer, opts(2_000));
+        save_in(&dir, &mine, Some(page("Older", 1)), older, opts(1_500));
         assert_eq!(title(&dir, &mine).as_deref(), Some("Newer"));
         let mut partial = page("Partial", 1);
         partial.more = Some(crate::api::More::Search(String::new()));
@@ -723,13 +678,7 @@ mod tests {
         fs::write(stale_mark(&dir), []).unwrap();
         remove_in(&dir);
         assert!(!stale_mark(&dir).exists(), "gone with the pages it marked");
-        save_in(
-            &dir,
-            &mine,
-            Some(page("Late", 1)),
-            ticket,
-            opts(3_000, false),
-        );
+        save_in(&dir, &mine, Some(page("Late", 1)), ticket, opts(3_000));
         assert!(!dir.exists(), "asked before the pages were dropped");
         save(&dir, &mine, page("Next", 1));
         assert!(title(&dir, &mine).is_some());
@@ -768,7 +717,7 @@ mod tests {
             &legacy_route,
             Some(page("Legacy", 1)),
             t1,
-            opts(10_000, false),
+            opts(10_000),
         );
         assert_eq!(
             load_in(&dir, &legacy_route, None, None).unwrap().1,
@@ -780,50 +729,12 @@ mod tests {
             &legacy_route,
             Some(page("Legacy", 1)),
             t2,
-            opts(20_000, false),
+            opts(20_000),
         );
         assert_eq!(
             load_in(&dir, &legacy_route, None, None).unwrap().1,
             Some(20_000),
             "unchanged refresh still advances fetched_at on disk"
-        );
-
-        // Stripped copies never overwrite a full disk cache, and load as stale on their own.
-        let explore = Route::Explore;
-        let tf = page_ticket(&explore);
-        save_in(
-            &dir,
-            &explore,
-            Some(page("Full", 1)),
-            tf,
-            opts(30_000, false),
-        );
-        let ts = page_ticket(&explore);
-        save_in(
-            &dir,
-            &explore,
-            Some(page("Filtered", 1)),
-            ts,
-            opts(40_000, true),
-        );
-        let (kept_explore, kept_at) = load_in(&dir, &explore, None, None).unwrap();
-        assert_eq!(kept_explore.header.unwrap().title, "Full");
-        assert_eq!(kept_at, Some(30_000));
-
-        let genre = Route::Genre("ggM".into());
-        let tg = page_ticket(&genre);
-        save_in(
-            &dir,
-            &genre,
-            Some(page("FilteredOnly", 1)),
-            tg,
-            opts(50_000, true),
-        );
-        let (kept_genre, genre_at) = load_in(&dir, &genre, None, None).unwrap();
-        assert_eq!(kept_genre.header.unwrap().title, "FilteredOnly");
-        assert_eq!(
-            genre_at, None,
-            "stripped copies stay stale until a full fetch"
         );
 
         // Locale mismatch forces revalidation (`fetched_at = None`), while matching locale stays fresh.
@@ -836,7 +747,6 @@ mod tests {
             tjp,
             SaveOpts {
                 fetched_at: Some(60_000),
-                no_overwrite_full: false,
                 language: Some("ja"),
                 region: Some("JP"),
             },
@@ -861,23 +771,17 @@ mod tests {
             "default locale does not reuse overridden-locale cache"
         );
 
-        // Pre-Wave-7 own-playlist file (`stripped: false`) updates cleanly when `no_overwrite_full` is false.
+        // An older own-playlist file updates cleanly.
         let own = Route::Playlist("PLown_legacy".into());
         let own_path = dir.join(file_name(&own).unwrap());
         let pre_w7 = serde_json::json!({
-            "header": Kept::from_page(page("Old own", 1), &opts(1_000, false)).header,
+            "header": Kept::from_page(page("Old own", 1), &opts(1_000)).header,
             "sections": page("Old own", 1).sections,
             "fetched_at": 1_000,
         });
         fs::write(&own_path, serde_json::to_vec(&pre_w7).unwrap()).unwrap();
         let town = page_ticket(&own);
-        save_in(
-            &dir,
-            &own,
-            Some(page("Renamed own", 2)),
-            town,
-            opts(70_000, false),
-        );
+        save_in(&dir, &own, Some(page("Renamed own", 2)), town, opts(70_000));
         let (updated_own, own_at) = load_in(&dir, &own, None, None).unwrap();
         assert_eq!(updated_own.header.as_ref().unwrap().title, "Renamed own");
         assert!(!updated_own.header.as_ref().unwrap().editable);

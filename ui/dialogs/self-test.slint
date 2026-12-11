@@ -115,24 +115,16 @@ export component SelfTestDialog inherits Dialog {
         PillButton {
             text: @tr("Run again");
             small: true;
-            opacity: SelfTest.done ? 1 : 0.45;
-            clicked => {
-                if SelfTest.done {
-                    SelfTest.run();
-                }
-            }
+            enabled: SelfTest.done;
+            clicked => { SelfTest.run(); }
         }
 
         PillButton {
             text: @tr("Copy");
             primary: true;
             small: true;
-            opacity: SelfTest.done ? 1 : 0.45;
-            clicked => {
-                if SelfTest.done {
-                    SelfTest.copy();
-                }
-            }
+            enabled: SelfTest.done;
+            clicked => { SelfTest.copy(); }
         }
     }
 }

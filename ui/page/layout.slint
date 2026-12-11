@@ -102,6 +102,16 @@ export global Layout {
         return (width + 2 * self.compact-card-padding - (self.compact-card-columns(width) - 1) * self.card-gap) / self.compact-card-columns(width);
     }
 
+    // The items of a vertical grid or list near the view, a quarter-screen either side,
+    // so only those get mounted and their covers loaded.
+    public pure function lazy-first(top: length, height: length, line: length, columns: int) -> int {
+        return height > 0px ? max(0, floor((top - height * 0.25) / line)) * columns : 0;
+    }
+
+    public pure function lazy-end(top: length, height: length, line: length, columns: int, count: int) -> int {
+        return height > 0px ? min(count, max(0, floor((top + height * 1.25) / line) + 1) * columns) : 0;
+    }
+
     public pure function chip-columns(width: length) -> int {
         return max(1, floor((width + self.chip-gap) / (self.chip-min-width + self.chip-gap)));
     }

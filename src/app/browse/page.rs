@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     cell::RefCell,
     cmp::Reverse,
     collections::{HashMap, HashSet, VecDeque},
@@ -8,8 +7,7 @@ use std::{
 };
 
 use icu_normalizer::{
-    ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed,
-    properties::CanonicalCombiningClassMapBorrowed,
+    DecomposingNormalizerBorrowed, properties::CanonicalCombiningClassMapBorrowed,
 };
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
@@ -390,72 +388,50 @@ fn header_edge(header: Option<&Header>) -> u32 {
 
 /// Lowercased and accent-stripped artist name for case/diacritic-insensitive matching.
 pub(super) fn fold_artist_name(text: &str) -> String {
-    let text = text.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    if text.is_ascii() {
-        return text.to_ascii_lowercase();
-    }
-    let marks = CanonicalCombiningClassMapBorrowed::new();
-    let mut plain: String = DecomposingNormalizerBorrowed::new_nfkd()
-        .normalize_iter(text.chars())
-        .filter(|&c| marks.get_u8(c) == 0)
-        .flat_map(char::to_lowercase)
-        .collect();
-    if plain.contains(['ß', 'ς']) {
-        plain = plain.replace('ß', "ss").replace('ς', "σ");
-    }
-    if let Cow::Owned(composed) = ComposingNormalizerBorrowed::new_nfc().normalize(&plain) {
-        plain = composed;
-    }
-    plain
+    api::lyrics::matching::folded_plain(text.trim())
 }
 
-/// Matches any contiguous run between `", "` and `" & "` separators against `known` folded names,
-/// keeping names like `"Tyler, The Creator"` and `"Simon & Garfunkel"` intact.
+/// Whether `known` holds the folded credit whole or any contiguous run of it.
 fn matches_artist_credit(artists: &str, known: &HashSet<String>) -> bool {
     if known.is_empty() {
         return false;
     }
     let folded = fold_artist_name(artists);
-    if folded.is_empty() {
-        return false;
-    }
-    if known.contains(&folded) {
-        return true;
-    }
+    !folded.is_empty()
+        && (known.contains(&folded) || any_credit_run(&folded, |run| known.contains(run)))
+}
+
+/// Tests every contiguous run of credits split at `", "`, `", & "` and `" & "`, bar the
+/// whole, so names like `"Tyler, The Creator"` and `"Simon & Garfunkel"` still match.
+pub(in crate::app) fn any_credit_run(credits: &str, mut test: impl FnMut(&str) -> bool) -> bool {
     let mut starts = vec![0usize];
     let mut ends = Vec::new();
     let mut i = 0;
-    while i < folded.len() {
-        if folded[i..].starts_with(", ") {
+    while i < credits.len() {
+        if credits[i..].starts_with(", ") {
             ends.push(i);
             i += 2;
-            if folded[i..].starts_with("& ") {
+            if credits[i..].starts_with("& ") {
                 i += 2;
             }
             starts.push(i);
-        } else if folded[i..].starts_with(" & ") {
+        } else if credits[i..].starts_with(" & ") {
             ends.push(i);
             i += 3;
             starts.push(i);
         } else {
-            i += folded[i..].chars().next().map_or(1, char::len_utf8);
+            i += credits[i..].chars().next().map_or(1, char::len_utf8);
         }
     }
-    ends.push(folded.len());
-    for &start in &starts {
-        for &end in &ends {
-            if start < end {
-                let slice = folded[start..end].trim();
-                if !slice.is_empty() && known.contains(slice) {
-                    return true;
-                }
+    ends.push(credits.len());
+    starts.iter().any(|&start| {
+        ends.iter().any(|&end| {
+            start < end && (start > 0 || end < credits.len()) && {
+                let run = credits[start..end].trim();
+                !run.is_empty() && test(run)
             }
-        }
-    }
-    false
+        })
+    })
 }
 
 /// Initial letter shown in the fast scrollbar HUD: uppercase Latin A-Z, non-Latin letter, or `#`.
@@ -535,16 +511,6 @@ fn library_more_route(list: LibraryList) -> &'static str {
         LibraryList::Artists => "library-artists",
         LibraryList::Songs => "library-songs",
         LibraryList::Podcasts => "library-podcasts",
-    }
-}
-
-fn list_card_kind(list: LibraryList) -> Option<CardKind> {
-    match list {
-        LibraryList::Playlists => Some(CardKind::Playlist),
-        LibraryList::Albums => Some(CardKind::Album),
-        LibraryList::Artists => Some(CardKind::Artist),
-        LibraryList::Podcasts => Some(CardKind::Podcast),
-        LibraryList::Songs => None,
     }
 }
 
@@ -911,6 +877,21 @@ pub(super) fn clear_page_header(ui: &AppWindow) {
     apply_header_data(ui, HeaderData::default());
 }
 
+/// Drops explicit tracks and cards; Explore keeps its emptied sections.
+fn hide_explicit(sections: &mut Vec<Section>, keep_emptied: bool) {
+    for section in sections.iter_mut() {
+        match section {
+            Section::Tracks { tracks, .. } => tracks.retain(|t| !t.explicit),
+            Section::Cards { cards, .. } => {
+                cards.retain(|c| !c.track.as_deref().is_some_and(|t| t.explicit));
+            }
+        }
+    }
+    if !keep_emptied {
+        sections.retain(|s| !s.is_empty());
+    }
+}
+
 // Applies display-only filters and sorts via copy-on-write without touching `state.page_cache`.
 fn transform_page(state: &State, mut page: Rc<Page>) -> Transformed {
     let route = &state.route;
@@ -938,18 +919,10 @@ fn transform_page(state: &State, mut page: Rc<Page>) -> Transformed {
 
     let editable_own = page.header.as_ref().is_some_and(|h| h.editable);
     if hides_explicit && !editable_own && !matches!(route, Route::LocalPlaylist(_)) {
-        let page_mut = Rc::make_mut(&mut page);
-        for section in &mut page_mut.sections {
-            match section {
-                Section::Tracks { tracks, .. } => tracks.retain(|t| !t.explicit),
-                Section::Cards { cards, .. } => {
-                    cards.retain(|c| !c.track.as_deref().is_some_and(|t| t.explicit));
-                }
-            }
-        }
-        if *route != Route::Explore {
-            page_mut.sections.retain(|s| !s.is_empty());
-        }
+        hide_explicit(
+            &mut Rc::make_mut(&mut page).sections,
+            *route == Route::Explore,
+        );
     }
 
     let mut can_sort_oldest = false;
@@ -1064,7 +1037,7 @@ fn transform_page(state: &State, mut page: Rc<Page>) -> Transformed {
                 continue;
             };
             let sort = state.settings.library_sort(list);
-            let complete = more_complete(more_ref, list_card_kind(list));
+            let complete = more_complete(more_ref, list.card_kind());
             match section {
                 Section::Cards { cards, .. } => {
                     if list == LibraryList::Playlists {
@@ -1248,7 +1221,7 @@ fn title_meta_for(
                 };
                 let len = section.cards().len();
                 let truncated = meta.card_limit.is_some_and(|cap| len > cap);
-                let complete = section_complete(&transformed.page, list_card_kind(list));
+                let complete = section_complete(&transformed.page, list.card_kind());
                 if list == LibraryList::Podcasts || truncated || !complete || len > PREVIEW_COMPACT
                 {
                     meta.more_route = library_more_route(list).to_owned();
@@ -1860,7 +1833,7 @@ impl App {
             let whole = state
                 .page_cache
                 .get(&state.route)
-                .is_some_and(|(p, _)| section_complete(p, list_card_kind(list)));
+                .is_some_and(|(p, _)| section_complete(p, list.card_kind()));
             (old, state.route.clone(), whole)
         };
         self.update_settings(|s| {
@@ -1881,7 +1854,7 @@ impl App {
                     .borrow()
                     .page_cache
                     .get(&other)
-                    .is_some_and(|(p, _)| !section_complete(p, list_card_kind(list)));
+                    .is_some_and(|(p, _)| !section_complete(p, list.card_kind()));
             if drop_other {
                 self.forget_page(&other);
             }
@@ -2905,21 +2878,34 @@ impl App {
                     .is_some_and(|r| r.kind == RowKind::Track && r.section == 0)
             })
         {
-            for (index, track) in tracks.iter().enumerate().skip(shown_tracks) {
-                let row_index = last_row + 1 + index - shown_tracks;
-                let row = {
-                    let state = self.state.borrow();
-                    track_row_with(
-                        track,
-                        index,
-                        *numbered,
-                        0,
-                        &state.downloads,
-                        &state.episodes,
-                        &state.page_selected,
-                    )
-                };
-                self.rows().insert(row_index, row);
+            let new_rows: Vec<RowItem> = {
+                let state = self.state.borrow();
+                tracks
+                    .iter()
+                    .enumerate()
+                    .skip(shown_tracks)
+                    .map(|(index, track)| {
+                        track_row_with(
+                            track,
+                            index,
+                            *numbered,
+                            0,
+                            &state.downloads,
+                            &state.episodes,
+                            &state.page_selected,
+                        )
+                    })
+                    .collect()
+            };
+            let model = self.rows();
+            let at = last_row + 1;
+            // Usually the list's end, where one extend beats a shift and notify per row.
+            if at == model.row_count() {
+                model.extend(new_rows);
+            } else {
+                for (offset, row) in new_rows.into_iter().enumerate() {
+                    model.insert(at + offset, row);
+                }
             }
         }
 
@@ -3300,6 +3286,42 @@ mod tests {
         sort_cards(&mut albums, LibraryList::Albums, LibrarySort::Year);
         let ids: Vec<&str> = albums.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["new_a", "new_b", "old", "none"]);
+    }
+
+    #[test]
+    fn hide_explicit_drops_explicit_tracks_and_cards_and_their_emptied_sections() {
+        let track = |id: &str, explicit: bool| Track {
+            id: id.into(),
+            explicit,
+            ..Default::default()
+        };
+        let sections = vec![
+            Section::Tracks {
+                title: "Songs".into(),
+                tracks: vec![track("clean", false), track("rude", true)],
+                mode: QueueMode::Section,
+                numbered: false,
+            },
+            Section::Cards {
+                title: "Videos".into(),
+                cards: vec![Card {
+                    track: Some(Box::new(track("rude", true))),
+                    ..Card::bare(CardKind::Song, "rude", "Rude")
+                }],
+                layout: CardLayout::Carousel,
+            },
+        ];
+        let mut kept = sections.clone();
+        hide_explicit(&mut kept, true);
+        assert_eq!(kept.len(), 2, "Explore keeps emptied sections");
+        assert!(kept[1].is_empty());
+        let mut pruned = sections;
+        hide_explicit(&mut pruned, false);
+        let [Section::Tracks { tracks, .. }] = pruned.as_slice() else {
+            panic!("only the songs section is left");
+        };
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "clean");
     }
 
     #[test]

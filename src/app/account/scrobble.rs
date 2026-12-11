@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{SharedString, Timer, TimerMode};
+use slint::{SharedString, Timer};
 
 use crate::app::App;
 use crate::i18n::tr;
@@ -172,16 +172,9 @@ impl App {
             scrobbler.now_playing_pending = Some((generation, play));
         }
         // Always register the callback so `scrobble_paused(false)` can restart it via `&self`.
-        let weak = Rc::downgrade(self);
-        self.scrobble_now_playing_timer.start(
-            TimerMode::SingleShot,
-            NOW_PLAYING_DELAY,
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.send_pending_now_playing();
-                }
-            },
-        );
+        self.after(&self.scrobble_now_playing_timer, NOW_PLAYING_DELAY, |app| {
+            app.send_pending_now_playing()
+        });
         if self.player.is_paused() {
             self.scrobble_now_playing_timer.stop();
         }
@@ -320,13 +313,9 @@ impl App {
     /// Tries the plays again in a while, as nothing else may send them until
     /// another song counts.
     fn send_scrobbles_later(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.scrobble_timer
-            .start(TimerMode::SingleShot, RETRY_AFTER, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.send_scrobbles();
-                }
-            });
+        self.after(&self.scrobble_timer, RETRY_AFTER, |app| {
+            app.send_scrobbles()
+        });
     }
 
     /// Forgets a revoked account, keeping its plays; logs other failures.

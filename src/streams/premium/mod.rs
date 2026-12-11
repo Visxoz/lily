@@ -7,8 +7,9 @@ mod trim;
 
 use std::{
     borrow::Cow,
+    fs::File,
     io::Write,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -80,23 +81,49 @@ pub(crate) fn unix_secs() -> u64 {
 /// Appends a line to `premium.log`, for checking what the Premium path did.
 /// Never records cookies or URLs.
 pub fn diag(line: impl AsRef<str>) {
-    let path = log_path();
-    let truncate = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(!truncate)
-        .write(true)
-        .truncate(truncate)
-        .open(&path);
-    if let Ok(mut file) = file {
-        let _ = writeln!(
-            file,
-            "[{}] {}",
-            unix_secs(),
-            crate::logger::redact(line.as_ref())
-        );
-    }
+    // Kept open with its length, so a line costs one write, not an open and a stat.
+    static LOG: Mutex<Option<(File, u64)>> = Mutex::new(None);
+    let text = format!(
+        "[{}] {}\n",
+        unix_secs(),
+        crate::logger::redact(line.as_ref())
+    );
+    let mut sink = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    append_capped(&mut sink, log_path, &text, LOG_LIMIT);
+    drop(sink);
     log::info!("{}", line.as_ref());
+}
+
+/// Appends `text`, starting the file afresh once it's past `limit`.
+fn append_capped(
+    sink: &mut Option<(File, u64)>,
+    path: impl FnOnce() -> std::path::PathBuf,
+    text: &str,
+    limit: u64,
+) {
+    let full = sink.as_ref().is_some_and(|(_, len)| *len > limit);
+    if full || sink.is_none() {
+        // Closed first; an append-only handle can't truncate on Windows, so recreate.
+        *sink = None;
+        let path = path();
+        let opened = if full {
+            File::create(path)
+        } else {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        };
+        *sink = opened.ok().map(|file| {
+            let len = file.metadata().map_or(0, |m| m.len());
+            (file, len)
+        });
+    }
+    if let Some((file, len)) = sink.as_mut()
+        && file.write_all(text.as_bytes()).is_ok()
+    {
+        *len += text.len() as u64;
+    }
 }
 
 fn cookie_value<'c>(cookie: &'c str, name: &str) -> Option<&'c str> {
@@ -248,7 +275,7 @@ pub(crate) fn unscramble_url(
         .map(Cow::Borrowed)
         .collect();
     let n_pos = pairs.iter().position(|p| p.starts_with("n="));
-    let challenge = n_pos.map(|i| percent_decode(&pairs[i][2..], false));
+    let challenge = n_pos.map(|i| percent_decode(&pairs[i][2..]));
     if challenge.is_some() || signature.is_some() {
         let (solved_n, solved_sig) =
             player.solve_parts(challenge.as_deref(), signature.map(|(s, _)| s))?;
@@ -390,6 +417,23 @@ pub async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_starts_afresh_past_its_limit() {
+        let path = std::env::temp_dir().join(format!("lily-premium-log-{}", std::process::id()));
+        std::fs::write(&path, "kept\n").unwrap();
+        let mut sink = None;
+        append_capped(&mut sink, || path.clone(), "0123456789\n", 10);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "kept\n0123456789\n"
+        );
+        append_capped(&mut sink, || path.clone(), "new\n", 10);
+        append_capped(&mut sink, || path.clone(), "more\n", 10);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\nmore\n");
+        drop(sink);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn builds_sapisid_authorization() {

@@ -71,7 +71,11 @@ export component PlaylistPicker inherits Dialog {
         background: add-touch.has-hover ? Theme.hover : transparent;
         add-touch := TouchArea {
             mouse-cursor: pointer;
-            clicked => {
+            accessible-role: button;
+            accessible-label: @tr("New playlist");
+            accessible-action-default => { self.start(); }
+            clicked => { self.start(); }
+            function start() {
                 root.new-name = "";
                 root.adding = true;
             }
@@ -113,7 +117,7 @@ export component PlaylistPicker inherits Dialog {
             text: @tr("Add");
             primary: true;
             small: true;
-            opacity: root.new-name != "" ? 1 : 0.45;
+            enabled: root.new-name != "";
             clicked => { root.submit-new(); }
         }
     }
@@ -135,6 +139,11 @@ export component PlaylistPicker inherits Dialog {
             background: pick.has-hover ? Theme.hover : transparent;
             pick := TouchArea {
                 mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: choice.title;
+                accessible-checkable: true;
+                accessible-checked: choice.contains;
+                accessible-action-default => { PlaylistPickerExtras.toggle(i); }
                 clicked => { PlaylistPickerExtras.toggle(i); }
             }
 
@@ -183,12 +192,10 @@ export component PlaylistPicker inherits Dialog {
             text: @tr("Save");
             primary: true;
             small: true;
-            opacity: PlaylistPickerExtras.dirty ? 1 : 0.45;
+            enabled: PlaylistPickerExtras.dirty;
             clicked => {
-                if PlaylistPickerExtras.dirty {
-                    root.reset-inline();
-                    PlaylistPickerExtras.save();
-                }
+                root.reset-inline();
+                PlaylistPickerExtras.save();
             }
         }
     }

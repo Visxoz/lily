@@ -9,17 +9,21 @@ description: >
 runs:
   using: composite
   steps:
-    # Named after the patches, the script and Slint's version, which Cargo's
-    # build IDs then depend on, so the sources can be dated back safely below.
-    # Not the whole lockfile: each version bump would rebuild all of Slint.
+    # Named after the patches, the script and the Slint and mkv versions, which
+    # Cargo's build IDs then depend on, so the sources can be dated back safely
+    # below. Not the whole lockfile: each version bump would rebuild all of Slint.
     - name: Name the patched crates' folder
       id: dir
       shell: pwsh
       run: |
-        $slint = [regex]::Match((Get-Content Cargo.lock -Raw), 'name = "i-slint-core-macros"\r?\nversion = "([^"]+)"').Groups[1].Value
-        if (-not $slint) { throw "could not read Slint's version" }
+        $lock = Get-Content Cargo.lock -Raw
+        $slint, $mkv = 'i-slint-core-macros', 'symphonia-format-mkv' | ForEach-Object {
+          $v = [regex]::Match($lock, "name = `"$_`"\r?\nversion = `"([^`"]+)`"").Groups[1].Value
+          if (-not $v) { throw "could not read $_'s version" }
+          $v
+        }
         $hash = '${{ hashFiles('patches/*.patch', 'scripts/vendor-patched.ps1') }}'.Substring(0, 12)
-        $id = "$hash-slint-$slint"
+        $id = "$hash-slint-$slint-mkv-$mkv"
         $dir = (Join-Path '${{ runner.temp }}' "patched-$id") -replace '\\', '/'
         "id=$id" >> $env:GITHUB_OUTPUT
         "path=$dir" >> $env:GITHUB_OUTPUT
@@ -43,7 +47,7 @@ runs:
         $dir = '${{ steps.dir.outputs.path }}'
         Get-ChildItem $dir -Recurse -File |
           ForEach-Object { $_.LastWriteTimeUtc = [datetime]'2000-01-01' }
-        $patches = 'i-slint-common', 'i-slint-core', 'i-slint-backend-winit', 'i-slint-renderer-skia' |
+        $patches = 'i-slint-common', 'i-slint-core', 'i-slint-backend-winit', 'i-slint-renderer-skia', 'symphonia-format-mkv' |
           ForEach-Object { "$_ = { path = `"$dir/$_`" }" }
         "YTM_PATCHED_CRATES=$dir" >> $env:GITHUB_ENV
         New-Item -ItemType Directory -Force .cargo | Out-Null

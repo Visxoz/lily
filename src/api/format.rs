@@ -139,9 +139,11 @@ pub fn playlist_meta(count: Option<u64>, tracks: &[Track], whole: bool) -> Strin
         _ if tracks.is_empty() || !tracks.iter().all(Track::is_episode) => songs(n),
         n => trn!("{n} episode", "{n} episodes", n),
     };
-    match total_time(tracks) {
-        Some(time) => format!("{songs} • {time}"),
-        None => songs,
+    // A part's time beside the whole count would mislead, so only a whole list gets one.
+    if whole && let Some(time) = total_time(tracks) {
+        format!("{songs} • {time}")
+    } else {
+        songs
     }
 }
 
@@ -869,7 +871,7 @@ mod tests {
         let timed = [t(Some(180)), t(Some(180))];
         let untimed = [t(None), t(None)];
 
-        assert_eq!(playlist_meta(Some(10), &timed, false), "10 songs • 6 min");
+        assert_eq!(playlist_meta(Some(10), &timed, false), "10 songs");
         assert_eq!(playlist_meta(Some(1), &untimed, false), "1 song");
         assert_eq!(playlist_meta(None, &timed, true), "2 songs • 6 min");
         assert_eq!(playlist_meta(None, &untimed, true), "2 songs");

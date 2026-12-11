@@ -4,7 +4,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::pins::find_card;
 use crate::{
@@ -146,13 +146,26 @@ impl App {
             return;
         }
         self.update_settings(|s| s.explicit_filter = filter);
-        if filter != ExplicitFilter::Off {
-            self.leave_out_explicit();
-        }
-        if filter.hides_explicit() != old.hides_explicit() {
-            self.state.borrow_mut().page_cache.clear();
+        if self.follow_explicit_filter(old, filter) {
             self.reload();
         }
+    }
+
+    /// Purges queued explicit songs after the filter changed. When Hide flips it
+    /// drops cached pages and returns true, and the caller owes a reload.
+    pub(in crate::app) fn follow_explicit_filter(
+        self: &Rc<Self>,
+        old: ExplicitFilter,
+        new: ExplicitFilter,
+    ) -> bool {
+        if new != ExplicitFilter::Off {
+            self.leave_out_explicit();
+        }
+        let flipped = new.hides_explicit() != old.hides_explicit();
+        if flipped {
+            self.state.borrow_mut().page_cache.clear();
+        }
+        flipped
     }
 
     /// Takes `songs` out of the queue, sparing the current track.
@@ -233,13 +246,9 @@ impl App {
                     (AI_ARTISTS_RETRY * 2u32.pow(failures.min(7))).min(crate::ai_artists::FRESH_FOR)
                 }
             };
-            let weak = Rc::downgrade(app);
-            app.ai_artists_timer
-                .start(TimerMode::SingleShot, again, move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.load_ai_artists(false);
-                    }
-                });
+            app.after(&app.ai_artists_timer, again, |app| {
+                app.load_ai_artists(false)
+            });
         });
         if let Some(old) = self.ai_artists_load.replace(Some(load)) {
             old.abort();

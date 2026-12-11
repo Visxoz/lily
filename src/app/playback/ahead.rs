@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{Timer, TimerMode};
+use slint::Timer;
 use tokio::task::AbortHandle;
 
 use crate::app::App;
@@ -82,14 +82,7 @@ impl App {
         // Moving to another row cancels any prior row's in-flight resolve straight away.
         self.forget_guess();
         guess.row.set(row);
-        let weak = Rc::downgrade(self);
-        guess
-            .timer
-            .start(TimerMode::SingleShot, GUESS_AFTER, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.warm_guess();
-                }
-            });
+        self.after(&guess.timer, GUESS_AFTER, |app| app.warm_guess());
     }
 
     /// Stops waiting on a row and aborts any in-flight hover resolve cleanly.

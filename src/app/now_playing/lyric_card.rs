@@ -39,6 +39,8 @@ const STORY_SIZE: PhysicalSize = PhysicalSize::new(1080, 1920);
 const FOOTER_COVER_MIN_PX: u32 = 132;
 const PREVIEW_FRAME: Duration = Duration::from_millis(33);
 const EXPORT_STEP: Duration = Duration::from_millis(1);
+/// Tick while the encoder catches up, so a full channel doesn't spin the UI thread.
+const EXPORT_WAIT: Duration = Duration::from_millis(15);
 const FALLBACK_SURFACE: Color = Color::from_rgb_u8(0x12, 0x12, 0x12);
 
 pub(in crate::app) type Picture = SharedPixelBuffer<Rgba8Pixel>;
@@ -549,94 +551,80 @@ impl App {
         });
     }
 
-    /// Renders up to two `Lines` frames per tick without blocking the UI thread.
+    /// Renders one `Lines` frame per tick on the UI thread, as snapshots must,
+    /// ticking slower while the encoder is behind.
     fn step_lyric_video(&self) {
+        let timer = &self.lyric_share.export_timer;
         let mut guard = self.lyric_share.export.borrow_mut();
         let Some(export) = guard.as_mut() else {
-            self.lyric_share.export_timer.stop();
+            timer.stop();
             return;
         };
         if export.cancel.load(Ordering::Acquire) {
-            self.lyric_share.export_timer.stop();
+            timer.stop();
             *guard = None;
             return;
         }
-        // Flush any frame held back when the encoder channel was full.
-        if let Some(frame) = export.pending.take() {
-            let Some(sender) = export.sender.as_ref() else {
-                export.card = None;
-                self.lyric_share.export_timer.stop();
-                return;
-            };
-            match sender.try_send(frame) {
-                Ok(()) => {}
-                Err(TrySendError::Full(frame)) => {
-                    export.pending = Some(frame);
-                    return;
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    export.sender = None;
-                    export.card = None;
-                    self.lyric_share.export_timer.stop();
-                    return;
-                }
-            }
-        }
-        for _ in 0..2 {
-            if export.next_frame >= export.total_frames {
+        // A frame held back while the encoder channel was full goes first.
+        let frame = match export.pending.take() {
+            Some(frame) => frame,
+            None if export.next_frame >= export.total_frames => {
                 // Closing the sender tells the encoder thread to finalise and rename.
                 export.sender = None;
                 export.card = None;
-                self.lyric_share.export_timer.stop();
+                timer.stop();
                 return;
             }
-            let Some(card) = export.card.as_ref() else {
-                export.sender = None;
-                self.lyric_share.export_timer.stop();
-                return;
-            };
-            let t = export.clip_start + f64::from(export.next_frame) / f64::from(lyric_video::FPS);
-            card.set_time(t as f32);
-            let snapshot = match card.window().take_snapshot() {
-                Ok(frame) => frame,
-                Err(e) => {
-                    log::warn!(
-                        "couldn't render lyric video frame {}: {e}",
-                        export.next_frame
-                    );
+            None => {
+                let Some(card) = export.card.as_ref() else {
                     export.sender = None;
-                    export.card = None;
-                    self.lyric_share.export_timer.stop();
+                    timer.stop();
                     return;
-                }
-            };
-            export.next_frame += 1;
-            let Some(sender) = export.sender.as_ref() else {
-                export.card = None;
-                self.lyric_share.export_timer.stop();
-                return;
-            };
-            match sender.try_send(snapshot) {
-                Ok(()) => {}
-                Err(TrySendError::Full(frame)) => {
-                    export.pending = Some(frame);
-                    if export.next_frame >= export.total_frames {
-                        export.card = None;
+                };
+                let t =
+                    export.clip_start + f64::from(export.next_frame) / f64::from(lyric_video::FPS);
+                card.set_time(t as f32);
+                let snapshot = card.window().take_snapshot();
+                match snapshot {
+                    Ok(frame) => {
+                        export.next_frame += 1;
+                        if export.next_frame >= export.total_frames {
+                            export.card = None;
+                        }
+                        frame
                     }
-                    return;
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    export.sender = None;
-                    export.card = None;
-                    self.lyric_share.export_timer.stop();
-                    return;
+                    Err(e) => {
+                        log::warn!(
+                            "couldn't render lyric video frame {}: {e}",
+                            export.next_frame
+                        );
+                        export.sender = None;
+                        export.card = None;
+                        timer.stop();
+                        return;
+                    }
                 }
             }
-        }
-        if export.next_frame >= export.total_frames && export.pending.is_none() {
-            export.sender = None;
+        };
+        let Some(sender) = export.sender.as_ref() else {
             export.card = None;
-            self.lyric_share.export_timer.stop();
+            timer.stop();
+            return;
+        };
+        let step = match sender.try_send(frame) {
+            Ok(()) => EXPORT_STEP,
+            Err(TrySendError::Full(frame)) => {
+                export.pending = Some(frame);
+                EXPORT_WAIT
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                export.sender = None;
+                export.card = None;
+                return timer.stop();
+            }
+        };
+        if timer.interval() != step {
+            timer.set_interval(step);
         }
     }
 

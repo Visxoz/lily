@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
-use slint::{Color, ComponentHandle, ModelRc, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, ModelRc, VecModel};
 
 use super::super::{App, State, TICK};
 use crate::{
@@ -395,17 +395,14 @@ impl App {
             }
         };
         if let Some(wait) = wait {
-            let weak = Rc::downgrade(self);
-            self.sponsor_timer
-                .start(TimerMode::SingleShot, wait, move || {
-                    if let Some(app) = weak.upgrade()
-                        && app.state.borrow().playback.started
-                        && !app.player.is_paused()
-                        && !app.player.is_buffering()
-                    {
-                        app.check_sponsorblock(app.position());
-                    }
-                });
+            self.after(&self.sponsor_timer, wait, |app| {
+                if app.state.borrow().playback.started
+                    && !app.player.is_paused()
+                    && !app.player.is_buffering()
+                {
+                    app.check_sponsorblock(app.position());
+                }
+            });
         } else {
             self.sponsor_timer.stop();
         }
@@ -420,23 +417,19 @@ impl App {
     }
 
     fn save_segments_soon(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.segments_timer
-            .start(TimerMode::SingleShot, SAVE_AFTER, move || {
-                if let Some(app) = weak.upgrade() {
-                    app.save_segments_in_background();
-                }
-            });
+        self.after(&self.segments_timer, SAVE_AFTER, |app| {
+            app.save_segments_in_background()
+        });
+    }
+
+    fn take_unsaved_segments(&self) -> Option<SegmentMemory> {
+        let mut state = self.state.borrow_mut();
+        std::mem::take(&mut state.sponsor.dirty).then(|| state.segments.clone())
     }
 
     fn save_segments_in_background(self: &Rc<Self>) {
-        let copy = {
-            let mut state = self.state.borrow_mut();
-            if !state.sponsor.dirty {
-                return;
-            }
-            state.sponsor.dirty = false;
-            state.segments.clone()
+        let Some(copy) = self.take_unsaved_segments() else {
+            return;
         };
         let ticket = settings::SEGMENTS_SAVES.ticket();
         let save = self.rt.spawn_blocking(move || copy.save(ticket));
@@ -453,13 +446,8 @@ impl App {
     /// Flushes any unsaved SponsorBlock cache synchronously on exit.
     pub(in crate::app) fn save_segments_now(&self) {
         self.segments_timer.stop();
-        let copy = {
-            let mut state = self.state.borrow_mut();
-            if !state.sponsor.dirty {
-                return;
-            }
-            state.sponsor.dirty = false;
-            state.segments.clone()
+        let Some(copy) = self.take_unsaved_segments() else {
+            return;
         };
         copy.save(settings::SEGMENTS_SAVES.ticket());
     }

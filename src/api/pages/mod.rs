@@ -270,9 +270,8 @@ impl Api {
         let q = &self.query();
         let (genres, new_albums, new_videos) = tokio::join!(
             self.genres(q),
-            explore::new_albums(q, usize::MAX),
-            // Keep the full list so page-level filtering doesn't truncate down to a handful.
-            explore::new_videos(q, usize::MAX)
+            explore::new_albums(q),
+            explore::new_videos(q)
         );
         let genres = genres?;
         let sections = [

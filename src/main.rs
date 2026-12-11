@@ -227,13 +227,17 @@ fn with_exe_icon(attributes: WindowAttributes) -> WindowAttributes {
 }
 
 fn main() {
-    if std::env::args_os()
-        .nth(1)
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
         .is_some_and(|a| a == platform::jump_list::UPDATE_ARG)
     {
-        let _ = std::fs::create_dir_all(settings::data_dir());
-        let settings = settings::Settings::load();
-        i18n::choose(&settings.language);
+        // The folder the app settled on, so the stamp lands where it checks.
+        let Some(dir) = args.next() else {
+            return;
+        };
+        settings::set_data_dir(dir.into());
+        i18n::choose(&settings::Settings::peek().language);
         platform::jump_list::write_now();
         return;
     }
@@ -257,7 +261,9 @@ fn main() {
         .worker_threads(2)
         .max_blocking_threads(6)
         .thread_keep_alive(Duration::from_secs(3))
-        .thread_stack_size(1024 * 1024)
+        // Only reserved, not committed, so this costs no memory; oxc and QuickJS
+        // recurse deep on a new player and need the room.
+        .thread_stack_size(8 * 1024 * 1024)
         .thread_name(logger::REQUEST_THREAD)
         .enable_all()
         .build()
@@ -269,6 +275,7 @@ fn main() {
         images::prune_disk();
         settings::sweep_pages();
         lyrics_cache::sweep();
+        local::cache::LocalCache::default().prune();
         let cache = audio_cache::AudioCache::default();
         cache.sweep();
         cache.prune();

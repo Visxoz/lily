@@ -3,10 +3,12 @@
 use std::{rc::Rc, time::Duration};
 
 use slint::{
-    CloseRequestResponse, ComponentHandle, Timer, TimerMode,
+    CloseRequestResponse, ComponentHandle, Timer,
     winit_030::{WinitWindowAccessor, winit::window::Window},
 };
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_TRANSITIONS_FORCEDISABLED, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 
 use super::App;
 use crate::{
@@ -43,6 +45,28 @@ fn set_animated(window: &Window, on: bool) {
 
 pub(super) fn is_shown(ui: &AppWindow) -> bool {
     ui.window().is_visible() && !crate::is_minimized(ui)
+}
+
+/// Cloaked, as on another virtual desktop, which neither hides nor minimises it.
+pub(super) fn is_cloaked(ui: &AppWindow) -> bool {
+    ui.window()
+        .with_winit_window(|window| {
+            let hwnd = crate::hwnd(window)?;
+            let mut cloaked = 0u32;
+            // SAFETY: `hwnd` is this live window's; DWM writes one DWORD into
+            // `cloaked`, which outlives the call.
+            let hr = unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED as u32,
+                    (&raw mut cloaked).cast(),
+                    size_of::<u32>() as u32,
+                )
+            };
+            Some(hr >= 0 && cloaked != 0)
+        })
+        .flatten()
+        .unwrap_or(false)
 }
 
 impl App {
@@ -91,7 +115,7 @@ impl App {
             Action::PlayPause => self.toggle_play(),
             Action::Next => self.skip(),
             Action::Previous => self.previous(),
-            Action::Quit => self.quit(),
+            Action::Quit | Action::EndSession => self.quit(),
             Action::SettingChanged => self.follow_system_look(),
             Action::PowerChanged => self.power_changed(),
         }
@@ -170,6 +194,10 @@ impl App {
         self.load_replays();
         self.sync_lyric_preview();
         self.arm_idle_trim();
+        // The tick ignores an open Settings while hidden, so its status may be stale.
+        if self.ui().get_settings_open() {
+            self.wake_tick();
+        }
     }
 
     /// Minimised first, as a hidden window draws no frame for the renderer to
@@ -216,13 +244,9 @@ impl App {
             ui.window()
                 .with_winit_window(|window| window.request_redraw());
             // Not at once, so a quick look elsewhere doesn't cost Back its art.
-            let weak = Rc::downgrade(self);
-            self.art_trim_timer
-                .start(TimerMode::SingleShot, TRIM_ARTWORK_AFTER, move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.trim_hidden();
-                    }
-                });
+            self.after(&self.art_trim_timer, TRIM_ARTWORK_AFTER, |app| {
+                app.trim_hidden()
+            });
             return;
         }
         self.art_trim_timer.stop();
@@ -314,6 +338,9 @@ impl App {
     }
 
     pub fn quit(&self) {
+        if self.quit_done.replace(true) {
+            return;
+        }
         self.close_mini_player();
         let ui = self.ui();
         self.save_geometry(&ui);

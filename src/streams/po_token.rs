@@ -17,7 +17,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use raw_window_handle::{HasWindowHandle, Win32WindowHandle, WindowHandle};
@@ -73,7 +73,11 @@ const PRELUDE: &str = "const within = (p, ms) => Promise.race([p, new Promise((_
 
 const MARGIN: Duration = Duration::from_secs(10 * 60);
 const MIN_LIFETIME: Duration = Duration::from_secs(60);
-const IDLE: Duration = Duration::from_secs(45);
+// Outlasts a typical song so the next track's mint reuses the webview; `evict`
+// can close it sooner.
+const IDLE: Duration = Duration::from_secs(8 * 60);
+// Caps a server-given lifetime so adding it to an `Instant` can't overflow.
+const MAX_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const COOL_OFF: Duration = Duration::from_secs(60);
 const MAX_COOL_OFF: Duration = Duration::from_secs(15 * 60);
 const TRIAL: Duration = Duration::from_secs(10 * 60);
@@ -240,14 +244,7 @@ fn interpreter_cache_dir() -> PathBuf {
 }
 
 fn interpreter_cache_path(dir: &Path, url: &Url) -> PathBuf {
-    let digest = Sha256::digest(url.as_str().as_bytes());
-    let mut name = String::with_capacity(64 + 3);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(name, "{byte:02x}");
-    }
-    name.push_str(".js");
-    dir.join(name)
+    dir.join(format!("{:x}.js", Sha256::digest(url.as_str().as_bytes())))
 }
 
 fn read_cached_interpreter(dir: &Path, url: &Url) -> Option<String> {
@@ -288,28 +285,9 @@ fn remove_cached_interpreter(dir: &Path, url: &Url) {
 }
 
 fn prune_cached_interpreters(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("js") {
-                return None;
-            }
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            Some((modified, path))
-        })
-        .collect();
-    if files.len() <= MAX_CACHED_INTERPRETERS {
-        return;
-    }
-    files.sort_unstable_by_key(|(modified, _)| *modified);
-    let excess = files.len() - MAX_CACHED_INTERPRETERS;
-    for (_, path) in files.into_iter().take(excess) {
-        let _ = std::fs::remove_file(path);
-    }
+    crate::settings::prune_count(dir, MAX_CACHED_INTERPRETERS, |path| {
+        path.extension().is_some_and(|e| e == "js")
+    });
 }
 
 /// Cached Chromium UA reported by the hidden WebView2.
@@ -1418,7 +1396,10 @@ async fn build_minter() -> Result<Minter, BotGuardError> {
     };
     let (integrity, lifetime) = fetch_integrity_token(&attestation, &runtime.user_agent).await?;
     runtime.start_minter(&integrity).await?;
-    let usable = lifetime.saturating_sub(MARGIN).max(MIN_LIFETIME);
+    let usable = lifetime
+        .min(MAX_LIFETIME)
+        .saturating_sub(MARGIN)
+        .max(MIN_LIFETIME);
     log::info!(
         "BotGuard ready in {} ms, minting for {} s",
         started.elapsed().as_millis(),
@@ -1485,6 +1466,14 @@ impl PoTokens {
             }
             state.close();
             state.available(None, now)?;
+            // A finished build still listed here panicked before clearing itself.
+            if state
+                .building
+                .as_ref()
+                .is_some_and(|b| b.abort.is_finished())
+            {
+                state.building = None;
+            }
             if let Some(build) = &state.building {
                 build.rx.clone()
             } else {
@@ -1862,7 +1851,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let url = |n: usize| Url::parse(&format!("https://www.google.com/js/th/id{n}.js")).unwrap();
 
-        let base = SystemTime::now() - Duration::from_secs(100);
+        let base = std::time::SystemTime::now() - Duration::from_secs(100);
         for i in 1..=4 {
             let u = url(i);
             write_cached_interpreter(&dir, &u, &format!("// js {i}"));

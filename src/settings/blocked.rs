@@ -10,8 +10,6 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::api::{ArtistRef, Track};
-#[cfg(test)]
-use crate::api::{CardKind, Page, Section};
 
 /// Drops tracks matching `drop` except the one at `chosen`, returning its new index.
 pub fn leave_out_matching(
@@ -229,62 +227,8 @@ impl ExplicitFilter {
         self != Self::Off && track.explicit
     }
 
-    #[cfg(test)]
-    pub fn hides(self, track: &Track) -> bool {
-        self == Self::Hide && track.explicit
-    }
-
     pub fn hides_explicit(self) -> bool {
         self == Self::Hide
-    }
-
-    /// Drops explicit rows and song cards when Hide is on, keeping a page's header track list.
-    #[cfg(test)]
-    pub fn filter_page(self, mut page: Page) -> Page {
-        if self != Self::Hide {
-            return page;
-        }
-        let has_header = page.header.is_some();
-        let has_more = page.more.is_some();
-        let mut out = Vec::with_capacity(page.sections.len());
-        for (at, section) in page.sections.into_iter().enumerate() {
-            match section {
-                Section::Tracks {
-                    title,
-                    mut tracks,
-                    mode,
-                    numbered,
-                } => {
-                    tracks.retain(|t| !t.explicit);
-                    if !tracks.is_empty() || has_more || (at == 0 && has_header) {
-                        out.push(Section::Tracks {
-                            title,
-                            tracks,
-                            mode,
-                            numbered,
-                        });
-                    }
-                }
-                Section::Cards {
-                    title,
-                    mut cards,
-                    layout,
-                } => {
-                    cards.retain(|c| {
-                        c.kind != CardKind::Song || !c.track.as_ref().is_some_and(|t| t.explicit)
-                    });
-                    if !cards.is_empty() || has_more {
-                        out.push(Section::Cards {
-                            title,
-                            cards,
-                            layout,
-                        });
-                    }
-                }
-            }
-        }
-        page.sections = out;
-        page
     }
 }
 
@@ -458,6 +402,19 @@ mod tests {
     }
 
     #[test]
+    fn names_fold_case_but_keep_accents() {
+        let blocked: Blocked = [ArtistRef {
+            id: None,
+            name: "Beyoncé".into(),
+        }]
+        .into_iter()
+        .collect();
+        assert!(blocked.has(&by("a", None, "BEYONCÉ")));
+        // Deliberately stricter than liked-artist matching: a false hit hides songs.
+        assert!(!blocked.has(&by("b", None, "Beyonce")));
+    }
+
+    #[test]
     fn listed_artists_are_left_out_but_never_blocked_or_saved() {
         let mut blocked = Blocked::default();
         blocked.set_listed(Some(["Aria Vale"].into_iter().collect()));
@@ -547,9 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_filter_skips_and_hides_tracks_and_pages() {
-        use crate::api::{Card, CardLayout, Header, QueueMode};
-
+    fn explicit_filter_skips_explicit_tracks() {
         let clean = Track {
             id: "c".into(),
             title: "Clean".into(),
@@ -563,10 +518,10 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(!ExplicitFilter::Off.skips(&dirty) && !ExplicitFilter::Off.hides(&dirty));
-        assert!(ExplicitFilter::Skip.skips(&dirty) && !ExplicitFilter::Skip.hides(&dirty));
-        assert!(ExplicitFilter::Hide.skips(&dirty) && ExplicitFilter::Hide.hides(&dirty));
-        assert!(!ExplicitFilter::Hide.skips(&clean) && !ExplicitFilter::Hide.hides(&clean));
+        assert!(!ExplicitFilter::Off.skips(&dirty));
+        assert!(ExplicitFilter::Skip.skips(&dirty) && !ExplicitFilter::Skip.hides_explicit());
+        assert!(ExplicitFilter::Hide.skips(&dirty) && ExplicitFilter::Hide.hides_explicit());
+        assert!(!ExplicitFilter::Hide.skips(&clean));
 
         for filter in [
             ExplicitFilter::Off,
@@ -575,45 +530,5 @@ mod tests {
         ] {
             assert_eq!(ExplicitFilter::from_index(filter.index()), filter);
         }
-
-        let page = Page {
-            header: Some(Header {
-                title: "Album".into(),
-                ..Default::default()
-            }),
-            sections: vec![
-                Section::Tracks {
-                    title: String::new(),
-                    tracks: vec![dirty.clone()],
-                    mode: QueueMode::Section,
-                    numbered: true,
-                },
-                Section::Tracks {
-                    title: "More".into(),
-                    tracks: vec![dirty.clone()],
-                    mode: QueueMode::Section,
-                    numbered: false,
-                },
-                Section::Cards {
-                    title: "Quick picks".into(),
-                    cards: vec![Card::song(&dirty), Card::song(&clean)],
-                    layout: CardLayout::Carousel,
-                },
-            ],
-            ..Default::default()
-        };
-
-        let skipped = ExplicitFilter::Skip.filter_page(page.clone());
-        assert_eq!(skipped.sections.len(), 3, "Skip leaves pages untouched");
-
-        let hidden = ExplicitFilter::Hide.filter_page(page);
-        assert_eq!(
-            hidden.sections.len(),
-            2,
-            "header section kept, empty non-header track section dropped"
-        );
-        assert!(hidden.header_tracks().is_empty());
-        assert_eq!(hidden.sections[1].cards().len(), 1);
-        assert_eq!(hidden.sections[1].cards()[0].id, "c");
     }
 }

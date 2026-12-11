@@ -2,10 +2,8 @@
 //! falling back to embedded file covers when YouTube artwork is absent or offline.
 
 use std::{
-    collections::HashSet,
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use super::tags::{self, MAX_COVER_BYTES};
@@ -13,6 +11,9 @@ use crate::{api::Lyrics, images, settings};
 
 /// Saved lyrics run to a few KB; anything past this isn't ours.
 const LYRICS_MAX: u64 = 4 << 20;
+/// Room for a few hundred YouTube covers.
+const BUDGET: u64 = 32 << 20;
+const PARTIAL_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Offline cover and lyrics store under `%APPDATA%\Lily\local-cache\`.
 #[derive(Debug, Clone)]
@@ -39,17 +40,7 @@ impl LocalCache {
         crate::api::is_video_id(video_id).then(|| self.dir.join(format!("{video_id}.lyrics.json")))
     }
 
-    fn write_cover(&self, path: &Path, bytes: &[u8]) -> bool {
-        let saved =
-            std::fs::create_dir_all(&self.dir).and_then(|()| settings::write_atomic(path, bytes));
-        if let Err(e) = &saved {
-            log::warn!("could not keep offline cover for local match: {e}");
-        }
-        saved.is_ok()
-    }
-
     /// Saves `bytes` as `video_id`'s offline cover after verifying size and dimensions.
-    #[cfg(test)]
     pub fn keep_cover(&self, video_id: &str, bytes: &[u8]) -> bool {
         let Some(path) = self.cover_path(video_id) else {
             return false;
@@ -60,48 +51,29 @@ impl LocalCache {
         {
             return false;
         }
-        self.write_cover(&path, bytes)
+        let saved =
+            std::fs::create_dir_all(&self.dir).and_then(|()| settings::write_atomic(&path, bytes));
+        if let Err(e) = &saved {
+            log::warn!("could not keep offline cover for local match: {e}");
+            return false;
+        }
+        true
     }
 
-    /// Keeps YouTube's artwork if valid, else falls back to `local_file`'s embedded cover.
-    pub fn keep_cover_or_embedded(
-        &self,
-        video_id: &str,
-        youtube: Option<&[u8]>,
-        local_file: &Path,
-    ) -> bool {
-        let Some(path) = self.cover_path(video_id) else {
-            return false;
-        };
-        if let Some(bytes) = youtube
-            && !bytes.is_empty()
-            && bytes.len() <= MAX_COVER_BYTES
-            && images::valid_image_dimensions(bytes).is_some()
-            && self.write_cover(&path, bytes)
-        {
-            return true;
-        }
-        // `tags::cover` already verified byte cap and dimensions.
-        tags::cover(local_file).is_some_and(|embedded| self.write_cover(&path, &embedded))
+    /// Drops the oldest covers and lyrics past the budget, in-flight writes aside.
+    pub fn prune(&self) {
+        let remove = |p: &Path| std::fs::remove_file(p).is_ok();
+        let partial = |p: &Path| p.extension().is_some_and(|e| e == "tmp");
+        settings::prune(&self.dir, BUDGET, None, remove, |p| !partial(p));
+        // A crash mid-write leaves its `.tmp`; one an hour old has no write behind it.
+        settings::prune(&self.dir, u64::MAX, Some(PARTIAL_AGE), remove, partial);
     }
 
     /// Reads `video_id`'s cached cover, falling back to `local_file`'s embedded cover when absent.
     pub fn read_cover(&self, video_id: &str, local_file: Option<&Path>) -> Option<Vec<u8>> {
-        if let Some(path) = self.cover_path(video_id)
-            && let Ok(file) = File::open(path)
-        {
-            let mut bytes = Vec::new();
-            if file
-                .take(MAX_COVER_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .is_ok()
-                && bytes.len() <= MAX_COVER_BYTES
-                && images::valid_image_dimensions(&bytes).is_some()
-            {
-                return Some(bytes);
-            }
-        }
-        local_file.and_then(tags::cover)
+        self.cover_path(video_id)
+            .and_then(|path| tags::picture(&path))
+            .or_else(|| local_file.and_then(tags::cover))
     }
 
     /// Saves a matched song's lyrics as JSON for offline playback.
@@ -132,26 +104,12 @@ impl LocalCache {
         }
     }
 
-    /// Drops cached covers, lyrics or stale `.tmp` files not in `keep`.
-    pub fn keep_only(&self, keep: &HashSet<String>) {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.ends_with(".tmp") {
-                let _ = std::fs::remove_file(path);
-                continue;
-            }
-            let id = name
-                .strip_suffix(".lyrics.json")
-                .or_else(|| name.strip_suffix(".jpg"));
-            if id.is_some_and(|id| !keep.contains(id)) {
-                let _ = std::fs::remove_file(path);
-            }
+    /// Drops every cached cover and lyric.
+    pub fn clear(&self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("could not clear the local files' cache: {e}");
         }
     }
 }
@@ -213,8 +171,7 @@ mod tests {
             cache.read_cover(id, Some(&flac_path)).as_deref(),
             Some(png.as_slice())
         );
-        // Keeping with absent YouTube art stores the embedded cover offline.
-        assert!(cache.keep_cover_or_embedded(id, None, &flac_path));
+        assert!(cache.keep_cover(id, &png));
         assert_eq!(cache.read_cover(id, None).as_deref(), Some(png.as_slice()));
 
         let stored = vec![Lyrics::plain(
@@ -224,19 +181,8 @@ mod tests {
         assert!(cache.keep_lyrics(id, &stored));
         assert_eq!(cache.read_lyrics(id), Some(stored));
 
-        let other = "abcdefghijk";
-        assert!(cache.keep_cover(other, &png));
-        let stray_tmp = dir.join("cache").join("stray.0.tmp");
-        std::fs::write(&stray_tmp, b"partial").unwrap();
-        cache.keep_only(&HashSet::from([id.to_owned()]));
-        assert!(cache.read_cover(id, None).is_some());
-        assert_eq!(cache.read_cover(other, None), None, "stale cover swept");
-        assert!(!stray_tmp.exists(), "stale .tmp swept");
-        assert!(
-            !cache.keep_cover_or_embedded("../bad", None, &flac_path),
-            "invalid id rejected before probing"
-        );
         // Oversized cached cover is rejected on both write and read.
+        let other = "abcdefghijk";
         let huge = vec![0u8; MAX_COVER_BYTES + 1];
         assert!(!cache.keep_cover(other, &huge));
         std::fs::write(cache.cover_path(other).unwrap(), &huge).unwrap();
@@ -246,6 +192,26 @@ mod tests {
         assert_eq!(cache.read_cover(id, None), None);
         assert_eq!(cache.read_lyrics(id), None);
 
+        assert!(cache.keep_cover(id, &png));
+        cache.clear();
+        assert_eq!(cache.read_cover(id, None), None);
+        assert_eq!(cache.read_cover(other, None), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_sweeps_only_old_partial_files() {
+        let dir = std::env::temp_dir().join(format!("lily-local-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, fresh) = (dir.join("a.1-0.tmp"), dir.join("a.1-1.tmp"));
+        std::fs::write(&fresh, b"x").unwrap();
+        std::fs::File::create(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - 2 * PARTIAL_AGE)
+            .unwrap();
+        LocalCache::new(dir.clone()).prune();
+        assert!(!old.exists() && fresh.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

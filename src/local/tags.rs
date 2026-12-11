@@ -812,9 +812,21 @@ pub(super) fn song(
 /// A picture, or the front cover inside an audio file. Blocking.
 pub fn artwork(path: &Path) -> Option<Vec<u8>> {
     if !is_audio(path) {
-        return std::fs::read(path).ok();
+        return picture(path);
     }
     cover(path)
+}
+
+/// A picture file, held to the same size and dimension limits as an embedded cover.
+pub(super) fn picture(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_COVER_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_COVER_BYTES && crate::images::valid_image_dimensions(&bytes).is_some())
+        .then_some(bytes)
 }
 
 /// The embedded front cover (or first valid cover) inside an audio file,

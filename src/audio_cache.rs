@@ -237,6 +237,18 @@ impl AudioCache {
         Some(ids)
     }
 
+    /// Whether `id` is a complete, non-failed cached copy; false until `sweep()` finishes.
+    pub fn is_ready_complete(&self, id: &str) -> bool {
+        let (Some(index), Some((audio, _))) = (&self.index, self.paths(id)) else {
+            return false;
+        };
+        let ready = matches!(
+            &*index.lock().unwrap_or_else(PoisonError::into_inner),
+            CacheIndex::Ready(ids) if ids.contains(id)
+        );
+        ready && !failed().copies.iter().any(|(p, _)| *p == audio)
+    }
+
     /// Disk scan of complete, non-failed cached video IDs with valid sidecars. Blocking.
     fn scan_complete_ids(&self) -> HashSet<String> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {

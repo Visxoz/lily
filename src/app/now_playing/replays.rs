@@ -3,7 +3,7 @@
 
 use std::{fmt::Write, rc::Rc, time::Duration};
 
-use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use tokio::task::AbortHandle;
 
 use super::super::{App, s, window};
@@ -183,27 +183,24 @@ impl App {
             curves.abort_in_flight();
             curves.shown = Some(id.clone());
         }
-        let weak = Rc::downgrade(self);
-        self.replays_timer
-            .start(TimerMode::SingleShot, REPLAYS_SETTLE, move || {
-                let Some(app) = weak.upgrade() else { return };
-                let ready = {
-                    let mut state = app.state.borrow_mut();
-                    let still = state.playback.generation == generation
-                        && state.playback.started
-                        && !app.player.is_paused()
-                        && !app.skips_prefetch()
-                        && window::is_shown(&app.ui())
-                        && state.replay_curves.shown.as_deref() == Some(id.as_str());
-                    if !still && state.replay_curves.shown.as_deref() == Some(id.as_str()) {
-                        state.replay_curves.shown = None;
-                    }
-                    still
-                };
-                if ready {
-                    app.fetch_markers(id.clone(), include_chapters);
+        self.after(&self.replays_timer, REPLAYS_SETTLE, move |app| {
+            let ready = {
+                let mut state = app.state.borrow_mut();
+                let still = state.playback.generation == generation
+                    && state.playback.started
+                    && !app.player.is_paused()
+                    && !app.skips_prefetch()
+                    && window::is_shown(&app.ui())
+                    && state.replay_curves.shown.as_deref() == Some(id.as_str());
+                if !still && state.replay_curves.shown.as_deref() == Some(id.as_str()) {
+                    state.replay_curves.shown = None;
                 }
-            });
+                still
+            };
+            if ready {
+                app.fetch_markers(id.clone(), include_chapters);
+            }
+        });
     }
 
     fn fetch_markers(self: &Rc<Self>, id: String, include_chapters: bool) {

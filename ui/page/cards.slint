@@ -446,36 +446,33 @@ export component LazyArtRange inherits Rectangle {
     changed end => { Api.grid-lines(root.page-row, root.first, root.end); }
 }
 
-// Tracks vertical viewport range with a quarter-screen buffer for lazy lists and grids.
-component VerticalLazyRange inherits LazyArtRange {
-    in property <length> view-top;
-    in property <length> view-height;
-    in property <length> line-height;
-    in property <int> columns: 1;
-    first: root.view-height > 0px
-        ? max(0, floor((root.view-top - root.view-height * 0.25) / root.line-height)) * root.columns : 0;
-    end: root.view-height > 0px
-        ? min(root.count, max(0, floor((root.view-top + root.view-height * 1.25) / root.line-height) + 1) * root.columns) : 0;
-}
-
 export component CardList {
     in property <[CardItem]> cards;
     in property <int> page-row;
     in property <bool> lazy;
     in property <length> view-top;
     in property <length> view-height;
+    property <int> first: Layout.lazy-first(root.view-top, root.view-height, Layout.card-list-height, 1);
+    property <int> end: Layout.lazy-end(root.view-top, root.view-height, Layout.card-list-height, 1, root.cards.length);
     height: root.cards.length * Layout.card-list-height;
-    if root.lazy: VerticalLazyRange {
+    if root.lazy: LazyArtRange {
         page-row: root.page-row;
         count: root.cards.length;
-        view-top: root.view-top;
-        view-height: root.view-height;
-        line-height: Layout.card-list-height;
+        first: root.first;
+        end: root.end;
     }
-    for card[i] in root.cards: CardListRow {
+    // A whole Library section is one row, so mount only the rows near the view.
+    for card[i] in root.cards: Rectangle {
+        x: 0;
         y: i * Layout.card-list-height;
-        width: root.width;
-        card: card;
+        width: 0;
+        height: 0;
+        if i >= root.first && i < root.end: CardListRow {
+            x: 0;
+            y: 0;
+            width: root.width;
+            card: card;
+        }
     }
 }
 
@@ -546,21 +543,27 @@ export component CardGrid {
     out property <int> columns: root.compact ? Layout.compact-card-columns(root.width) : Layout.card-columns(root.width);
     property <length> cell: root.compact ? Layout.compact-card-cell(root.width) : Layout.card-cell(root.width);
     property <length> line: (root.compact ? Layout.compact-card-height(root.cell) : Layout.card-height(root.cell)) + Layout.card-gap;
-    // Keep a quarter-screen buffer either side so covers are ready on scroll.
-    if root.lazy: VerticalLazyRange {
+    property <int> first: Layout.lazy-first(root.view-top, root.view-height, root.line, root.columns);
+    property <int> end: Layout.lazy-end(root.view-top, root.view-height, root.line, root.columns, root.cards.length);
+    if root.lazy: LazyArtRange {
         page-row: root.page-row;
         count: root.cards.length;
-        view-top: root.view-top;
-        view-height: root.view-height;
-        line-height: root.line;
-        columns: root.columns;
+        first: root.first;
+        end: root.end;
     }
-    for card[i] in root.cards: Card {
+    // A whole Library section is one row, so mount only the cards near the view.
+    for card[i] in root.cards: Rectangle {
         x: -root.pad + mod(i, root.columns) * (root.cell + Layout.card-gap);
         y: floor(i / root.columns) * root.line;
-        width: root.cell;
-        compact: root.compact;
-        card: card;
+        width: 0;
+        height: 0;
+        if i >= root.first && i < root.end: Card {
+            x: 0;
+            y: 0;
+            width: root.cell;
+            compact: root.compact;
+            card: card;
+        }
     }
 }
 

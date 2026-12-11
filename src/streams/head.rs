@@ -10,10 +10,10 @@ use reqwest::{
 use url::Url;
 
 use super::ResolvedStream;
+use crate::http::{MAX_REDIRECTS, SyncResponse};
 
 /// How much of the next stream `warm` fetches.
 const HEAD_LEN: usize = 64 * 1024;
-const MAX_REDIRECTS: usize = 10;
 
 /// Pre-fetches the next stream's first bytes to hide googlevideo's cold-start delay.
 /// Blocking, using `googlevideo_client` so the connection stays pooled for download.
@@ -54,18 +54,24 @@ pub(crate) fn query_ranged_url(url: &str, offset: u64, last: u64) -> Option<Stri
     ))
 }
 
-/// Resolves a redirect hop within `googlevideo.com`, re-applying `&range=`.
-pub(crate) fn next_ranged_redirect(
-    current: &str,
-    location: &str,
-    range: &str,
-) -> Result<String, String> {
+/// A redirect hop, refused unless it stays on `googlevideo.com` over https.
+pub(crate) fn googlevideo_hop(current: &str, location: &str) -> Result<Url, String> {
     let base = Url::parse(current).map_err(|e| e.to_string())?;
     let next = base.join(location).map_err(|e| e.to_string())?;
     if !crate::http::within(&next, &["googlevideo.com"]) {
         let origin = next.origin().ascii_serialization();
         return Err(format!("blocked a redirect to {origin}"));
     }
+    Ok(next)
+}
+
+/// Resolves a redirect hop within `googlevideo.com`, re-applying `&range=`.
+pub(crate) fn next_ranged_redirect(
+    current: &str,
+    location: &str,
+    range: &str,
+) -> Result<String, String> {
+    let next = googlevideo_hop(current, location)?;
     Ok(crate::http::set_raw_query_param(
         next.as_str(),
         "range",
@@ -73,38 +79,62 @@ pub(crate) fn next_ranged_redirect(
     ))
 }
 
+pub(crate) enum HopError {
+    Send(reqwest::Error),
+    Refused(String),
+}
+
+/// Sends `request(url)` and follows the redirects `follows` accepts by hand,
+/// so each hop is checked; `range` is put back on every hop when given.
+pub(crate) fn follow_googlevideo(
+    url: &str,
+    request: impl Fn(&str) -> reqwest::RequestBuilder,
+    follows: impl Fn(StatusCode) -> bool,
+    range: Option<&str>,
+) -> Result<SyncResponse, HopError> {
+    let mut current = url.to_owned();
+    for _ in 0..=MAX_REDIRECTS {
+        let response = crate::http::send_sync(request(&current))
+            .map_err(|e| HopError::Send(e.without_url()))?;
+        if !follows(response.status()) {
+            return Ok(response);
+        }
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| HopError::Refused("redirect without Location".into()))?;
+        current = match range {
+            Some(range) => next_ranged_redirect(&current, location, range),
+            None => googlevideo_hop(&current, location).map(String::from),
+        }
+        .map_err(HopError::Refused)?;
+    }
+    Err(HopError::Refused("too many redirects".into()))
+}
+
 /// Sends a query-ranged `googlevideo.com` request, preserving `&range=` on every hop.
 pub(crate) fn send_query_ranged(
     url: &str,
     headers: &[(String, String)],
     range: &str,
-) -> Result<crate::http::SyncResponse, Box<dyn std::error::Error>> {
-    let mut current = url.to_owned();
-    for hop in 0..=MAX_REDIRECTS {
-        let mut request = crate::http::googlevideo_client().get(&current);
+) -> Result<SyncResponse, Box<dyn std::error::Error>> {
+    let request = |url: &str| {
+        let mut request = crate::http::googlevideo_client().get(url);
         for (name, value) in headers {
             if !name.eq_ignore_ascii_case("range") {
                 request = request.header(name, value);
             }
         }
-        let response = crate::http::send_sync(request).map_err(reqwest::Error::without_url)?;
-        if response.status().is_redirection() {
-            if hop == MAX_REDIRECTS {
-                return Err("too many redirects".into());
-            }
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .ok_or("redirect without Location")?;
-            current = next_ranged_redirect(&current, location, range)?;
-            continue;
-        }
-        return Ok(response
+        request
+    };
+    match follow_googlevideo(url, request, |s| s.is_redirection(), Some(range)) {
+        Ok(response) => Ok(response
             .error_for_status()
-            .map_err(reqwest::Error::without_url)?);
+            .map_err(reqwest::Error::without_url)?),
+        Err(HopError::Send(e)) => Err(e.into()),
+        Err(HopError::Refused(e)) => Err(e.into()),
     }
-    Err("too many redirects".into())
 }
 
 fn head_response_ok(
@@ -144,7 +174,7 @@ pub(super) fn first_bytes(url: &str, headers: &[(String, String)]) -> Result<Vec
             }
         }
         let response = crate::http::send_sync(request)
-            .and_then(crate::http::SyncResponse::error_for_status)
+            .and_then(SyncResponse::error_for_status)
             .map_err(|e| e.without_url().to_string())?;
         (response, false)
     };

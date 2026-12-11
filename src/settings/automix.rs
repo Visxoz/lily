@@ -1,16 +1,17 @@
 //! Disk-backed LRU cache of Automix v5 analyses, keyed by `"{id}-{itag}"` and file size.
 
+#[cfg(test)]
+use std::sync::{Mutex, PoisonError};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{AUTOMIX_SAVES, data_dir, read_json_within};
-use crate::audio::{AutomixAnalyses, AutomixStore};
+use crate::audio::AutomixAnalyses;
 
 /// Hard ceiling against corrupt files; 2,000 entries fit well inside a few megabytes.
 const MAX_FILE_BYTES: u64 = 16 << 20;
@@ -101,8 +102,17 @@ impl AutomixMemory {
         if entry.bytes != bytes {
             return None;
         }
+        // A day's move is worth a save, so LRU order survives a restart.
+        if now.saturating_sub(entry.used) >= 86_400 {
+            self.revision += 1;
+        }
         entry.used = now;
         Some(entry.analyses.clone())
+    }
+
+    /// Bumps on every change worth saving, for callers to tell whether a call made one.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Stores `analyses` for `(key, bytes)`, merging same-size entries and evicting past `LIMIT`.
@@ -166,7 +176,8 @@ impl AutomixMemory {
     }
 }
 
-impl AutomixStore for Mutex<AutomixMemory> {
+#[cfg(test)]
+impl crate::audio::AutomixStore for Mutex<AutomixMemory> {
     fn get(&self, key: &str, bytes: u64) -> Option<AutomixAnalyses> {
         self.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -183,6 +194,21 @@ impl AutomixStore for Mutex<AutomixMemory> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hit_a_day_on_needs_saving_and_a_quick_one_does_not() {
+        let mut memory = AutomixMemory::default();
+        memory.keep_at(AutomixAnalyses::default(), "song", 100, 1_000);
+        memory.saved_up_to(memory.revision());
+        assert!(memory.analyses_at("song", 100, 1_000 + 86_399).is_some());
+        assert!(memory.unsaved().is_none());
+        assert!(
+            memory
+                .analyses_at("song", 100, 1_000 + 86_399 + 86_400)
+                .is_some()
+        );
+        assert!(memory.unsaved().is_some());
+    }
 
     #[test]
     fn keeps_analyses_per_file_and_drops_the_least_recently_used() {

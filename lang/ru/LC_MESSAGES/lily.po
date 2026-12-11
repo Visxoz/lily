@@ -82,9 +82,6 @@ msgstr "Коррекции берутся из AutoEq, где их рассчи�
 msgid "Share lyrics"
 msgstr "Поделиться текстом"
 
-msgid "Pick up to five lines"
-msgstr "Выберите до пяти строк"
-
 msgid "Copy"
 msgstr "Копировать"
 
@@ -394,12 +391,6 @@ msgstr "Воспроизводит вашу музыку из этих папо�
 msgid "Add folder"
 msgstr "Добавить папку"
 
-msgid "Play your FLAC files"
-msgstr "Воспроизводить ваши файлы FLAC"
-
-msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr "Песни, которые есть в этих папках в формате FLAC, воспроизводятся из них, а не с YouTube."
-
 msgid "Block AI music"
 msgstr "Блокировать ИИ-музыку"
 
@@ -411,9 +402,6 @@ msgstr "Заблокированные артисты"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
 msgstr "Их песни не воспроизводятся, если не выбрать их вручную. Заблокировать артиста можно в меню песни или артиста."
-
-msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr "Их песни не воспроизводятся, если не выбрать их вручную. Удалите артиста здесь, чтобы разблокировать его."
 
 msgid "Theme"
 msgstr "Тема"
@@ -450,12 +438,6 @@ msgstr "Сворачивать в область уведомлений"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "После закрытия окна музыка продолжает играть, а значок Lily в области уведомлений позволяет вернуть окно или выйти."
-
-msgid "Albums by artist"
-msgstr "Альбомы по артистам"
-
-msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
-msgstr "Упорядочивает альбомы в медиатеке по артисту, затем по названию, а не так, как их показывает YouTube Music."
 
 msgid "Animated artwork"
 msgstr "Анимированные обложки"
@@ -549,9 +531,6 @@ msgstr "Токен пользователя ListenBrainz"
 
 msgid "Discord Rich Presence"
 msgstr "Discord Rich Presence"
-
-msgid "Shows what you are listening to on Discord."
-msgstr "Показывает в Discord, что вы слушаете."
 
 msgid "Proxy"
 msgstr "Прокси"
@@ -735,8 +714,11 @@ msgstr "На очереди"
 msgid "Lyrics"
 msgstr "Текст"
 
-msgid "{} selected"
-msgstr "Выбрано: {}"
+msgid "{n} selected"
+msgid_plural "{n} selected"
+msgstr[0] "Выбрано: {n}"
+msgstr[1] "Выбрано: {n}"
+msgstr[2] "Выбрано: {n}"
 
 msgid "Queue  •  {n} song"
 msgid_plural "Queue  •  {n} songs"
@@ -1323,14 +1305,8 @@ msgstr "Не удалось отменить подписку: {}"
 msgid "Couldn't load your playlists: {}"
 msgstr "Не удалось загрузить плейлисты: {}"
 
-msgid "Already in “{}”"
-msgstr "Уже есть в плейлисте «{}»"
-
 msgid "Saved to “{}”"
 msgstr "Сохранено в плейлист «{}»"
-
-msgid "Couldn't save to “{}”: {}"
-msgstr "Не удалось сохранить в плейлист «{}»: {}"
 
 msgid "Already downloading"
 msgstr "Уже загружается"
@@ -2029,8 +2005,9 @@ msgstr "Как в приложении"
 msgid "Found no listening history in those files"
 msgstr "В этих файлах нет истории прослушивания"
 
-msgid "Friday"
-msgstr "Пятница"
+msgctxt "Friday"
+msgid "F"
+msgstr "П"
 
 msgid "From Spotify, Google Takeout or Last.fm."
 msgstr "Из Spotify, Google Takeout или Last.fm."
@@ -2107,8 +2084,9 @@ msgstr "Мар"
 msgid "Milestones"
 msgstr "Достижения"
 
-msgid "Monday"
-msgstr "Понедельник"
+msgctxt "Monday"
+msgid "M"
+msgstr "П"
 
 msgid "Most around {}"
 msgstr "Чаще всего около {}"
@@ -2209,8 +2187,9 @@ msgstr[2] "Удалено {n} дубликатов"
 msgid "Run again"
 msgstr "Запустить снова"
 
-msgid "Saturday"
-msgstr "Суббота"
+msgctxt "Saturday"
+msgid "S"
+msgstr "С"
 
 msgid "Saved on this PC"
 msgstr "Сохранено на этом компьютере"
@@ -2272,10 +2251,8 @@ msgstr "Хранилище"
 msgid "Streaming"
 msgstr "Потоковое воспроизведение"
 
-msgid "Sunday"
-msgstr "Воскресенье"
-
-msgid "T"
+msgctxt "Sunday"
+msgid "S"
 msgstr "В"
 
 msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
@@ -2287,6 +2264,63 @@ msgstr "Проверить"
 msgid "Testing…"
 msgstr "Проверка…"
 
+msgid "Stream client {}"
+msgstr "Клиент потока {}"
+
+msgid "Premium player"
+msgstr "Плеер Premium"
+
+msgid "Better Lyrics' hub"
+msgstr "Хаб Better Lyrics"
+
+msgid "No internet connection."
+msgstr "Нет подключения к интернету."
+
+msgid "It failed."
+msgstr "Не удалось."
+
+msgid "Reached YouTube."
+msgstr "YouTube доступен."
+
+msgid "YouTube returned an error."
+msgstr "YouTube вернул ошибку."
+
+msgid "YouTube stopped sending the stream."
+msgstr "YouTube перестал отправлять поток."
+
+msgid "YouTube cut the stream off past 1 MB."
+msgstr "YouTube оборвал поток после 1 МБ."
+
+msgid "Gave a stream that downloads."
+msgstr "Выдал поток, который скачивается."
+
+msgid "Unknown stream client."
+msgstr "Неизвестный клиент потока."
+
+msgid "Could not prepare YouTube's player."
+msgstr "Не удалось подготовить плеер YouTube."
+
+msgid "YouTube's player didn't unscramble a test URL."
+msgstr "Плеер YouTube не расшифровал тестовый URL."
+
+msgid "Unscrambles YouTube's streams, as Premium needs."
+msgstr "Расшифровывает потоки YouTube, как нужно для Premium."
+
+msgid "Answers with lyrics."
+msgstr "Отвечает текстами песен."
+
+msgid "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
+msgstr "Хаб ответил без текстов, поэтому пока тексты берутся с других сайтов."
+
+msgid "The hub didn't answer, so lyrics come from the other sites meanwhile."
+msgstr "Хаб не ответил, поэтому пока тексты берутся с других сайтов."
+
+msgid "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
+msgstr "Хаб попросил Lily немного подождать, поэтому пока тексты берутся с других сайтов."
+
+msgid "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile."
+msgstr "Проверка Cloudflare для хаба в последнее время не проходит, поэтому пока тексты берутся с других сайтов."
+
 msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
 msgstr "Проверяет потоки YouTube, плеер Premium и хаб текстов с этого компьютера, чтобы приложить результаты к отчету об ошибке."
 
@@ -2295,6 +2329,12 @@ msgstr "Это не файл песни."
 
 msgid "The file is empty."
 msgstr "Файл пуст."
+
+msgid "That file has no usable name."
+msgstr "У этого файла нет подходящего имени."
+
+msgid "Sign in to upload songs."
+msgstr "Войдите, чтобы загружать песни."
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
 msgstr "Их песни не воспроизводятся, если не выбрать их вручную. Разблокируйте артиста здесь, чтобы вернуть его."
@@ -2311,8 +2351,9 @@ msgstr "Они не воспроизводятся, если не выбрать
 msgid "This playlist isn't on this PC."
 msgstr "Этого плейлиста нет на этом компьютере."
 
-msgid "Thursday"
-msgstr "Четверг"
+msgctxt "Thursday"
+msgid "T"
+msgstr "Ч"
 
 msgid "Tone"
 msgstr "Звучание"
@@ -2326,8 +2367,9 @@ msgstr "Переходы"
 msgid "Troubleshooting"
 msgstr "Устранение неполадок"
 
-msgid "Tuesday"
-msgstr "Вторник"
+msgctxt "Tuesday"
+msgid "T"
+msgstr "В"
 
 msgid "Unblock"
 msgstr "Разблокировать"
@@ -2347,11 +2389,9 @@ msgstr "Загружено. Песни появятся, когда YouTube их
 msgid "Visit"
 msgstr "Открыть"
 
+msgctxt "Wednesday"
 msgid "W"
 msgstr "С"
-
-msgid "Wednesday"
-msgstr "Среда"
 
 msgid "Your longest run"
 msgstr "Самая длинная серия"

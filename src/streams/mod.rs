@@ -576,16 +576,14 @@ fn botguard_error(error: po_token::BotGuardError) -> FetchError {
     }
 }
 
-/// Signed-out `WEB_REMIX` player + concurrent BotGuard PO token, returning
-/// either an unscrambled `&pot=` URL or a SABR stream.
+/// Signed-out `WEB_REMIX` player + concurrent BotGuard PO token, always as a
+/// SABR stream at any bitrate.
 pub(crate) async fn resolve_token(
     video_id: &str,
     visitor_data: &str,
-    max_kbps: Option<u64>,
     itag: Option<u32>,
-    sabr_only: bool,
 ) -> Result<ResolvedStream, FetchError> {
-    resolve_token_inner(video_id, visitor_data, max_kbps, itag, sabr_only, true).await
+    resolve_token_inner(video_id, visitor_data, None, itag, true, true).await
 }
 
 async fn resolve_token_inner(

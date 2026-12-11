@@ -1,17 +1,20 @@
 //! On-device playlists and saved albums for when nobody's signed in.
 
-use std::{collections::HashSet, path::PathBuf, time::SystemTime};
+use std::{collections::HashSet, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LOCAL_LIBRARY_SAVES, ReadJsonError, data_dir, deserialize_each_vec, new_id, trimmed_name,
-    try_read_json_within,
+    LOCAL_LIBRARY_SAVES, data_dir, deserialize_each_vec,
+    files::{SaveHold, read_or_set_aside},
+    new_id, trimmed_name,
 };
 use crate::api::{Card, CardKind, PlaylistOption, Track};
 
 /// Far past any realistic local library file.
 const MOST_BYTES: u64 = 16 << 20;
+
+static KEEP_FILE: SaveHold = SaveHold::new();
 
 /// One local playlist kept on this PC, with each song stored once.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -92,22 +95,20 @@ impl LocalLibrary {
     }
 
     fn load_from(file: &std::path::Path) -> Self {
-        match try_read_json_within(file, MOST_BYTES) {
-            Ok(library) => return library,
-            Err(ReadJsonError::Io(_)) => return Self::default(),
-            Err(ReadJsonError::TooLarge | ReadJsonError::Invalid(_)) => {}
-        }
-        let secs = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |t| t.as_secs());
-        let _ = std::fs::rename(file, file.with_extension(format!("unreadable-{secs}.json")));
-        log::warn!("locals.json wouldn't read, so it was set aside");
-        Self::default()
+        let read = read_or_set_aside(file, MOST_BYTES, "locals.json");
+        // A later good read (sign-out loads again) lifts the hold.
+        KEEP_FILE.set(read.is_err());
+        read.unwrap_or_else(|e| {
+            log::warn!("locals.json could not be read ({e}); not saving over it");
+            None
+        })
+        .unwrap_or_default()
     }
 
     /// Saves atomically in ticket order; returns whether the write succeeded.
     pub fn save(&self, ticket: u64) -> bool {
-        LOCAL_LIBRARY_SAVES.save(ticket, &path(), self, "the local library")
+        KEEP_FILE.allows::<Self>(&path(), MOST_BYTES, "locals.json")
+            && LOCAL_LIBRARY_SAVES.save(ticket, &path(), self, "the local library")
     }
 
     pub fn playlists(&self) -> &[LocalPlaylist] {

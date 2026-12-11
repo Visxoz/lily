@@ -17,6 +17,7 @@ use url::Url;
 use crate::api::import::{ImportRow, MAX_ROWS};
 use crate::http::motion_allowed;
 use crate::motion::names::{Candidate, sure};
+use crate::proto;
 
 const PLAYER: &str = "https://open.spotify.com/";
 const SCRIPT_PREFIX: &str = "https://open.spotifycdn.com/cdn/build/web-player/web-player.";
@@ -466,10 +467,14 @@ impl Spotify {
                 .await?
                 .ok_or_else(|| Fail::Refused("Spotify's player script held no key.".into()))?
         };
-        if let Some(dir) = self.config_file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        crate::settings::save_json(&self.config_file, &config, "Spotify's player config");
+        let (file, saved) = (self.config_file.clone(), config.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            crate::settings::save_json(&file, &saved, "Spotify's player config");
+        })
+        .await;
         Ok(config)
     }
 }
@@ -1142,25 +1147,33 @@ fn totp(key: &[u8], unix_secs: u64) -> String {
 /// `EntityCanvazRequest`: an `Entity { entity_uri = 1 }` in field 1 for each
 /// track.
 fn canvas_request(uris: &[String]) -> Vec<u8> {
-    uris.iter()
-        .flat_map(|uri| field(1, &field(1, uri.as_bytes())))
-        .collect()
+    let (mut request, mut entity) = (Vec::new(), Vec::new());
+    for uri in uris {
+        entity.clear();
+        proto::push_bytes_field(&mut entity, 1, uri.as_bytes());
+        proto::push_bytes_field(&mut request, 1, &entity);
+    }
+    request
 }
 
 /// `EntityCanvazResponse`'s looping videos by track; None when it isn't
 /// protobuf. Spotify's 9:16 stills are passed over.
 fn canvases(response: &[u8]) -> Option<HashMap<String, Url>> {
     let mut found = HashMap::new();
-    for (number, value) in fields(response)? {
-        let (1, Wire::Bytes(canvas)) = (number, value) else {
+    for (number, value) in proto::parse_fields(response)? {
+        let (1, proto::Value::Bytes(canvas)) = (number, value) else {
             continue;
         };
         let (mut video, mut uri, mut kind) = (None, None, 0);
-        for field in fields(canvas)? {
+        for field in proto::parse_fields(canvas)? {
             match field {
-                (2, Wire::Bytes(bytes)) => video = Url::parse(&String::from_utf8_lossy(bytes)).ok(),
-                (4, Wire::Varint(value)) => kind = value,
-                (5, Wire::Bytes(bytes)) => uri = Some(String::from_utf8_lossy(bytes).into_owned()),
+                (2, proto::Value::Bytes(bytes)) => {
+                    video = Url::parse(&String::from_utf8_lossy(bytes)).ok();
+                }
+                (4, proto::Value::Varint(value)) => kind = value,
+                (5, proto::Value::Bytes(bytes)) => {
+                    uri = Some(String::from_utf8_lossy(bytes).into_owned());
+                }
                 _ => {}
             }
         }
@@ -1174,60 +1187,6 @@ fn canvases(response: &[u8]) -> Option<HashMap<String, Url>> {
         }
     }
     Some(found)
-}
-
-/// Just the protobuf Canvas needs; malformed or hostile bytes give None.
-enum Wire<'a> {
-    Varint(u64),
-    Bytes(&'a [u8]),
-}
-
-fn fields(message: &[u8]) -> Option<Vec<(u64, Wire<'_>)>> {
-    let mut fields = Vec::new();
-    let mut rest = message;
-    while !rest.is_empty() {
-        let key = varint(&mut rest)?;
-        match key & 7 {
-            0 => fields.push((key >> 3, Wire::Varint(varint(&mut rest)?))),
-            1 => rest = rest.get(8..)?,
-            5 => rest = rest.get(4..)?,
-            2 => {
-                let length = usize::try_from(varint(&mut rest)?).ok()?;
-                let (value, after) = rest.split_at_checked(length)?;
-                fields.push((key >> 3, Wire::Bytes(value)));
-                rest = after;
-            }
-            _ => return None,
-        }
-    }
-    Some(fields)
-}
-
-/// At most ten bytes, as a 64-bit value takes.
-fn varint(rest: &mut &[u8]) -> Option<u64> {
-    let mut value = 0;
-    for shift in (0..70).step_by(7) {
-        let (&byte, after) = rest.split_first()?;
-        *rest = after;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte < 0x80 {
-            return Some(value);
-        }
-    }
-    None
-}
-
-/// A length-delimited field, as every field Canvas is sent is.
-fn field(number: u8, value: &[u8]) -> Vec<u8> {
-    let mut data = vec![number << 3 | 2];
-    let mut length = value.len();
-    while length >= 0x80 {
-        data.push((length & 0x7f) as u8 | 0x80);
-        length >>= 7;
-    }
-    data.push(length as u8);
-    data.extend_from_slice(value);
-    data
 }
 
 #[cfg(test)]
@@ -1518,6 +1477,12 @@ mod tests {
         assert_eq!(canvas_request(&[uri.into()]), expected);
         // Lengths past 127 take two bytes.
         assert_eq!(field(1, &[0; 200])[..3], [0x0A, 0xC8, 0x01]);
+    }
+
+    fn field(number: u8, value: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        proto::push_bytes_field(&mut data, number.into(), value);
+        data
     }
 
     fn varint_field(number: u8, value: u8) -> Vec<u8> {

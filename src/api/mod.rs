@@ -32,7 +32,7 @@ pub use lyrics::with_known_duration;
 pub use model::*;
 pub use pages::{Chapter, Credit, Markers, Replays, chapter_at};
 pub use parse::locale::AlbumType;
-pub use upload_file::{UPLOAD_LIMIT, UPLOAD_TYPES};
+pub(crate) use upload_file::{check_upload_size, check_upload_type};
 
 /// Longest playlist loaded in one go.
 const PLAYLIST_LIMIT: usize = 500;

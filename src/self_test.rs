@@ -12,6 +12,7 @@ use time::{OffsetDateTime, UtcOffset};
 use crate::{
     api::{Api, ArtistRef, Track, lyrics},
     http::FetchError,
+    i18n::tr_noop,
     streams::ResolvedStream,
 };
 
@@ -68,10 +69,10 @@ impl Probe {
 
     pub fn title(&self) -> String {
         match self {
-            Self::Network => "Network".to_owned(),
+            Self::Network => tr_noop!("Network").to_owned(),
             Self::Client(name) => format!("Stream client {name}"),
-            Self::PremiumPlayer => "Premium player".to_owned(),
-            Self::LyricsHub => "Better Lyrics' hub".to_owned(),
+            Self::PremiumPlayer => tr_noop!("Premium player").to_owned(),
+            Self::LyricsHub => tr_noop!("Better Lyrics' hub").to_owned(),
         }
     }
 }
@@ -222,9 +223,9 @@ pub fn failure_from_fetch(error: &FetchError) -> Outcome {
     Outcome {
         passed: false,
         summary: if error.offline {
-            "No internet connection.".to_owned()
+            tr_noop!("No internet connection.").to_owned()
         } else {
-            "It failed.".to_owned()
+            tr_noop!("It failed.").to_owned()
         },
         detail,
         elapsed_ms: 0,
@@ -267,7 +268,7 @@ where
             probe,
             Outcome {
                 passed: false,
-                summary: "It failed.".to_owned(),
+                summary: tr_noop!("It failed.").to_owned(),
                 detail: "probe panicked".to_owned(),
                 elapsed_ms: 0,
             },
@@ -313,9 +314,9 @@ pub async fn probe_network() -> Outcome {
             Outcome {
                 passed,
                 summary: if passed {
-                    "Reached YouTube.".to_owned()
+                    tr_noop!("Reached YouTube.").to_owned()
                 } else {
-                    "YouTube returned an error.".to_owned()
+                    tr_noop!("YouTube returned an error.").to_owned()
                 },
                 detail: format!("{status}{proxy}"),
                 elapsed_ms: 0,
@@ -373,7 +374,7 @@ pub async fn probe_resolved_stream(stream: &ResolvedStream) -> Outcome {
     if let Err(e) = fetch_range(stream, 0).await {
         return Outcome {
             passed: false,
-            summary: "YouTube stopped sending the stream.".to_owned(),
+            summary: tr_noop!("YouTube stopped sending the stream.").to_owned(),
             detail: format!("at 0 B: {e}"),
             elapsed_ms: 0,
         };
@@ -382,7 +383,7 @@ pub async fn probe_resolved_stream(stream: &ResolvedStream) -> Outcome {
     if deep && let Err(e) = fetch_range(stream, CUT_OFF_POINT).await {
         return Outcome {
             passed: false,
-            summary: "YouTube cut the stream off past 1 MB.".to_owned(),
+            summary: tr_noop!("YouTube cut the stream off past 1 MB.").to_owned(),
             detail: format!("itag {}, past 1 MB: {e}", stream.itag),
             elapsed_ms: 0,
         };
@@ -401,7 +402,7 @@ pub async fn probe_resolved_stream(stream: &ResolvedStream) -> Outcome {
     }
     Outcome {
         passed: true,
-        summary: "Gave a stream that downloads.".to_owned(),
+        summary: tr_noop!("Gave a stream that downloads.").to_owned(),
         detail,
         elapsed_ms: 0,
     }
@@ -412,7 +413,7 @@ async fn probe_client(api: &Api, name: &str) -> Outcome {
     let Some(client) = crate::streams::CLIENTS.iter().find(|c| c.name == name) else {
         return Outcome {
             passed: false,
-            summary: "Unknown stream client.".to_owned(),
+            summary: tr_noop!("Unknown stream client.").to_owned(),
             detail: name.to_owned(),
             elapsed_ms: 0,
         };
@@ -430,7 +431,7 @@ async fn probe_client(api: &Api, name: &str) -> Outcome {
 fn player_failure(error: impl fmt::Display) -> Outcome {
     Outcome {
         passed: false,
-        summary: "Could not prepare YouTube's player.".to_owned(),
+        summary: tr_noop!("Could not prepare YouTube's player.").to_owned(),
         detail: sanitise(&error.to_string()),
         elapsed_ms: 0,
     }
@@ -450,7 +451,8 @@ pub async fn probe_premium_player() -> Outcome {
                 Ok(Err(e)) => {
                     return Outcome {
                         passed: false,
-                        summary: "YouTube's player didn't unscramble a test URL.".to_owned(),
+                        summary: tr_noop!("YouTube's player didn't unscramble a test URL.")
+                            .to_owned(),
                         detail: sanitise(&e),
                         elapsed_ms: 0,
                     };
@@ -463,7 +465,7 @@ pub async fn probe_premium_player() -> Outcome {
             Err(crate::streams::premium::LoadError::Unreadable(e)) => {
                 return Outcome {
                     passed: false,
-                    summary: "YouTube's player didn't unscramble a test URL.".to_owned(),
+                    summary: tr_noop!("YouTube's player didn't unscramble a test URL.").to_owned(),
                     detail: sanitise(&e),
                     elapsed_ms: 0,
                 };
@@ -473,7 +475,7 @@ pub async fn probe_premium_player() -> Outcome {
     };
     Outcome {
         passed: true,
-        summary: "Unscrambles YouTube's streams, as Premium needs.".to_owned(),
+        summary: tr_noop!("Unscrambles YouTube's streams, as Premium needs.").to_owned(),
         detail: format!("player {}, sts {}", player.id, player.sts),
         elapsed_ms: 0,
     }
@@ -486,23 +488,26 @@ fn hub_outcome(found: Option<Vec<String>>) -> Outcome {
             providers.dedup();
             Outcome {
                 passed: true,
-                summary: "Answers with lyrics.".to_owned(),
+                summary: tr_noop!("Answers with lyrics.").to_owned(),
                 detail: providers.join(" "),
                 elapsed_ms: 0,
             }
         }
         Some(_) => Outcome {
             passed: false,
-            summary:
+            summary: tr_noop!(
                 "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
-                    .to_owned(),
+            )
+            .to_owned(),
             detail: "no lyrics".to_owned(),
             elapsed_ms: 0,
         },
         None => Outcome {
             passed: false,
-            summary: "The hub didn't answer, so lyrics come from the other sites meanwhile."
-                .to_owned(),
+            summary: tr_noop!(
+                "The hub didn't answer, so lyrics come from the other sites meanwhile."
+            )
+            .to_owned(),
             detail: "no answer".to_owned(),
             elapsed_ms: 0,
         },
@@ -518,9 +523,10 @@ where
     if crate::http::held(lyrics::hub::HOST) {
         return Outcome {
             passed: false,
-            summary:
+            summary: tr_noop!(
                 "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
-                    .to_owned(),
+            )
+            .to_owned(),
             detail: "held".to_owned(),
             elapsed_ms: 0,
         };
@@ -528,7 +534,7 @@ where
     if !lyrics::hub::has_pass() {
         return Outcome {
             passed: false,
-            summary: "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile.".to_owned(),
+            summary: tr_noop!("Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile.").to_owned(),
             detail: "no pass".to_owned(),
             elapsed_ms: 0,
         };

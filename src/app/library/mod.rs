@@ -20,11 +20,12 @@ use super::{App, browse::actions::find_song, state::PageStamp};
 use crate::{
     Api as ApiGlobal, PageHeaderState, PlaylistChoice, PlaylistPickerExtras,
     api::{
-        self, Card, CardKind, Header, LibraryList, LibrarySort, More, Page, PlaylistOption, Rating,
-        Route, Section, Track,
+        self, Card, Header, LibraryList, LibrarySort, More, Page, PlaylistOption, Rating, Route,
+        Section, Track,
     },
     i18n::{self, tr, trn},
 };
+use local_library::created_playlist_card;
 
 #[derive(Default)]
 struct PickerSession {
@@ -142,30 +143,20 @@ fn library_card_for(route: &Route, header: &Header) -> Option<Card> {
     Some(card)
 }
 
-fn list_card_kind(list: LibraryList) -> Option<CardKind> {
-    match list {
-        LibraryList::Playlists => Some(CardKind::Playlist),
-        LibraryList::Albums => Some(CardKind::Album),
-        LibraryList::Artists => Some(CardKind::Artist),
-        LibraryList::Podcasts => Some(CardKind::Podcast),
-        LibraryList::Songs => None,
-    }
-}
-
 fn shelf_matches(section: &Section, list: LibraryList) -> bool {
     let Section::Cards { title, cards, .. } = section else {
         return false;
     };
     cards
         .first()
-        .is_some_and(|c| Some(c.kind) == list_card_kind(list))
+        .is_some_and(|c| Some(c.kind) == list.card_kind())
         || title == list.title()
 }
 
 fn shelf_has_more(more: Option<&More>, list: LibraryList) -> bool {
     matches!(
         more,
-        Some(More::Library(rest)) if rest.iter().any(|(k, _)| Some(*k) == list_card_kind(list))
+        Some(More::Library(rest)) if rest.iter().any(|(k, _)| Some(*k) == list.card_kind())
     )
 }
 
@@ -769,14 +760,7 @@ impl App {
                 if app.state.borrow().account != account {
                     return;
                 }
-                let card = Card {
-                    kind: CardKind::Playlist,
-                    id: created.id.clone(),
-                    title: title.clone(),
-                    subtitle: tr!("Playlist \u{2022} {}", api::songs(0)),
-                    thumb: None,
-                    track: None,
-                };
+                let card = created_playlist_card(created.id.clone(), title.clone(), 0, None);
                 app.add_created_playlist_card(card);
                 app.insert_picker_playlist(generation, created.id, title);
             },
@@ -865,10 +849,10 @@ impl App {
             self.edit_local_library(|lib| {
                 let mut changed = false;
                 for playlist in &to_add {
-                    changed |= local_library::add_tracks(lib, &playlist.id, tracks.clone());
+                    changed |= lib.add(&playlist.id, tracks.clone());
                 }
                 for playlist in &to_remove {
-                    changed |= local_library::remove_tracks(lib, &playlist.id, &ids);
+                    changed |= lib.remove(&playlist.id, &ids);
                 }
                 ((), changed)
             });
@@ -979,6 +963,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::CardKind;
 
     fn option(id: &str, title: &str, contains: bool) -> PlaylistOption {
         PlaylistOption {

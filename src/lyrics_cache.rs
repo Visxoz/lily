@@ -1,8 +1,12 @@
 //! Disk LRU cache for fetched song lyrics so replays skip network lookups.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -18,6 +22,8 @@ const MAX_FILE_BYTES: u64 = 4 << 20;
 const PRUNE_EVERY: u64 = 20;
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+/// Songs whose lyrics were dropped, with the generation they were dropped at.
+static REMOVED: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 static WRITES_SINCE_PRUNE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,7 +47,7 @@ fn path_in(base: &Path, id: &str) -> Option<PathBuf> {
     api::is_video_id(id).then(|| base.join(format!("{id}.json")))
 }
 
-/// Snapshot generation before a lyrics fetch so stale writes after `clear()` are dropped.
+/// Snapshot generation before a lyrics fetch, so a write for a song `remove`d since is dropped.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
@@ -78,12 +84,25 @@ fn get_in(base: &Path, id: &str, now: u64) -> Option<CachedLyrics> {
     Some(entry)
 }
 
-/// Persists `lyrics` for `id` if `expected_gen` still matches, pruning past `MAX_ENTRIES`.
+/// Persists `lyrics` for `id` unless it was removed after `expected_gen`, pruning
+/// past `MAX_ENTRIES`.
 pub fn put(id: &str, lyrics: &[api::Lyrics], whole: bool, expected_gen: u64) {
-    if GENERATION.load(Ordering::Acquire) != expected_gen {
+    put_unless_removed(&dir(), id, lyrics, whole, expected_gen);
+}
+
+fn put_unless_removed(
+    base: &Path,
+    id: &str,
+    lyrics: &[api::Lyrics],
+    whole: bool,
+    expected_gen: u64,
+) {
+    // Held through the write so a `remove` can't land between the check and the file.
+    let removed = REMOVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if removed.get(id).is_some_and(|&at| at > expected_gen) {
         return;
     }
-    put_in(&dir(), id, lyrics, whole, unix_now(), MAX_ENTRIES);
+    put_in(base, id, lyrics, whole, unix_now(), MAX_ENTRIES);
 }
 
 fn put_in(
@@ -117,10 +136,18 @@ fn put_in(
     }
 }
 
-/// Removes any cached lyrics file for `id` and bumps generation so stale writes drop.
+/// Removes any cached lyrics file for `id`, dropping writes for it already in flight.
 pub fn remove(id: &str) {
-    GENERATION.fetch_add(1, Ordering::AcqRel);
-    if let Some(path) = path_in(&dir(), id) {
+    remove_in(&dir(), id);
+}
+
+fn remove_in(base: &Path, id: &str) {
+    let mut removed = REMOVED.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    // Only a fetch still in flight needs its entry, so the last few hundred do.
+    removed.retain(|_, &mut was| at - was < 256);
+    removed.insert(id.to_owned(), at);
+    if let Some(path) = path_in(base, id) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -144,28 +171,9 @@ fn sweep_in(base: &Path, max_entries: usize) {
 }
 
 fn prune_in(base: &Path, max_entries: usize) {
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                return None;
-            }
-            let modified = e.metadata().ok()?.modified().ok()?;
-            Some((modified, path))
-        })
-        .collect();
-    if files.len() <= max_entries {
-        return;
-    }
-    files.sort_unstable_by_key(|(modified, _)| *modified);
-    let excess = files.len() - max_entries;
-    for (_, path) in files.into_iter().take(excess) {
-        let _ = std::fs::remove_file(path);
-    }
+    settings::prune_count(base, max_entries, |path| {
+        path.extension().is_some_and(|e| e == "json")
+    });
 }
 
 #[cfg(test)]
@@ -207,6 +215,22 @@ mod tests {
             10,
         );
         assert!(get_in(&dir, "9bZkp7q19f0", now).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removing_one_song_drops_only_its_writes_in_flight() {
+        let dir = temp_dir("remove");
+        let hit = vec![api::Lyrics::plain("Hello", "Source: YouTube".into())];
+        let before = generation();
+        remove_in(&dir, "rmvdsongaaa");
+        put_unless_removed(&dir, "rmvdsongaaa", &hit, true, before);
+        put_unless_removed(&dir, "keptsongbbb", &hit, true, before);
+        assert!(!dir.join("rmvdsongaaa.json").exists());
+        assert!(dir.join("keptsongbbb.json").exists());
+        // A fetch started after the report still saves.
+        put_unless_removed(&dir, "rmvdsongaaa", &hit, true, generation());
+        assert!(dir.join("rmvdsongaaa.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

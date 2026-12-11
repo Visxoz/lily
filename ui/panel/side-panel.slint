@@ -50,6 +50,9 @@ export component ChapterList inherits Rectangle {
             property <bool> is-current: i == root.current;
             height: 48px;
             mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: chapter.title;
+            accessible-action-default => { root.chapter-clicked(i); }
             clicked => { root.chapter-clicked(i); }
 
             Rectangle {
@@ -212,7 +215,7 @@ export component SidePanel inherits Rectangle {
                     spacing: 14px;
                     Text {
                         text: root.queue.length == 0 ? ""
-                            : root.queue-selected > 0 ? @tr("{} selected", root.queue-selected)
+                            : root.queue-selected > 0 ? @tr("{n} selected" | "{n} selected" % root.queue-selected)
                             : @tr("Queue  •  {n} song" | "Queue  •  {n} songs" % root.queue.length);
                         overflow: elide;
                         vertical-alignment: center;

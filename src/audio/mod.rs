@@ -19,7 +19,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
         mpsc::{self, Sender},
     },
@@ -213,6 +213,8 @@ enum Command {
     UpdateNextSung(Sung),
     // Drops idle audio device stream, beat model, and scratch buffers when paused or stopped.
     TrimIdle,
+    /// Wakes the engine from a long wait to see `Shared::device_lost`.
+    Wake,
 }
 
 /// Empties a download slot and cancels what it held, once the slot's lock
@@ -293,6 +295,8 @@ struct Shared {
     device: Mutex<Option<String>>,
     // Keeps the active beat tracker so callers can detach and retire it off-thread.
     beat_tracker: Mutex<Option<Arc<dyn BeatTracking>>>,
+    /// The players' sender, weak so the engine still ends when they all drop.
+    wake: Weak<Sender<Command>>,
 }
 
 impl Default for Shared {
@@ -314,6 +318,7 @@ impl Default for Shared {
             next_download: Mutex::new(None),
             device: Mutex::new(None),
             beat_tracker: Mutex::new(None),
+            wake: Weak::new(),
         }
     }
 }
@@ -348,14 +353,18 @@ impl Shared {
 
 #[derive(Clone)]
 pub struct Player {
-    tx: Sender<Command>,
+    tx: Arc<Sender<Command>>,
     shared: Arc<Shared>,
 }
 
 impl Player {
     pub fn spawn(on_event: impl Fn(PlayerEvent) + Send + 'static) -> Self {
-        let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel();
+        let tx = Arc::new(tx);
+        let shared = Arc::new(Shared {
+            wake: Arc::downgrade(&tx),
+            ..Shared::default()
+        });
         let engine_shared = Arc::clone(&shared);
         thread::Builder::new()
             .name("audio-engine".into())
@@ -697,7 +706,7 @@ mod tests {
 
         let (tx, rx) = mpsc::channel();
         let player = Player {
-            tx,
+            tx: Arc::new(tx),
             shared: Arc::new(Shared::default()),
         };
         let spy = Arc::new(SpyTracker {

@@ -23,7 +23,7 @@ const ALLOWED_DOMAINS: &[&str] = &[
     // Built-in artwork, such as Liked music's.
     "gstatic.com",
 ];
-const MAX_REDIRECTS: usize = 10;
+pub(crate) const MAX_REDIRECTS: usize = 10;
 // Drop idle sockets after 75s so unused connections don't linger forever.
 const POOL_IDLE: Duration = Duration::from_secs(75);
 const POOL_MAX_IDLE: usize = 2;
@@ -520,8 +520,7 @@ pub async fn botguard_script(
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(FetchError::from)?;
-    let bytes = body(response, limit).await.map_err(FetchError::from)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    read_text(response, limit).await
 }
 
 /// Replaces or appends `name=raw_value` on a raw URL without re-encoding signed params.
@@ -585,8 +584,8 @@ pub fn percent_encode(text: &str) -> String {
     out
 }
 
-/// Decodes `%XX` escapes (and `+` as space when `plus_space` is true).
-pub fn percent_decode(text: &str, plus_space: bool) -> String {
+/// Decodes `%XX` escapes, leaving `+` as it is.
+pub fn percent_decode(text: &str) -> String {
     let mut out = Vec::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -599,11 +598,7 @@ pub fn percent_decode(text: &str, plus_space: bool) -> String {
             i += 3;
             continue;
         }
-        out.push(if plus_space && bytes[i] == b'+' {
-            b' '
-        } else {
-            bytes[i]
-        });
+        out.push(bytes[i]);
         i += 1;
     }
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
@@ -709,29 +704,37 @@ fn is_offline(error: &reqwest::Error) -> bool {
 /// Sends `request` and reads its answer as text, failing on an error status.
 /// Errors start with `what` and leave out the URL, as premium.log keeps none.
 pub async fn text(request: reqwest::RequestBuilder, what: &str) -> Result<String, FetchError> {
-    let fail = |e: reqwest::Error| {
-        let error = FetchError::from(e);
-        FetchError {
-            message: format!("{what}: {error}"),
-            ..error
-        }
+    let fail = |error: FetchError| FetchError {
+        message: format!("{what}: {error}"),
+        ..error
     };
-    request
+    let response = request
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(fail)?
-        .text()
-        .await
-        .map_err(fail)
+        .map_err(|e| fail(e.into()))?;
+    // Roomy for the ~3 MB player JS.
+    read_text(response, 16 << 20).await.map_err(fail)
+}
+
+/// A response's body as text, refused past `limit` bytes.
+pub async fn read_text(response: reqwest::Response, limit: usize) -> Result<String, FetchError> {
+    let bytes = fetch_body(response, limit).await?;
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// A response's body, refused past `limit` bytes so a hostile answer can't
 /// fill the memory.
 pub async fn body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    fetch_body(response, limit).await.map_err(|e| e.message)
+}
+
+// `body`, keeping reqwest's offline flag.
+async fn fetch_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, FetchError> {
     let expected = response.content_length().unwrap_or(0).min(limit as u64);
     let mut bytes = Vec::with_capacity(expected as usize);
-    each_chunk(response, limit, |chunk| {
+    read_chunks(response, limit, |chunk| {
         bytes.extend_from_slice(chunk);
         Ok(())
     })
@@ -742,23 +745,32 @@ pub async fn body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, 
 /// Hands `take` the body a chunk at a time, failing past `limit` bytes; one
 /// said to be larger isn't downloaded at all.
 pub async fn each_chunk(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
     mut take: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
-    const TOO_LARGE: &str = "the answer was far too large";
+    read_chunks(response, limit, |chunk| {
+        take(chunk).map_err(FetchError::from)
+    })
+    .await
+    .map_err(|e| e.message)
+}
+
+// `each_chunk`, keeping reqwest's offline flag.
+async fn read_chunks(
+    mut response: reqwest::Response,
+    limit: usize,
+    mut take: impl FnMut(&[u8]) -> Result<(), FetchError>,
+) -> Result<(), FetchError> {
+    let too_large = || FetchError::from("the answer was far too large");
     if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(TOO_LARGE.to_owned());
+        return Err(too_large());
     }
     let mut total = 0;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| e.without_url().to_string())?
-    {
+    while let Some(chunk) = response.chunk().await? {
         total += chunk.len();
         if total > limit {
-            return Err(TOO_LARGE.to_owned());
+            return Err(too_large());
         }
         take(&chunk)?;
     }
@@ -796,7 +808,7 @@ pub async fn conditional_get(
         return Ok(ConditionalReply::NotModified { etag: reply_etag });
     }
     let response = response.error_for_status().map_err(FetchError::from)?;
-    let bytes = body(response, limit).await.map_err(FetchError::from)?;
+    let bytes = fetch_body(response, limit).await?;
     Ok(ConditionalReply::Modified {
         bytes,
         etag: reply_etag,
@@ -878,6 +890,11 @@ where
     run_on(&runtime_handle(), fut)
 }
 
+// Not `Interrupted`, which std's `read_to_end` retries forever.
+fn runtime_stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "HTTP runtime stopped")
+}
+
 // Makes a status-less reqwest error without touching Tokio when the runtime stops mid-call.
 fn runtime_stopped_error() -> reqwest::Error {
     struct StoppedBody(bool);
@@ -892,10 +909,7 @@ fn runtime_stopped_error() -> reqwest::Error {
         ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, io::Error>>> {
             if self.0 {
                 self.0 = false;
-                std::task::Poll::Ready(Some(Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "HTTP runtime stopped",
-                ))))
+                std::task::Poll::Ready(Some(Err(runtime_stopped())))
             } else {
                 std::task::Poll::Ready(None)
             }
@@ -989,10 +1003,7 @@ impl Read for SyncResponse {
         }
         while self.chunk.is_empty() {
             let Some(mut resp) = self.inner.take() else {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "HTTP runtime stopped",
-                ));
+                return Err(runtime_stopped());
             };
             match run_on_runtime(async move {
                 let res = resp.chunk().await;
@@ -1010,12 +1021,7 @@ impl Read for SyncResponse {
                     self.inner = Some(resp);
                     return Err(io::Error::other(e.without_url()));
                 }
-                Err(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "HTTP runtime stopped",
-                    ));
-                }
+                Err(_) => return Err(runtime_stopped()),
             }
         }
         let n = self.chunk.len().min(buf.len());
@@ -1390,6 +1396,13 @@ mod tests {
         let err = runtime_stopped_error();
         assert_eq!(err.status(), None);
         assert!(!err.is_builder());
+
+        // `read_to_end` would spin for ever on an `Interrupted` here.
+        let mut stopped = SyncResponse {
+            inner: None,
+            chunk: Bytes::new(),
+        };
+        assert!(stopped.read_to_end(&mut Vec::new()).is_err());
 
         // Fallback runtime drives real timers when called outside Tokio.
         block_on(async {

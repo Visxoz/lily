@@ -1,6 +1,9 @@
 //! The sample queue the output device drains, and the device callback.
 
-use std::{collections::VecDeque, sync::atomic::Ordering};
+use std::{
+    collections::VecDeque,
+    sync::{PoisonError, atomic::Ordering},
+};
 
 use super::{Shared, engine::Stretch, eq::Equaliser, reverb, stereo::Stereo};
 
@@ -157,7 +160,9 @@ impl Output {
 /// Device callback: drains the queue, fading out into silence while paused.
 pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
     let paused = shared.paused.load(Ordering::Relaxed);
-    let mut output = shared.output.lock().unwrap();
+    // Blocks rather than try_lock: other holders take microseconds, and a skipped
+    // callback would be an audible gap. A poisoned lock still plays.
+    let mut output = shared.output.lock().unwrap_or_else(PoisonError::into_inner);
     // Faded out while paused, nothing is drained, though a reverb rings out.
     let silenced = paused && output.gain == 0.0;
     let channels = output.channels.max(1);
@@ -279,6 +284,7 @@ mod tests {
             next_download: Mutex::new(None),
             device: Mutex::new(None),
             beat_tracker: Mutex::new(None),
+            wake: std::sync::Weak::new(),
         }
     }
 

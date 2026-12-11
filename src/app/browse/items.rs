@@ -17,15 +17,24 @@ pub(in crate::app) fn track_select_key(track: &Track) -> &str {
     track.set_video_id.as_deref().unwrap_or(&track.id)
 }
 
-fn build_track_item(
+/// An episode shows its show as the artist, leading to it, and its date as the album;
+/// fills episode progress, listened mark and multi-select state.
+pub(in crate::app) fn track_item_with(
     track: &Track,
     number: usize,
-    downloaded: bool,
-    episode_progress: f32,
-    listened: bool,
-    selected: bool,
+    downloads: &Downloads,
+    episodes: &Episodes,
+    selected_keys: &HashSet<String>,
 ) -> TrackItem {
     let episode = track.episode.as_deref();
+    let is_episode = track.is_episode();
+    let episode_progress = if is_episode {
+        episodes
+            .progress_with_duration(&track.id, track.duration)
+            .unwrap_or(-1.0)
+    } else {
+        -1.0
+    };
     TrackItem {
         id: s(&track.id),
         title: s(&track.title),
@@ -37,48 +46,15 @@ fn build_track_item(
         number: s(number.to_string()),
         has_artist: track.artist_page().is_some(),
         has_album: track.album_id().is_some(),
-        downloaded,
+        downloaded: downloads.contains(&track.id),
         local: track.is_local(),
         episode: episode.is_some(),
         radio: track.seeds_radio(),
         explicit: track.explicit,
         episode_progress,
-        listened,
-        selected,
+        listened: is_episode && episodes.is_listened(&track.id),
+        selected: selected_keys.contains(track_select_key(track)),
     }
-}
-
-/// An episode shows its show as the artist, leading to it, and its date as the album.
-pub(in crate::app) fn track_item(track: &Track, number: usize, downloaded: bool) -> TrackItem {
-    build_track_item(track, number, downloaded, -1.0, false, false)
-}
-
-/// Like `track_item`, filling episode progress, listened mark and multi-select state.
-pub(in crate::app) fn track_item_with(
-    track: &Track,
-    number: usize,
-    downloads: &Downloads,
-    episodes: &Episodes,
-    selected_keys: &HashSet<String>,
-) -> TrackItem {
-    let is_episode = track.is_episode();
-    let progress = if is_episode {
-        episodes
-            .progress_with_duration(&track.id, track.duration)
-            .unwrap_or(-1.0)
-    } else {
-        -1.0
-    };
-    let listened = is_episode && episodes.is_listened(&track.id);
-    let selected = selected_keys.contains(track_select_key(track));
-    build_track_item(
-        track,
-        number,
-        downloads.contains(&track.id),
-        progress,
-        listened,
-        selected,
-    )
 }
 
 fn track_number(track: &Track, index: usize, numbered: bool) -> usize {
@@ -86,24 +62,6 @@ fn track_number(track: &Track, index: usize, numbered: bool) -> usize {
         track.track_nr.map_or(index + 1, usize::from)
     } else {
         index + 1
-    }
-}
-
-pub(in crate::app) fn track_row(
-    track: &Track,
-    index: usize,
-    numbered: bool,
-    section: usize,
-    downloaded: bool,
-) -> RowItem {
-    RowItem {
-        kind: RowKind::Track,
-        track: track_item(track, track_number(track, index, numbered), downloaded),
-        numbered,
-        show_album: !numbered,
-        section: section as i32,
-        index: index as i32,
-        ..Default::default()
     }
 }
 

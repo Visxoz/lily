@@ -3,8 +3,6 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use slint::TimerMode;
-
 use super::{parse_prefetch_key, swap_prefetch_key, take_matching_handle};
 use crate::{api::Track, app::App, audio_cache::AudioCache, settings};
 
@@ -52,14 +50,14 @@ impl App {
                 state.downloads.contains(&picked.id),
             )
         };
-        let cached = AudioCache::default().ready_complete_ids();
+        let cache = AudioCache::default();
         let orig_local = track.is_local()
             || orig_dl
-            || cached.as_ref().is_some_and(|ids| ids.contains(&track.id))
+            || cache.is_ready_complete(&track.id)
             || self.has_own_flac(&track);
         let picked_local = picked.is_local()
             || picked_dl
-            || cached.as_ref().is_some_and(|ids| ids.contains(&picked.id))
+            || cache.is_ready_complete(&picked.id)
             || self.has_own_flac(&picked);
         if keep_original_offline(orig_local, picked_local, is_offline) {
             return track;
@@ -360,26 +358,19 @@ impl App {
     }
 
     fn save_song_versions_soon(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.song_versions_timer.start(
-            TimerMode::SingleShot,
-            SONG_VERSIONS_SAVE_AFTER,
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.save_song_versions_in_background();
-                }
-            },
-        );
+        self.after(&self.song_versions_timer, SONG_VERSIONS_SAVE_AFTER, |app| {
+            app.save_song_versions_in_background()
+        });
+    }
+
+    fn take_unsaved_song_versions(&self) -> Option<Vec<(String, Option<Track>)>> {
+        let mut state = self.state.borrow_mut();
+        std::mem::take(&mut state.song_versions_dirty).then(|| state.song_versions.snapshot())
     }
 
     fn save_song_versions_in_background(self: &Rc<Self>) {
-        let entries = {
-            let mut state = self.state.borrow_mut();
-            if !state.song_versions_dirty {
-                return;
-            }
-            state.song_versions_dirty = false;
-            state.song_versions.snapshot()
+        let Some(entries) = self.take_unsaved_song_versions() else {
+            return;
         };
         let ticket = settings::SONG_VERSIONS_SAVES.ticket();
         let save = self
@@ -395,13 +386,8 @@ impl App {
     /// Flushes any unsaved video-to-song mappings synchronously on exit.
     pub(in crate::app) fn save_song_versions_now(&self) {
         self.song_versions_timer.stop();
-        let entries = {
-            let mut state = self.state.borrow_mut();
-            if !state.song_versions_dirty {
-                return;
-            }
-            state.song_versions_dirty = false;
-            state.song_versions.snapshot()
+        let Some(entries) = self.take_unsaved_song_versions() else {
+            return;
         };
         settings::SongVersionsCache::save_entries(settings::SONG_VERSIONS_SAVES.ticket(), &entries);
     }

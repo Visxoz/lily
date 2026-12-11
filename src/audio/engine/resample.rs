@@ -9,6 +9,96 @@ const BETA: f64 = 9.0;
 /// Spent input frames kept before draining from the front so shifts stay rare.
 const SPENT: usize = 8_192;
 
+/// Kaiser-windowed sinc taps, DC-normalised, at `phases + 1` offsets for linear
+/// phase interpolation; shared by playback and the beat model's resampler.
+pub(super) struct Kernel {
+    phases: usize,
+    pub(super) half_width: usize,
+    pub(super) taps: usize,
+    /// `(phases + 1) * taps`, one row per phase.
+    table: Vec<f32>,
+    use_avx2: bool,
+}
+
+impl Kernel {
+    pub(super) fn new(phases: usize, beta: f64, half_width: usize, cutoff: f64) -> Self {
+        let taps = 2 * half_width;
+        let inv_i0 = 1.0 / bessel_i0(beta);
+        let half = half_width as f64;
+        let mut table = Vec::with_capacity((phases + 1) * taps);
+        let mut row = vec![0.0f64; taps];
+        for p in 0..=phases {
+            let frac = p as f64 / phases as f64;
+            let mut sum = 0.0;
+            for (j, slot) in row.iter_mut().enumerate() {
+                let d = (j as f64 + 1.0 - half) - frac;
+                let u = d / half;
+                let w = if u.abs() >= 1.0 {
+                    0.0
+                } else {
+                    bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) * inv_i0
+                };
+                let val = cutoff * sinc(cutoff * d) * w;
+                *slot = val;
+                sum += val;
+            }
+            let norm = if sum > 0.0 { 1.0 / sum } else { 1.0 };
+            for &val in &row {
+                table.push((val * norm) as f32);
+            }
+        }
+        Self {
+            phases,
+            half_width,
+            taps,
+            table,
+            use_avx2: has_avx2_fma(),
+        }
+    }
+
+    /// Rows, blend and buffer start for the output `frac` past `first + half_width - 1`,
+    /// clipped to `buffered` frames held from `base`; `None` if none overlap.
+    fn taps_at(
+        &self,
+        frac: f64,
+        first: isize,
+        base: usize,
+        buffered: usize,
+    ) -> Option<(&[f32], &[f32], f32, usize)> {
+        let phase = frac * self.phases as f64;
+        let row = (phase as usize).min(self.phases - 1);
+        let alpha = ((phase - row as f64) as f32).clamp(0.0, 1.0);
+        let base = base as isize;
+        let end = base + buffered as isize;
+        let lo = (base - first).clamp(0, self.taps as isize) as usize;
+        let hi = (end - first).clamp(lo as isize, self.taps as isize) as usize;
+        if hi == lo {
+            return None;
+        }
+        let start = (first + lo as isize - base) as usize;
+        let (row0, row1) = (row * self.taps, (row + 1) * self.taps);
+        let k0 = &self.table[row0 + lo..row0 + hi];
+        let k1 = &self.table[row1 + lo..row1 + hi];
+        Some((k0, k1, alpha, start))
+    }
+
+    /// One output from `buf`, which holds input frames from `base` on.
+    pub(super) fn mono(&self, frac: f64, first: isize, base: usize, buf: &[f32]) -> f32 {
+        self.taps_at(frac, first, base, buf.len())
+            .map_or(0.0, |(k0, k1, alpha, start)| {
+                dot_mono(k0, k1, alpha, &buf[start..start + k0.len()], self.use_avx2)
+            })
+    }
+
+    fn stereo(&self, frac: f64, first: isize, base: usize, l: &[f32], r: &[f32]) -> (f32, f32) {
+        self.taps_at(frac, first, base, l.len())
+            .map_or((0.0, 0.0), |(k0, k1, alpha, start)| {
+                let (l, r) = (&l[start..start + k0.len()], &r[start..start + k0.len()]);
+                dot_stereo(k0, k1, alpha, l, r, self.use_avx2)
+            })
+    }
+}
+
 /// Zero-delay mono or stereo polyphase resampler for cross-rate transitions.
 pub(super) struct PlaybackResampler {
     pub(super) source: u32,
@@ -17,17 +107,13 @@ pub(super) struct PlaybackResampler {
     inv_target: f64,
     step_whole: usize,
     step_rem: u32,
-    half_width: usize,
-    taps: usize,
-    /// `(PHASES + 1) * taps` DC-normalised kernel table for linear phase interpolation.
-    table: Vec<f32>,
+    kernel: Kernel,
     buf_l: Vec<f32>,
     buf_r: Vec<f32>,
     base: usize,
     pos_whole: usize,
     pos_rem: u32,
     ended: bool,
-    use_avx2: bool,
 }
 
 impl PlaybackResampler {
@@ -44,32 +130,8 @@ impl PlaybackResampler {
         let ratio = from / to;
         let cutoff = 0.96 * (to / from).min(1.0);
         let half_width = (24.0 * ratio.max(1.0)).ceil() as usize;
-        let taps = 2 * half_width;
-        let inv_i0 = 1.0 / bessel_i0(BETA);
-        let half = half_width as f64;
-
-        let mut table = Vec::with_capacity((PHASES + 1) * taps);
-        let mut row = vec![0.0f64; taps];
-        for p in 0..=PHASES {
-            let frac = p as f64 / PHASES as f64;
-            let mut sum = 0.0;
-            for (j, slot) in row.iter_mut().enumerate() {
-                let d = (j as f64 + 1.0 - half) - frac;
-                let u = d / half;
-                let w = if u.abs() >= 1.0 {
-                    0.0
-                } else {
-                    bessel_i0(BETA * (1.0 - u * u).max(0.0).sqrt()) * inv_i0
-                };
-                let val = cutoff * sinc(cutoff * d) * w;
-                *slot = val;
-                sum += val;
-            }
-            let norm = if sum > 0.0 { 1.0 / sum } else { 1.0 };
-            for &val in &row {
-                table.push((val * norm) as f32);
-            }
-        }
+        let kernel = Kernel::new(PHASES, BETA, half_width, cutoff);
+        let taps = kernel.taps;
 
         Some(Self {
             source,
@@ -78,9 +140,7 @@ impl PlaybackResampler {
             inv_target: 1.0 / to,
             step_whole: (source / target) as usize,
             step_rem: source % target,
-            half_width,
-            taps,
-            table,
+            kernel,
             buf_l: Vec::with_capacity(SPENT + taps),
             buf_r: if channels == 2 {
                 Vec::with_capacity(SPENT + taps)
@@ -91,7 +151,6 @@ impl PlaybackResampler {
             pos_whole: 0,
             pos_rem: 0,
             ended: false,
-            use_avx2: has_avx2_fma(),
         })
     }
 
@@ -121,8 +180,8 @@ impl PlaybackResampler {
         interleaved_out.reserve(approx_out * self.channels);
 
         let total = (self.base + self.buf_l.len()) as isize;
-        let half = self.half_width as isize;
-        let taps = self.taps as isize;
+        let half = self.kernel.half_width as isize;
+        let taps = self.kernel.taps as isize;
         loop {
             let first = self.pos_whole as isize + 1 - half;
             if first + taps > total {
@@ -150,7 +209,7 @@ impl PlaybackResampler {
             return;
         }
         let total = self.base + self.buf_l.len();
-        let half = self.half_width as isize;
+        let half = self.kernel.half_width as isize;
         while self.pos_whole < total {
             let first = self.pos_whole as isize + 1 - half;
             let frac = f64::from(self.pos_rem) * self.inv_target;
@@ -185,53 +244,18 @@ impl PlaybackResampler {
 
     #[inline]
     fn emit(&self, frac: f64, first: isize, out: &mut Vec<f32>) {
-        let phase = frac * PHASES as f64;
-        let row = (phase as usize).min(PHASES - 1);
-        let alpha = ((phase - row as f64) as f32).clamp(0.0, 1.0);
-
-        let base = self.base as isize;
-        let end = base + self.buf_l.len() as isize;
-        let lo = (base - first).clamp(0, self.taps as isize) as usize;
-        let hi = (end - first).clamp(lo as isize, self.taps as isize) as usize;
-        let len = hi - lo;
-        if len == 0 {
-            if self.channels == 1 {
-                out.push(0.0);
-            } else {
-                out.extend_from_slice(&[0.0, 0.0]);
-            }
-            return;
-        }
-
-        let start = (first + lo as isize - base) as usize;
-        let row0 = row * self.taps;
-        let row1 = (row + 1) * self.taps;
-        let k0 = &self.table[row0 + lo..row0 + hi];
-        let k1 = &self.table[row1 + lo..row1 + hi];
-        let l = &self.buf_l[start..start + len];
         if self.channels == 1 {
-            out.push(dot_mono(k0, k1, alpha, l, self.use_avx2));
+            out.push(self.kernel.mono(frac, first, self.base, &self.buf_l));
         } else {
-            let r = &self.buf_r[start..start + len];
-            let (sl, sr) = self.dot_stereo(k0, k1, alpha, l, r);
-            out.push(sl);
-            out.push(sr);
+            let (l, r) = self
+                .kernel
+                .stereo(frac, first, self.base, &self.buf_l, &self.buf_r);
+            out.extend_from_slice(&[l, r]);
         }
-    }
-
-    #[inline]
-    fn dot_stereo(&self, k0: &[f32], k1: &[f32], alpha: f32, l: &[f32], r: &[f32]) -> (f32, f32) {
-        #[cfg(target_arch = "x86_64")]
-        if self.use_avx2 {
-            // SAFETY: `use_avx2` verified AVX2 and FMA at runtime.
-            return unsafe { dot_stereo_avx2(k0, k1, alpha, l, r) };
-        }
-        let _ = self.use_avx2;
-        dot_stereo_scalar(k0, k1, alpha, l, r)
     }
 }
 
-pub(super) fn has_avx2_fma() -> bool {
+pub(crate) fn has_avx2_fma() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
@@ -242,15 +266,34 @@ pub(super) fn has_avx2_fma() -> bool {
     }
 }
 
+// `use_avx2` only ever comes from `has_avx2_fma()` in `Kernel::new`.
 #[inline]
-pub(super) fn dot_mono(k0: &[f32], k1: &[f32], alpha: f32, l: &[f32], use_avx2: bool) -> f32 {
+fn dot_mono(k0: &[f32], k1: &[f32], alpha: f32, l: &[f32], use_avx2: bool) -> f32 {
     #[cfg(target_arch = "x86_64")]
-    if use_avx2 && has_avx2_fma() {
-        // SAFETY: `has_avx2_fma()` verified AVX2 and FMA at runtime.
+    if use_avx2 {
+        // SAFETY: `use_avx2` is set only after `has_avx2_fma()` saw AVX2 and FMA.
         return unsafe { dot_mono_avx2(k0, k1, alpha, l) };
     }
     let _ = use_avx2;
     dot_mono_scalar(k0, k1, alpha, l)
+}
+
+#[inline]
+fn dot_stereo(
+    k0: &[f32],
+    k1: &[f32],
+    alpha: f32,
+    l: &[f32],
+    r: &[f32],
+    use_avx2: bool,
+) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    if use_avx2 {
+        // SAFETY: `use_avx2` is set only after `has_avx2_fma()` saw AVX2 and FMA.
+        return unsafe { dot_stereo_avx2(k0, k1, alpha, l, r) };
+    }
+    let _ = use_avx2;
+    dot_stereo_scalar(k0, k1, alpha, l, r)
 }
 
 fn dot_mono_scalar(k0: &[f32], k1: &[f32], alpha: f32, l: &[f32]) -> f32 {
@@ -337,7 +380,7 @@ unsafe fn dot_stereo_avx2(k0: &[f32], k1: &[f32], alpha: f32, l: &[f32], r: &[f3
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn hsum_f32x8_avx2(v: __m256) -> f32 {
+pub(crate) unsafe fn hsum_f32x8_avx2(v: __m256) -> f32 {
     let hi = _mm256_extractf128_ps::<1>(v);
     let lo = _mm256_castps256_ps128(v);
     let s4 = _mm_add_ps(lo, hi);
@@ -346,7 +389,7 @@ unsafe fn hsum_f32x8_avx2(v: __m256) -> f32 {
     _mm_cvtss_f32(s1)
 }
 
-pub(super) fn sinc(x: f64) -> f64 {
+fn sinc(x: f64) -> f64 {
     if x == 0.0 {
         1.0
     } else {
@@ -356,7 +399,7 @@ pub(super) fn sinc(x: f64) -> f64 {
 }
 
 /// Zeroth-order modified Bessel function of the first kind for Kaiser windows.
-pub(super) fn bessel_i0(x: f64) -> f64 {
+fn bessel_i0(x: f64) -> f64 {
     let mut sum = 1.0;
     let mut term = 1.0;
     let half_sq = 0.25 * x * x;
@@ -401,8 +444,9 @@ mod tests {
                     out_frames.abs_diff(expected) <= 1,
                     "{source}->{target} ch={channels}: got {out_frames}, want ~{expected}"
                 );
-                let margin = ((r.half_width + 2) as f64 * f64::from(target) / f64::from(source))
-                    .ceil() as usize;
+                let margin = ((r.kernel.half_width + 2) as f64 * f64::from(target)
+                    / f64::from(source))
+                .ceil() as usize;
                 for &s in &out[margin * channels..(out_frames - margin) * channels] {
                     assert!(
                         (s - 1.0).abs() < 1e-5,

@@ -33,11 +33,13 @@ impl App {
             state.sleep = sleep;
             was_end
         };
+        if !matches!(sleep, Some(Sleep::At(_))) {
+            self.sleep_timer.stop();
+        }
         match sleep {
             // Let the song end rather than run on.
             Some(Sleep::EndOfSong) => self.unqueue_next(),
-            // Counted down by the tick.
-            Some(Sleep::At(_)) => self.wake_tick(),
+            Some(Sleep::At(_)) => self.check_sleep(),
             Some(Sleep::Songs(_)) | None => {}
         }
         if was_end && sleep != Some(Sleep::EndOfSong) {
@@ -46,15 +48,17 @@ impl App {
         self.show_sleep(if sleep.is_some() { minutes } else { 0 });
     }
 
-    /// Every tick, which runs while it is set: shows the minutes left,
-    /// pausing once due.
-    pub(in crate::app) fn check_sleep(self: &Rc<Self>) {
+    /// Shows the minutes left and wakes again as they change, pausing once due.
+    fn check_sleep(self: &Rc<Self>) {
         let Some(Sleep::At(at)) = self.state.borrow().sleep else {
             return;
         };
         let left = at.saturating_duration_since(Instant::now());
         if !left.is_zero() {
             self.show_sleep(minutes_left(left));
+            self.after(&self.sleep_timer, until_next_minute(left), |app| {
+                app.check_sleep()
+            });
             return;
         }
         self.set_sleep(0);
@@ -153,6 +157,11 @@ fn minutes_left(left: Duration) -> i32 {
     i32::try_from(left.as_secs().div_ceil(60).max(1)).unwrap_or(i32::MAX)
 }
 
+/// Until the minutes shown drop by one, or the timer is due.
+fn until_next_minute(left: Duration) -> Duration {
+    left - Duration::from_secs(left.as_secs().saturating_sub(1) / 60 * 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +173,20 @@ mod tests {
         assert_eq!(minutes_left(secs(60)), 1);
         assert_eq!(minutes_left(secs(61)), 2);
         assert_eq!(minutes_left(secs(90 * 60)), 90);
+    }
+
+    #[test]
+    fn wakes_as_the_minutes_shown_change() {
+        let ms = Duration::from_millis;
+        assert_eq!(until_next_minute(ms(500)), ms(500));
+        assert_eq!(
+            until_next_minute(ms(60_500)),
+            ms(60_500),
+            "the last minute runs out"
+        );
+        assert_eq!(until_next_minute(ms(61_500)), ms(1_500));
+        let left = ms(90 * 60_000);
+        assert_eq!(minutes_left(left - until_next_minute(left)), 89);
     }
 
     #[test]

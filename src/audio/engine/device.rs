@@ -9,7 +9,7 @@ use std::{
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::Engine;
-use crate::audio::{PlayerEvent, output::fill};
+use crate::audio::{Command, PlayerEvent, output::fill};
 
 /// Long enough for the device to play out its buffer as silence.
 const PAUSE_AFTER: Duration = Duration::from_millis(250);
@@ -145,6 +145,10 @@ impl Engine {
                             | cpal::ErrorKind::HostUnavailable
                     ) {
                         lost.device_lost.store(true, Ordering::Relaxed);
+                        // The engine may be in its long steady wait.
+                        if let Some(tx) = lost.wake.upgrade() {
+                            let _ = tx.send(Command::Wake);
+                        }
                     }
                 },
                 None,

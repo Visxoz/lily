@@ -50,6 +50,9 @@ struct Pacing {
     upcoming_cap: Option<u64>,
     /// Demand floor raised before blocking reads so probes and seeks never stall.
     needed_byte: u64,
+    /// A long kept stream: once playing it fetches the rest flat out, so it
+    /// lands on disk and leaves RAM early instead of growing all song long.
+    eager: bool,
 }
 
 #[derive(Default)]
@@ -75,31 +78,14 @@ impl DerefMut for DownloadState {
 impl DownloadState {
     pub(super) fn wraps_before(&self) -> bool {
         !self.inner.window
-            && !(self.pacing.paced
-                && self.inner.total > SKIP_PREFIX_OVER
-                && self.inner.pos > SKIP_PREFIX_AFTER)
+            && (self.pacing.eager
+                || !(self.pacing.paced
+                    && self.inner.total > SKIP_PREFIX_OVER
+                    && self.inner.pos > SKIP_PREFIX_AFTER))
     }
 
     pub(super) fn next_range(&self) -> Option<u64> {
-        if self.inner.total == 0 {
-            return Some(self.inner.run_end(0));
-        }
-        if self.wraps_before() {
-            return self.inner.next_range();
-        }
-        let count = self.inner.total.div_ceil(CHUNK) as usize;
-        let from = ((self.inner.pos / CHUNK) as usize).min(count - 1);
-        let ahead = if self.inner.window {
-            (from + KEEP_AHEAD).min(count)
-        } else {
-            count
-        };
-        let missing = |&b: &usize| {
-            (self.inner.held(b) as u64) < (self.inner.total - b as u64 * CHUNK).min(CHUNK)
-        };
-        (from..ahead)
-            .find(missing)
-            .map(|b| b as u64 * CHUNK + self.inner.held(b) as u64)
+        self.inner.next_range(self.wraps_before())
     }
 
     pub(super) fn allowed_end(&self) -> u64 {
@@ -123,6 +109,9 @@ impl DownloadState {
             }
         } else if base < START_THRESHOLD {
             SECOND_RANGE_LEN
+        } else if self.pacing.eager && !self.inner.abandoned {
+            // Once every reader goes it's paced again, so the waits below can cancel it.
+            u64::MAX
         } else {
             base.saturating_add(PLAY_CUSHION)
         };
@@ -257,7 +246,7 @@ impl Download {
         keep: Option<Keep>,
         pacing: Pacing,
     ) -> Arc<Self> {
-        // Kept streams cache up to 64 MiB and immediately hand off to disk; non-kept window at 4 MiB.
+        // Kept streams up to 64 MiB stay whole to be written out; others window past 4 MiB.
         let limit = if keep.is_some() {
             KEPT_WINDOW_FROM
         } else {
@@ -275,7 +264,10 @@ impl Download {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
         state.window = window;
-        state.pacing = pacing;
+        state.pacing = Pacing {
+            eager: keep.is_some() && source.size > WINDOW_FROM,
+            ..pacing
+        };
         // `run` carries on after the bytes held. Taken, as the source is kept
         // for refreshes all song long.
         state.put(0, &std::mem::take(&mut source.head));
@@ -289,7 +281,7 @@ impl Download {
     }
 
     /// Starts a paced active stream download; with `keep`, written out once whole
-    /// unless windowed or prefix-skipped.
+    /// unless windowed.
     pub fn start(source: Source, refresh: Refresh, keep: Option<Keep>, paused: bool) -> Arc<Self> {
         Self::start_with(
             source,
@@ -299,7 +291,7 @@ impl Download {
                 paced: true,
                 paused,
                 upcoming_cap: None,
-                needed_byte: 0,
+                ..Pacing::default()
             },
         )
     }
@@ -320,7 +312,7 @@ impl Download {
                 paced: true,
                 paused,
                 upcoming_cap: Some(UPCOMING_LIMIT),
-                needed_byte: 0,
+                ..Pacing::default()
             },
         )
     }
@@ -633,7 +625,7 @@ mod tests {
                 paced: true,
                 paused,
                 upcoming_cap,
-                needed_byte: 0,
+                ..Pacing::default()
             },
         }
     }
@@ -694,7 +686,7 @@ mod tests {
                 paced: true,
                 paused: true,
                 upcoming_cap: Some(UPCOMING_LIMIT),
-                needed_byte: 0,
+                ..Pacing::default()
             };
             s.pos = START_THRESHOLD;
         }
@@ -726,6 +718,46 @@ mod tests {
     }
 
     #[test]
+    fn long_kept_stream_runs_ahead_once_playing_and_backfills_its_prefix() {
+        let mut state = paced_state(16 * MB, false, Some(UPCOMING_LIMIT));
+        state.pacing.eager = true;
+        assert_eq!(
+            state.allowed_end(),
+            UPCOMING_LIMIT,
+            "queued, it stays capped"
+        );
+        state.pacing.upcoming_cap = None;
+        assert_eq!(
+            state.allowed_end(),
+            SECOND_RANGE_LEN,
+            "the start still ramps"
+        );
+        state.pos = 3 * MB;
+        assert_eq!(state.allowed_end(), u64::MAX, "then it fetches the rest");
+        state.abandoned = true;
+        assert_eq!(
+            state.allowed_end(),
+            3 * MB + PLAY_CUSHION,
+            "unless nobody reads it"
+        );
+        state.abandoned = false;
+        state.pacing.paused = true;
+        assert_eq!(
+            state.allowed_end(),
+            3 * MB + PAUSE_CUSHION,
+            "a pause still holds it"
+        );
+        assert!(
+            state.wraps_before(),
+            "the prefix comes too, so it goes whole"
+        );
+        for block in 3..16 {
+            fill(&mut state, block);
+        }
+        assert_eq!(state.next_range(), Some(0));
+    }
+
+    #[test]
     fn paused_short_file_seek_near_end_skips_prefix_backfill_until_unpaused() {
         let mut state = paced_state(4 * MB, true, None);
         state.pos = 3 * MB;
@@ -746,7 +778,7 @@ mod tests {
                 paced: true,
                 paused: true,
                 upcoming_cap: Some(UPCOMING_LIMIT),
-                needed_byte: 0,
+                ..Pacing::default()
             };
             state.put(0, &vec![0u8; PAUSE_CUSHION as usize]);
         }

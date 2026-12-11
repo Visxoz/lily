@@ -509,6 +509,16 @@ impl LibraryList {
         }
     }
 
+    pub fn card_kind(self) -> Option<CardKind> {
+        match self {
+            Self::Playlists => Some(CardKind::Playlist),
+            Self::Albums => Some(CardKind::Album),
+            Self::Artists => Some(CardKind::Artist),
+            Self::Podcasts => Some(CardKind::Podcast),
+            Self::Songs => None,
+        }
+    }
+
     /// YouTube only honours server-side A-to-Z on Albums, Artists and Songs.
     pub fn sorted_by_youtube(self, sort: LibrarySort) -> bool {
         sort == LibrarySort::Title && !matches!(self, Self::Playlists | Self::Podcasts)

@@ -82,9 +82,6 @@ msgstr "Le correzioni provengono da AutoEq, che le calcola dalle misurazioni pub
 msgid "Share lyrics"
 msgstr "Condividi testo"
 
-msgid "Pick up to five lines"
-msgstr "Scegli fino a cinque righe"
-
 msgid "Copy"
 msgstr "Copia"
 
@@ -392,12 +389,6 @@ msgstr "Riproduce la tua musica da queste cartelle, in File locali."
 msgid "Add folder"
 msgstr "Aggiungi cartella"
 
-msgid "Play your FLAC files"
-msgstr "Riproduci i tuoi file FLAC"
-
-msgid "Songs these folders hold as FLAC files play from them, in place of YouTube's."
-msgstr "I brani presenti come file FLAC in queste cartelle vengono riprodotti da lì, al posto di quelli di YouTube."
-
 msgid "Block AI music"
 msgstr "Blocca musica IA"
 
@@ -409,9 +400,6 @@ msgstr "Artisti bloccati"
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu."
 msgstr "I loro brani vengono esclusi dalla riproduzione, a meno che non ne scelga uno tu. Blocca un artista dal menu di un brano o di un artista."
-
-msgid "Their songs are left out of what plays unless you pick one yourself. Remove one here to unblock it."
-msgstr "I loro brani vengono esclusi dalla riproduzione, a meno che non ne scelga uno tu. Rimuovi un artista qui per sbloccarlo."
 
 msgid "Theme"
 msgstr "Tema"
@@ -448,12 +436,6 @@ msgstr "Chiudi nell’area di notifica"
 
 msgid "Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit."
 msgstr "Chiudendo la finestra la musica continua, con l’icona di Lily nell’area di notifica per riaprirla o uscire."
-
-msgid "Albums by artist"
-msgstr "Album per artista"
-
-msgid "Orders Library's albums by artist, then title, rather than as YouTube Music lists them."
-msgstr "Ordina gli album della Libreria per artista, poi per titolo, invece che come li elenca YouTube Music."
 
 msgid "Animated artwork"
 msgstr "Copertina animata"
@@ -547,9 +529,6 @@ msgstr "Token utente ListenBrainz"
 
 msgid "Discord Rich Presence"
 msgstr "Discord Rich Presence"
-
-msgid "Shows what you are listening to on Discord."
-msgstr "Mostra cosa stai ascoltando su Discord."
 
 msgid "Proxy"
 msgstr "Proxy"
@@ -733,8 +712,10 @@ msgstr "In coda"
 msgid "Lyrics"
 msgstr "Testo"
 
-msgid "{} selected"
-msgstr "{} selezionati"
+msgid "{n} selected"
+msgid_plural "{n} selected"
+msgstr[0] "{n} selezionato"
+msgstr[1] "{n} selezionati"
 
 msgid "Queue  •  {n} song"
 msgid_plural "Queue  •  {n} songs"
@@ -1310,14 +1291,8 @@ msgstr "Impossibile annullare l’iscrizione: {}"
 msgid "Couldn't load your playlists: {}"
 msgstr "Impossibile caricare le tue playlist: {}"
 
-msgid "Already in “{}”"
-msgstr "Già in “{}”"
-
 msgid "Saved to “{}”"
 msgstr "Salvataggio in “{}” completato"
-
-msgid "Couldn't save to “{}”: {}"
-msgstr "Impossibile salvare in “{}”: {}"
 
 msgid "Already downloading"
 msgstr "Download già in corso"
@@ -2007,8 +1982,9 @@ msgstr "Segui la lingua dell’app"
 msgid "Found no listening history in those files"
 msgstr "Nessuna cronologia d’ascolto trovata in questi file"
 
-msgid "Friday"
-msgstr "Venerdì"
+msgctxt "Friday"
+msgid "F"
+msgstr "V"
 
 msgid "From Spotify, Google Takeout or Last.fm."
 msgstr "Da Spotify, Google Takeout o Last.fm."
@@ -2084,8 +2060,9 @@ msgstr "Mar"
 msgid "Milestones"
 msgstr "Traguardi"
 
-msgid "Monday"
-msgstr "Lunedì"
+msgctxt "Monday"
+msgid "M"
+msgstr "L"
 
 msgid "Most around {}"
 msgstr "Ora di punta: {}"
@@ -2185,8 +2162,9 @@ msgstr[1] "{n} duplicati rimossi"
 msgid "Run again"
 msgstr "Esegui di nuovo"
 
-msgid "Saturday"
-msgstr "Sabato"
+msgctxt "Saturday"
+msgid "S"
+msgstr "S"
 
 msgid "Saved on this PC"
 msgstr "Salvati su questo PC"
@@ -2247,11 +2225,9 @@ msgstr "Spazio"
 msgid "Streaming"
 msgstr "Streaming"
 
-msgid "Sunday"
-msgstr "Domenica"
-
-msgid "T"
-msgstr "M"
+msgctxt "Sunday"
+msgid "S"
+msgstr "D"
 
 msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
 msgstr "Toglie programmi e puntate da Home, Libreria e ricerca. Cronologia e Replay conservano ciò che hai ascoltato."
@@ -2262,6 +2238,63 @@ msgstr "Prova"
 msgid "Testing…"
 msgstr "Prova in corso…"
 
+msgid "Stream client {}"
+msgstr "Client di streaming {}"
+
+msgid "Premium player"
+msgstr "Player Premium"
+
+msgid "Better Lyrics' hub"
+msgstr "Servizio di Better Lyrics"
+
+msgid "No internet connection."
+msgstr "Nessuna connessione a Internet."
+
+msgid "It failed."
+msgstr "Non riuscito."
+
+msgid "Reached YouTube."
+msgstr "YouTube raggiunto."
+
+msgid "YouTube returned an error."
+msgstr "YouTube ha restituito un errore."
+
+msgid "YouTube stopped sending the stream."
+msgstr "YouTube ha smesso di inviare lo stream."
+
+msgid "YouTube cut the stream off past 1 MB."
+msgstr "YouTube ha interrotto lo stream dopo 1 MB."
+
+msgid "Gave a stream that downloads."
+msgstr "Ha fornito uno stream che si scarica."
+
+msgid "Unknown stream client."
+msgstr "Client di streaming sconosciuto."
+
+msgid "Could not prepare YouTube's player."
+msgstr "Impossibile preparare il player di YouTube."
+
+msgid "YouTube's player didn't unscramble a test URL."
+msgstr "Il player di YouTube non ha decifrato un URL di prova."
+
+msgid "Unscrambles YouTube's streams, as Premium needs."
+msgstr "Decifra gli stream di YouTube, come serve a Premium."
+
+msgid "Answers with lyrics."
+msgstr "Risponde con i testi."
+
+msgid "The hub answered with no lyrics, so lyrics come from the other sites meanwhile."
+msgstr "Il servizio ha risposto senza testi, quindi nel frattempo i testi arrivano dagli altri siti."
+
+msgid "The hub didn't answer, so lyrics come from the other sites meanwhile."
+msgstr "Il servizio non ha risposto, quindi nel frattempo i testi arrivano dagli altri siti."
+
+msgid "The hub asked Lily to wait a while, so lyrics come from the other sites meanwhile."
+msgstr "Il servizio ha chiesto a Lily di attendere un po’, quindi nel frattempo i testi arrivano dagli altri siti."
+
+msgid "Cloudflare's check for the hub hasn't passed lately, so lyrics come from the other sites meanwhile."
+msgstr "Il controllo di Cloudflare per il servizio non viene superato da un po’, quindi nel frattempo i testi arrivano dagli altri siti."
+
 msgid "Tests YouTube's streams, the Premium player and the lyrics hub from this PC, to share with a bug report."
 msgstr "Verifica gli stream di YouTube, il player Premium e il servizio testi da questo PC, da condividere con una segnalazione di bug."
 
@@ -2270,6 +2303,12 @@ msgstr "Questo non è un file audio."
 
 msgid "The file is empty."
 msgstr "Il file è vuoto."
+
+msgid "That file has no usable name."
+msgstr "Questo file non ha un nome utilizzabile."
+
+msgid "Sign in to upload songs."
+msgstr "Accedi per caricare brani."
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
 msgstr "I loro brani vengono esclusi dalla riproduzione, a meno che non ne scelga uno tu. Sblocca un artista qui per ripristinarlo."
@@ -2286,8 +2325,9 @@ msgstr "Vengono esclusi dalla riproduzione, a meno che non ne scelga uno tu. Sbl
 msgid "This playlist isn't on this PC."
 msgstr "Questa playlist non è su questo PC."
 
-msgid "Thursday"
-msgstr "Giovedì"
+msgctxt "Thursday"
+msgid "T"
+msgstr "G"
 
 msgid "Tone"
 msgstr "Tono"
@@ -2301,8 +2341,9 @@ msgstr "Transizioni"
 msgid "Troubleshooting"
 msgstr "Risoluzione dei problemi"
 
-msgid "Tuesday"
-msgstr "Martedì"
+msgctxt "Tuesday"
+msgid "T"
+msgstr "M"
 
 msgid "Unblock"
 msgstr "Sblocca"
@@ -2321,11 +2362,9 @@ msgstr "Caricamento completato. I brani appaiono quando YouTube li ha elaborati.
 msgid "Visit"
 msgstr "Visita"
 
+msgctxt "Wednesday"
 msgid "W"
 msgstr "M"
-
-msgid "Wednesday"
-msgstr "Mercoledì"
 
 msgid "Your longest run"
 msgstr "La tua serie più lunga"

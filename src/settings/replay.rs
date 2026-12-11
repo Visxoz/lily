@@ -7,12 +7,15 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 
-use super::{ReadJsonError, data_dir, files::try_write_json, try_read_json_within};
+use super::{
+    data_dir,
+    files::{read_or_set_aside, try_write_json},
+};
 use crate::api::{
     self, ArtistRef, Card, CardKind, ReplayMonth, ReplayPeriod, Track,
     import::MAX_ROWS,
@@ -301,6 +304,19 @@ fn local_offset() -> time::UtcOffset {
         .unwrap_or(time::UtcOffset::UTC)
 }
 
+/// The offset this PC's zone had at `dt`, so imported summer plays get summer time.
+pub fn local_offset_at(dt: time::OffsetDateTime) -> time::UtcOffset {
+    time::UtcOffset::local_offset_at(dt).unwrap_or_else(|_| local_offset())
+}
+
+// Gives the offset at each instant; tests pin it, the app passes `local_offset_at`.
+type OffsetAt = fn(time::OffsetDateTime) -> time::UtcOffset;
+
+fn local_time(at: i64, offset_at: OffsetAt) -> Option<time::OffsetDateTime> {
+    let dt = time::OffsetDateTime::from_unix_timestamp(at).ok()?;
+    Some(dt.to_offset(offset_at(dt)))
+}
+
 fn month_of(dt: time::OffsetDateTime) -> ReplayMonth {
     ReplayMonth {
         year: dt.year(),
@@ -451,9 +467,9 @@ impl Replay {
     pub fn save_import(
         history: &ListeningHistory,
         found: &HashMap<SongKey, Track>,
-        offset: time::UtcOffset,
+        offset_at: OffsetAt,
     ) -> io::Result<bool> {
-        save_import(&path(), history, found, offset)
+        save_import(&path(), history, found, offset_at)
     }
 
     /// Forgets every play, those handed over too, once any save has written.
@@ -873,11 +889,7 @@ impl Replay {
     }
 
     /// Filters and ranks `history` to plays Replay would keep, putting searchable top songs first.
-    pub fn importable(
-        &self,
-        history: &ListeningHistory,
-        offset: time::UtcOffset,
-    ) -> ListeningHistory {
+    pub fn importable(&self, history: &ListeningHistory, offset_at: OffsetAt) -> ListeningHistory {
         let Some(source) = history.source() else {
             return history.clone();
         };
@@ -906,10 +918,7 @@ impl Replay {
                 {
                     return None;
                 }
-                let dt = time::OffsetDateTime::from_unix_timestamp(play.at)
-                    .ok()?
-                    .to_offset(offset);
-                Some((play, month_of(dt)))
+                Some((play, month_of(local_time(play.at, offset_at)?)))
             })
             .collect();
 
@@ -986,9 +995,9 @@ impl Replay {
         &mut self,
         history: &ListeningHistory,
         found: &HashMap<SongKey, Track>,
-        offset: time::UtcOffset,
+        offset_at: OffsetAt,
     ) -> bool {
-        let filtered = self.importable(history, offset);
+        let filtered = self.importable(history, offset_at);
         let Some(source) = filtered.source() else {
             return false;
         };
@@ -1015,10 +1024,9 @@ impl Replay {
 
         let mut heard: HashMap<ReplayMonth, HeardMonth> = HashMap::new();
         for play in filtered.plays() {
-            let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(play.at) else {
+            let Some(dt) = local_time(play.at, offset_at) else {
                 continue;
             };
-            let dt = dt.to_offset(offset);
             let month = month_of(dt);
             let row = &filtered.songs()[play.song];
             let track = found.get(&SongKey::from_row(row));
@@ -1087,7 +1095,9 @@ impl Replay {
         // Once full, spans before the oldest kept month can't block any importable play.
         if self.months.len() == MONTHS_KEPT
             && let Some(oldest) = self.months.last()
-            && let Some(start) = month_start_ts(oldest.month, offset)
+            && let Some(utc) = month_start_ts(oldest.month, time::UtcOffset::UTC)
+            && let Some(at) = local_time(utc, offset_at)
+            && let Some(start) = month_start_ts(oldest.month, at.offset())
         {
             self.imports.retain(|span| span.to + SPAN_SLACK >= start);
         }
@@ -1183,13 +1193,13 @@ fn save_import(
     path: &Path,
     history: &ListeningHistory,
     found: &HashMap<SongKey, Track>,
-    offset: time::UtcOffset,
+    offset_at: OffsetAt,
 ) -> io::Result<bool> {
     let _file = lock(&FILE);
     let plays = std::mem::take(&mut *lock(&UNSAVED));
     let mut replay = read(path)?;
     replay.merge(&plays);
-    let added = replay.merge_imported(history, found, offset);
+    let added = replay.merge_imported(history, found, offset_at);
     if !added && plays.is_empty() {
         return Ok(false);
     }
@@ -1209,22 +1219,8 @@ fn clear(path: &Path) -> io::Result<()> {
     }
 }
 
-// Returns default when missing, propagates I/O errors untouched, and moves corrupt files aside.
 fn read(path: &Path) -> io::Result<Replay> {
-    match try_read_json_within(path, MOST_BYTES) {
-        Ok(replay) => return Ok(replay),
-        Err(ReadJsonError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Replay::default());
-        }
-        Err(ReadJsonError::Io(e)) => return Err(e),
-        Err(ReadJsonError::TooLarge | ReadJsonError::Invalid(_)) => {}
-    }
-    // Named by the time, so a later one never replaces it.
-    let secs =
-        (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)).map_or(0, |t| t.as_secs());
-    std::fs::rename(path, path.with_extension(format!("unreadable-{secs}.json")))?;
-    log::warn!("Replay's file wouldn't read, so it was set aside");
-    Ok(Replay::default())
+    Ok(read_or_set_aside(path, MOST_BYTES, "Replay's file")?.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -1235,6 +1231,8 @@ mod tests {
         year: 2026,
         month: 11,
     };
+
+    const UTC: OffsetAt = |_| time::UtcOffset::UTC;
 
     fn month(year: i32, month: u8) -> ReplayMonth {
         ReplayMonth { year, month }
@@ -1540,6 +1538,28 @@ mod tests {
     }
 
     #[test]
+    fn imported_plays_use_the_offset_of_their_own_season() {
+        // A zone an hour ahead from April to October.
+        let summer: OffsetAt = |dt| {
+            let hours = i8::from((4..=10).contains(&u8::from(dt.month())));
+            time::UtcOffset::from_hms(hours, 0, 0).unwrap()
+        };
+        let mut replay = Replay::default();
+        let read = history_from(&[
+            spotify_entry("A", 60_000, "2026-07-01T23:30:00Z"),
+            spotify_entry("A", 60_000, "2026-01-15T12:01:00Z"),
+        ]);
+        assert!(replay.merge_imported(&read, &HashMap::new(), summer));
+        let hours = replay.minutes_by_hour(ReplayPeriod::AllTime);
+        assert_eq!((hours[0], hours[12], hours[23]), (1, 1, 0));
+        assert_eq!(
+            replay.minutes_by_day(month(2026, 7))[1],
+            1,
+            "the 2nd, not the 1st"
+        );
+    }
+
+    #[test]
     fn imports_history_dedups_spans_and_keeps_unmatched_time() {
         let mut replay = Replay::default();
         let read = history_from(&[
@@ -1547,13 +1567,13 @@ mod tests {
             spotify_entry("A", 200_000, "2026-11-11T12:03:20Z"),
             spotify_entry("B", 100_000, "2026-11-12T21:01:40Z"),
         ]);
-        let ranked = replay.importable(&read, time::UtcOffset::UTC);
+        let ranked = replay.importable(&read, UTC);
         let titles: Vec<&str> = ranked.songs().iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["A", "B"], "most played first");
 
         let a = song("a", &[(Some("UCb"), "Band")], None);
         let found = HashMap::from([(SongKey::from_row(&ranked.songs()[0]), a)]);
-        assert!(replay.merge_imported(&read, &found, time::UtcOffset::UTC));
+        assert!(replay.merge_imported(&read, &found, UTC));
         let summary = replay.summary(ReplayPeriod::AllTime, 5);
         assert_eq!(ids(&summary.songs), ["a"]);
         assert_eq!(summary.plays, 3, "unmatched play counts in total");
@@ -1565,7 +1585,7 @@ mod tests {
         assert_eq!(replay.minutes_by_hour(ReplayPeriod::AllTime)[21], 2);
         assert!(replay.since().is_none(), "imports don't set since");
         assert!(
-            !replay.merge_imported(&read, &found, time::UtcOffset::UTC),
+            !replay.merge_imported(&read, &found, UTC),
             "re-importing the same file adds nothing"
         );
 
@@ -1573,7 +1593,7 @@ mod tests {
         let mut scrobbles = ListeningHistory::with_source(HistorySource::LastFm);
         scrobbles.append("A", "Band", "", moment(2026, 11, 11, 12).unix_timestamp());
         scrobbles.append("C", "Band", "", moment(2026, 11, 20, 12).unix_timestamp());
-        let imp = replay.importable(&scrobbles, time::UtcOffset::UTC);
+        let imp = replay.importable(&scrobbles, UTC);
         assert_eq!(
             imp.plays().iter().map(|p| p.at).collect::<Vec<_>>(),
             [moment(2026, 11, 20, 12).unix_timestamp()]
@@ -1593,15 +1613,13 @@ mod tests {
         let mut takeout = ListeningHistory::new();
         assert!(takeout.read(takeout_json));
         assert_eq!(
-            own.importable(&takeout, time::UtcOffset::UTC).plays().len(),
+            own.importable(&takeout, UTC).plays().len(),
             1,
             "play after since is skipped"
         );
         let spotify_after = history_from(&[spotify_entry("Song", 60_000, "2026-11-25T12:01:00Z")]);
         assert_eq!(
-            own.importable(&spotify_after, time::UtcOffset::UTC)
-                .plays()
-                .len(),
+            own.importable(&spotify_after, UTC).plays().len(),
             1,
             "Lily never plays into Spotify"
         );
@@ -1617,15 +1635,9 @@ mod tests {
             spotify_entry("A", 60_000, "2026-01-10T12:01:00Z"),
             spotify_entry("A", 60_000, "2026-03-10T12:01:00Z"),
         ]);
-        assert!(gapped.merge_imported(&two, &HashMap::new(), time::UtcOffset::UTC));
+        assert!(gapped.merge_imported(&two, &HashMap::new(), UTC));
         let middle = history_from(&[spotify_entry("A", 60_000, "2026-02-10T12:01:00Z")]);
-        assert_eq!(
-            gapped
-                .importable(&middle, time::UtcOffset::UTC)
-                .plays()
-                .len(),
-            1
-        );
+        assert_eq!(gapped.importable(&middle, UTC).plays().len(), 1);
 
         // Takeout unmatched plays borrow the average length of matched songs.
         let mut avg_replay = Replay::default();
@@ -1642,7 +1654,7 @@ mod tests {
                 ..song("a", &[], None)
             },
         )]);
-        assert!(avg_replay.merge_imported(&h_two, &found_a, time::UtcOffset::UTC));
+        assert!(avg_replay.merge_imported(&h_two, &found_a, UTC));
         assert_eq!(
             avg_replay.summary(ReplayPeriod::AllTime, 5).minutes,
             8,

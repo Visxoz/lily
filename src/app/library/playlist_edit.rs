@@ -10,7 +10,8 @@ use std::{
 
 use slint::{ComponentHandle, Model};
 
-use crate::app::{App, HistoryEntry, browse::items::track_row, s};
+use super::local_library::created_playlist_card;
+use crate::app::{App, HistoryEntry, browse::items::track_row_with, s};
 use crate::{
     Api as ApiGlobal, RowItem, RowKind,
     api::{
@@ -407,16 +408,24 @@ impl App {
         let Some(&(earliest, _)) = restored.first() else {
             return;
         };
-        let downloaded_ids: HashSet<String> = {
+        let rows: Vec<_> = {
             let state = self.state.borrow();
             restored
                 .iter()
-                .filter(|(_, t)| state.downloads.contains(&t.id))
-                .map(|(_, t)| t.id.clone())
+                .map(|(at, track)| {
+                    track_row_with(
+                        track,
+                        *at,
+                        false,
+                        0,
+                        &state.downloads,
+                        &state.episodes,
+                        &state.page_selected,
+                    )
+                })
                 .collect()
         };
-        for (at, track) in restored {
-            let row = track_row(track, *at, false, 0, downloaded_ids.contains(&track.id));
+        for ((at, _), row) in restored.iter().zip(rows) {
             self.rows()
                 .insert((first + *at).min(self.rows().row_count()), row);
         }
@@ -506,15 +515,7 @@ impl App {
                 if app.state.borrow().account != account {
                     return;
                 }
-                let card = Card {
-                    kind: CardKind::Playlist,
-                    id: created.id,
-                    title,
-                    subtitle: tr!("Playlist \u{2022} {}", api::songs(0)),
-                    thumb: None,
-                    track: None,
-                };
-                app.add_created_playlist_card(card);
+                app.add_created_playlist_card(created_playlist_card(created.id, title, 0, None));
             },
         );
     }
@@ -731,14 +732,7 @@ impl App {
                 }
                 // YouTube's list of playlists takes a while to hold one just
                 // made, so it joins Library and the sidebar here rather than by a reload.
-                let card = Card {
-                    kind: CardKind::Playlist,
-                    id: created.id,
-                    title,
-                    subtitle: tr!("Playlist \u{2022} {}", api::songs(created.saved as u64)),
-                    thumb,
-                    track: None,
-                };
+                let card = created_playlist_card(created.id, title, created.saved, thumb);
                 app.add_created_playlist_card(card);
             },
         );
@@ -1006,8 +1000,19 @@ impl App {
                         put(page, track.clone(), next.as_deref(), at)
                     });
                     if let Some(Some(at)) = back {
-                        let downloaded = app.state.borrow().downloads.contains(&track.id);
-                        app.put_row(at, track_row(&track, at, false, 0, downloaded));
+                        let row = {
+                            let state = app.state.borrow();
+                            track_row_with(
+                                &track,
+                                at,
+                                false,
+                                0,
+                                &state.downloads,
+                                &state.episodes,
+                                &state.page_selected,
+                            )
+                        };
+                        app.put_row(at, row);
                         app.header_changed();
                     }
                     app.toast(tr!(

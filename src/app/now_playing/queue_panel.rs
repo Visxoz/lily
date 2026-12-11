@@ -203,7 +203,7 @@ impl App {
                 return;
             };
             let current = state.queue.current_index() == Some(index);
-            queue_item(track, &state.downloads, current, false, false)
+            queue_item(track, &state.downloads, current, false)
         };
         self.queue_model.insert(index, item);
         self.queue_edited();
@@ -234,7 +234,7 @@ impl App {
                 let Some(track) = state.queue.get(i) else {
                     continue;
                 };
-                let item = queue_item(track, &state.downloads, false, true, false);
+                let item = queue_item(track, &state.downloads, false, true);
                 self.queue_model.insert(i, item);
                 if let Some(anchor) = selection.anchor.as_mut()
                     && *anchor >= i

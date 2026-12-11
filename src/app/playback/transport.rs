@@ -159,8 +159,9 @@ impl App {
         self.state.borrow_mut().playback.started = false;
         self.player.stop();
         self.player.set_paused(true);
-        crate::streams::evict_solver();
-        crate::streams::evict_po_tokens();
+        if let Some(resolve) = self.stream_resolve.take() {
+            resolve.abort();
+        }
         let ui = self.ui();
         self.show_playing(false);
         ui.set_np_loading(false);
@@ -226,8 +227,7 @@ impl App {
             if self.keep_episode_place() {
                 self.persist_soon();
             }
-            crate::streams::evict_solver();
-            crate::streams::evict_po_tokens();
+            // Helpers stay warm: their idle timers and the hidden trim drop them.
         } else {
             let (deferred_gen, deferred_motion) = self
                 .deferred_start

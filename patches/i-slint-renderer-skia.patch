@@ -241,28 +241,33 @@ index d32741c..133d3a8 100644
  
      println!("cargo:rustc-check-cfg=cfg(slint_nightly_test)");
 diff --git a/cached_image.rs b/cached_image.rs
-index 70cd98a..ceaaceb 100644
+index 70cd98a..f29c653 100644
 --- a/cached_image.rs
 +++ b/cached_image.rs
 @@ -1,6 +1,8 @@
  // Copyright © SixtyFPS GmbH <info@slint.dev>
  // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
  
-+use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
 +
  use i_slint_core::graphics::{
      Image, ImageCacheKey, ImageInner, IntSize, OpaqueImage, OpaqueImageVTable, SharedImageBuffer,
      SharedPixelBuffer, cache as core_cache,
-@@ -8,6 +10,41 @@ use i_slint_core::graphics::{
+@@ -8,6 +10,69 @@ use i_slint_core::graphics::{
  use i_slint_core::items::ImageFit;
  use i_slint_core::lengths::{LogicalSize, ScaleFactor};
  
-+const GPU_TEXTURE_CACHE_CAP: usize = 256;
++// Kept well under Skia's own 24 MB budget, which these textures count against.
++const GPU_TEXTURE_CACHE_BYTES: usize = 16 * 1024 * 1024;
++const MISSED_IDS_CAP: usize = 1024;
 +
-+// Bounded per-surface GPU texture map so recycled ListView rows never re-upload pixel buffers.
++// Per-surface GPU textures so recycled ListView rows don't re-upload. An id only gets in
++// on its second miss, so one-shot images like video frames never pin memory here.
 +#[derive(Default)]
 +pub(crate) struct GpuTextureCache {
-+    entries: HashMap<u64, (u64, skia_safe::Image)>,
++    entries: HashMap<u64, (u64, usize, skia_safe::Image)>,
++    missed: HashSet<u64>,
++    bytes: usize,
 +    tick: u64,
 +}
 +
@@ -271,31 +276,54 @@ index 70cd98a..ceaaceb 100644
 +        let entry = self.entries.get_mut(&id)?;
 +        self.tick = self.tick.wrapping_add(1);
 +        entry.0 = self.tick;
-+        Some(entry.1.clone())
++        Some(entry.2.clone())
 +    }
 +
 +    pub(crate) fn insert(&mut self, id: u64, image: skia_safe::Image) {
-+        if self.entries.len() >= GPU_TEXTURE_CACHE_CAP && !self.entries.contains_key(&id) {
-+            if let Some(&oldest) =
-+                self.entries.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| k)
-+            {
-+                self.entries.remove(&oldest);
++        if self.missed.len() >= MISSED_IDS_CAP {
++            self.missed.clear();
++        }
++        let mut size = image.texture_size();
++        if self.missed.insert(id) {
++            return;
++        }
++        // One image over the budget replaces the rest, uncounted, so neither it nor
++        // the images after it re-upload every draw.
++        if size > GPU_TEXTURE_CACHE_BYTES {
++            self.entries.clear();
++            self.bytes = 0;
++            size = 0;
++        }
++        while self.bytes + size > GPU_TEXTURE_CACHE_BYTES {
++            let Some(&oldest) =
++                self.entries.iter().min_by_key(|(_, (used, ..))| *used).map(|(k, _)| k)
++            else {
++                break;
++            };
++            if let Some((_, old, _)) = self.entries.remove(&oldest) {
++                self.bytes -= old;
 +            }
 +        }
 +        self.tick = self.tick.wrapping_add(1);
-+        self.entries.insert(id, (self.tick, image));
++        self.bytes += size;
++        if let Some((_, old, _)) = self.entries.insert(id, (self.tick, size, image)) {
++            self.bytes -= old;
++        }
 +    }
 +
 +    pub(crate) fn clear(&mut self) {
 +        self.entries.clear();
 +        self.entries.shrink_to_fit();
++        self.missed.clear();
++        self.missed.shrink_to_fit();
++        self.bytes = 0;
 +    }
 +}
 +
  struct SkiaCachedImage {
      image: skia_safe::Image,
      cache_key: ImageCacheKey,
-@@ -42,6 +79,24 @@ impl OpaqueImage for SkiaCachedImage {
+@@ -42,6 +107,24 @@ impl OpaqueImage for SkiaCachedImage {
      }
  }
  
@@ -320,7 +348,7 @@ index 70cd98a..ceaaceb 100644
  /// `transform_scale` is how much the canvas transform magnifies the image,
  /// see [`i_slint_core::graphics::transformed_scalable_render_size`].
  pub(crate) fn as_skia_image(
-@@ -52,27 +107,44 @@ pub(crate) fn as_skia_image(
+@@ -52,27 +135,44 @@ pub(crate) fn as_skia_image(
      transform_scale: f32,
      canvas: &skia_safe::Canvas,
      surface: Option<&dyn crate::Surface>,
@@ -353,8 +381,7 @@ index 70cd98a..ceaaceb 100644
                  && let Some(img) = skia_cached_image(&cached)
              {
 -                return Some(img);
-+                return Some(upload_to_gpu_if_possible(canvas, img));
-             }
+-            }
 -            let result = image_buffer_to_skia_image(buffer);
 -            if let Some(img) = result.as_ref() {
 -                core_cache::replace_cached_image(
@@ -363,7 +390,8 @@ index 70cd98a..ceaaceb 100644
 -                        SkiaCachedImage { image: img.clone(), cache_key: cache_key.clone() },
 -                    ))),
 -                )
--            }
++                return Some(upload_to_gpu_if_possible(canvas, img));
+             }
 -            result
 +            let result = image_buffer_to_skia_image(buffer, !is_gpu)?;
 +            core_cache::replace_cached_image(
@@ -376,7 +404,7 @@ index 70cd98a..ceaaceb 100644
          }
          ImageInner::Svg(svg) => {
              // Query target_width/height here again to ensure that changes will invalidate the item rendering cache.
-@@ -96,13 +168,16 @@ pub(crate) fn as_skia_image(
+@@ -96,13 +196,16 @@ pub(crate) fn as_skia_image(
                  skia_safe::AlphaType::Premul,
              );
  
@@ -396,7 +424,7 @@ index 70cd98a..ceaaceb 100644
          ImageInner::BorrowedOpenGLTexture(texture) => {
              surface.and_then(|surface| surface.import_opengl_texture(canvas, texture))
          }
-@@ -114,6 +189,7 @@ pub(crate) fn as_skia_image(
+@@ -114,6 +217,7 @@ pub(crate) fn as_skia_image(
              transform_scale,
              canvas,
              surface,
@@ -404,7 +432,7 @@ index 70cd98a..ceaaceb 100644
          ),
          ImageInner::AnimatedImage(animated) => as_skia_image(
              animated.first_frame(),
-@@ -123,6 +199,7 @@ pub(crate) fn as_skia_image(
+@@ -123,6 +227,7 @@ pub(crate) fn as_skia_image(
              transform_scale,
              canvas,
              surface,
@@ -412,7 +440,7 @@ index 70cd98a..ceaaceb 100644
          ),
          #[cfg(any(feature = "unstable-wgpu-29", feature = "unstable-wgpu-30"))]
          ImageInner::WGPUTexture(any_wgpu_texture) => {
-@@ -130,7 +207,8 @@ pub(crate) fn as_skia_image(
+@@ -130,7 +235,8 @@ pub(crate) fn as_skia_image(
          }
          _ => image_inner
              .render_to_buffer(None)
@@ -422,7 +450,7 @@ index 70cd98a..ceaaceb 100644
      }
  }
  
-@@ -138,15 +216,17 @@ fn skia_cached_image(storage: &vtable::VRc<OpaqueImageVTable>) -> Option<skia_sa
+@@ -138,15 +244,17 @@ fn skia_cached_image(storage: &vtable::VRc<OpaqueImageVTable>) -> Option<skia_sa
      vtable::VRc::borrow(storage).downcast::<SkiaCachedImage>().map(|x| x.image.clone())
  }
  
@@ -449,7 +477,7 @@ index 70cd98a..ceaaceb 100644
              skia_safe::AlphaType::Opaque
          } else {
              alpha_type
-@@ -173,14 +253,14 @@ fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::I
+@@ -173,14 +281,14 @@ fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::I
              pixels.width() as usize * 4,
              pixels.size(),
              skia_safe::ColorType::RGBA8888,
@@ -466,7 +494,7 @@ index 70cd98a..ceaaceb 100644
          ),
          #[cfg(feature = "image-pixel-format-rgb565")]
          SharedImageBuffer::RGB565(pixels) => (
-@@ -226,6 +306,7 @@ mod tests {
+@@ -226,6 +334,7 @@ mod tests {
              1.,
              surface.canvas(),
              None,
@@ -884,10 +912,10 @@ index 0000000..3dd4a83
 +}
 diff --git b/d3d12_surface.rs b/d3d12_surface.rs
 new file mode 100644
-index 0000000..224be77
+index 0000000..237cb11
 --- /dev/null
 +++ b/d3d12_surface.rs
-@@ -0,0 +1,538 @@
+@@ -0,0 +1,545 @@
 +use std::cell::{Cell, RefCell};
 +use std::ffi::c_void;
 +use std::rc::Rc;
@@ -921,8 +949,8 @@ index 0000000..224be77
 +
 +use crate::SkiaSharedContext;
 +
-+// Triple-buffered flip swapchain so high-refresh scrolling never stalls on VBlank before drawing.
-+const BUFFER_COUNT: usize = 3;
++// Two buffers: Slint draws on demand, so a third only costs a screen's worth of memory and latency.
++const BUFFER_COUNT: usize = 2;
 +const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG(0);
 +const CACHE_CLEANUP_EVERY: Duration = Duration::from_secs(30);
 +const CACHE_UNUSED_FOR: Duration = Duration::from_secs(30);
@@ -945,6 +973,7 @@ index 0000000..224be77
 +    device: ID3D12Device,
 +    adapter: IDXGIAdapter1,
 +    factory: IDXGIFactory4,
++    warp: bool,
 +}
 +
 +impl SharedD3D12State {
@@ -952,7 +981,7 @@ index 0000000..224be77
 +        // SAFETY: CreateDXGIFactory1 takes no pointers and returns a fresh DXGI factory.
 +        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }
 +            .map_err(|e| PlatformError::from(format!("Failed to create DXGI factory: {e}")))?;
-+        let (adapter, device) = pick_adapter_and_device(&factory)?;
++        let (adapter, device, warp) = pick_adapter_and_device(&factory)?;
 +        let queue_desc = D3D12_COMMAND_QUEUE_DESC {
 +            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
 +            ..Default::default()
@@ -960,18 +989,24 @@ index 0000000..224be77
 +        // SAFETY: device is a live ID3D12Device and queue_desc describes a standard direct queue.
 +        let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&queue_desc) }
 +            .map_err(|e| PlatformError::from(format!("Failed to create D3D12 queue: {e}")))?;
-+        Ok(Self { queue, device, adapter, factory })
++        Ok(Self { queue, device, adapter, factory, warp })
 +    }
 +
 +    fn is_healthy(&self) -> bool {
 +        // SAFETY: querying device removal status has no preconditions on a live ID3D12Device.
 +        unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
 +    }
++
++    // WARP gets retired once the adapter list changes, so a GPU back from a reset gets used.
++    fn is_stale_warp(&self) -> bool {
++        // SAFETY: IsCurrent has no preconditions on a live DXGI factory.
++        self.warp && !unsafe { self.factory.IsCurrent() }.as_bool()
++    }
 +}
 +
 +fn pick_adapter_and_device(
 +    factory: &IDXGIFactory4,
-+) -> Result<(IDXGIAdapter1, ID3D12Device), PlatformError> {
++) -> Result<(IDXGIAdapter1, ID3D12Device, bool), PlatformError> {
 +    let mut index = 0u32;
 +    loop {
 +        // SAFETY: factory is a valid IDXGIFactory4 and EnumAdapters1 returns Err at end of list.
@@ -993,7 +1028,7 @@ index 0000000..224be77
 +        if unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device) }.is_ok()
 +            && let Some(device) = device
 +        {
-+            return Ok((adapter, device));
++            return Ok((adapter, device, false));
 +        }
 +    }
 +
@@ -1005,7 +1040,7 @@ index 0000000..224be77
 +    unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device) }
 +        .map_err(|e| PlatformError::from(format!("Failed to create WARP D3D12 device: {e}")))?;
 +    let device = device.ok_or_else(|| PlatformError::from("D3D12CreateDevice returned null"))?;
-+    Ok((warp, device))
++    Ok((warp, device, true))
 +}
 +
 +fn create_backbuffers(
@@ -1192,7 +1227,7 @@ index 0000000..224be77
 +
 +        let existing = shared_context.0.d3d12_state.borrow().upgrade();
 +        let d3d = match existing {
-+            Some(existing) if existing.is_healthy() => existing,
++            Some(existing) if existing.is_healthy() && !existing.is_stale_warp() => existing,
 +            _ => {
 +                let fresh = Rc::new(SharedD3D12State::new()?);
 +                *shared_context.0.d3d12_state.borrow_mut() = Rc::downgrade(&fresh);
@@ -1405,7 +1440,7 @@ index 0000000..224be77
 +    }
 +
 +    fn is_device_lost(&self) -> bool {
-+        self.device_lost.get() || !self.d3d.is_healthy()
++        self.device_lost.get() || !self.d3d.is_healthy() || self.d3d.is_stale_warp()
 +    }
 +
 +    fn free_gpu_resources(&self) {
