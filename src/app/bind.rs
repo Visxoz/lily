@@ -4,10 +4,10 @@ use slint::ComponentHandle;
 
 use super::{App, library::replay::this_month};
 use crate::{
-    AboutTextState, Api as ApiGlobal, AppWindow, ConfirmDedupState, CreditsDialogState,
-    FolderDialogState, HistoryImport, LocalMatchState, LocalePicker, LyricShare, LyricsExtras,
-    PageSelection, PlaylistImport, PlaylistPickerExtras, ReplayExtras, ReplayStory, SelfTest,
-    SettingsExtras, UploadBanner, VersionsDialogState, WhatsNew,
+    AboutTextState, Api as ApiGlobal, AppWindow, CommandPalette, ConfirmDedupState,
+    CreditsDialogState, FolderDialogState, HistoryImport, LocalMatchState, LocalePicker,
+    LyricShare, LyricsExtras, PageSelection, PlaylistImport, PlaylistPickerExtras, ReplayExtras,
+    ReplayStory, SelfTest, SettingsExtras, UploadBanner, VersionsDialogState, WhatsNew,
     api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -668,5 +668,14 @@ impl App {
         let dedup = ui.global::<ConfirmDedupState>();
         on!(dedup.on_confirm, |app| app.confirm_dedup());
         on!(dedup.on_close, |app| app.close_dedup());
+
+        let palette = ui.global::<CommandPalette>();
+        on!(palette.on_show, |app| app.show_palette());
+        on!(palette.on_edited, |app, text| app.palette_edited(&text));
+        on!(palette.on_used, |app, action, id| app
+            .palette_used(&action, &id));
+        on!(palette.on_closed, |app| app.palette_closed());
+        on!(palette.on_check_updates, |app| app.check_for_update_asked());
+        on!(palette.on_quit, |app| app.quit());
     }
 }

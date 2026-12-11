@@ -26,15 +26,24 @@ fn available_status(version: &str) -> slint::SharedString {
 
 impl App {
     pub(super) fn check_for_update(self: &Rc<Self>) {
-        self.check_for_update_with(false);
+        self.check_for_update_with(false, false);
     }
 
     /// Bypasses the 24-hour cache and metered skip for user-triggered checks.
     pub(super) fn check_for_update_now(self: &Rc<Self>) {
-        self.check_for_update_with(true);
+        self.check_for_update_with(true, false);
     }
 
-    fn check_for_update_with(self: &Rc<Self>, force: bool) {
+    /// Asked for outright, so it says what it found even when that's nothing.
+    pub(super) fn check_for_update_asked(self: &Rc<Self>) {
+        if self.update.borrow().is_some() {
+            self.ui().set_update_prompt(true);
+        } else {
+            self.check_for_update_with(true, true);
+        }
+    }
+
+    fn check_for_update_with(self: &Rc<Self>, force: bool, tell: bool) {
         if !force && !self.state.borrow().settings.check_updates {
             return;
         }
@@ -50,7 +59,7 @@ impl App {
                 update::check().await
             }
         };
-        self.spawn(check, |app, result| match result {
+        self.spawn(check, move |app, result| match result {
             Ok(Some(found)) => {
                 log::info!("Lily {} is available", found.version);
                 let ui = app.ui();
@@ -62,8 +71,14 @@ impl App {
                 *app.update.borrow_mut() = Some(found);
                 app.download_update_quietly();
             }
+            Ok(None) if tell => app.toast(tr!("Lily is up to date.")),
             Ok(None) => {}
-            Err(e) => log::debug!("{e}"),
+            Err(e) => {
+                log::debug!("{e}");
+                if tell {
+                    app.toast(tr!("Couldn't check for updates."));
+                }
+            }
         });
     }
 

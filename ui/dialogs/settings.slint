@@ -518,7 +518,8 @@ export component SettingsDialog inherits Dialog {
     /// The address field going with its tab or the dialog, which would
     /// otherwise leave the window's keys with nothing focused.
     callback release-focus();
-    property <int> tab;
+    /// The section shown, by its index in the tabs.
+    in-out property <int> tab;
     property <string> proxy-error;
     /// Custom picked, which saves nothing until an address is entered.
     property <bool> proxy-custom;

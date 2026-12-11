@@ -45,6 +45,45 @@ export component NavRow inherits Rectangle {
     }
 }
 
+/// A sidebar entry's artwork or icon tile, asking for the artwork once shown.
+export component LibraryArt inherits Rectangle {
+    in property <CardItem> item;
+    in property <int> index;
+    in property <length> icon-size: 22px;
+    property <bool> icon-tile: root.item.art.width == 0 && (root.item.kind == "folder" || root.item.icon != "");
+    property <string> art-key: !root.icon-tile && root.item.art.width == 0 && root.item.id != ""
+        ? "\{root.index}/\{root.item.id}" : "";
+
+    function ask-art() {
+        if root.art-key != "" {
+            Api.grid-lines(-1, root.index, root.index + 1);
+        }
+    }
+    init => { root.ask-art(); }
+    changed art-key => { root.ask-art(); }
+
+    if !root.icon-tile: Art {
+        width: 100%;
+        height: 100%;
+        source: root.item.art;
+        round: root.item.round;
+    }
+
+    if root.icon-tile: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.item.round ? self.width / 2 : 6px;
+        background: Theme.elevated;
+        border-width: 1px;
+        border-color: Theme.divider;
+        Icon {
+            path: Layout.icon-for(root.item.icon, root.item.kind);
+            size: root.icon-size;
+            color: Theme.accent;
+        }
+    }
+}
+
 export component LibraryRow inherits Rectangle {
     in property <CardItem> item;
     in property <int> index;
@@ -61,18 +100,6 @@ export component LibraryRow inherits Rectangle {
     property <bool> is-folder: root.item.kind == "folder";
     property <bool> is-local-playlist: root.item.kind == "local-playlist";
     property <bool> standard: !self.is-folder && !self.is-local-playlist;
-    property <bool> icon-tile: root.item.art.width == 0 && (root.item.kind == "folder" || root.item.icon != "");
-    property <bool> has-art: root.item.art.width > 0;
-    property <string> art-key: !root.icon-tile && !root.has-art && root.item.id != ""
-        ? "\{root.index}/\{root.item.id}" : "";
-
-    function ask-art() {
-        if root.art-key != "" {
-            Api.grid-lines(-1, root.index, root.index + 1);
-        }
-    }
-    init => { root.ask-art(); }
-    changed art-key => { root.ask-art(); }
 
     menu := PopupMenu {
         x: root.menu-at.x - root.absolute-position.x;
@@ -139,27 +166,12 @@ export component LibraryRow inherits Rectangle {
         }
     }
 
-    if !root.icon-tile: Art {
+    LibraryArt {
         x: root.wide ? 8px : (parent.width - self.width) / 2;
         width: 48px;
         height: 48px;
-        source: root.item.art;
-        round: root.item.round;
-    }
-
-    if root.icon-tile: Rectangle {
-        x: root.wide ? 8px : (parent.width - self.width) / 2;
-        width: 48px;
-        height: 48px;
-        border-radius: root.item.round ? 24px : 6px;
-        background: Theme.elevated;
-        border-width: 1px;
-        border-color: Theme.divider;
-        Icon {
-            path: Layout.icon-for(root.item.icon, root.item.kind);
-            size: 22px;
-            color: Theme.accent;
-        }
+        item: root.item;
+        index: root.index;
     }
 
     if root.wide: VerticalLayout {

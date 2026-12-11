@@ -1,0 +1,195 @@
+import { LineEdit } from "std-widgets.slint";
+import { Icons, Theme } from "../theme.slint";
+import { CardItem } from "../types.slint";
+import { LibraryArt } from "../shell/sidebar.slint";
+import { Icon } from "../widgets/buttons.slint";
+import { ListView } from "../widgets/list.slint";
+import { Dialog } from "dialog.slint";
+
+/// One page, sidebar entry or action the palette offers.
+export struct PaletteItem {
+    title: string,
+    detail: string,
+    /// An icon's path, or empty for a sidebar entry's own artwork.
+    icon: string,
+    /// What picking it does, with `kind` and `id` saying what on.
+    action: string,
+    kind: string,
+    id: string,
+    /// The sidebar row it came from, or -1.
+    art: int,
+}
+
+export global CommandPalette {
+    in-out property <bool> open;
+    in-out property <string> query;
+    /// Ranked best first by Rust.
+    in property <[PaletteItem]> results;
+    in-out property <int> current;
+    /// Builds the list and opens the palette.
+    callback show();
+    callback edited(text: string);
+    callback used(action: string, id: string);
+    /// Faded out, so the list can go.
+    callback closed();
+    callback check-updates();
+    callback quit();
+}
+
+component PaletteRow inherits Rectangle {
+    in property <PaletteItem> item;
+    in property <[CardItem]> library;
+    in property <bool> current;
+    callback clicked();
+
+    // Checked by id too, as the sidebar can be rebuilt while the palette's open.
+    property <bool> from-library: root.item.art >= 0 && root.item.art < root.library.length
+        && root.library[root.item.art].id == root.item.id;
+
+    height: 48px;
+    border-radius: 8px;
+    background: root.current || touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.item.title;
+        accessible-action-default => { root.clicked(); }
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 16px;
+        spacing: 12px;
+        if root.from-library: LibraryArt {
+            y: (parent.height - self.height) / 2;
+            width: 36px;
+            height: 36px;
+            item: root.library[root.item.art];
+            index: root.item.art;
+            icon-size: 18px;
+        }
+
+        if !root.from-library: Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 36px;
+            height: 36px;
+            Icon {
+                path: root.item.icon;
+                size: 20px;
+                color: root.current ? Theme.text : Theme.text-secondary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.item.title;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: 14px;
+            font-weight: 500;
+            color: Theme.text;
+        }
+
+        if root.item.detail != "": Text {
+            max-width: 220px;
+            text: root.item.detail;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: 12px;
+            color: Theme.text-secondary;
+        }
+    }
+}
+
+/// Ctrl+K: type to jump to a page or playlist, or run an action.
+export component PaletteDialog inherits Dialog {
+    in property <[CardItem]> library;
+    callback run(item: PaletteItem);
+    callback search(query: string);
+    property <length> line: 48px;
+
+    // Wraps round, keeping the row picked in view.
+    function step(by: int) {
+        let count = CommandPalette.results.length;
+        if count == 0 {
+            return;
+        }
+        CommandPalette.current = mod(CommandPalette.current + by, count);
+        let top = CommandPalette.current * root.line;
+        if top + list.content-y < 0 {
+            list.content-y = -top;
+        } else if top + root.line + list.content-y > list.visible-height {
+            list.content-y = list.visible-height - top - root.line;
+        }
+    }
+
+    function pick(index: int) {
+        if index >= 0 && index < CommandPalette.results.length {
+            let item = CommandPalette.results[index];
+            CommandPalette.open = false;
+            CommandPalette.used(item.action, item.id);
+            root.run(item);
+        } else if CommandPalette.query != "" {
+            CommandPalette.open = false;
+            root.search(CommandPalette.query);
+        }
+    }
+
+    header: false;
+    dialog-width: 600px;
+    open: CommandPalette.open;
+    close => { CommandPalette.open = false; }
+    opened => { field.focus(); }
+
+    field := LineEdit {
+        text <=> CommandPalette.query;
+        placeholder-text: @tr("Go to a page or playlist, or run an action");
+        edited(text) => {
+            CommandPalette.edited(text);
+            list.content-y = 0;
+        }
+        accepted => { root.pick(CommandPalette.current); }
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                CommandPalette.open = false;
+                return accept;
+            }
+            if ev.text == Key.DownArrow {
+                root.step(1);
+                return accept;
+            }
+            if ev.text == Key.UpArrow {
+                root.step(-1);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // A fixed height, so the card stays put as the matches change.
+    Rectangle {
+        height: 8 * root.line;
+        list := ListView {
+            for item[i] in CommandPalette.results: PaletteRow {
+                width: list.visible-width;
+                item: item;
+                library: root.library;
+                current: i == CommandPalette.current;
+                clicked => { root.pick(i); }
+            }
+        }
+
+        if CommandPalette.results.length == 0 && CommandPalette.query != "": PaletteRow {
+            y: 0;
+            item: {
+                title: @tr("Search YouTube Music for “{}”", CommandPalette.query),
+                icon: Icons.search,
+                art: -1,
+            };
+            current: true;
+            clicked => { root.pick(-1); }
+        }
+    }
+}

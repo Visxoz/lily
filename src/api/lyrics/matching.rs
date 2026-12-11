@@ -539,25 +539,35 @@ fn folded(text: &str) -> String {
 
 /// `folded` without the Simplified Chinese step, as artist names are matched.
 pub(crate) fn folded_plain(text: &str) -> String {
+    let mut plain = String::new();
+    fold_into(text, &mut plain);
+    plain
+}
+
+/// `folded_plain` into `plain`, so a caller folding often reuses one buffer.
+pub(crate) fn fold_into(text: &str, plain: &mut String) {
+    plain.clear();
     // Most lines are ASCII, which none of the rest would change.
     if text.is_ascii() {
-        return text.to_ascii_lowercase();
+        plain.push_str(text);
+        plain.make_ascii_lowercase();
+        return;
     }
     let marks = CanonicalCombiningClassMapBorrowed::new();
-    let mut plain: String = DecomposingNormalizerBorrowed::new_nfkd()
-        .normalize_iter(text.chars())
-        .filter(|&c| marks.get_u8(c) == 0)
-        .flat_map(char::to_lowercase)
-        .collect();
+    plain.extend(
+        DecomposingNormalizerBorrowed::new_nfkd()
+            .normalize_iter(text.chars())
+            .filter(|&c| marks.get_u8(c) == 0)
+            .flat_map(char::to_lowercase),
+    );
     // As case folding has them, so "Straße" is "STRASSE" and "σοφος" "ΣΟΦΟΣ".
     if plain.contains(['ß', 'ς']) {
-        plain = plain.replace('ß', "ss").replace('ς', "σ");
+        *plain = plain.replace('ß', "ss").replace('ς', "σ");
     }
     // Decomposing split hangul syllables into letters, which would each be a word.
-    if let Cow::Owned(composed) = ComposingNormalizerBorrowed::new_nfc().normalize(&plain) {
-        plain = composed;
+    if let Cow::Owned(composed) = ComposingNormalizerBorrowed::new_nfc().normalize(plain) {
+        *plain = composed;
     }
-    plain
 }
 
 /// The folded text's runs of letters and digits.

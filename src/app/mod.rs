@@ -10,6 +10,7 @@ mod headphones;
 mod hotkeys;
 mod library;
 mod now_playing;
+mod palette;
 mod playback;
 mod preferences;
 mod self_test;
@@ -300,6 +301,8 @@ pub struct App {
     history_import: RefCell<library::replay::HistoryImportState>,
     /// Active dialog states for credits, versions, local match, and folders.
     dialogs: RefCell<dialogs::Dialogs>,
+    /// The command palette's entries, only while it's open.
+    palette: RefCell<Option<palette::Palette>>,
 }
 
 /// Startup Home prefetch outcome: a fresh disk snapshot or a live YouTube fetch.
@@ -568,6 +571,7 @@ impl App {
             self_test: RefCell::default(),
             history_import: RefCell::default(),
             dialogs: RefCell::default(),
+            palette: RefCell::default(),
         });
         app.bind(ui);
         app.attach_tray();

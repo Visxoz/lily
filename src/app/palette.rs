@@ -1,0 +1,472 @@
+//! The command palette (Ctrl+K): pages, sidebar entries and actions ranked as
+//! the user types. Built as it opens and dropped once it has faded out.
+
+use std::rc::Rc;
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use super::{App, s};
+use crate::{
+    Api as ApiGlobal, AppWindow, CommandPalette, Icons, PaletteItem,
+    api::lyrics::matching::{fold_into, folded_plain},
+    i18n::{tr, trn},
+};
+
+/// The most results shown at once.
+const SHOWN: usize = 50;
+/// How many picks are remembered to rank first.
+const RECENT: usize = 8;
+/// Shorter queries would match nearly anything with a typo allowed.
+const FUZZY_FROM: usize = 3;
+
+struct Entry {
+    item: PaletteItem,
+    folded: String,
+    /// Higher for a more recent pick, 0 for none.
+    recent: u8,
+}
+
+pub(super) struct Palette {
+    entries: Vec<Entry>,
+    /// The folded query, kept so typing reuses its buffer.
+    query: String,
+    /// Tier, recency and entry index of each match, best first.
+    ranked: Vec<(u8, u8, u32)>,
+    model: Rc<VecModel<PaletteItem>>,
+}
+
+impl Palette {
+    fn new(items: Vec<PaletteItem>, recent: &[String]) -> Self {
+        let entries = items
+            .into_iter()
+            .map(|item| {
+                let recent = recent
+                    .iter()
+                    .take(RECENT)
+                    .position(|key| is_key(key, &item.action, &item.id))
+                    .map_or(0, |at| (RECENT - at) as u8);
+                Entry {
+                    folded: folded_plain(&item.title),
+                    item,
+                    recent,
+                }
+            })
+            .collect();
+        Self {
+            entries,
+            query: String::new(),
+            ranked: Vec::new(),
+            model: Rc::default(),
+        }
+    }
+
+    fn rank(&mut self, text: &str) {
+        fold_into(text.trim(), &mut self.query);
+        self.ranked.clear();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let tier = if self.query.is_empty() {
+                1
+            } else {
+                tier(&entry.folded, &self.query)
+            };
+            if tier > 0 {
+                self.ranked.push((tier, entry.recent, index as u32));
+            }
+        }
+        let best =
+            |a: &(u8, u8, u32), b: &(u8, u8, u32)| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2));
+        if self.ranked.len() > SHOWN {
+            self.ranked.select_nth_unstable_by(SHOWN, best);
+            self.ranked.truncate(SHOWN);
+        }
+        self.ranked.sort_unstable_by(best);
+    }
+
+    fn results(&self) -> Vec<PaletteItem> {
+        (self.ranked.iter())
+            .map(|&(_, _, index)| self.entries[index as usize].item.clone())
+            .collect()
+    }
+}
+
+/// How well folded `text` matches `query`: 4 prefix, 3 word start or initials,
+/// 2 substring, 1 a word start but for one typo, 0 no match.
+fn tier(text: &str, query: &str) -> u8 {
+    if text.starts_with(query) {
+        4
+    } else if word_starts(text).any(|at| text[at..].starts_with(query)) || initials(text, query) {
+        3
+    } else if text.contains(query) {
+        2
+    } else if query.chars().nth(FUZZY_FROM - 1).is_some()
+        && word_starts(text).any(|at| one_off(&text[at..], query))
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Byte offsets where a run of letters or digits starts.
+fn word_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut after_word = false;
+    text.char_indices().filter_map(move |(at, c)| {
+        let word = c.is_alphanumeric();
+        let start = word && !after_word;
+        after_word = word;
+        start.then_some(at)
+    })
+}
+
+/// Whether `query` spells the first letters of the words in order, as "cfu"
+/// does "Check for updates".
+fn initials(text: &str, query: &str) -> bool {
+    let mut firsts = word_starts(text).map(|at| text[at..].chars().next());
+    query.chars().all(|c| firsts.next() == Some(Some(c)))
+}
+
+/// Whether `text` starts with `query` but for one wrong, missing, extra or
+/// swapped letter.
+fn one_off(text: &str, query: &str) -> bool {
+    let (mut t, mut q) = (text.chars(), query.chars());
+    loop {
+        let (t_here, q_here) = (t.as_str(), q.as_str());
+        let Some(qc) = q.next() else {
+            return true;
+        };
+        let Some(tc) = t.next() else {
+            // Only the query's last letter can be the extra one.
+            return q.as_str().is_empty();
+        };
+        if qc == tc {
+            continue;
+        }
+        let (t_next, q_next) = (t.as_str(), q.as_str());
+        let (mut t_swap, mut q_swap) = (t.clone(), q.clone());
+        return t_next.starts_with(q_next)
+            || t_here.starts_with(q_next)
+            || t_next.starts_with(q_here)
+            || (t_swap.next() == Some(qc)
+                && q_swap.next() == Some(tc)
+                && t_swap.as_str().starts_with(q_swap.as_str()));
+    }
+}
+
+/// Whether a remembered pick, saved as "action:id", is this one.
+fn is_key(key: &str, action: &str, id: &str) -> bool {
+    key.split_once(':') == Some((action, id))
+}
+
+/// Puts a pick first among the recent ones, keeping a few; whether they changed.
+fn remember(recent: &mut Vec<String>, action: &str, id: &str) -> bool {
+    if recent.first().is_some_and(|key| is_key(key, action, id)) {
+        return false;
+    }
+    recent.retain(|key| !is_key(key, action, id));
+    recent.insert(0, format!("{action}:{id}"));
+    recent.truncate(RECENT);
+    true
+}
+
+impl App {
+    pub(super) fn show_palette(self: &Rc<Self>) {
+        let ui = self.ui();
+        let items = self.palette_items(&ui);
+        let mut palette = Palette::new(items, &self.state.borrow().settings.palette_recent);
+        palette.rank("");
+        palette.model.set_vec(palette.results());
+        let global = ui.global::<CommandPalette>();
+        global.set_results(ModelRc::from(Rc::clone(&palette.model)));
+        global.set_query(SharedString::new());
+        global.set_current(0);
+        *self.palette.borrow_mut() = Some(palette);
+        global.set_open(true);
+    }
+
+    pub(super) fn palette_edited(&self, text: &str) {
+        if let Some(palette) = self.palette.borrow_mut().as_mut() {
+            palette.rank(text);
+            palette.model.set_vec(palette.results());
+        }
+        self.ui().global::<CommandPalette>().set_current(0);
+    }
+
+    pub(super) fn palette_used(&self, action: &str, id: &str) {
+        let mut state = self.state.borrow_mut();
+        if remember(&mut state.settings.palette_recent, action, id) {
+            state.settings.save();
+        }
+    }
+
+    pub(super) fn palette_closed(&self) {
+        self.palette.take();
+        (self.ui().global::<CommandPalette>()).set_results(ModelRc::default());
+    }
+
+    /// Everything the palette offers right now, in the order shown before typing.
+    fn palette_items(&self, ui: &AppWindow) -> Vec<PaletteItem> {
+        let icons = ui.global::<Icons>();
+        let api = ui.global::<ApiGlobal>();
+        let (signed_in, hides_podcasts) = {
+            let state = self.state.borrow();
+            (state.signed_in, state.settings.hides_podcasts)
+        };
+        let has_track = ui.get_has_track();
+        let mut items = Vec::with_capacity(40 + self.library.row_count());
+        let mut add = |title: &str, detail: &str, icon: SharedString, action: &str, id: &str| {
+            items.push(PaletteItem {
+                title: s(title),
+                detail: s(detail),
+                icon,
+                action: s(action),
+                kind: SharedString::new(),
+                id: s(id),
+                art: -1,
+            });
+        };
+
+        add(tr!("Home"), "", icons.get_home(), "go", "home");
+        add(tr!("Explore"), "", icons.get_explore(), "go", "explore");
+        add(tr!("Library"), "", icons.get_library(), "go", "library");
+        // Signed out, these only ask to sign in.
+        if signed_in {
+            let library = tr!("Library");
+            add(
+                tr!("Playlists"),
+                library,
+                icons.get_library(),
+                "more",
+                "library-playlists",
+            );
+            add(
+                tr!("Albums"),
+                library,
+                icons.get_album(),
+                "more",
+                "library-albums",
+            );
+            add(
+                tr!("Artists"),
+                library,
+                icons.get_account(),
+                "more",
+                "library-artists",
+            );
+            add(
+                tr!("Songs"),
+                library,
+                icons.get_note(),
+                "more",
+                "library-songs",
+            );
+            if !hides_podcasts {
+                add(
+                    tr!("Podcasts"),
+                    library,
+                    icons.get_podcast(),
+                    "more",
+                    "library-podcasts",
+                );
+            }
+        }
+        add(tr!("History"), "", icons.get_history(), "go", "history");
+        add(
+            tr!("Downloads"),
+            "",
+            icons.get_download(),
+            "go",
+            "downloads",
+        );
+        add(tr!("Local files"), "", icons.get_folder(), "go", "local");
+        let settings = tr!("Settings");
+        add(settings, "", icons.get_tune(), "settings", "0");
+        // In Settings' tab order, as the id is the tab.
+        for (section, tab) in [
+            tr!("Playback"),
+            tr!("Sound"),
+            tr!("Library"),
+            tr!("Appearance"),
+            tr!("Account"),
+        ]
+        .into_iter()
+        .zip(["0", "1", "2", "3", "4"])
+        {
+            add(section, settings, icons.get_tune(), "settings", tab);
+        }
+
+        if has_track {
+            add(tr!("Play or pause"), "", icons.get_play(), "play", "");
+            add(tr!("Next"), "", icons.get_next(), "next", "");
+            add(tr!("Previous"), "", icons.get_previous(), "previous", "");
+        }
+        add(tr!("Shuffle"), "", icons.get_shuffle(), "shuffle", "");
+        add(tr!("Repeat"), "", icons.get_repeat(), "repeat", "");
+        // As the player bar offers it.
+        if has_track && signed_in && !api.get_playing_local() {
+            let (title, icon) = if api.get_playing_rating() == 1 {
+                (tr!("Remove from liked songs"), icons.get_thumb_up_filled())
+            } else {
+                (tr!("Like"), icons.get_thumb_up())
+            };
+            add(title, "", icon, "like", "");
+        }
+        // Episodes with chapters show those in the lyrics' place.
+        if !ui.get_np_podcast() && self.chapters_model.row_count() == 0 {
+            add(tr!("Lyrics"), "", icons.get_lyrics(), "lyrics", "");
+        }
+        add(tr!("Queue"), "", icons.get_queue(), "queue", "");
+        add(tr!("Mini player"), "", icons.get_mini_player(), "mini", "");
+        if has_track {
+            add(tr!("Full player"), "", icons.get_fullscreen(), "full", "");
+            let sleep = tr!("Sleep timer");
+            for (minutes, id) in [(15, "15"), (30, "30"), (60, "60")] {
+                let after = trn!("{n} minute", "{n} minutes", minutes);
+                add(sleep, &after, icons.get_bedtime(), "sleep", id);
+            }
+            add(
+                sleep,
+                tr!("End of song"),
+                icons.get_bedtime(),
+                "sleep",
+                "-1",
+            );
+            if ui.get_sleep_minutes() != 0 {
+                add(
+                    tr!("Turn off sleep timer"),
+                    "",
+                    icons.get_close(),
+                    "sleep",
+                    "0",
+                );
+            }
+        }
+        add(
+            tr!("Check for updates"),
+            "",
+            icons.get_info(),
+            "updates",
+            "",
+        );
+        add(tr!("Quit"), "", icons.get_close(), "quit", "");
+
+        let open = s("open");
+        for (row, card) in self.library.iter().enumerate() {
+            items.push(PaletteItem {
+                title: card.title,
+                detail: card.subtitle,
+                icon: SharedString::new(),
+                action: open.clone(),
+                kind: card.kind,
+                id: card.id,
+                art: row as i32,
+            });
+        }
+        items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette(titles: &[&str], recent: &[&str]) -> Palette {
+        let items = (titles.iter().enumerate())
+            .map(|(i, title)| PaletteItem {
+                title: s(title),
+                action: s("go"),
+                id: s(i.to_string()),
+                ..Default::default()
+            })
+            .collect();
+        let recent: Vec<String> = recent.iter().map(|key| key.to_string()).collect();
+        Palette::new(items, &recent)
+    }
+
+    fn ranked(palette: &mut Palette, query: &str) -> Vec<String> {
+        palette.rank(query);
+        (palette.results().iter())
+            .map(|item| item.title.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn tiers_rank_prefix_then_word_or_initials_then_inside_then_typo() {
+        assert_eq!(tier("history", "his"), 4);
+        assert_eq!(tier("check for updates", "upd"), 3);
+        assert_eq!(tier("check for updates", "cfu"), 3);
+        assert_eq!(tier("downloads", "load"), 2);
+        assert_eq!(tier("shuffle", "shufle"), 1, "a missing letter");
+        assert_eq!(tier("shuffle", "shuffel"), 1, "swapped letters");
+        assert_eq!(tier("shuffle", "shaffle"), 1, "a wrong letter");
+        assert_eq!(tier("shuffle", "shuuffle"), 1, "an extra letter");
+        assert_eq!(tier("mini player", "plyer"), 1, "a typo in a later word");
+        assert_eq!(tier("shuffle", "sxyfle"), 0, "two typos");
+        assert_eq!(tier("shuffle", "sx"), 0, "too short to forgive a typo");
+        assert_eq!(tier("history", "queue"), 0);
+    }
+
+    #[test]
+    fn matching_ignores_case_and_accents() {
+        let mut palette = palette(&["Beyoncé Mix", "Café del Mar"], &[]);
+        assert_eq!(ranked(&mut palette, "BEYONCE"), ["Beyoncé Mix"]);
+        assert_eq!(ranked(&mut palette, "  cafe "), ["Café del Mar"]);
+    }
+
+    #[test]
+    fn results_go_best_first_then_recent_then_in_order() {
+        let mut palette = palette(
+            &[
+                "Downloads",
+                "Play or pause",
+                "Playlists",
+                "Replay",
+                "Plyaback",
+            ],
+            &["go:2", "missing:9"],
+        );
+        assert_eq!(
+            ranked(&mut palette, "play"),
+            ["Playlists", "Play or pause", "Replay", "Plyaback"],
+            "a recent pick leads its tier but never beats a better match"
+        );
+        assert_eq!(
+            ranked(&mut palette, ""),
+            [
+                "Playlists",
+                "Downloads",
+                "Play or pause",
+                "Replay",
+                "Plyaback"
+            ],
+            "with nothing typed, recent picks come first"
+        );
+        assert!(ranked(&mut palette, "zzz").is_empty());
+    }
+
+    #[test]
+    fn results_are_capped() {
+        let titles: Vec<String> = (0..SHOWN + 10).map(|i| format!("Mix {i}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut palette = palette(&titles, &[]);
+        let shown = ranked(&mut palette, "mix");
+        assert_eq!(shown.len(), SHOWN);
+        assert_eq!(shown[0], "Mix 0", "the cap keeps the first in order");
+        assert_eq!(shown[SHOWN - 1], format!("Mix {}", SHOWN - 1));
+    }
+
+    #[test]
+    fn recent_picks_stay_few_and_once_each() {
+        let mut recent = Vec::new();
+        for id in 0..RECENT + 2 {
+            assert!(remember(&mut recent, "go", &id.to_string()));
+        }
+        assert_eq!(recent.len(), RECENT);
+        assert_eq!(recent[0], format!("go:{}", RECENT + 1));
+        assert!(!remember(&mut recent, "go", &(RECENT + 1).to_string()));
+        assert!(remember(&mut recent, "open", "PL:x"));
+        assert!(remember(&mut recent, "go", "5"));
+        assert_eq!(recent[..2], ["go:5", "open:PL:x"]);
+        assert_eq!(recent.iter().filter(|key| *key == "go:5").count(), 1);
+        assert!(is_key(&recent[1], "open", "PL:x"));
+    }
+}

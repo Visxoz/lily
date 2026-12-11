@@ -760,6 +760,8 @@ pub struct Settings {
     pub block_ai: bool,
     /// Explicit track handling: off, skip in queues, or hide from pages too.
     pub explicit_filter: ExplicitFilter,
+    /// The command palette's last picks as "action:id", newest first.
+    pub palette_recent: Vec<String>,
 }
 
 /// Older versions kept some levels as on or off; `From<bool>` says what each meant.
@@ -1112,6 +1114,7 @@ impl Default for Settings {
             blocked_songs: BlockedSongs::default(),
             block_ai: false,
             explicit_filter: ExplicitFilter::Off,
+            palette_recent: Vec::new(),
         }
     }
 }
@@ -1236,6 +1239,7 @@ impl Settings {
         backup.headphones.clone_from(&self.headphones);
         backup.account_photo.clone_from(&self.account_photo);
         backup.last_version.clone_from(&self.last_version);
+        backup.palette_recent.clone_from(&self.palette_recent);
         // The run's AI music list.
         backup
             .blocked_artists

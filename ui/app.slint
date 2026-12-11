@@ -7,6 +7,7 @@ import { HistoryImport, HistoryImportDialog } from "dialogs/history-import.slint
 import { LocalMatchDialog } from "dialogs/local-match.slint";
 import { LocaleOption, LocalePicker, LocalePickerDialog } from "dialogs/locale-picker.slint";
 import { LyricCardWindow, LyricShare, ShareLyricsDialog } from "dialogs/lyric-card.slint";
+import { CommandPalette, PaletteDialog, PaletteItem } from "dialogs/palette.slint";
 import { DeleteDialog, RenameDialog } from "dialogs/playlist-edit.slint";
 import { ImportDialog, ImportItem, PlaylistImport } from "dialogs/playlist-import.slint";
 import { PlaylistPicker } from "dialogs/playlist-picker.slint";
@@ -29,7 +30,7 @@ import { Sidebar } from "shell/sidebar.slint";
 import { TopBar } from "shell/top-bar.slint";
 import { Toast } from "shell/toast.slint";
 import { UpdateCard } from "shell/update-card.slint";
-import { Theme } from "theme.slint";
+import { Icons, Theme } from "theme.slint";
 import {
     AboutTextState, AccentChoice, Api, CardItem, ChapterItem, ConfirmDedupState, CreditEntry,
     CreditsDialogState, FolderChoice, FolderDialogState, LocalMatchChoice, LocalMatchState,
@@ -44,17 +45,20 @@ export {
     Api,
     BlockedSongItem,
     ChapterItem,
+    CommandPalette,
     ConfirmDedupState,
     CreditEntry,
     CreditsDialogState,
     FolderChoice,
     FolderDialogState,
     HotkeyRow,
+    Icons,
     LocalMatchChoice,
     LocalMatchState,
     PageHeaderState,
     PageJump,
     PageSelection,
+    PaletteItem,
     PlaylistPickerExtras,
     SeekBand,
     UploadBanner,
@@ -216,6 +220,8 @@ export component AppWindow inherits Window {
     in property <bool> signing-in-browser;
     in property <string> sign-in-error;
     in-out property <bool> settings-open;
+    /// The section Settings opens on; back to the first once it's closed.
+    property <int> settings-tab;
     in-out property <bool> sign-in-open;
     in property <int> normalise: 2;
     in property <bool> discord;
@@ -545,7 +551,7 @@ export component AppWindow inherits Window {
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed spotify-signed-in => { Api.spotify-signed-in = root.spotify-signed-in; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.block-ai-open || root.animated-art-open || root.remove-beat-model-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open || WhatsNew.open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.block-ai-open || root.animated-art-open || root.remove-beat-model-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open || WhatsNew.open || CommandPalette.open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -554,6 +560,7 @@ export component AppWindow inherits Window {
 
     settings-linger := Linger {
         open: root.settings-open;
+        closed => { root.settings-tab = 0; }
     }
     sign-in-linger := Linger {
         open: root.sign-in-open;
@@ -675,6 +682,60 @@ export component AppWindow inherits Window {
     toast-linger := Linger {
         open: root.toast-visible;
     }
+    // Once faded out, drop the palette's list.
+    palette-linger := Linger {
+        open: CommandPalette.open;
+        closed => { CommandPalette.closed(); }
+    }
+    property <bool> palette-open: CommandPalette.open;
+    changed palette-open => {
+        if !root.palette-open {
+            keys.focus();
+        }
+    }
+
+    function run-command(item: PaletteItem) {
+        // Pages load under the full player, so leave it first.
+        if item.action == "go" || item.action == "more" || item.action == "open" {
+            root.full-player = false;
+        }
+        if item.action == "go" {
+            root.go(item.id);
+        } else if item.action == "more" {
+            Api.section-more(item.id);
+        } else if item.action == "open" {
+            Api.navigate(item.kind, item.id);
+        } else if item.action == "settings" {
+            root.settings-tab = item.id.to-float();
+            root.settings-open = true;
+        } else if item.action == "play" {
+            root.toggle-play();
+        } else if item.action == "next" {
+            root.next();
+        } else if item.action == "previous" {
+            root.previous();
+        } else if item.action == "shuffle" {
+            root.toggle-shuffle();
+        } else if item.action == "repeat" {
+            root.cycle-repeat();
+        } else if item.action == "like" {
+            Api.rate(Api.playing-id, 1);
+        } else if item.action == "lyrics" {
+            root.open-panel(1);
+        } else if item.action == "queue" {
+            root.open-panel(0);
+        } else if item.action == "mini" {
+            root.toggle-mini-player();
+        } else if item.action == "full" {
+            root.full-player = !root.full-player;
+        } else if item.action == "sleep" {
+            root.set-sleep(item.id.to-float());
+        } else if item.action == "updates" {
+            CommandPalette.check-updates();
+        } else if item.action == "quit" {
+            CommandPalette.quit();
+        }
+    }
 
     public function focus-search() {
         top-bar.focus-input();
@@ -770,6 +831,7 @@ export component AppWindow inherits Window {
                 if ConfirmDedupState.open {
                     ConfirmDedupState.close();
                 }
+                CommandPalette.open = false;
                 ReplayStory.open = false;
                 return accept;
             }
@@ -805,6 +867,15 @@ export component AppWindow inherits Window {
                 root.previous();
                 return accept;
             }
+            // Ahead of the full player's check, as it can close that too.
+            if ev.modifiers.control && ev.text == "k" && !ev.repeat {
+                if CommandPalette.open {
+                    CommandPalette.open = false;
+                } else if !root.dialog-open {
+                    CommandPalette.show();
+                }
+                return accept;
+            }
             // The rest act on the page and bars, which the full player hides.
             if root.full-player {
                 return reject;
@@ -815,7 +886,7 @@ export component AppWindow inherits Window {
                 Api.pick-filter(mod(Api.page-filter + (ev.modifiers.shift || ev.text == Key.Backtab ? -1 : 1), Api.page-filters.length));
                 return accept;
             }
-            if ev.modifiers.control && (ev.text == "f" || ev.text == "k" || ev.text == "l") {
+            if ev.modifiers.control && (ev.text == "f" || ev.text == "l") {
                 top-bar.focus-input();
                 return accept;
             }
@@ -1017,6 +1088,7 @@ export component AppWindow inherits Window {
 
         if settings-linger.shown: SettingsDialog {
             settings-open <=> root.settings-open;
+            tab <=> root.settings-tab;
             eq-open <=> root.eq-open;
             sign-in-open <=> root.sign-in-open;
             quality: root.quality;
@@ -1271,6 +1343,15 @@ export component AppWindow inherits Window {
             action: @tr("Remove");
             confirm => { ConfirmDedupState.confirm(); }
             cancelled => { ConfirmDedupState.close(); }
+        }
+
+        if palette-linger.shown: PaletteDialog {
+            library: root.library;
+            run(item) => { root.run-command(item); }
+            search(query) => {
+                root.full-player = false;
+                root.search(query);
+            }
         }
 
         if sign-in-linger.shown: SignInDialog {

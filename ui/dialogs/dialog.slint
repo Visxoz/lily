@@ -10,6 +10,8 @@ export component Dialog inherits Rectangle {
     in property <bool> open: true;
     /// A click beside the card closes it.
     in property <bool> backdrop-closes: true;
+    /// The title and close button over the card's rows.
+    in property <bool> header: true;
     callback close();
     /// Shown, so visible: focus set before then, as in `init`, doesn't take.
     callback opened();
@@ -61,7 +63,7 @@ export component Dialog inherits Rectangle {
         body := VerticalLayout {
             padding: 28px;
             spacing: 18px;
-            HorizontalLayout {
+            if root.header: HorizontalLayout {
                 Text {
                     text: root.title;
                     font-size: 24px;
