@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{App, State, TICK, library::playlist_edit::songs};
+use super::{App, State, TICK, library::playlist_edit::songs, undo::Edit};
 use crate::{
     api::{Page, Track, Watched, Watchtime},
     i18n::tr,
@@ -13,8 +13,6 @@ use crate::{
 /// How long after the last change the session and history are written.
 /// Skipping through songs then costs one write, after the sound starts.
 const PERSIST_AFTER: Duration = Duration::from_secs(2);
-/// How long YouTube is waited on to take a play off its history.
-const REMOVAL_WAIT: Duration = Duration::from_secs(3);
 
 /// The song playing, and how much of it has been heard.
 #[derive(Default)]
@@ -66,7 +64,7 @@ pub(super) struct Watch {
 pub(super) struct Removal {
     /// With YouTube's token as `set_video_id`, unless the page was this PC's
     /// history.
-    track: Track,
+    pub(super) track: Track,
     /// Its row on the page it was taken from.
     row: usize,
     /// The row that followed it, which it goes back before, as rows above may
@@ -89,21 +87,6 @@ fn put_back_row(rows: &mut Vec<Track>, track: Track, next: Option<&str>, row: us
         next.and_then(|next| (rows.iter()).position(|t| t.set_video_id.as_deref() == Some(next)));
     let at = next.unwrap_or(row.min(rows.len()));
     rows.insert(at, track);
-}
-
-/// Bounded when `waited_on`, as quitting, signing in or out and opening
-/// History are; `None` for no answer by then, perhaps held in a back-off.
-async fn send_removal(
-    api: crate::api::Api,
-    token: String,
-    waited_on: bool,
-) -> Option<crate::api::Result<()>> {
-    let send = api.remove_from_history(&token);
-    if waited_on {
-        tokio::time::timeout(REMOVAL_WAIT, send).await.ok()
-    } else {
-        Some(send.await)
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -412,16 +395,17 @@ impl App {
             return;
         }
         self.show_history(online);
-        // First, as it sends the removal before this one.
-        self.toast_with(tr!("Removed from history").into(), tr!("Undo"));
-        self.history_removal.set(Some(Removal {
-            track,
-            row: index,
-            next,
-            local,
-            page,
-            account,
-        }));
+        self.offer_undo(
+            tr!("Removed from history").into(),
+            Edit::History(Box::new(Removal {
+                track,
+                row: index,
+                next,
+                local,
+                page,
+                account,
+            })),
+        );
         self.persist_soon();
     }
 
@@ -436,15 +420,9 @@ impl App {
         }
     }
 
-    pub(super) fn undo_history_removal(self: &Rc<Self>) {
-        if let Some(removal) = self.history_removal.take() {
-            self.put_back_play(removal);
-        }
-    }
-
     /// Undone, or refused by YouTube: back in this PC's history, and on the
     /// page it was taken from should that still show.
-    fn put_back_play(self: &Rc<Self>, removal: Removal) {
+    pub(super) fn put_back_play(self: &Rc<Self>, removal: Removal) {
         let Removal {
             track,
             row,
@@ -472,74 +450,6 @@ impl App {
         if shown {
             self.show_history(online);
         }
-    }
-
-    /// Tells YouTube of the play taken off History, as its toast goes or
-    /// another takes its place, then runs `then`, soon if `waited_on`.
-    pub(super) fn send_history_removal(
-        self: &Rc<Self>,
-        waited_on: bool,
-        then: impl FnOnce(&Rc<Self>) + 'static,
-    ) {
-        let Some(removal) = self.history_removal.take() else {
-            return then(self);
-        };
-        // Too late for Undo.
-        self.ui().set_toast_action(slint::SharedString::new());
-        let Some(token) = removal.track.set_video_id.clone() else {
-            return then(self);
-        };
-        let send = send_removal(self.api.clone(), token, waited_on);
-        let sending = self.spawn(send, move |app, result| {
-            // Unanswered, it may have gone or still be held, so isn't put back.
-            let Some(result) = result else {
-                log::warn!("YouTube didn't answer a removal from history in time");
-                return then(app);
-            };
-            if let Err(e) = result {
-                let title = removal.track.title.clone();
-                app.put_back_play(removal);
-                // Toasting would send a later removal and lose its Undo;
-                // the play showing again says as much.
-                let pending = app.history_removal.take();
-                let later = pending.is_some();
-                app.history_removal.set(pending);
-                if later {
-                    log::warn!("could not remove a play from YouTube's history: {e}");
-                } else {
-                    app.toast(tr!(
-                        "Couldn't remove \u{201c}{}\u{201d} from your history: {}",
-                        title,
-                        e
-                    ));
-                }
-            }
-            then(app);
-        });
-        self.history_removal_send.set(Some(sending));
-    }
-
-    /// Drops the pending removal and stops one being sent, as the account changes.
-    pub(super) fn drop_history_removal(&self) {
-        self.history_removal.take();
-        if let Some(sending) = self.history_removal_send.take() {
-            sending.abort();
-        }
-    }
-
-    /// The pending removal, sent before the runtime stops, waiting a little.
-    pub(super) fn send_history_removal_on_exit(&self) {
-        let Some(token) = (self.history_removal.take()).and_then(|r| r.track.set_video_id) else {
-            return;
-        };
-        let task = self.rt.spawn(send_removal(self.api.clone(), token, true));
-        let sent = (self.rt.block_on(task).map_err(|e| e.to_string()))
-            .and_then(|sent| sent.unwrap_or_else(|| Err("YouTube didn't answer".into())));
-        if let Err(e) = sent {
-            log::warn!("could not remove a play from YouTube's history: {e}");
-        }
-        // Any cookie its answer renewed.
-        self.api.save_session();
     }
 
     pub(super) fn persist_soon(self: &Rc<Self>) {

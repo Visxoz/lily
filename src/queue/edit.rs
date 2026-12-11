@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::{Queue, Spread};
+use super::{Entry, Queue, Spread};
 
 impl<T: Clone + Spread> Queue<T> {
     /// The uid the next entry put in gets, so two reads bound the entries
@@ -127,10 +127,15 @@ impl<T: Clone + Spread> Queue<T> {
         self.enqueue([item], false);
     }
 
-    /// Never removes the current entry. Returns the indices removed, in order.
-    pub fn remove_many(&mut self, indices: impl IntoIterator<Item = usize>) -> Vec<usize> {
+    /// Never removes the current entry. Returns what went, in order, to put back.
+    pub fn remove_many(&mut self, indices: impl IntoIterator<Item = usize>) -> Taken<T> {
+        let mut taken = Taken {
+            entries: Vec::new(),
+            unshuffled: None,
+            revision: self.revision,
+        };
         let Some(current) = self.current else {
-            return Vec::new();
+            return taken;
         };
         let mut drop = vec![false; self.entries.len()];
         for index in indices {
@@ -138,30 +143,57 @@ impl<T: Clone + Spread> Queue<T> {
                 drop[index] = true;
             }
         }
-        let removed: Vec<usize> = (0..drop.len()).filter(|&i| drop[i]).collect();
-        if removed.is_empty() {
-            return removed;
+        let count = drop.iter().filter(|&&d| d).count();
+        if count == 0 {
+            return taken;
         }
-        if let Some(order) = &mut self.unshuffled {
-            if removed.len() == 1 {
-                let uid = self.entries[removed[0]].uid;
-                order.retain(|&u| u != uid);
+        taken.unshuffled.clone_from(&self.unshuffled);
+        let mut kept = Vec::with_capacity(self.entries.len() - count);
+        taken.entries.reserve_exact(count);
+        for (index, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
+            if drop[index] {
+                taken.entries.push((index, entry));
             } else {
-                let uids: HashSet<u64> = removed.iter().map(|&i| self.entries[i].uid).collect();
+                kept.push(entry);
+            }
+        }
+        self.entries = kept;
+        if let Some(order) = &mut self.unshuffled {
+            if let [(_, entry)] = taken.entries.as_slice() {
+                order.retain(|&u| u != entry.uid);
+            } else {
+                let uids: HashSet<u64> = taken.entries.iter().map(|(_, e)| e.uid).collect();
                 order.retain(|u| !uids.contains(u));
             }
         }
         self.revision += 1;
-        let mut index = 0;
-        self.entries.retain(|_| {
-            let keep = !drop[index];
-            index += 1;
-            keep
-        });
-        let before = removed.iter().take_while(|&&i| i < current).count();
+        taken.revision = self.revision;
+        let before = taken.indices().take_while(|&i| i < current).count();
         self.current = Some(current - before);
         self.maybe_shrink();
-        removed
+        taken
+    }
+
+    /// Puts back what `remove_many` or `clear_upcoming` took, only while
+    /// nothing else changed the entries since. The current one stays current.
+    pub fn put_back(&mut self, taken: Taken<T>) -> bool {
+        if taken.revision != self.revision || taken.entries.is_empty() {
+            return false;
+        }
+        let current = self.current_uid();
+        let mut kept = std::mem::take(&mut self.entries).into_iter();
+        let mut entries = Vec::with_capacity(kept.len() + taken.entries.len());
+        for (at, entry) in taken.entries {
+            entries.extend(kept.by_ref().take(at.saturating_sub(entries.len())));
+            entries.push(entry);
+        }
+        entries.extend(kept);
+        self.entries = entries;
+        // Found by uid, as a song may have ended meanwhile.
+        self.current = current.and_then(|uid| self.find_uid(uid));
+        self.unshuffled = taken.unshuffled;
+        self.revision += 1;
+        true
     }
 
     /// The current index follows the current track, which may itself move.
@@ -289,27 +321,55 @@ impl<T: Clone + Spread> Queue<T> {
         replaced
     }
 
-    pub fn clear_upcoming(&mut self) {
-        if let Some(current) = self.current
-            && current + 1 < self.entries.len()
-        {
-            self.revision += 1;
-            if let Some(order) = &mut self.unshuffled {
-                let kept = current + 1;
-                if kept == 1 {
-                    let uid = self.entries[0].uid;
-                    order.retain(|&u| u == uid);
-                } else if self.entries.len() - kept < kept {
-                    let dropped: HashSet<u64> =
-                        self.entries[kept..].iter().map(|e| e.uid).collect();
-                    order.retain(|u| !dropped.contains(u));
-                } else {
-                    let keep: HashSet<u64> = self.entries[..kept].iter().map(|e| e.uid).collect();
-                    order.retain(|u| keep.contains(u));
-                }
-            }
-            self.entries.truncate(current + 1);
-            self.maybe_shrink();
+    /// Returns what went, to put back, unless nothing followed the current.
+    pub fn clear_upcoming(&mut self) -> Option<Taken<T>> {
+        let current = self.current?;
+        let kept = current + 1;
+        if kept >= self.entries.len() {
+            return None;
         }
+        let unshuffled = self.unshuffled.clone();
+        self.revision += 1;
+        if let Some(order) = &mut self.unshuffled {
+            if kept == 1 {
+                let uid = self.entries[0].uid;
+                order.retain(|&u| u == uid);
+            } else if self.entries.len() - kept < kept {
+                let dropped: HashSet<u64> = self.entries[kept..].iter().map(|e| e.uid).collect();
+                order.retain(|u| !dropped.contains(u));
+            } else {
+                let keep: HashSet<u64> = self.entries[..kept].iter().map(|e| e.uid).collect();
+                order.retain(|u| keep.contains(u));
+            }
+        }
+        let entries = (kept..).zip(self.entries.split_off(kept)).collect();
+        self.maybe_shrink();
+        Some(Taken {
+            entries,
+            unshuffled,
+            revision: self.revision,
+        })
+    }
+}
+
+/// Entries taken out of a queue, with where each was, its shuffle order
+/// before and the revision they left it at.
+pub struct Taken<T> {
+    entries: Vec<(usize, Entry<T>)>,
+    unshuffled: Option<Vec<u64>>,
+    revision: u64,
+}
+
+impl<T> Taken<T> {
+    pub fn indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.entries.iter().map(|&(at, _)| at)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }

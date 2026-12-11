@@ -363,7 +363,10 @@ impl App {
         if let Some((page, fresh, cached_version)) = self.cached_page(&route) {
             self.show_loaded(page);
             if !fresh {
-                self.refresh_page(route, signed_in, generation, cached_version);
+                // YouTube's copy would bring back what a held edit took off this one.
+                if !self.undo_touches(&route) {
+                    self.refresh_page(route, signed_in, generation, cached_version);
+                }
             } else if route == Route::Home && signed_in {
                 self.load_account_photo(false);
             }
@@ -375,18 +378,17 @@ impl App {
             return;
         }
 
-        if route == Route::History {
-            // First, so the page leaves out a play just taken off.
-            self.send_history_removal(true, move |app| {
-                if app.state.borrow().page_generation == generation {
-                    app.fetch_page(route, signed_in, generation);
-                }
-            });
-        } else if settings::keeps_page(&route) {
-            self.load_kept_page(route, signed_in, generation);
-        } else {
-            self.fetch_page(route, signed_in, generation);
-        }
+        // First, so the page leaves out what an edit just took off it.
+        self.commit_undo_for(route, move |app, route| {
+            if app.state.borrow().page_generation != generation {
+                return;
+            }
+            if settings::keeps_page(&route) {
+                app.load_kept_page(route, signed_in, generation);
+            } else {
+                app.fetch_page(route, signed_in, generation);
+            }
+        });
     }
 
     /// Shows `Route::Folder(id)`, refreshing playlist metadata from Library caches when present.

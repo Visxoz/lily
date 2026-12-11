@@ -21,7 +21,7 @@ use std::{
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use super::{App, browse::actions::find_song, state::PageStamp};
+use super::{App, browse::actions::find_song, state::PageStamp, undo::Edit};
 use crate::{
     Api as ApiGlobal, PageHeaderState, PlaylistChoice, PlaylistPickerExtras,
     api::{
@@ -349,6 +349,19 @@ impl App {
         } else {
             rating
         };
+        // YouTube never heard of an unlike still held, so this rating replaces it.
+        let unliked = |edit: &Edit| matches!(edit, Edit::Unlike { id: held, .. } if *held == id);
+        if rating != Rating::None
+            && let Some(Edit::Unlike { was, .. }) = self.take_undo_if(unliked)
+        {
+            if rating == Rating::Like {
+                // Still liked there, so it's an Undo.
+                self.toast_timer.stop();
+                self.ui().set_toast_visible(false);
+                return self.put_back_like(&id, was);
+            }
+            self.drop_toast_action();
+        }
         let undo = {
             let mut state = self.state.borrow_mut();
             // A lookup on its way would show the old rating.
@@ -364,16 +377,17 @@ impl App {
                 self.skip_past(&id);
             }
         }
+        if (before, rating) == (Rating::Like, Rating::None) {
+            let message = tr!("Removed from your liked songs").into();
+            return self.offer_undo(message, Edit::Unlike { id, was: undo });
+        }
         let api = self.api.clone();
         let rated = id.clone();
         self.spawn(
             async move { api.rate(&rated, rating).await },
             move |app, result| match result {
                 Ok(()) => {
-                    app.state.borrow_mut().songs_revision += 1;
-                    // Liked music, the "LM" playlist, is shown afresh when next opened.
-                    app.forget_page(&Route::Playlist("LM".into()));
-                    app.forget_page(&Route::LibrarySongs);
+                    app.ratings_changed();
                     app.toast(match (rating, before) {
                         (Rating::Like, _) => tr!("Added to your liked songs"),
                         (Rating::Dislike, _) => tr!("Disliked"),
@@ -510,6 +524,20 @@ impl App {
                 }
             },
         );
+    }
+
+    /// Liked music, the "LM" playlist, and Library's songs show afresh when next opened.
+    pub(in crate::app) fn ratings_changed(&self) {
+        self.state.borrow_mut().songs_revision += 1;
+        self.forget_page(&Route::Playlist("LM".into()));
+        self.forget_page(&Route::LibrarySongs);
+    }
+
+    /// An unlike undone, or refused: back as it was, unless rated again since.
+    pub(in crate::app) fn put_back_like(&self, id: &str, was: Option<Rating>) {
+        if self.state.borrow().ratings.get(id) == Some(&Rating::None) {
+            self.set_rating(id, was);
+        }
     }
 
     /// Saves the page's album or playlist to the library, or subscribes to

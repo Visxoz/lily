@@ -446,6 +446,8 @@ export component AppWindow inherits Window {
     callback set-history-paused(value: bool);
     callback set-play-counts-after(index: int);
     callback toast-acted();
+    /// The pointer came onto the toast, which waits, or left it.
+    callback toast-hovered(on: bool);
     callback set-rating-buttons(value: bool);
     callback set-skip-disliked(value: bool);
     callback retry-library();
@@ -882,6 +884,11 @@ export component AppWindow inherits Window {
             }
             if ev.text == " " && !top-bar.search-focused {
                 root.toggle-play();
+                return accept;
+            }
+            if ev.modifiers.control && ev.text == "z" && root.toast-visible && root.toast-action != ""
+                && !top-bar.search-focused && !root.dialog-open {
+                root.toast-acted();
                 return accept;
             }
             if ev.modifiers.control && ev.text == Key.RightArrow {
@@ -1447,7 +1454,7 @@ export component AppWindow inherits Window {
         }
 
         // Over the dialogs, so a toast from Settings shows; it takes no input
-        // but its button.
+        // but its button, and the hover that holds a toast with one.
         if toast-linger.shown: Toast {
             x: (root.width - self.width) / 2;
             y: root.height - Theme.player-bar - self.height - self.lift;
@@ -1456,6 +1463,7 @@ export component AppWindow inherits Window {
             text: root.toast;
             action: root.toast-action;
             acted => { root.toast-acted(); }
+            hovered(on) => { root.toast-hovered(on); }
         }
     }
 }

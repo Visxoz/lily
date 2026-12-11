@@ -5,8 +5,10 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Model};
 
 use crate::Drag;
-use crate::app::{App, State, now_playing::queue_item};
-use crate::i18n::{self, tr};
+use crate::api::Track;
+use crate::app::{App, State, now_playing::queue_item, undo::Edit};
+use crate::i18n::{self, tr, trn};
+use crate::queue::Taken;
 
 const REBUILD_PAST: usize = 64;
 
@@ -127,11 +129,17 @@ impl App {
         if removed.len() > REBUILD_PAST {
             self.refresh_queue();
         } else {
-            for &row in removed.iter().rev() {
+            for row in removed.indices().rev() {
                 self.queue_model.remove(row);
             }
         }
         self.queue_edited();
+        let message = trn!(
+            "Removed {n} song from the queue",
+            "Removed {n} songs from the queue",
+            removed.len() as u64
+        );
+        self.offer_undo(message, Edit::Queue(removed));
     }
 
     pub(in crate::app) fn queue_play_next(self: &Rc<Self>, mut rows: Vec<usize>) {
@@ -186,14 +194,31 @@ impl App {
     }
 
     pub(in crate::app) fn queue_clear(self: &Rc<Self>) {
-        {
+        let cleared = {
             let mut state = self.state.borrow_mut();
-            state.queue.clear_upcoming();
             // So the rest of a playlist, or a radio, still loading isn't added.
             state.queue_generation += 1;
+            state.queue.clear_upcoming()
+        };
+        self.refresh_queue();
+        self.queue_edited();
+        if let Some(cleared) = cleared {
+            self.offer_undo(tr!("Queue cleared").into(), Edit::Queue(cleared));
+        }
+    }
+
+    /// Undone: back as it was, unless the queue changed meanwhile.
+    pub(in crate::app) fn put_back_queue(self: &Rc<Self>, taken: Taken<Track>) {
+        if !self.state.borrow_mut().queue.put_back(taken) {
+            return self.toast(tr!("The queue has changed, so that can't be undone"));
         }
         self.refresh_queue();
         self.queue_edited();
+    }
+
+    /// Whether Undo could still put songs back, which autoplay adding some would stop.
+    pub(in crate::app) fn queue_edit_held(&self) -> bool {
+        (self.undo.borrow().as_ref()).is_some_and(|edit| matches!(edit, Edit::Queue(_)))
     }
 
     pub(in crate::app) fn queue_inserted(self: &Rc<Self>, index: usize) {

@@ -6,6 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod edit;
 mod shuffle;
 
+pub use edit::Taken;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Repeat {
     #[default]

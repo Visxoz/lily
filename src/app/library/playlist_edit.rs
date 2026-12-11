@@ -11,12 +11,12 @@ use std::{
 use slint::{ComponentHandle, Model};
 
 use super::local_library::created_playlist_card;
-use crate::app::{App, HistoryEntry, browse::items::track_row_with, s};
+use crate::app::{App, HistoryEntry, browse::items::track_row_with, s, undo::Edit};
 use crate::{
-    Api as ApiGlobal, RowItem, RowKind,
+    Api as ApiGlobal, RowKind,
     api::{
-        self, Card, CardKind, CardLayout, Page, PlaylistPrivacy, Route, Section, Track,
-        lyrics::matching,
+        self, Card, CardKind, CardLayout, LibraryList, Page, PlaylistPrivacy, Route, Section,
+        Track, lyrics::matching,
     },
     i18n::{self, tr, trn},
     settings,
@@ -26,9 +26,33 @@ use crate::{
 const REMOVE_BATCH_LIMIT: usize = 100;
 
 /// The playlist an edit is made to.
-struct Target {
-    id: String,
+pub(in crate::app) struct Target {
+    pub(in crate::app) id: String,
     account: u64,
+}
+
+/// Songs taken off one of the account's playlists, each with where it was.
+pub(in crate::app) struct Removed {
+    pub(in crate::app) target: Target,
+    pub(in crate::app) taken: Vec<(usize, Track)>,
+    pub(in crate::app) dedup: bool,
+}
+
+impl Removed {
+    /// Its playlist, should a refusal have let earlier batches through.
+    pub(in crate::app) fn partly_sent(&self) -> Option<Route> {
+        (self.taken.len() > REMOVE_BATCH_LIMIT).then(|| Route::Playlist(self.target.id.clone()))
+    }
+}
+
+/// A playlist gone from the sidebar, with its card and where it was.
+pub(in crate::app) struct Deleted {
+    pub(in crate::app) id: String,
+    pub(in crate::app) title: String,
+    account: u64,
+    card: Option<(usize, Card)>,
+    /// The page left for, should the playlist have been on screen.
+    left_for: Option<Route>,
 }
 
 pub(in crate::app) fn songs(page: &mut Page) -> Option<&mut Vec<Track>> {
@@ -370,17 +394,6 @@ impl App {
         }
     }
 
-    fn put_row(&self, at: usize, row: RowItem) {
-        if let Some(first) = self.first_song_row() {
-            self.rows()
-                .insert((first + at).min(self.rows().row_count()), row);
-            self.renumber(first, at..=usize::MAX);
-            if !self.state.borrow().page_selected.is_empty() {
-                self.refresh_page_selection_ui();
-            }
-        }
-    }
-
     /// Removes ascending track indices in reverse order and renumbers once from the earliest gap.
     fn take_rows(&self, indices: &[usize]) {
         let Some(first) = self.first_song_row() else {
@@ -572,85 +585,52 @@ impl App {
         self.remove_entries_batch(target, entries, false);
     }
 
+    /// Shown at once; YouTube hears of it once Undo goes.
     fn remove_entries_batch(
         self: &Rc<Self>,
         target: Target,
         entries: HashSet<String>,
         dedup: bool,
     ) {
-        let edit_key = format!("batch:{}", target.id);
-        if !self
-            .state
-            .borrow_mut()
-            .library_edits
-            .insert(edit_key.clone())
-        {
-            return;
-        }
         let Some(taken) = self
             .edit_page(&target, |page| take_entries(page, &entries))
             .flatten()
         else {
-            self.state.borrow_mut().library_edits.remove(&edit_key);
             if dedup {
                 self.toast(tr!("No duplicates found"));
             }
             return;
         };
         let indices: Vec<usize> = taken.iter().map(|(i, _)| *i).collect();
-        let removed: Vec<Track> = taken.iter().map(|(_, t)| t.clone()).collect();
-        let count = removed.len();
         self.take_rows(&indices);
         self.header_changed();
+        let count = taken.len() as u64;
+        let message = if dedup {
+            trn!("Removed {n} duplicate", "Removed {n} duplicates", count)
+        } else {
+            trn!(
+                "Removed {n} song from playlist",
+                "Removed {n} songs from playlist",
+                count
+            )
+        };
+        let removed = Removed {
+            target,
+            taken,
+            dedup,
+        };
+        self.offer_undo(message, Edit::Songs(removed));
+    }
 
-        let api = self.api.clone();
-        let id = target.id.clone();
-        self.spawn(
-            async move { api.remove_from_playlist(&id, &removed).await },
-            move |app, result| {
-                app.state.borrow_mut().library_edits.remove(&edit_key);
-                match result {
-                    Ok(()) => {
-                        app.forget_page(&Route::LibraryPlaylists);
-                        app.toast(if dedup {
-                            trn!(
-                                "Removed {n} duplicate",
-                                "Removed {n} duplicates",
-                                count as u64
-                            )
-                        } else {
-                            trn!(
-                                "Removed {n} song from playlist",
-                                "Removed {n} songs from playlist",
-                                count as u64
-                            )
-                        });
-                    }
-                    Err(e) => {
-                        let back = app.edit_page(&target, |page| put_entries(page, &taken));
-                        if let Some(restored) = back
-                            && !restored.is_empty()
-                        {
-                            app.put_rows(&restored);
-                            app.header_changed();
-                        }
-                        if count > REMOVE_BATCH_LIMIT {
-                            // Earlier batches may have gone through, so reload YouTube's copy.
-                            let route = Route::Playlist(target.id.clone());
-                            app.forget_page(&route);
-                            if app.state.borrow().route == route {
-                                app.reload();
-                            }
-                        }
-                        app.toast(if dedup {
-                            tr!("Couldn't remove the duplicates: {}", e)
-                        } else {
-                            tr!("Couldn't remove the songs: {}", e)
-                        });
-                    }
-                }
-            },
-        );
+    /// Undone, or refused: the songs back where they were.
+    pub(in crate::app) fn put_back_songs(&self, removed: &Removed) {
+        let back = self.edit_page(&removed.target, |page| put_entries(page, &removed.taken));
+        if let Some(restored) = back
+            && !restored.is_empty()
+        {
+            self.put_rows(&restored);
+            self.header_changed();
+        }
     }
 
     fn move_row(&self, from: usize, to: usize) {
@@ -927,58 +907,132 @@ impl App {
         );
     }
 
-    /// Deletes the playlist once and, should it be on screen, leaves it for the
-    /// page before, or the library.
+    /// Takes the playlist off the sidebar and, should it be on screen, leaves
+    /// it for the page before, or the library; YouTube hears once Undo goes.
     pub(in crate::app) fn delete_playlist(self: &Rc<Self>, id: String) {
         if self.state.borrow().local_library.playlist(&id).is_some() {
             self.delete_local_playlist(id);
             return;
         }
         let title = self.ui().get_edit_title().to_string();
-        let account = {
+        let (account, card) = {
             let mut state = self.state.borrow_mut();
             // A second delete would be refused as gone.
             if !state.library_edits.insert(id.clone()) {
                 return;
             }
-            state.account
+            let at = state.library.iter().position(|c| c.id == id);
+            (state.account, at.map(|at| (at, state.library[at].clone())))
         };
-        let api = self.api.clone();
-        let asked = id.clone();
-        self.spawn(
-            async move { api.delete_playlist(&asked).await },
-            move |app, result| {
-                app.state.borrow_mut().library_edits.remove(&id);
-                if let Err(e) = result {
-                    app.toast(tr!("Couldn't delete \u{201c}{}\u{201d}: {}", title, e));
-                    return;
+        if card.is_some() {
+            self.save_library_edit(|cards| cards.retain(|c| c.id != id));
+        }
+        // Before leaving, as Library is likely the page left for.
+        let shown = card.as_ref().map(|(_, card)| card);
+        self.patch_library_shelf(LibraryList::Playlists, shown, &id, false);
+        let route = Route::Playlist(id.clone());
+        let message = tr!("Deleted \u{201c}{}\u{201d}", title);
+        let deleted = Deleted {
+            id,
+            title,
+            account,
+            card,
+            left_for: None,
+        };
+        // Held first, so the page left for doesn't load YouTube's copy with it still there.
+        self.offer_undo(message, Edit::Delete(deleted));
+        let left_for = self.leave(&route);
+        if left_for.is_some() {
+            self.list_library();
+        } else {
+            self.refresh_library_view();
+        }
+        // Unless leaving for an uncached Library sent it already.
+        if let Some(Edit::Delete(deleted)) = self.undo.borrow_mut().as_mut() {
+            deleted.left_for = left_for;
+        }
+    }
+
+    /// YouTube took the delete: off the sidebar for good, as a load meanwhile
+    /// may have brought it back.
+    pub(in crate::app) fn playlist_gone(self: &Rc<Self>, deleted: &Deleted) {
+        if self.state.borrow().account == deleted.account {
+            self.save_library_edit(|cards| cards.retain(|c| c.id != deleted.id));
+        }
+        self.refresh_library_view();
+    }
+
+    /// Undone, or refused: back in the sidebar and, should nothing have moved
+    /// on since, on screen again.
+    pub(in crate::app) fn put_back_playlist(self: &Rc<Self>, deleted: Deleted) {
+        let Deleted {
+            id,
+            account,
+            card,
+            left_for,
+            ..
+        } = deleted;
+        let (here, ours) = {
+            let mut state = self.state.borrow_mut();
+            state.library_edits.remove(&id);
+            (state.route.clone(), state.account == account)
+        };
+        if !ours {
+            return;
+        }
+        if let Some((at, card)) = card {
+            self.patch_library_shelf(LibraryList::Playlists, Some(&card), &id, true);
+            self.save_library_edit(|cards| {
+                if cards.iter().all(|c| c.id != card.id) {
+                    cards.insert(at.min(cards.len()), card);
                 }
-                app.toast(tr!("Deleted \u{201c}{}\u{201d}", title));
-                if app.state.borrow().account != account {
-                    return;
-                }
-                if app
-                    .state
-                    .borrow()
-                    .settings
-                    .folder_of(CardKind::Playlist, &id)
-                    .is_some()
-                {
-                    app.update_settings(|s| {
-                        s.remove_from_folder(CardKind::Playlist, &id);
-                    });
-                }
-                app.forget_page(&Route::Library);
-                app.forget_page(&Route::LibraryPlaylists);
-                app.save_library_edit(|cards| cards.retain(|c| c.id != id));
-                app.leave_deleted(Route::Playlist(id));
-                app.refresh_library_view();
-            },
-        );
+            });
+        }
+        if left_for == Some(here) {
+            self.list_library();
+            self.navigate(Route::Playlist(id), true);
+        } else {
+            self.refresh_library_view();
+        }
+    }
+
+    /// YouTube took the delete, or will never hear of it again: its page,
+    /// pin and folder place go too.
+    pub(in crate::app) fn playlist_deleted(&self, deleted: &Deleted) {
+        let id = &deleted.id;
+        let ours = {
+            let mut state = self.state.borrow_mut();
+            state.library_edits.remove(id);
+            state.account == deleted.account
+        };
+        if !ours {
+            return;
+        }
+        let route = Route::Playlist(id.clone());
+        self.forget_page(&route);
+        self.forget_page(&Route::Library);
+        self.forget_page(&Route::LibraryPlaylists);
+        self.unpin_deleted(&route);
+        if (self.state.borrow().settings)
+            .folder_of(CardKind::Playlist, id)
+            .is_some()
+        {
+            self.update_settings(|s| {
+                s.remove_from_folder(CardKind::Playlist, id);
+            });
+        }
+    }
+
+    fn unpin_deleted(&self, route: &Route) {
+        match route {
+            Route::Album(id) => self.unpin(CardKind::Album, id),
+            Route::Playlist(id) | Route::LocalPlaylist(id) => self.unpin(CardKind::Playlist, id),
+            _ => {}
+        }
     }
 
     /// Unpins something deleted, should it be pinned.
-    pub(super) fn unpin(self: &Rc<Self>, kind: CardKind, id: &str) {
+    pub(super) fn unpin(&self, kind: CardKind, id: &str) {
         if (self.state.borrow().settings.pinned).has(kind, id) {
             self.update_settings(|s| {
                 s.pinned.remove(kind, id);
@@ -990,21 +1044,22 @@ impl App {
     /// it be on screen, leaves it for the page before, or the library.
     pub(in crate::app) fn leave_deleted(self: &Rc<Self>, route: Route) {
         self.forget_page(&route);
+        self.unpin_deleted(&route);
+        self.leave(&route);
+    }
+
+    /// Should `route` be on screen, leaves it for the page before, or the
+    /// library, answering which; Back and Forward land on it no more.
+    fn leave(self: &Rc<Self>, route: &Route) -> Option<Route> {
         let (shown, back) = {
             let mut state = self.state.borrow_mut();
             let state = &mut *state;
-            // Neither Back nor Forward is to land on it.
-            let back = forget(&mut state.back, &mut state.forward, &route, &state.route);
-            (state.route == route, back)
+            let back = forget(&mut state.back, &mut state.forward, route, &state.route);
+            (state.route == *route, back)
         };
-        match &route {
-            Route::Album(id) => self.unpin(CardKind::Album, id),
-            Route::Playlist(id) | Route::LocalPlaylist(id) => self.unpin(CardKind::Playlist, id),
-            _ => {}
-        }
         if !shown {
             self.update_nav(&self.ui());
-            return;
+            return None;
         }
         match back {
             Some(entry) => {
@@ -1013,59 +1068,13 @@ impl App {
             }
             None => self.navigate(Route::Library, false),
         }
+        Some(self.state.borrow().route.clone())
     }
 
     pub(in crate::app) fn remove_from_playlist(self: &Rc<Self>, section: usize, track: Track) {
-        let Some(target) = self.own_playlist().filter(|_| section == 0) else {
-            return;
-        };
-        let Some(entry) = track.set_video_id.clone() else {
-            self.toast(tr!("Can't remove the song"));
-            return;
-        };
-        let Some((at, _, next)) = self.edit_page(&target, |page| take(page, &entry)).flatten()
-        else {
-            return;
-        };
-        self.take_row(at);
-        self.header_changed();
-        let api = self.api.clone();
-        let (id, removed) = (target.id.clone(), [track.clone()]);
-        self.spawn(
-            async move { api.remove_from_playlist(&id, &removed).await },
-            move |app, result| match result {
-                // Keep Library intact on track edits; only the Playlists subpage refreshes.
-                Ok(()) => {
-                    app.forget_page(&Route::LibraryPlaylists);
-                }
-                Err(e) => {
-                    let back = app.edit_page(&target, |page| {
-                        put(page, track.clone(), next.as_deref(), at)
-                    });
-                    if let Some(Some(at)) = back {
-                        let row = {
-                            let state = app.state.borrow();
-                            track_row_with(
-                                &track,
-                                at,
-                                false,
-                                0,
-                                &state.downloads,
-                                &state.episodes,
-                                &state.page_selected,
-                            )
-                        };
-                        app.put_row(at, row);
-                        app.header_changed();
-                    }
-                    app.toast(tr!(
-                        "Couldn't remove \u{201c}{}\u{201d}: {}",
-                        track.title,
-                        e
-                    ));
-                }
-            },
-        );
+        if section == 0 {
+            self.remove_tracks_from_own_playlist(vec![track]);
+        }
     }
 
     /// Moves song `from` of the playlist on screen, the song `id`, to `to`, as

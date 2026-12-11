@@ -46,6 +46,8 @@ const PREFETCH_NEAR_END_SECS: f64 = 12.0;
 /// Autoplay radio starts once past halfway, within 45 s of the end, or 30 s heard if unmeasured.
 const AUTOPLAY_END_WINDOW_SECS: f64 = 45.0;
 const AUTOPLAY_UNKNOWN_HEARD_SECS: f64 = 30.0;
+/// Seconds left by which autoplay stops waiting on a queue edit's Undo, so the radio lands in time.
+const AUTOPLAY_HELD_UNTIL: f64 = 15.0;
 
 /// Key in `prefetch_handles` for a video-to-song swap resolve; `\0` never appears in track IDs.
 pub(super) fn swap_prefetch_key(video_id: &str, song_id: &str) -> String {
@@ -1013,7 +1015,10 @@ impl App {
 
     /// Starts autoplay radio from `on_tick` once the last track passes halfway or nears its end.
     fn maybe_extend_autoplay(self: &Rc<Self>, position: f64, duration: f64) {
-        if self.player.is_paused() {
+        // Held back while Undo could still put the queue back, unless the song's nearly done.
+        if self.player.is_paused()
+            || (duration - position > AUTOPLAY_HELD_UNTIL && self.queue_edit_held())
+        {
             return;
         }
         let due = {

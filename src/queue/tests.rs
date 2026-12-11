@@ -383,13 +383,55 @@ fn moving_while_shuffled_restores_the_original_order() {
 fn removes_many_but_never_the_current() {
     let mut q = queue(7);
     q.jump(3);
-    assert_eq!(q.remove_many([5, 0, 3, 1, 99, 5]), [0, 1, 5]);
+    assert!(q.remove_many([5, 0, 3, 1, 99, 5]).indices().eq([0, 1, 5]));
     assert_eq!(items(&q), [2, 3, 4, 6]);
     assert_eq!(q.current(), Some(&3));
     assert_eq!(q.current_index(), Some(1));
     let revision = q.revision();
     assert!(q.remove_many([1]).is_empty(), "only the current: nothing");
     assert_eq!(q.revision(), revision);
+}
+
+#[test]
+fn puts_back_removals_exactly_while_untouched() {
+    let mut q = queue(8);
+    q.jump(1);
+    q.set_shuffle(true);
+    q.play_next(9);
+    let (before, order) = (items(&q), q.unshuffled.clone());
+    let taken = q.remove_many([0, 2, 5, 7]);
+    // A song ending meanwhile changes no revision, and stays current.
+    q.advance(false);
+    let playing = *q.current().unwrap();
+    assert!(q.put_back(taken));
+    assert_eq!(items(&q), before);
+    assert_eq!(q.unshuffled, order);
+    assert_eq!(q.current(), Some(&playing));
+    assert!(q.is_queued(2), "flags come back with the entry");
+
+    // Anything put in since refuses it, leaving the queue alone.
+    let taken = q.remove_many([0]);
+    q.push(42);
+    let after = items(&q);
+    assert!(!q.put_back(taken));
+    assert_eq!(items(&q), after);
+}
+
+#[test]
+fn puts_back_a_cleared_queue() {
+    let mut q = queue(6);
+    q.jump(2);
+    let revision = q.revision();
+    let taken = q.clear_upcoming().unwrap();
+    assert!(taken.indices().eq(3..6));
+    assert!(q.clear_upcoming().is_none(), "nothing left to clear");
+    assert!(q.put_back(taken));
+    assert_eq!(items(&q), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(q.current_index(), Some(2));
+    assert!(
+        q.revision() > revision + 1,
+        "never back to an older revision"
+    );
 }
 
 #[test]
@@ -468,7 +510,7 @@ fn play_next_and_remove() {
     q.play_next(7);
     assert_eq!(items(&q), [0, 7, 1, 2]);
     q.jump(2);
-    assert_eq!(q.remove_many([0]), [0]);
+    assert!(q.remove_many([0]).indices().eq([0]));
     assert_eq!(q.current(), Some(&1));
     assert!(
         q.remove_many([q.current_index().unwrap()]).is_empty(),

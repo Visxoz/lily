@@ -310,6 +310,7 @@ impl App {
             }
         });
         on!(on_toast_acted, |app| app.toast_acted());
+        on!(on_toast_hovered, |app, on| app.toast_hovered(on));
         on!(on_set_rating_buttons, |app, value| app
             .update_settings(|s| s.rating_buttons = value));
         on!(on_set_skip_disliked, |app, value| app

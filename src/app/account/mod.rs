@@ -129,8 +129,8 @@ impl App {
         let ui = self.ui();
         ui.set_signing_in(true);
         ui.set_sign_in_error(SharedString::new());
-        // A play just taken off History goes while the old cookie still works.
-        self.send_history_removal(true, move |app| app.swap_sign_in(cookie));
+        // An edit still held goes while the old cookie still works.
+        self.commit_undo(true, move |app| app.swap_sign_in(cookie));
     }
 
     fn swap_sign_in(self: &Rc<Self>, cookie: String) {
@@ -153,8 +153,8 @@ impl App {
                         app.clear_ratings();
                         // Cancel any upload started under the previous account.
                         app.cancel_upload();
-                        // Its token would go with this account's cookie.
-                        app.drop_history_removal();
+                        // An edit would go with this account's cookie.
+                        app.drop_undo();
                         // It may be another account's.
                         settings::remove_account_data();
                         // Fresh, so a restart within the hour renews them no sooner.
@@ -610,8 +610,8 @@ impl App {
         crate::streams::evict_solver();
         crate::streams::evict_po_tokens();
         crate::streams::evict_player();
-        // Its token would go with the next account's cookie.
-        self.drop_history_removal();
+        // An edit would go with the next account's cookie.
+        self.drop_undo();
         settings::remove_account_data();
         self.list_library();
         let ui = self.ui();
@@ -706,8 +706,8 @@ impl App {
 
     pub(super) fn sign_out(self: &Rc<Self>) {
         let account = self.state.borrow().account;
-        // A play just taken off History goes while the cookie still works.
-        self.send_history_removal(true, move |app| {
+        // An edit still held goes while the cookie still works.
+        self.commit_undo(true, move |app| {
             // Signed out or in again meanwhile, by a click that didn't wait.
             if app.state.borrow().account != account {
                 return;

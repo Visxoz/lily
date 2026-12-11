@@ -1,15 +1,23 @@
 import { Theme } from "../theme.slint";
 import { FloatingCard } from "../widgets/floating-card.slint";
 
-/// Takes no input but its action, so the page beneath stays clickable.
+/// Takes no input but its action and, with one, the hover that holds it, so
+/// the page beneath stays clickable.
 export component Toast inherits FloatingCard {
     in property <string> text;
     /// A button's label, as Undo, or none.
     in property <string> action;
     in property <length> limit;
     callback acted();
+    callback hovered(on: bool);
     width: min(row.preferred-width, root.limit);
     height: row.preferred-height;
+
+    // Beneath the button, so it still takes the click.
+    if root.action != "": TouchArea {
+        enabled: root.shown;
+        changed has-hover => { root.hovered(self.has-hover); }
+    }
 
     row := HorizontalLayout {
         padding: 12px;

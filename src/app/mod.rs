@@ -17,6 +17,7 @@ mod self_test;
 mod session;
 mod state;
 mod tasks;
+mod undo;
 mod updates;
 mod window;
 
@@ -179,12 +180,12 @@ pub struct App {
     premium: Arc<PremiumShared>,
     premium_shown: Cell<u8>,
     toast_timer: Timer,
-    /// A play taken off History while its toast offers Undo; a `Cell`, so a
-    /// toast shown under a `state` borrow can still send it.
-    history_removal: Cell<Option<session::Removal>>,
-    /// Its send, which an account change aborts, as its retries would go
-    /// with the next cookie.
-    history_removal_send: Cell<Option<AbortHandle>>,
+    /// An edit while its toast offers Undo; outside `state`, so a toast shown
+    /// under a `state` borrow can still send it.
+    undo: RefCell<Option<undo::Edit>>,
+    /// Edits on their way, which an account change aborts, as their retries
+    /// would go with the next cookie.
+    undo_send: RefCell<Vec<AbortHandle>>,
     suggest_timer: Timer,
     sign_in_window: RefCell<Option<SignIn>>,
     sign_in_timer: Timer,
@@ -522,8 +523,8 @@ impl App {
             premium: Arc::new(premium),
             premium_shown: Cell::new(u8::MAX),
             toast_timer: Timer::default(),
-            history_removal: Cell::new(None),
-            history_removal_send: Cell::new(None),
+            undo: RefCell::new(None),
+            undo_send: RefCell::default(),
             suggest_timer: Timer::default(),
             sign_in_window: RefCell::new(None),
             sign_in_timer: Timer::default(),
@@ -1025,7 +1026,7 @@ impl App {
     fn toast_with(self: &Rc<Self>, message: String, action: &str) {
         // Its Undo goes with the toast it replaces.
         self.sponsor_undo.set(None);
-        self.send_history_removal(false, |_| {});
+        self.commit_undo(false, |_| {});
         log::info!("{message}");
         let ui = self.ui();
         ui.set_toast(message.into());
@@ -1034,7 +1035,7 @@ impl App {
         self.after(&self.toast_timer, TOAST_FOR, |app| {
             app.ui().set_toast_visible(false);
             app.sponsor_undo.set(None);
-            app.send_history_removal(false, |_| {});
+            app.commit_undo(false, |_| {});
         });
     }
 
@@ -1044,7 +1045,26 @@ impl App {
         if let Some((generation, start)) = self.sponsor_undo.take() {
             self.undo_sponsor_skip(generation, start);
         } else {
-            self.undo_history_removal();
+            self.undo();
+        }
+    }
+
+    /// The toast waits while the pointer is on it, then has its full time again.
+    fn toast_hovered(&self, on: bool) {
+        if on {
+            self.toast_timer.stop();
+        } else if self.ui().get_toast_visible() {
+            self.toast_timer.restart();
+        }
+    }
+
+    /// Too late for Undo; a toast the pointer was holding goes on its way, as
+    /// its hover area goes with the button.
+    fn drop_toast_action(&self) {
+        let ui = self.ui();
+        ui.set_toast_action(Default::default());
+        if ui.get_toast_visible() && !self.toast_timer.running() {
+            self.toast_timer.restart();
         }
     }
 
@@ -1186,7 +1206,7 @@ impl App {
         }
         self.persist();
         self.presence.shutdown();
-        self.send_history_removal_on_exit();
+        self.commit_undo_on_exit();
         crate::streams::evict_po_tokens();
         crate::streams::evict_solver();
     }
