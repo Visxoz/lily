@@ -4,6 +4,7 @@
 pub mod file_dialog;
 pub mod jump_list;
 pub mod media_controls;
+pub mod media_foundation;
 pub mod network;
 pub mod romanise;
 pub mod secret;
@@ -25,6 +26,7 @@ use windows_sys::{
                 COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
             },
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+            Memory::{HeapOptimizeResources, HeapSetInformation},
             Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         },
         UI::{
@@ -105,4 +107,27 @@ pub fn battery_saver() -> bool {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: `status` is valid for writes and outlives the call.
     unsafe { GetSystemPowerStatus(&mut status) != 0 && status.SystemStatusFlag == 1 }
+}
+
+// Decommits free SegmentHeap spans across Rust, Skia, and QuickJS heaps.
+pub fn trim_heap() {
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct HeapOptimizeResourcesInformation {
+        version: u32,
+        flags: u32,
+    }
+    let info = HeapOptimizeResourcesInformation {
+        version: 1,
+        flags: 0,
+    };
+    // SAFETY: null heap optimizes all process heaps and info lives through the call.
+    unsafe {
+        HeapSetInformation(
+            null_mut(),
+            HeapOptimizeResources,
+            (&raw const info).cast(),
+            size_of::<HeapOptimizeResourcesInformation>(),
+        );
+    }
 }

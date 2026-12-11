@@ -155,13 +155,26 @@ fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
     let weak = ui.as_weak();
     let app = Rc::downgrade(app);
     let mut cursor = dpi::PhysicalPosition::new(0.0_f64, 0.0);
+    let mut attached = false;
     ui.window().on_winit_window_event(move |window, event| {
+        if !attached
+            && matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_))
+            && let Some(app) = app.upgrade()
+            && hwnd(&window.window_handle()).is_some()
+        {
+            attached = true;
+            app.attach_window();
+        }
         let pressed_at = match event {
             WindowEvent::Resized(size) => {
                 window.with_winit_window(|w| keep_composed(w, *size));
                 if let Some(app) = app.upgrade() {
                     app.window_resized();
                 }
+                None
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                images::set_scale(*scale_factor as f32);
                 None
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -202,28 +215,6 @@ fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
     });
 }
 
-/// Per-character fallbacks, as Slint's own picks one font per writing system
-/// and decorative letters ("ꜱʟᴏᴡᴇᴅ") drew as boxes. Emoji come before Segoe UI
-/// Symbol, whose emoji are black and white.
-const FALLBACK_FONTS: &[&str] = &["segoeui.ttf", "seguiemj.ttf", "seguisym.ttf", "cambria.ttc"];
-
-fn add_fallback_fonts() {
-    if std::env::var_os("SLINT_FONT_PATH").is_some() {
-        return;
-    }
-    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    let fonts = std::path::Path::new(&windir).join("Fonts");
-    let paths = FALLBACK_FONTS
-        .iter()
-        .map(|name| fonts.join(name))
-        .filter(|path| path.exists());
-    if let Ok(list) = std::env::join_paths(paths) {
-        // SAFETY: called first thing in `main`, before this program starts any
-        // other thread; Windows also serialises environment access itself.
-        unsafe { std::env::set_var("SLINT_FONT_PATH", list) };
-    }
-}
-
 /// The exe's own icon (resource 1), so Windows picks the drawn frame for each
 /// size rather than scaling one image down, as Slint's `icon` property would.
 fn with_exe_icon(attributes: WindowAttributes) -> WindowAttributes {
@@ -236,19 +227,15 @@ fn with_exe_icon(attributes: WindowAttributes) -> WindowAttributes {
 }
 
 fn main() {
-    add_fallback_fonts();
-    if std::env::var_os("WGPU_DX12_PRESENTATION_SYSTEM").is_none() {
-        // Slint 1.19's composition swap chain leaves the window see-through
-        // while it remakes its surface; Lily has no translucent windows.
-        // SAFETY: as in `add_fallback_fonts`, before any other thread starts.
-        unsafe { std::env::set_var("WGPU_DX12_PRESENTATION_SYSTEM", "Hwnd") };
-    }
-    if cfg!(debug_assertions) && std::env::var_os("WGPU_VALIDATION").is_none() {
-        // wgpu turns on D3D12's debug layer in debug builds, which costs RAM
-        // and time that release builds don't spend, so debug ones would
-        // mislead about both.
-        // SAFETY: as above.
-        unsafe { std::env::set_var("WGPU_VALIDATION", "0") };
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == platform::jump_list::UPDATE_ARG)
+    {
+        let _ = std::fs::create_dir_all(settings::data_dir());
+        let settings = settings::Settings::load();
+        i18n::choose(&settings.language);
+        platform::jump_list::write_now();
+        return;
     }
     logger::init();
     let arguments = launch::arguments();
@@ -262,19 +249,30 @@ fn main() {
     let settings = settings::Settings::load();
     // Before anything is worded, the jump list's tasks first.
     i18n::choose(&settings.language);
-    platform::jump_list::set();
+    platform::jump_list::ensure_updated();
     // Before any client is built, as each takes it then.
     http::load_proxy();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        .max_blocking_threads(6)
+        .thread_keep_alive(Duration::from_secs(3))
+        .thread_stack_size(1024 * 1024)
         .thread_name(logger::REQUEST_THREAD)
         .enable_all()
         .build()
         .expect("Tokio runtime starts");
-    runtime.spawn_blocking(images::prune_disk);
-    runtime.spawn_blocking(settings::sweep_pages);
-    runtime.spawn_blocking(lyrics_cache::sweep);
+    http::set_runtime(runtime.handle().clone());
+    audio_cache::set_budget(settings::mb_bytes(settings.audio_cache_mb));
+    // Run every startup cache sweep sequentially on one blocking thread.
+    runtime.spawn_blocking(|| {
+        images::prune_disk();
+        settings::sweep_pages();
+        lyrics_cache::sweep();
+        let cache = audio_cache::AudioCache::default();
+        cache.sweep();
+        cache.prune();
+    });
 
     let api = api::Api::new();
     api.set_content_locale(api::ContentLocale::new(
@@ -282,26 +280,6 @@ fn main() {
         settings.content_region.clone(),
     ));
     let signed_in = api.has_cookie();
-    // Warm the artwork hosts' TLS/H2 pools (and youtube.com when signed in)
-    // while the window initialises.
-    for (head, url) in [
-        (false, "https://yt3.googleusercontent.com/generate_204"),
-        (false, "https://lh3.googleusercontent.com/generate_204"),
-        (true, "https://i.ytimg.com/"),
-    ]
-    .into_iter()
-    .chain(signed_in.then_some((false, "https://www.youtube.com/generate_204")))
-    {
-        runtime.spawn(async move {
-            let client = http::client();
-            let req = if head {
-                client.head(url)
-            } else {
-                client.get(url)
-            };
-            let _ = req.send().await;
-        });
-    }
 
     // Check disk Home off-thread first; only hit YouTube on a miss.
     let home_ahead = signed_in.then(|| {
@@ -327,12 +305,6 @@ fn main() {
         })
     });
 
-    audio_cache::set_budget(settings::mb_bytes(settings.audio_cache_mb));
-    runtime.spawn_blocking(|| {
-        let cache = audio_cache::AudioCache::default();
-        cache.sweep();
-        cache.prune();
-    });
     // winit resets the title bar to the system theme on WM_SETTINGCHANGE unless
     // the window was created with one (`set_theme` doesn't count). Only the
     // main window, made first: the sign-in page is white in every look.
@@ -349,7 +321,8 @@ fn main() {
             .backend_name("winit".into())
             .renderer_name("skia".into())
             .with_winit_window_attributes_hook(move |attributes| {
-                let attributes = app::mini_window_attributes(with_exe_icon(attributes));
+                let attributes = app::mini_window_attributes(with_exe_icon(attributes))
+                    .with_drag_and_drop(false);
                 if main_window.replace(false) {
                     attributes
                         .with_theme(Some(title_bar))
@@ -373,6 +346,9 @@ fn main() {
         .on_close_requested(move || close_app.close_requested());
 
     ui.show().expect("window shows");
+    if hwnd(&ui.window().window_handle()).is_some() {
+        app.attach_window();
+    }
     watch_window_events(&ui, &app);
 
     let start_app = Rc::clone(&app);
@@ -385,34 +361,7 @@ fn main() {
     });
     let _soak = app.soak();
 
-    // The native window appears some time after the event loop starts.
-    let media_app = Rc::clone(&app);
-    let weak = ui.as_weak();
-    let attempts = std::cell::Cell::new(0);
-    let media_timer = Rc::new(slint::Timer::default());
-    let timer = Rc::downgrade(&media_timer);
-    media_timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(100),
-        move || {
-            attempts.set(attempts.get() + 1);
-            let Some(ui) = weak.upgrade() else { return };
-            let found = hwnd(&ui.window().window_handle());
-            if let Some(hwnd) = found {
-                media_app.attach_window(hwnd);
-            } else if attempts.get() < 50 {
-                return;
-            } else {
-                log::warn!("no window handle for media controls");
-            }
-            if let Some(timer) = timer.upgrade() {
-                timer.stop();
-            }
-        },
-    );
-
     slint::run_event_loop_until_quit().expect("event loop runs");
-    drop(media_timer);
     drop(app);
     runtime.shutdown_timeout(Duration::from_millis(500));
     // A staged update starts only once this copy no longer holds the lock.

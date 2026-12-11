@@ -2,14 +2,18 @@
 
 use std::{
     fs::File,
-    io::{self, BufReader, Read},
+    io::{self, Read},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    task::{Context, Poll},
 };
 
+use bytes::{Bytes, BytesMut};
+use http_body::{Body as HttpBody, Frame, SizeHint};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT};
 use url::Url;
 
@@ -51,15 +55,15 @@ fn upload_form(filename: &str) -> String {
     format!("filename={}", http::percent_encode(filename))
 }
 
-/// Attaches the YouTube Music client, auth and resumable headers to an upload step.
+// Attaches the YouTube Music client, auth, and resumable headers to an upload step.
 fn upload_request(
-    client: &reqwest::blocking::Client,
+    client: &reqwest::Client,
     url: Url,
     login: &Login,
     visitor: &str,
-) -> reqwest::blocking::RequestBuilder {
+) -> reqwest::RequestBuilder {
     login
-        .sign_blocking(client.post(url), REMIX.origin)
+        .sign(client.post(url), REMIX.origin)
         .header(USER_AGENT, WEB_USER_AGENT)
         .header(ORIGIN, REMIX.origin)
         .header("X-Origin", REMIX.origin)
@@ -79,53 +83,177 @@ fn validate_upload_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-/// Streams a file in bounded chunks, emitting whole-percent progress and stopping on cancel.
-struct ProgressReader<R, F> {
-    inner: R,
-    total: u64,
-    sent: u64,
-    last_pct: u8,
-    cancel: Arc<AtomicBool>,
-    on_progress: F,
+fn cancelled_error() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "upload cancelled")
 }
 
-impl<R: Read, F: FnMut(u8)> ProgressReader<R, F> {
-    fn new(inner: R, total: u64, cancel: Arc<AtomicBool>, on_progress: F) -> Self {
-        Self {
-            inner,
-            total,
-            sent: 0,
-            last_pct: 0,
-            cancel,
-            on_progress,
+// Signals the blocking file pump to stop immediately on early HTTP completion or drop.
+struct StopGuard {
+    flag: Arc<AtomicBool>,
+    tx: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+impl StopGuard {
+    fn trigger(&mut self) {
+        self.flag.store(true, Ordering::Release);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(true);
         }
     }
 }
 
-impl<R: Read, F: FnMut(u8)> Read for ProgressReader<R, F> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "upload cancelled",
-            ));
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        self.trigger();
+    }
+}
+
+// Reads `size` bytes directly into a reused BytesMut slab and emits frozen 64 KiB chunks.
+fn pump_chunks(
+    mut reader: impl Read,
+    size: u64,
+    cancel: &AtomicBool,
+    stop: &AtomicBool,
+    mut send: impl FnMut(io::Result<Bytes>) -> bool,
+) {
+    let slab = size.min((CHUNK_SIZE * 4) as u64) as usize;
+    let mut buf = BytesMut::with_capacity(slab);
+    let mut sent = 0u64;
+    while sent < size {
+        if stop.load(Ordering::Acquire) {
+            break;
         }
-        let max = buf.len().min(CHUNK_SIZE);
-        let n = self.inner.read(&mut buf[..max])?;
-        if n > 0 && self.total > 0 {
-            self.sent = self.sent.saturating_add(n as u64);
-            let pct = ((self.sent.saturating_mul(100)) / self.total).min(100) as u8;
-            if pct != self.last_pct {
-                self.last_pct = pct;
-                (self.on_progress)(pct);
+        if cancel.load(Ordering::Relaxed) {
+            let _ = send(Err(cancelled_error()));
+            break;
+        }
+        let want = (size - sent).min(CHUNK_SIZE as u64) as usize;
+        if buf.len() < want {
+            buf.resize(want, 0);
+        }
+        match reader.read(&mut buf[..want]) {
+            Ok(0) => {
+                let _ = send(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "file shrank during upload",
+                )));
+                break;
+            }
+            Ok(n) => {
+                sent += n as u64;
+                let chunk = buf.split_to(n).freeze();
+                if !send(Ok(chunk)) {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let _ = send(Err(e));
+                break;
             }
         }
-        Ok(n)
+    }
+}
+
+// Streams file chunks into hyper, reporting progress as frames actually leave for the wire.
+struct UploadBody<F> {
+    rx: tokio::sync::mpsc::Receiver<io::Result<Bytes>>,
+    total: u64,
+    sent: u64,
+    remaining: u64,
+    last_pct: u8,
+    cancel: Arc<AtomicBool>,
+    on_progress: Mutex<Box<F>>,
+}
+
+impl<F: FnMut(u8)> UploadBody<F> {
+    fn new(
+        rx: tokio::sync::mpsc::Receiver<io::Result<Bytes>>,
+        total: u64,
+        cancel: Arc<AtomicBool>,
+        on_progress: F,
+    ) -> Self {
+        Self {
+            rx,
+            total,
+            sent: 0,
+            remaining: total,
+            last_pct: 0,
+            cancel,
+            on_progress: Mutex::new(Box::new(on_progress)),
+        }
+    }
+
+    fn report_progress(&mut self, bytes: usize) {
+        if bytes == 0 || self.total == 0 {
+            return;
+        }
+        self.sent = self.sent.saturating_add(bytes as u64);
+        let pct = ((self.sent.saturating_mul(100)) / self.total).min(100) as u8;
+        if pct != self.last_pct {
+            self.last_pct = pct;
+            let cb = self
+                .on_progress
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            cb(pct);
+        }
+    }
+}
+
+impl<F: FnMut(u8)> HttpBody for UploadBody<F> {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.cancel.load(Ordering::Relaxed) {
+            this.remaining = 0;
+            return Poll::Ready(Some(Err(cancelled_error())));
+        }
+        match this.rx.poll_recv(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(chunk))) => {
+                if this.cancel.load(Ordering::Relaxed) {
+                    this.remaining = 0;
+                    return Poll::Ready(Some(Err(cancelled_error())));
+                }
+                this.remaining = this.remaining.saturating_sub(chunk.len() as u64);
+                this.report_progress(chunk.len());
+                Poll::Ready(Some(Ok(Frame::data(chunk))))
+            }
+            Poll::Ready(Some(Err(err))) => {
+                this.remaining = 0;
+                Poll::Ready(Some(Err(err)))
+            }
+            Poll::Ready(None) => {
+                if this.remaining > 0 {
+                    this.remaining = 0;
+                    Poll::Ready(Some(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "upload ended early",
+                    ))))
+                } else {
+                    Poll::Ready(None)
+                }
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.remaining == 0
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.remaining)
     }
 }
 
 impl Api {
-    /// Uploads a local song file to the signed-in account's YouTube Music library.
+    // Uploads a local song file to the signed-in account's YouTube Music library.
     pub async fn upload_file<F>(
         &self,
         path: PathBuf,
@@ -150,77 +278,109 @@ impl Api {
         }
         let visitor = self.tube.visitor(false).await.map_err(err)?;
 
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("upload cancelled".into());
-            }
-            // Open once and size from the handle so Step 1 and Step 2 can't disagree.
+        // Open once on a blocking thread so Step 1 and Step 2 agree on file size.
+        let (file, size) = tokio::task::spawn_blocking(move || -> Result<(File, u64)> {
             let file = File::open(&path).map_err(err)?;
             let size = check_upload(&path, file.metadata().map_err(err)?.len())?;
-            let client = http::upload_client();
-            let mut start_url = Url::parse(UPLOAD_START_URL).map_err(err)?;
-            start_url
-                .query_pairs_mut()
-                .append_pair("authuser", login.auth_user());
+            Ok((file, size))
+        })
+        .await
+        .map_err(err)??;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("upload cancelled".into());
+        }
 
-            let start_req = upload_request(client, start_url, &login, &visitor)
-                .header(
-                    CONTENT_TYPE,
-                    "application/x-www-form-urlencoded;charset=utf-8",
-                )
-                .header("X-Goog-Upload-Command", "start")
-                .header("X-Goog-Upload-Header-Content-Length", size.to_string())
-                .body(upload_form(&filename));
+        let client = http::upload_client();
+        let mut start_url = Url::parse(UPLOAD_START_URL).map_err(err)?;
+        start_url
+            .query_pairs_mut()
+            .append_pair("authuser", login.auth_user());
 
-            let start_resp = start_req.send().map_err(|e| err(e.without_url()))?;
-            let status = start_resp.status();
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
-            {
-                return Err("Sign in again to upload songs.".into());
-            }
-            if !status.is_success() {
-                return Err(format!("YouTube refused the upload ({status})"));
-            }
-            let target_raw = start_resp
-                .headers()
-                .get("x-goog-upload-url")
-                .and_then(|v| v.to_str().ok())
-                .ok_or("YouTube didn't take the file.")?;
-            let target = validate_upload_url(target_raw)?;
+        let start_req = upload_request(&client, start_url, &login, &visitor)
+            .header(
+                CONTENT_TYPE,
+                "application/x-www-form-urlencoded;charset=utf-8",
+            )
+            .header("X-Goog-Upload-Command", "start")
+            .header("X-Goog-Upload-Header-Content-Length", size.to_string())
+            .body(upload_form(&filename));
 
-            if cancel.load(Ordering::Relaxed) {
-                return Err("upload cancelled".into());
-            }
-            let reader = ProgressReader::new(
-                BufReader::with_capacity(CHUNK_SIZE, file),
+        let start_resp = start_req.send().await.map_err(|e| err(e.without_url()))?;
+        let status = start_resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err("Sign in again to upload songs.".into());
+        }
+        if !status.is_success() {
+            return Err(format!("YouTube refused the upload ({status})"));
+        }
+        let target_raw = start_resp
+            .headers()
+            .get("x-goog-upload-url")
+            .and_then(|v| v.to_str().ok())
+            .ok_or("YouTube didn't take the file.")?;
+        let target = validate_upload_url(target_raw)?;
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err("upload cancelled".into());
+        }
+
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let mut stop_guard = StopGuard {
+            flag: Arc::clone(&stop),
+            tx: Some(stop_tx),
+        };
+        let rt = tokio::runtime::Handle::current();
+        let pump_cancel = Arc::clone(&cancel);
+        let pump_stop = Arc::clone(&stop);
+        let pump = tokio::task::spawn_blocking(move || {
+            pump_chunks(file.take(size), size, &pump_cancel, &pump_stop, |item| {
+                rt.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = stop_rx.wait_for(|&stopped| stopped) => false,
+                        res = tx.send(item) => res.is_ok(),
+                    }
+                })
+            });
+        });
+
+        let upload_req = upload_request(&client, target, &login, &visitor)
+            .header("X-Goog-Upload-Command", "upload, finalize")
+            .header("X-Goog-Upload-Offset", "0")
+            .header(CONTENT_LENGTH, size.to_string())
+            .body(reqwest::Body::wrap(UploadBody::new(
+                rx,
                 size,
                 Arc::clone(&cancel),
                 on_progress,
-            );
-            let upload_req = upload_request(client, target, &login, &visitor)
-                .header("X-Goog-Upload-Command", "upload, finalize")
-                .header("X-Goog-Upload-Offset", "0")
-                .header(CONTENT_LENGTH, size.to_string())
-                .body(reqwest::blocking::Body::sized(reader, size));
+            )));
 
-            let upload_resp = upload_req.send().map_err(|e| {
-                if cancel.load(Ordering::Relaxed) {
-                    "upload cancelled".into()
-                } else {
-                    err(e.without_url())
-                }
-            })?;
-            let status = upload_resp.status();
-            match status.as_u16() {
-                200 | 201 => Ok(()),
-                401 | 403 => Err("Sign in again to upload songs.".into()),
-                409 => Err("This song is already in your uploads.".into()),
-                _ => Err(format!("YouTube didn't finish the upload ({status})")),
+        // Drop the response and signal stop before awaiting the pump so H2 errors never hang it.
+        let status = match upload_req.send().await {
+            Ok(resp) => {
+                let code = resp.status();
+                drop(resp);
+                Ok(code)
             }
-        })
-        .await
-        .map_err(err)?
+            Err(e) => Err(e),
+        };
+        stop_guard.trigger();
+        let _ = pump.await;
+        let status = status.map_err(|e| {
+            if cancel.load(Ordering::Relaxed) {
+                "upload cancelled".into()
+            } else {
+                err(e.without_url())
+            }
+        })?;
+        match status.as_u16() {
+            200 | 201 => Ok(()),
+            401 | 403 => Err("Sign in again to upload songs.".into()),
+            409 => Err("This song is already in your uploads.".into()),
+            _ => Err(format!("YouTube didn't finish the upload ({status})")),
+        }
     }
 }
 
@@ -276,41 +436,47 @@ mod tests {
     }
 
     #[test]
-    fn progress_reader_reports_percentages_and_honours_cancel() {
-        let data = vec![42u8; CHUNK_SIZE * 2];
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut seen = Vec::new();
-        let mut reader = ProgressReader::new(
-            BufReader::with_capacity(CHUNK_SIZE, Cursor::new(data.clone())),
-            data.len() as u64,
-            Arc::clone(&cancel),
-            |pct| seen.push(pct),
-        );
+    fn pump_chunks_streams_file_and_stops_on_cancel_or_early_stop() {
+        let data = vec![42u8; CHUNK_SIZE * 2 + 17];
+        let cancel = AtomicBool::new(false);
+        let stop = AtomicBool::new(false);
         let mut out = Vec::new();
-        let mut chunk = vec![0u8; CHUNK_SIZE];
-        loop {
-            let n = reader.read(&mut chunk).unwrap();
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&chunk[..n]);
-        }
-        assert_eq!(out.len(), data.len());
-        assert_eq!(seen, [50, 100]);
-
-        cancel.store(true, Ordering::Relaxed);
-        let mut cancelled = ProgressReader::new(
-            BufReader::with_capacity(CHUNK_SIZE, Cursor::new(data.clone())),
+        pump_chunks(
+            Cursor::new(data.clone()),
             data.len() as u64,
-            cancel,
-            |_| {},
+            &cancel,
+            &stop,
+            |item| {
+                out.extend_from_slice(&item.unwrap());
+                true
+            },
         );
-        let mut buf = [0u8; 64];
-        let err = cancelled.read(&mut buf).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
-        // Must not be Interrupted, which io::copy retries forever.
-        let copy_err = io::copy(&mut cancelled, &mut io::sink()).unwrap_err();
-        assert_eq!(copy_err.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(out, data);
+
+        // Cancelled pump emits ConnectionAborted (never Interrupted) and exits right away.
+        cancel.store(true, Ordering::Relaxed);
+        let mut errs = Vec::new();
+        pump_chunks(
+            Cursor::new(data.clone()),
+            data.len() as u64,
+            &cancel,
+            &stop,
+            |item| {
+                errs.push(item.unwrap_err().kind());
+                true
+            },
+        );
+        assert_eq!(errs, [io::ErrorKind::ConnectionAborted]);
+
+        // Stop flag exits quietly without reading or sending another chunk.
+        cancel.store(false, Ordering::Relaxed);
+        stop.store(true, Ordering::Release);
+        let mut sent = 0usize;
+        pump_chunks(Cursor::new(data), CHUNK_SIZE as u64, &cancel, &stop, |_| {
+            sent += 1;
+            true
+        });
+        assert_eq!(sent, 0);
     }
 
     #[test]
@@ -318,7 +484,7 @@ mod tests {
         let login: Login =
             serde_json::from_str(r#"{"cookie":"SAPISID=secret","session_index":"2"}"#).unwrap();
         let url = Url::parse(UPLOAD_START_URL).unwrap();
-        let req = upload_request(http::upload_client(), url, &login, "CgtTest%3D")
+        let req = upload_request(&http::upload_client(), url, &login, "CgtTest%3D")
             .build()
             .unwrap();
         let headers = req.headers();
@@ -331,5 +497,81 @@ mod tests {
         assert_eq!(headers["x-goog-upload-protocol"], "resumable");
         assert_eq!(headers["x-goog-authuser"], "2");
         assert!(headers.contains_key("authorization"));
+    }
+
+    #[test]
+    fn upload_body_streams_progress_rejects_truncation_and_honours_cancel() {
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.try_send(Ok(Bytes::from_static(b"abcd"))).unwrap();
+        tx.try_send(Ok(Bytes::from_static(b"efgh"))).unwrap();
+        drop(tx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_cb = Arc::clone(&seen);
+        let mut body = UploadBody::new(rx, 8, Arc::clone(&cancel), move |pct| {
+            seen_cb.lock().unwrap().push(pct);
+        });
+        assert_eq!(body.size_hint().exact(), Some(8));
+        assert!(!body.is_end_stream());
+
+        let frames = http::block_on(async {
+            let mut out = Vec::new();
+            while let Some(frame) =
+                std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+            {
+                out.extend_from_slice(&frame.unwrap().into_data().unwrap());
+            }
+            out
+        });
+        assert_eq!(frames, b"abcdefgh");
+        assert_eq!(*seen.lock().unwrap(), [50, 100]);
+        assert_eq!(body.size_hint().exact(), Some(0));
+        assert!(body.is_end_stream());
+
+        // Premature channel close while bytes remain must error instead of truncating cleanly.
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.try_send(Ok(Bytes::from_static(b"abc"))).unwrap();
+        drop(tx);
+        let mut truncated = UploadBody::new(rx, 10, Arc::clone(&cancel), |_| {});
+        let err = http::block_on(async {
+            let first = std::future::poll_fn(|cx| Pin::new(&mut truncated).poll_frame(cx)).await;
+            assert!(first.unwrap().is_ok());
+            std::future::poll_fn(|cx| Pin::new(&mut truncated).poll_frame(cx))
+                .await
+                .unwrap()
+                .unwrap_err()
+        });
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(truncated.is_end_stream());
+
+        // Setting cancel stops poll_frame immediately even when chunks are buffered.
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(Ok(Bytes::from_static(b"abc"))).unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        let mut cancelled = UploadBody::new(rx, 3, Arc::clone(&cancel), |_| {});
+        let err = http::block_on(std::future::poll_fn(|cx| {
+            Pin::new(&mut cancelled).poll_frame(cx)
+        }))
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(cancelled.is_end_stream());
+
+        // Propagates pump errors directly.
+        cancel.store(false, Ordering::Relaxed);
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "upload cancelled",
+        )))
+        .unwrap();
+        let mut failing = UploadBody::new(rx, 10, cancel, |_| {});
+        let err = http::block_on(std::future::poll_fn(|cx| {
+            Pin::new(&mut failing).poll_frame(cx)
+        }))
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(failing.is_end_stream());
     }
 }

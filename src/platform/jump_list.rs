@@ -1,6 +1,12 @@
 //! The taskbar's jump list: Search, Downloads and Play, each launching the
 //! exe with its argument, which a running copy is handed (`launch`).
 
+use std::{
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
 use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
@@ -17,8 +23,11 @@ use windows::{
     },
     core::{GUID, HSTRING, Interface, Result},
 };
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::i18n::tr_noop;
+
+pub const UPDATE_ARG: &str = "--update-jump-list";
 
 /// A task's name, which it shows only with; not in the feature this crate builds.
 const TITLE: PROPERTYKEY = PROPERTYKEY {
@@ -32,23 +41,56 @@ const TASKS: [(&str, &str); 3] = [
     (tr_noop!("Play"), "--play"),
 ];
 
-/// Kept by Windows, so set once a launch, on a thread of its own as COM
-/// wants one; its shortcuts follow the exe should it have moved.
-pub fn set() {
-    let spawned = std::thread::Builder::new()
-        .name("jump-list".into())
-        .spawn(|| {
-            if let Err(e) = build() {
-                log::warn!("could not set the jump list: {e}");
-            }
-        });
+fn stamp_path() -> PathBuf {
+    crate::settings::data_dir().join("jump-list.stamp")
+}
+
+fn stamp_contents(exe: &Path, language: &str, version: &str) -> String {
+    format!("{}\n{language}\n{version}\n", exe.display())
+}
+
+fn stamp_matches(path: &Path, expected: &str) -> bool {
+    std::fs::read_to_string(path).ok().as_deref() == Some(expected)
+}
+
+// Spawns a detached helper only when the exe path, language, or version changed.
+pub fn ensure_updated() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let expected = stamp_contents(&exe, crate::i18n::code(), env!("CARGO_PKG_VERSION"));
+    if stamp_matches(&stamp_path(), &expected) {
+        return;
+    }
+    let spawned = Command::new(&exe)
+        .arg(UPDATE_ARG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
     if let Err(e) = spawned {
-        log::warn!("could not set the jump list: {e}");
+        log::warn!("could not start the jump list helper: {e}");
     }
 }
 
-fn build() -> Result<()> {
-    let exe = HSTRING::from(std::env::current_exe()?.as_path());
+// Writes the taskbar jump list in the short-lived helper process and saves the stamp.
+pub fn write_now() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if let Err(e) = build(&exe) {
+        log::warn!("could not set the jump list: {e}");
+        return;
+    }
+    let stamp = stamp_contents(&exe, crate::i18n::code(), env!("CARGO_PKG_VERSION"));
+    if let Err(e) = crate::settings::write_atomic(&stamp_path(), stamp.as_bytes()) {
+        log::warn!("could not save the jump list stamp: {e}");
+    }
+}
+
+fn build(exe: &Path) -> Result<()> {
+    let exe = HSTRING::from(exe);
     // SAFETY: COM is up on this thread for every call, and each object made
     // is released before it shuts down; the strings outlive the calls.
     unsafe {
@@ -76,5 +118,29 @@ fn build() -> Result<()> {
         })();
         CoUninitialize();
         built
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamp_matches_only_when_exe_language_and_version_agree() {
+        let dir = std::env::temp_dir().join(format!("lily-jl-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("jump-list.stamp");
+        let exe = Path::new(r"C:\Program Files\Lily\lily.exe");
+        let current = stamp_contents(exe, "en", "0.2.1");
+        assert!(!stamp_matches(&file, &current));
+        crate::settings::write_atomic(&file, current.as_bytes()).unwrap();
+        assert!(stamp_matches(&file, &current));
+        assert!(!stamp_matches(&file, &stamp_contents(exe, "ja", "0.2.1")));
+        assert!(!stamp_matches(&file, &stamp_contents(exe, "en", "0.2.2")));
+        assert!(!stamp_matches(
+            &file,
+            &stamp_contents(Path::new(r"D:\Lily\lily.exe"), "en", "0.2.1"),
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

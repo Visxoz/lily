@@ -2,10 +2,12 @@
 //! Music needs, and sharing connections per host.
 
 use std::{
+    io::{self, Read},
     sync::{Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
+use bytes::{Buf, Bytes};
 use reqwest::{Url, redirect};
 
 use crate::i18n::{tr, tr_noop};
@@ -22,9 +24,9 @@ const ALLOWED_DOMAINS: &[&str] = &[
     "gstatic.com",
 ];
 const MAX_REDIRECTS: usize = 10;
-/// Idle connections are kept, with HTTP/2 pings, so the next song's requests
-/// minutes later skip the TCP and TLS handshakes.
-const POOL_IDLE: Duration = Duration::from_secs(5 * 60);
+// Drop idle sockets after 75s so unused connections don't linger forever.
+const POOL_IDLE: Duration = Duration::from_secs(75);
+const POOL_MAX_IDLE: usize = 2;
 const KEEP_ALIVE_EVERY: Duration = Duration::from_secs(30);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -135,15 +137,6 @@ pub fn proxy_in_use() -> Option<String> {
     PROXY.get().map(|(url, _)| proxy_address(url))
 }
 
-/// Whether Lily's requests go through a proxy Windows' own fetches don't
-/// follow: the user's own, or the variables reqwest reads.
-pub fn proxy_unknown_to_windows() -> bool {
-    PROXY.get().is_some()
-        || ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
-}
-
 /// WebView2's flag for the proxy in use.
 pub fn proxy_server_arg() -> Option<String> {
     PROXY.get().map(|(url, _)| proxy_server_flag(url))
@@ -209,10 +202,16 @@ pub fn proxied(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     }
 }
 
-/// Keeps connections to YouTube's hosts open for reuse.
-fn keep_alive(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+/// Caps idle pool slots and timeout without waking idle HTTP/2 connections.
+pub fn pooled(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     builder
         .pool_idle_timeout(POOL_IDLE)
+        .pool_max_idle_per_host(POOL_MAX_IDLE)
+}
+
+/// Keeps connections to YouTube's hosts open for reuse.
+fn keep_alive(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    pooled(builder)
         .http2_keep_alive_interval(KEEP_ALIVE_EVERY)
         .http2_keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
         .http2_keep_alive_while_idle(true)
@@ -266,7 +265,7 @@ pub fn site_client(
     read: Duration,
     hosts: &'static [&'static str],
 ) -> reqwest::Client {
-    proxied(keep_alive(reqwest::Client::builder()))
+    proxied(pooled(reqwest::Client::builder()))
         .user_agent(user_agent)
         .connect_timeout(connect)
         .read_timeout(read)
@@ -381,28 +380,24 @@ pub fn may_redirect_beat_model(from: &Url, to: &Url) -> bool {
 }
 
 /// For the beat model weights: one redirect hop to GitHub's asset host only.
-pub fn beat_model_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        proxied(keep_alive(reqwest::Client::builder()))
-            .user_agent(concat!("Lily/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(30))
-            .no_gzip()
-            .no_brotli()
-            .redirect(redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() != 1 {
-                    attempt.error("too many redirects")
-                } else if may_redirect_beat_model(&attempt.previous()[0], attempt.url()) {
-                    attempt.follow()
-                } else {
-                    let origin = attempt.url().origin().ascii_serialization();
-                    attempt.error(format!("blocked a redirect to {origin}"))
-                }
-            }))
-            .build()
-            .expect("beat model HTTP client builds")
-    })
+pub fn beat_model_client() -> reqwest::Client {
+    proxied(pooled(reqwest::Client::builder()))
+        .user_agent(concat!("Lily/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .no_gzip()
+        .redirect(redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() != 1 {
+                attempt.error("too many redirects")
+            } else if may_redirect_beat_model(&attempt.previous()[0], attempt.url()) {
+                attempt.follow()
+            } else {
+                let origin = attempt.url().origin().ascii_serialization();
+                attempt.error(format!("blocked a redirect to {origin}"))
+            }
+        }))
+        .build()
+        .expect("beat model HTTP client builds")
 }
 
 /// A busy answer without `Retry-After` seconds holds its host this long.
@@ -512,14 +507,12 @@ pub async fn botguard_script(
     if !is_botguard_script(url) {
         return Err(FetchError::from("unexpected BotGuard script URL"));
     }
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
-        proxied(keep_alive(reqwest::Client::builder()))
-            .timeout(Duration::from_secs(15))
-            .redirect(redirect::Policy::none())
-            .build()
-            .expect("HTTP client builds")
-    });
+    // Short-lived client so rare BotGuard script downloads don't pin an idle pool forever.
+    let client = proxied(pooled(reqwest::Client::builder()))
+        .timeout(Duration::from_secs(15))
+        .redirect(redirect::Policy::none())
+        .build()
+        .expect("HTTP client builds");
     let response = client
         .get(url.clone())
         .header(reqwest::header::USER_AGENT, user_agent)
@@ -828,65 +821,265 @@ pub fn gzip_body(raw: &[u8]) -> Option<Vec<u8>> {
     (compressed.len() + HEADER_OVERHEAD < raw.len()).then_some(compressed)
 }
 
-fn proxied_blocking() -> reqwest::blocking::ClientBuilder {
-    match PROXY.get() {
-        Some((_, proxy)) => reqwest::blocking::Client::builder().proxy(proxy.clone()),
-        None => reqwest::blocking::Client::builder(),
+static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+
+// Registers the shared Tokio runtime handle so sync HTTP callers reuse it.
+pub fn set_runtime(handle: tokio::runtime::Handle) {
+    let _ = RUNTIME.set(handle);
+}
+
+// Exposes the registered Tokio runtime handle without starting a fallback runtime.
+pub fn runtime() -> Option<&'static tokio::runtime::Handle> {
+    RUNTIME.get()
+}
+
+// Picks the shared runtime, any current Tokio handle, or a 1-worker fallback for tests.
+fn runtime_handle() -> tokio::runtime::Handle {
+    if let Some(handle) = RUNTIME.get() {
+        return handle.clone();
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return handle;
+    }
+    static FALLBACK: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("fallback Tokio runtime starts")
+        })
+        .handle()
+        .clone()
+}
+
+// Drives an async future on the shared runtime or fallback during tests.
+#[cfg(test)]
+pub fn block_on<F: Future>(fut: F) -> F::Output {
+    runtime_handle().block_on(fut)
+}
+
+// Spawns a future onto `rt` before blocking so runtime shutdown yields JoinError cleanly.
+fn run_on<F>(rt: &tokio::runtime::Handle, fut: F) -> Result<F::Output, tokio::task::JoinError>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let task = rt.spawn(fut);
+    rt.block_on(task)
+}
+
+fn run_on_runtime<F>(fut: F) -> Result<F::Output, tokio::task::JoinError>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    run_on(&runtime_handle(), fut)
+}
+
+// Makes a status-less reqwest error without touching Tokio when the runtime stops mid-call.
+fn runtime_stopped_error() -> reqwest::Error {
+    struct StoppedBody(bool);
+
+    impl http_body::Body for StoppedBody {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, io::Error>>> {
+            if self.0 {
+                self.0 = false;
+                std::task::Poll::Ready(Some(Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "HTTP runtime stopped",
+                ))))
+            } else {
+                std::task::Poll::Ready(None)
+            }
+        }
+    }
+
+    let resp = reqwest::Response::from(::http::Response::new(reqwest::Body::wrap(StoppedBody(
+        true,
+    ))));
+    let mut fut = std::pin::pin!(resp.bytes());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(Err(err)) => err,
+        _ => unreachable!("StoppedBody fails on its first poll"),
     }
 }
 
-/// For the audio download thread. No compression, as byte ranges must be the
-/// bytes on the wire; the long idle pool keeps the warm-up's connection.
-pub fn blocking_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+// Sync wrapper over an async `reqwest::Response` reading chunks on spawned Tokio tasks.
+#[derive(Debug)]
+pub struct SyncResponse {
+    inner: Option<reqwest::Response>,
+    chunk: Bytes,
+}
+
+impl SyncResponse {
+    pub fn new(inner: reqwest::Response) -> Self {
+        Self {
+            inner: Some(inner),
+            chunk: Bytes::new(),
+        }
+    }
+
+    pub fn status(&self) -> reqwest::StatusCode {
+        self.inner.as_ref().map_or(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            reqwest::Response::status,
+        )
+    }
+
+    pub fn headers(&self) -> &reqwest::header::HeaderMap {
+        static EMPTY: OnceLock<reqwest::header::HeaderMap> = OnceLock::new();
+        self.inner.as_ref().map_or_else(
+            || EMPTY.get_or_init(reqwest::header::HeaderMap::new),
+            reqwest::Response::headers,
+        )
+    }
+
+    pub fn content_length(&self) -> Option<u64> {
+        self.inner
+            .as_ref()
+            .and_then(reqwest::Response::content_length)
+    }
+
+    pub fn url(&self) -> &Url {
+        static EMPTY: OnceLock<Url> = OnceLock::new();
+        self.inner.as_ref().map_or_else(
+            || {
+                EMPTY.get_or_init(|| {
+                    Url::parse("http://no.url.provided.local").expect("fallback URL parses")
+                })
+            },
+            reqwest::Response::url,
+        )
+    }
+
+    pub fn error_for_status(self) -> Result<Self, reqwest::Error> {
+        match self.inner {
+            Some(inner) => inner.error_for_status().map(|inner| Self {
+                inner: Some(inner),
+                chunk: self.chunk,
+            }),
+            None => Err(runtime_stopped_error()),
+        }
+    }
+
+    pub fn bytes(mut self) -> Result<Bytes, reqwest::Error> {
+        let Some(inner) = self.inner.take() else {
+            return Err(runtime_stopped_error());
+        };
+        match run_on_runtime(inner.bytes()) {
+            Ok(res) => res,
+            Err(_) => Err(runtime_stopped_error()),
+        }
+    }
+}
+
+impl Read for SyncResponse {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.chunk.is_empty() {
+            let Some(mut resp) = self.inner.take() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "HTTP runtime stopped",
+                ));
+            };
+            match run_on_runtime(async move {
+                let res = resp.chunk().await;
+                (resp, res)
+            }) {
+                Ok((resp, Ok(Some(chunk)))) => {
+                    self.inner = Some(resp);
+                    self.chunk = chunk;
+                }
+                Ok((resp, Ok(None))) => {
+                    self.inner = Some(resp);
+                    return Ok(0);
+                }
+                Ok((resp, Err(e))) => {
+                    self.inner = Some(resp);
+                    return Err(io::Error::other(e.without_url()));
+                }
+                Err(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "HTTP runtime stopped",
+                    ));
+                }
+            }
+        }
+        let n = self.chunk.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.chunk[..n]);
+        if n == self.chunk.len() {
+            self.chunk = Bytes::new();
+        } else {
+            self.chunk.advance(n);
+        }
+        Ok(n)
+    }
+}
+
+// Sends a request on a spawned Tokio task so runtime shutdown fails cleanly without panicking.
+pub fn send_sync(req: reqwest::RequestBuilder) -> Result<SyncResponse, reqwest::Error> {
+    match run_on_runtime(async move { req.send().await }) {
+        Ok(res) => res.map(SyncResponse::new),
+        Err(_) => Err(runtime_stopped_error()),
+    }
+}
+
+// Shared base builder for audio download and upload clients with TCP keepalive.
+fn stream_client_builder(connect_timeout: Duration) -> reqwest::ClientBuilder {
+    proxied(pooled(reqwest::Client::builder()))
+        .tcp_keepalive(KEEP_ALIVE_EVERY)
+        .connect_timeout(connect_timeout)
+}
+
+// Shared builder for ranged audio clients with gzip off so wire offsets stay exact.
+fn audio_client_builder(policy: redirect::Policy) -> reqwest::ClientBuilder {
+    // Leave an unresponsive host quickly while still allowing room for a slow proxy.
+    stream_client_builder(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .no_gzip()
+        .redirect(policy)
+}
+
+// Client for audio downloads and covers with gzip off so byte ranges match wire bytes.
+pub fn blocking_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        proxied_blocking()
-            .pool_idle_timeout(POOL_IDLE)
-            .tcp_keepalive(KEEP_ALIVE_EVERY)
-            // So a stream soon leaves a host that won't answer; room for a slow proxy.
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .no_gzip()
-            .no_brotli()
-            .redirect(redirects(ALLOWED_DOMAINS))
+        audio_client_builder(redirects(ALLOWED_DOMAINS))
             .build()
             .expect("HTTP client builds")
     })
 }
 
-/// Blocking client with redirects off so ranged and SABR fetches verify
-/// `googlevideo.com` hops and keep `&range=` manually.
-pub fn googlevideo_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+// Client with redirects off so ranged and SABR fetches check googlevideo.com hops manually.
+pub fn googlevideo_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        proxied_blocking()
-            .pool_idle_timeout(POOL_IDLE)
-            .tcp_keepalive(KEEP_ALIVE_EVERY)
+        audio_client_builder(redirect::Policy::none())
             .http2_adaptive_window(true)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .no_gzip()
-            .no_brotli()
-            .redirect(redirect::Policy::none())
             .build()
             .expect("googlevideo HTTP client builds")
     })
 }
 
-/// Blocking client for resumable song uploads: strictly `youtube.com` redirects
-/// and `.timeout(None)` so large files aren't cut off at 30 s.
-pub fn upload_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        proxied_blocking()
-            .pool_idle_timeout(POOL_IDLE)
-            .tcp_keepalive(KEEP_ALIVE_EVERY)
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(None)
-            .redirect(redirects(&["youtube.com"]))
-            .build()
-            .expect("upload HTTP client builds")
-    })
+// Short-lived client for resumable song uploads with youtube.com redirects and no overall timeout.
+pub fn upload_client() -> reqwest::Client {
+    stream_client_builder(Duration::from_secs(30))
+        .redirect(redirects(&["youtube.com"]))
+        .build()
+        .expect("upload HTTP client builds")
 }
 
 #[cfg(test)]
@@ -1129,5 +1322,78 @@ mod tests {
             &Url::parse("https://github.com/Visxoz/Lily-ios/releases/latest/download/x").unwrap(),
             &assets
         ));
+    }
+
+    #[test]
+    fn sync_response_reads_in_partial_chunks_and_checks_status() {
+        let raw = ::http::Response::builder()
+            .status(200)
+            .header("x-test", "ok")
+            .body("hello world")
+            .unwrap();
+        let mut resp = SyncResponse::new(reqwest::Response::from(raw));
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.headers()["x-test"], "ok");
+        assert_eq!(resp.content_length(), Some(11));
+        assert!(!resp.url().as_str().is_empty());
+
+        let mut buf = [0u8; 4];
+        assert_eq!(resp.read(&mut []).unwrap(), 0);
+        let mut out = Vec::new();
+        loop {
+            let n = resp.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(out, b"hello world");
+
+        let ok = SyncResponse::new(reqwest::Response::from(
+            ::http::Response::builder()
+                .status(200)
+                .body("bytes")
+                .unwrap(),
+        ));
+        assert_eq!(
+            ok.error_for_status().unwrap().bytes().unwrap(),
+            Bytes::from_static(b"bytes")
+        );
+
+        let err = SyncResponse::new(reqwest::Response::from(
+            ::http::Response::builder().status(403).body("").unwrap(),
+        ));
+        assert_eq!(
+            err.error_for_status().unwrap_err().status(),
+            Some(reqwest::StatusCode::FORBIDDEN)
+        );
+    }
+
+    #[test]
+    fn run_on_shutdown_runtime_fails_without_panicking_and_builds_statusless_error() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = rt.handle().clone();
+        rt.shutdown_background();
+
+        // Spawning a timer future on a stopped runtime must return Err rather than panic.
+        assert!(
+            run_on(&handle, async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            })
+            .is_err()
+        );
+
+        let err = runtime_stopped_error();
+        assert_eq!(err.status(), None);
+        assert!(!err.is_builder());
+
+        // Fallback runtime drives real timers when called outside Tokio.
+        block_on(async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        });
     }
 }

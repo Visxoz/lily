@@ -85,7 +85,7 @@ impl Login {
         self.session_index.as_deref().unwrap_or("0")
     }
 
-    /// The account's headers, shared by both request kinds so they can't drift.
+    // Builds the account headers attached to signed YouTube requests.
     fn auth_headers(&self, origin: &str) -> impl Iterator<Item = (&'static str, Cow<'_, str>)> {
         let auth = authorization(&self.cookie, origin, unix_secs());
         [
@@ -96,15 +96,6 @@ impl Login {
         ]
         .into_iter()
         .flatten()
-    }
-
-    /// Signs a blocking request with the account's headers.
-    pub fn sign_blocking(
-        &self,
-        request: reqwest::blocking::RequestBuilder,
-        origin: &str,
-    ) -> reqwest::blocking::RequestBuilder {
-        (self.auth_headers(origin)).fold(request, |r, (name, value)| r.header(name, &*value))
     }
 
     pub fn sign(&self, request: reqwest::RequestBuilder, origin: &str) -> reqwest::RequestBuilder {
@@ -565,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_headers_match_across_async_and_blocking() {
+    fn auth_headers_match_across_clients() {
         let login = Login {
             cookie: "SAPISID=secret".into(),
             channel_syncid: Some("page42".into()),
@@ -582,21 +573,18 @@ mod tests {
         assert_eq!(headers[2], ("X-Goog-AuthUser", "0".into()));
         assert_eq!(headers[3], ("X-Goog-PageId", "page42".into()));
 
-        let async_req = login
+        let api_req = login
             .sign(crate::http::client().get(origin), origin)
             .build()
             .unwrap();
-        let blocking_req = login
-            .sign_blocking(crate::http::upload_client().get(origin), origin)
+        let upload_req = login
+            .sign(crate::http::upload_client().get(origin), origin)
             .build()
             .unwrap();
         for name in ["cookie", "x-goog-authuser", "x-goog-pageid"] {
-            assert_eq!(
-                async_req.headers().get(name),
-                blocking_req.headers().get(name)
-            );
+            assert_eq!(api_req.headers().get(name), upload_req.headers().get(name));
         }
-        assert!(async_req.headers().contains_key("authorization"));
-        assert!(blocking_req.headers().contains_key("authorization"));
+        assert!(api_req.headers().contains_key("authorization"));
+        assert!(upload_req.headers().contains_key("authorization"));
     }
 }

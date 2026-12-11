@@ -168,6 +168,7 @@ impl Pending {
     pub fn clear(&mut self) {
         self.changed |= !self.plays.is_empty();
         self.plays.clear();
+        self.maybe_shrink();
     }
 
     /// Holds the plays for `account`, dropping any heard under another.
@@ -194,6 +195,15 @@ impl Pending {
         let n = self.plays.iter().take_while(|p| sent.contains(p)).count();
         self.plays.drain(..n);
         self.changed |= n > 0;
+        self.maybe_shrink();
+    }
+
+    // Shrinks oversized pending queue storage after draining most plays.
+    fn maybe_shrink(&mut self) {
+        let cap = self.plays.capacity();
+        if cap > 64 && self.plays.len().saturating_mul(4) <= cap {
+            self.plays.shrink_to_fit();
+        }
     }
 
     pub fn save(&mut self) {

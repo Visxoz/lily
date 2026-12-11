@@ -255,22 +255,46 @@ fn clear_lyrics_pass_with_retries(
     }
 }
 
+const LYRICS_PASS_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(150),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+];
+const LYRICS_PASS_CLEAN_STACK: usize = 256 * 1024;
+
 /// Sweeps Turnstile cookies and storage off the UI thread once WebView2 releases file locks.
 pub fn clear_lyrics_pass_site_data_async() {
     let dir = lyrics_pass_dir();
     let generation = LYRICS_PASS_GEN.load(Ordering::Acquire);
+    let rt = crate::http::runtime()
+        .cloned()
+        .or_else(|| tokio::runtime::Handle::try_current().ok());
+    if let Some(rt) = rt {
+        rt.spawn(async move {
+            for delay in LYRICS_PASS_RETRY_DELAYS {
+                tokio::time::sleep(delay).await;
+                if LYRICS_PASS_GEN.load(Ordering::Acquire) != generation {
+                    return;
+                }
+                let dir_clone = dir.clone();
+                let done =
+                    tokio::task::spawn_blocking(move || clear_lyrics_pass_site_data(&dir_clone))
+                        .await
+                        .unwrap_or(true);
+                if done {
+                    return;
+                }
+            }
+        });
+        return;
+    }
     let _ = std::thread::Builder::new()
         .name("lyrics-pass-clean".into())
+        .stack_size(LYRICS_PASS_CLEAN_STACK)
         .spawn(move || {
-            clear_lyrics_pass_with_retries(
-                &dir,
-                &[
-                    Duration::from_millis(150),
-                    Duration::from_millis(500),
-                    Duration::from_millis(1000),
-                ],
-                || LYRICS_PASS_GEN.load(Ordering::Acquire) == generation,
-            );
+            clear_lyrics_pass_with_retries(&dir, &LYRICS_PASS_RETRY_DELAYS, || {
+                LYRICS_PASS_GEN.load(Ordering::Acquire) == generation
+            });
         });
 }
 

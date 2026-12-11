@@ -8,7 +8,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -82,17 +82,15 @@ pub struct Update {
 /// The command that takes over once the app has closed.
 static PENDING: Mutex<Option<Command>> = Mutex::new(None);
 
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        crate::http::proxied(reqwest::Client::builder())
-            // GitHub's API refuses requests without one.
-            .user_agent(format!("Lily/{CURRENT}"))
-            .timeout(Duration::from_secs(120))
-            .redirect(crate::http::redirects(DOMAINS))
-            .build()
-            .expect("HTTP client builds")
-    })
+// Owned short-lived client so rare update checks don't pin an idle pool forever.
+fn client() -> reqwest::Client {
+    crate::http::pooled(crate::http::proxied(reqwest::Client::builder()))
+        // GitHub's API refuses requests without one.
+        .user_agent(format!("Lily/{CURRENT}"))
+        .timeout(Duration::from_secs(120))
+        .redirect(crate::http::redirects(DOMAINS))
+        .build()
+        .expect("HTTP client builds")
 }
 
 /// An installed copy has Inno Setup's uninstaller beside it.
@@ -304,8 +302,9 @@ fn expected_hash(sums: &str, name: &str) -> Option<String> {
 /// `progress` gets the fraction done.
 pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf, String> {
     let fail = |e: reqwest::Error| format!("the download failed: {e}");
+    let http = client();
     let sums = crate::http::text(
-        client().get(&update.sums.browser_download_url),
+        http.get(&update.sums.browser_download_url),
         "the download failed",
     )
     .await?;
@@ -313,7 +312,7 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf
         expected_hash(&sums, &update.asset.name).ok_or("the release has no checksum for it")?;
 
     let path = download_path(update)?;
-    let mut response = client()
+    let mut response = http
         .get(&update.asset.browser_download_url)
         .send()
         .await

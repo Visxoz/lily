@@ -1,17 +1,17 @@
 use std::{
     collections::VecDeque,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use discord_rich_presence::activity::{
-    Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps,
-};
 use serde_json::Value;
 use url::Url;
 
-use ipc::{Ipc, OP_CLOSE};
+use ipc::{Activity, ActivityType, Assets, Button, Ipc, OP_CLOSE, StatusDisplayType, Timestamps};
 
 use crate::settings::DiscordDisplay;
 
@@ -35,6 +35,9 @@ const RECONNECT_MAX: Duration = Duration::from_secs(60);
 /// Pear's seek threshold.
 const SEEK_TOLERANCE_MS: i64 = 2_000;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+// Worker thread exits after sitting idle for a minute with nothing wanted or shown.
+const IDLE_EXIT: Duration = Duration::from_secs(60);
+const WORKER_STACK_BYTES: usize = 256 * 1024;
 
 /// Discord validates text as JavaScript strings, so limits are in UTF-16 code
 /// units: emoji and other astral characters count twice.
@@ -264,7 +267,7 @@ impl Presence {
     }
 
     fn activity(&self) -> Activity<'_> {
-        let status_display = match self.display {
+        let status_display_type = match self.display {
             DiscordDisplay::Song => StatusDisplayType::Details,
             DiscordDisplay::Artist => match self.artist {
                 Some(_) => StatusDisplayType::State,
@@ -272,33 +275,29 @@ impl Presence {
             },
             DiscordDisplay::App => StatusDisplayType::Name,
         };
-        let mut activity = Activity::new()
-            .activity_type(ActivityType::Listening)
-            .status_display_type(status_display)
-            .details(self.title.as_str())
-            .details_url(self.url.as_str());
-        if let Some(artist) = &self.artist {
-            activity = activity.state(artist.as_str());
-        }
-        // Only emit `assets` when artwork is present so Discord never gets an imageless assets object.
-        if let Some(url) = &self.artwork_url {
-            let large_text = if self.paused {
+        // Skip assets when there is no artwork so Discord never gets an empty assets block.
+        let assets = self.artwork_url.as_deref().map(|large_image| Assets {
+            large_image,
+            large_text: if self.paused {
                 Some(PAUSED_TEXT)
             } else {
                 self.album.as_deref()
-            };
-            let mut assets = Assets::new().large_image(url.as_str());
-            if let Some(text) = large_text {
-                assets = assets.large_text(text);
-            }
-            activity = activity.assets(assets);
-        }
-        if self.show_button {
-            activity = activity.buttons(vec![Button::new(LISTEN_BUTTON_LABEL, self.url.as_str())]);
-        }
-        match self.span {
-            Some((start, end)) => activity.timestamps(Timestamps::new().start(start).end(end)),
-            None => activity,
+            },
+        });
+        let buttons = self.show_button.then_some([Button {
+            label: LISTEN_BUTTON_LABEL,
+            url: self.url.as_str(),
+        }]);
+        let timestamps = self.span.map(|(start, end)| Timestamps { start, end });
+        Activity {
+            state: self.artist.as_deref(),
+            details: self.title.as_str(),
+            details_url: self.url.as_str(),
+            timestamps,
+            assets,
+            buttons,
+            activity_type: ActivityType::Listening,
+            status_display_type,
         }
     }
 }
@@ -306,6 +305,7 @@ impl Presence {
 /// Owns the Discord connection on its own thread so IPC never blocks the UI.
 struct Worker {
     rx: Receiver<Message>,
+    dormant: Arc<Mutex<Option<Receiver<Message>>>>,
     client: Option<Ipc>,
     reconnect_at: Instant,
     backoff: Duration,
@@ -313,15 +313,17 @@ struct Worker {
     shown: Option<Presence>,
     send_at: Option<Instant>,
     paused_since: Option<Instant>,
+    idle_since: Option<Instant>,
     recent_sends: VecDeque<Instant>,
     last_contact: Instant,
 }
 
 impl Worker {
-    fn new(rx: Receiver<Message>) -> Self {
+    fn with_dormant(rx: Receiver<Message>, dormant: Arc<Mutex<Option<Receiver<Message>>>>) -> Self {
         let now = Instant::now();
         Self {
             rx,
+            dormant,
             client: None,
             reconnect_at: now,
             backoff: RECONNECT_MIN,
@@ -329,9 +331,19 @@ impl Worker {
             shown: None,
             send_at: None,
             paused_since: None,
+            idle_since: None,
             recent_sends: VecDeque::with_capacity(RATE_LIMIT_COUNT),
             last_contact: now,
         }
+    }
+
+    #[cfg(test)]
+    fn new(rx: Receiver<Message>) -> Self {
+        Self::with_dormant(rx, Arc::new(Mutex::new(None)))
+    }
+
+    fn is_idle(&self) -> bool {
+        self.wanted.is_none() && self.shown.is_none() && self.send_at.is_none()
     }
 
     fn apply_update(&mut self, presence: Option<Presence>, now: Instant) {
@@ -341,12 +353,60 @@ impl Worker {
         } else {
             Duration::ZERO
         };
+        if presence.as_ref().is_some_and(|p| p.paused) {
+            self.paused_since.get_or_insert(now);
+        } else {
+            self.paused_since = None;
+        }
         self.wanted = presence;
         self.send_at = Some(now + delay);
+        self.idle_since = None;
     }
 
-    fn run(mut self) {
+    fn handle(&mut self, msg: Message) -> bool {
+        match msg {
+            Message::Update(presence) => {
+                self.apply_update(presence, Instant::now());
+                true
+            }
+            Message::Shutdown(ack) => {
+                self.clear();
+                let _ = ack.send(());
+                false
+            }
+        }
+    }
+
+    fn run(mut self, first: Message) {
+        if !self.handle(first) {
+            return;
+        }
+        self.tick();
         loop {
+            if self.is_idle()
+                && self
+                    .idle_since
+                    .is_some_and(|since| Instant::now() >= since + IDLE_EXIT)
+            {
+                // Close the IPC pipe before parking so idle disconnects cleanly.
+                self.client = None;
+                let mut dormant = self.dormant.lock().unwrap_or_else(PoisonError::into_inner);
+                match self.rx.try_recv() {
+                    Ok(msg) => {
+                        drop(dormant);
+                        if !self.handle(msg) {
+                            return;
+                        }
+                        self.tick();
+                        continue;
+                    }
+                    Err(TryRecvError::Disconnected) => return,
+                    Err(TryRecvError::Empty) => {
+                        *dormant = Some(self.rx);
+                        return;
+                    }
+                }
+            }
             let message = match self.next_wake() {
                 Some(at) => self
                     .rx
@@ -354,13 +414,10 @@ impl Worker {
                 None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
-                Ok(Message::Update(presence)) => {
-                    self.apply_update(presence, Instant::now());
-                }
-                Ok(Message::Shutdown(ack)) => {
-                    self.clear();
-                    let _ = ack.send(());
-                    return;
+                Ok(msg) => {
+                    if !self.handle(msg) {
+                        return;
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -373,34 +430,49 @@ impl Worker {
     }
 
     fn next_wake(&self) -> Option<Instant> {
+        if self.is_idle() {
+            return self.idle_since.map(|since| since + IDLE_EXIT);
+        }
+        let clear = self.paused_since.map(|since| since + PAUSED_CLEAR_AFTER);
         if self.client.is_none() {
-            return self.wanted.as_ref().map(|_| self.reconnect_at);
+            let reconnect = self.wanted.as_ref().map(|_| self.reconnect_at);
+            return reconnect.into_iter().chain(clear).min();
         }
         let send = self.send_at.map(|at| at.max(self.rate_limit_free_at()));
-        let clear = self.paused_since.map(|since| since + PAUSED_CLEAR_AFTER);
         let heartbeat = self.shown.as_ref().map(|_| self.last_contact + HEARTBEAT);
         send.into_iter().chain(clear).chain(heartbeat).min()
     }
 
     fn tick(&mut self) {
         let now = Instant::now();
-        if self.client.is_none() {
-            if self.wanted.is_none() || now < self.reconnect_at {
-                return;
-            }
-            self.connect(now);
-        }
         if self
             .paused_since
             .is_some_and(|since| now >= since + PAUSED_CLEAR_AFTER)
         {
+            // Drop stale paused presence too so idle exit runs even while disconnected.
+            self.wanted = None;
+            self.send_at = None;
             self.clear();
         }
-        if self.send_at.is_some_and(|at| now >= at) && now >= self.rate_limit_free_at() {
-            self.sync(now);
+        if self.client.is_none() {
+            if self.wanted.is_none() {
+                self.send_at = None;
+            } else if now >= self.reconnect_at {
+                self.connect(now);
+            }
         }
-        if self.shown.is_some() && now >= self.last_contact + HEARTBEAT {
-            self.command(Ipc::ping);
+        if self.client.is_some() {
+            if self.send_at.is_some_and(|at| now >= at) && now >= self.rate_limit_free_at() {
+                self.sync(now);
+            }
+            if self.shown.is_some() && now >= self.last_contact + HEARTBEAT {
+                self.command(Ipc::ping);
+            }
+        }
+        if self.is_idle() {
+            self.idle_since.get_or_insert(now);
+        } else {
+            self.idle_since = None;
         }
     }
 
@@ -431,7 +503,7 @@ impl Worker {
 
     fn schedule_reconnect(&mut self, now: Instant) {
         self.client = None;
-        self.paused_since = None;
+        self.shown = None;
         self.reconnect_at = now + self.backoff;
         self.backoff = (self.backoff * 2).min(RECONNECT_MAX);
     }
@@ -473,11 +545,11 @@ impl Worker {
                 None => log::debug!("activity: {} (no timestamps)", wanted.title),
             }
         }
-        self.paused_since = match (accepted && wanted.paused, self.paused_since) {
-            (true, Some(since)) => Some(since),
-            (true, None) => Some(now),
-            (false, _) => None,
-        };
+        if wanted.paused {
+            self.paused_since.get_or_insert(now);
+        } else {
+            self.paused_since = None;
+        }
         self.shown = accepted.then_some(wanted);
     }
 
@@ -519,24 +591,33 @@ impl Worker {
 
 pub struct PresenceHandle {
     tx: Sender<Message>,
+    dormant: Arc<Mutex<Option<Receiver<Message>>>>,
 }
 
 impl PresenceHandle {
+    // Parks the receiver on this handle so the worker thread only spawns when an activity is sent.
     pub fn spawn() -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
-        thread::Builder::new()
-            .name("discord-presence".into())
-            .spawn(move || Worker::new(rx).run())?;
-        Ok(Self { tx })
+        Ok(Self {
+            tx,
+            dormant: Arc::new(Mutex::new(Some(rx))),
+        })
     }
 
     /// Asks the worker to clear the activity, waiting briefly so the clear
     /// reaches Discord before the process exits.
     pub fn shutdown(&self) {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if self.tx.send(Message::Shutdown(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(SHUTDOWN_TIMEOUT);
+        let mut dormant = self.dormant.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.tx.send(Message::Shutdown(ack_tx)).is_err() {
+            return;
         }
+        if let Some(rx) = dormant.take() {
+            drop(rx);
+            return;
+        }
+        drop(dormant);
+        let _ = ack_rx.recv_timeout(SHUTDOWN_TIMEOUT);
     }
 
     /// Shows `track` with `options`, or clears on `None`, hidden, or invalid input.
@@ -551,8 +632,73 @@ impl PresenceHandle {
                 None
             }
         };
-        // Only fails once the worker has shut down during exit.
-        let _ = self.tx.send(Message::Update(update));
+        let wants_worker = update.is_some();
+        let to_spawn = {
+            let mut dormant = self.dormant.lock().unwrap_or_else(PoisonError::into_inner);
+            // Only fails once the worker has shut down during exit.
+            if self.tx.send(Message::Update(update)).is_err() {
+                return;
+            }
+            if let Some(rx) = dormant.as_mut() {
+                // Drain queued clears while dormant and only spawn a worker for a live activity.
+                let mut latest = None;
+                loop {
+                    match rx.try_recv() {
+                        Ok(msg) => latest = Some(msg),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            *dormant = None;
+                            return;
+                        }
+                    }
+                }
+                if wants_worker {
+                    latest.and_then(|msg| dormant.take().map(|rx| (rx, msg)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((rx, first)) = to_spawn {
+            let dormant = Arc::clone(&self.dormant);
+            let handoff = Arc::new(Mutex::new(Some(rx)));
+            let worker_handoff = Arc::clone(&handoff);
+            if let Err(e) = thread::Builder::new()
+                .name("discord-presence".into())
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn(move || {
+                    let Some(rx) = worker_handoff
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                    else {
+                        return;
+                    };
+                    Worker::with_dormant(rx, dormant).run(first);
+                })
+            {
+                log::warn!("could not start Discord presence worker: {e}");
+                let recovered = handoff
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(rx) = recovered {
+                    let mut slot = self.dormant.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut shut_down = false;
+                    while let Ok(msg) = rx.try_recv() {
+                        if let Message::Shutdown(ack) = msg {
+                            let _ = ack.send(());
+                            shut_down = true;
+                        }
+                    }
+                    if !shut_down && slot.is_none() {
+                        *slot = Some(rx);
+                    }
+                }
+            }
+        }
     }
 }
 

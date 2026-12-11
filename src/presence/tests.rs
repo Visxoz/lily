@@ -398,7 +398,10 @@ fn applies_display_style_button_pause_episode_and_speed_options() {
 #[test]
 fn invalid_update_sends_clear_and_clears_bypass_debounce() {
     let (tx, rx) = mpsc::channel();
-    let handle = PresenceHandle { tx };
+    let handle = PresenceHandle {
+        tx,
+        dormant: Arc::new(Mutex::new(None)),
+    };
     handle.update_with(
         Some(Track {
             title: "   ".into(),
@@ -415,4 +418,43 @@ fn invalid_update_sends_clear_and_clears_bypass_debounce() {
     assert_eq!(worker.send_at, Some(now + DEBOUNCE));
     worker.apply_update(None, now);
     assert_eq!(worker.send_at, Some(now));
+}
+
+#[test]
+fn serializes_expected_discord_rpc_wire_fields() {
+    let playing = validate(track()).unwrap();
+    let payload = serde_json::to_value(playing.activity()).unwrap();
+    assert_eq!(payload["type"], 2);
+    assert_eq!(payload["status_display_type"], 2);
+    assert_eq!(payload["details"], "Never Gonna Give You Up");
+    assert_eq!(
+        payload["details_url"],
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+    );
+    assert_eq!(payload["state"], "Rick Astley");
+    assert_eq!(payload["timestamps"]["start"], NOW_MS - 30_500);
+    assert_eq!(payload["timestamps"]["end"], NOW_MS - 30_500 + 213_000);
+    assert_eq!(payload["buttons"][0]["label"], LISTEN_BUTTON_LABEL);
+    assert_eq!(
+        payload["buttons"][0]["url"],
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+    );
+
+    let paused = validate(Track {
+        paused: true,
+        album: None,
+        ..track()
+    })
+    .unwrap();
+    let paused_payload = serde_json::to_value(paused.activity()).unwrap();
+    assert_eq!(paused_payload["assets"]["large_text"], PAUSED_TEXT);
+    assert!(paused_payload.get("timestamps").is_none());
+
+    let no_album = validate(Track {
+        album: None,
+        ..track()
+    })
+    .unwrap();
+    let no_album_payload = serde_json::to_value(no_album.activity()).unwrap();
+    assert!(no_album_payload["assets"].get("large_text").is_none());
 }

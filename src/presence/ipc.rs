@@ -9,8 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use discord_rich_presence::activity::Activity;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 use windows_sys::Win32::{
     Storage::FileSystem::SECURITY_IDENTIFICATION, System::Pipes::PeekNamedPipe,
@@ -29,6 +28,69 @@ const OP_FRAME: u32 = 1;
 pub(super) const OP_CLOSE: u32 = 2;
 const OP_PING: u32 = 3;
 const OP_PONG: u32 = 4;
+
+// Wire payload for a Discord RPC activity.
+#[derive(Serialize)]
+pub(super) struct Activity<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) state: Option<&'a str>,
+    pub(super) details: &'a str,
+    pub(super) details_url: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) timestamps: Option<Timestamps>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) assets: Option<Assets<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) buttons: Option<[Button<'a>; 1]>,
+    #[serde(rename = "type")]
+    pub(super) activity_type: ActivityType,
+    pub(super) status_display_type: StatusDisplayType,
+}
+
+#[derive(Serialize)]
+pub(super) struct Timestamps {
+    pub(super) start: i64,
+    pub(super) end: i64,
+}
+
+#[derive(Serialize)]
+pub(super) struct Assets<'a> {
+    pub(super) large_image: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) large_text: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Button<'a> {
+    pub(super) label: &'a str,
+    pub(super) url: &'a str,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(super) enum ActivityType {
+    Listening = 2,
+}
+
+impl Serialize for ActivityType {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(*self as u8)
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(super) enum StatusDisplayType {
+    Name = 0,
+    State = 1,
+    Details = 2,
+}
+
+impl Serialize for StatusDisplayType {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(*self as u8)
+    }
+}
 
 #[derive(Serialize)]
 struct Handshake<'a> {
@@ -79,7 +141,10 @@ impl Ipc {
 
     /// Shows `activity`, or clears it for `None`, and returns Discord's
     /// reply.
-    pub(super) fn set_activity(&mut self, activity: Option<&Activity>) -> io::Result<(u32, Value)> {
+    pub(super) fn set_activity(
+        &mut self,
+        activity: Option<&Activity<'_>>,
+    ) -> io::Result<(u32, Value)> {
         self.nonce += 1;
         let nonce = self.nonce.to_string();
         let args = SetActivity {
