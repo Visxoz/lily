@@ -34,7 +34,7 @@ import { Icons, Theme } from "theme.slint";
 import {
     AboutTextState, AccentChoice, Api, CardItem, ChapterItem, ConfirmDedupState, CreditEntry,
     CreditsDialogState, FolderChoice, FolderDialogState, LocalMatchChoice, LocalMatchState,
-    PageJump, PageSelection, PlaylistChoice, PlaylistPickerExtras, QueueItem, RowItem, RowKind,
+    PageFind, PageJump, PageSelection, PlaylistChoice, PlaylistPickerExtras, QueueItem, RowItem, RowKind,
     SeekBand, TrackItem, UploadBanner, VersionChoice, VersionsDialogState,
 } from "types.slint";
 import { Palette } from "std-widgets.slint";
@@ -57,6 +57,7 @@ export {
     LocalMatchChoice,
     LocalMatchState,
     PageHeaderState,
+    PageFind,
     PageJump,
     PageSelection,
     PaletteItem,
@@ -663,6 +664,13 @@ export component AppWindow inherits Window {
             keys.focus();
         }
     }
+    // The find's field had it.
+    property <bool> find-open: PageFind.open;
+    changed find-open => {
+        if !root.find-open {
+            keys.focus();
+        }
+    }
     about-text-linger := Linger {
         open: AboutTextState.open;
     }
@@ -862,6 +870,10 @@ export component AppWindow inherits Window {
                 ReplayStory.open = false;
                 return accept;
             }
+            if ev.text == Key.Escape && PageFind.open && !root.full-player {
+                PageFind.close();
+                return accept;
+            }
             if ev.text == Key.Escape && PageSelection.active {
                 PageSelection.cancel();
                 return accept;
@@ -956,6 +968,11 @@ export component AppWindow inherits Window {
             if ev.modifiers.control && (ev.text == Key.Tab || ev.text == Key.Backtab) && !ev.repeat
                 && Api.page-filter >= 0 && !top-bar.search-focused && !root.dialog-open {
                 Api.pick-filter(mod(Api.page-filter + (ev.modifiers.shift || ev.text == Key.Backtab ? -1 : 1), Api.page-filters.length));
+                return accept;
+            }
+            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "f" || ev.text == "F") && PageFind.available
+                && !TextInputInterface.text-input-focused && !root.dialog-open {
+                PageFind.show();
                 return accept;
             }
             if ev.modifiers.control && (ev.text == "f" || ev.text == "l") {

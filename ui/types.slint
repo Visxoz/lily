@@ -214,6 +214,8 @@ export global Api {
     /// its menus and dragging edit; how many songs it has, and who can see
     /// it: 0 public, 1 unlisted, 2 private.
     in property <bool> own-playlist;
+    /// Dragging moves its songs: in YouTube's order, with no find hiding any.
+    in property <bool> can-reorder;
     in property <int> own-songs;
     in property <int> own-privacy;
     /// The page is History, whose songs' menus take a play off it.
@@ -274,6 +276,24 @@ export global PageSelection {
     callback download();
     callback save();
     callback remove();
+}
+
+/// Find in the page's song list, over its rows.
+export global PageFind {
+    /// The page has a song list long enough to search.
+    in property <bool> available;
+    in-out property <bool> open;
+    /// Found of all, while words filter the songs.
+    in property <string> count;
+    /// Bumped to focus the field, even while open.
+    in-out property <int> focus-seq;
+    callback search(query: string);
+    callback close();
+
+    public function show() {
+        root.open = true;
+        root.focus-seq += 1;
+    }
 }
 
 /// Live upload progress banner shown across pages while song uploads run.

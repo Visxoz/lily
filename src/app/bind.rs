@@ -6,8 +6,9 @@ use super::{App, library::replay::this_month};
 use crate::{
     AboutTextState, Api as ApiGlobal, AppWindow, CommandPalette, ConfirmDedupState,
     CreditsDialogState, FolderDialogState, HistoryImport, LocalMatchState, LocalePicker,
-    LyricShare, LyricsExtras, PageSelection, PlaylistImport, PlaylistPickerExtras, ReplayExtras,
-    ReplayStory, SelfTest, SettingsExtras, UploadBanner, VersionsDialogState, WhatsNew,
+    LyricShare, LyricsExtras, PageFind, PageSelection, PlaylistImport, PlaylistPickerExtras,
+    ReplayExtras, ReplayStory, SelfTest, SettingsExtras, UploadBanner, VersionsDialogState,
+    WhatsNew,
     api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -562,15 +563,18 @@ impl App {
             .scroll_letter_at(fraction));
         on!(api.on_retry_chapters, |app| app.retry_chapters());
         on!(api.on_row_art, |app, row| app
-            .on_row_art(App::load_row_art, row));
+            .on_row_art(App::load_row_art, app.page_row(row)));
         on!(api.on_queue_art, |app, row| app
             .on_row_art(App::load_queue_art, row));
         on!(api.on_related_art, |app, row| app
             .on_row_art(App::load_related_art, row));
         on!(api.on_related_song, |app, row| app
             .play_related(row as usize));
-        on!(api.on_grid_lines, |app, row, first, end| app
-            .on_grid_lines(row, first, end));
+        on!(api.on_grid_lines, |app, row, first, end| app.on_grid_lines(
+            app.page_row(row),
+            first,
+            end
+        ));
         on!(api.on_play_track, |app, section, index| app
             .play_from_section(section as usize, index as usize));
         on!(api.on_hover_track, |app, section, index, on| app
@@ -640,6 +644,10 @@ impl App {
         on!(page_sel.on_download, |app| app.page_select_download());
         on!(page_sel.on_save, |app| app.page_select_save());
         on!(page_sel.on_remove, |app| app.page_select_remove());
+
+        let find = ui.global::<PageFind>();
+        on!(find.on_search, |app, query| app.find_songs(&query));
+        on!(find.on_close, |app| app.close_find());
 
         let upload = ui.global::<UploadBanner>();
         on!(upload.on_cancel, |app| app.cancel_upload());

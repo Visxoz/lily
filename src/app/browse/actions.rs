@@ -158,7 +158,8 @@ impl App {
 
     /// Visual indices of track rows between `a` and `b` in `section`, respecting filters and order.
     fn visual_track_range(&self, section: usize, a: usize, b: usize) -> Option<Vec<usize>> {
-        let rows = self.rows();
+        // As shown, so a find's hidden songs stay out.
+        let rows = self.ui().get_rows();
         let sec = section as i32;
         let (mut pos_a, mut pos_b) = (None, None);
         for r in 0..rows.row_count() {
@@ -846,11 +847,13 @@ impl App {
     }
 
     // Updates the cached copy if the completed page is still fresh, returning the page to use.
+    // `taken` is the cached copy's version it stepped from; a newer one stays.
     fn store_completed_page(
         &self,
         route: &Route,
         account: u64,
         edits: Option<u64>,
+        taken: Option<u64>,
         mut page: Page,
         whole: bool,
     ) -> Rc<Page> {
@@ -861,36 +864,35 @@ impl App {
         if !keep {
             return Rc::new(page);
         }
-        let rc = {
-            let mut guard = self.state.borrow_mut();
-            let state = &mut *guard;
-            if let Some((cached, stamp)) = state.page_cache.get_mut(route) {
-                super::page::keep_library_state(&mut page, Some(cached.as_ref()));
-                let rc = Rc::new(page);
-                *cached = Rc::clone(&rc);
-                state.page_stamp_seq += 1;
-                stamp.version = state.page_stamp_seq;
-                rc
-            } else {
-                Rc::new(page)
-            }
+        let mut guard = self.state.borrow_mut();
+        let state = &mut *guard;
+        let Some((cached, stamp)) = state
+            .page_cache
+            .get_mut(route)
+            .filter(|(_, stamp)| Some(stamp.version) == taken)
+        else {
+            return Rc::new(page);
         };
+        super::page::keep_library_state(&mut page, Some(cached.as_ref()));
+        let rc = Rc::new(page);
+        *cached = Rc::clone(&rc);
+        state.page_stamp_seq += 1;
+        stamp.version = state.page_stamp_seq;
+        drop(guard);
         self.keep_on_disk(route);
         rc
     }
 
     /// Continues a scroll-paged open playlist from `page.more` instead of re-fetching batch 1.
     fn download_open_playlist(self: &Rc<Self>) {
-        let (route, page, account, edits) = {
+        let (route, page, account, edits, taken) = {
             let state = self.state.borrow();
             let route = state.route.clone();
-            let page = state
-                .page_cache
-                .get(&route)
-                .map(|(p, _)| (**p).clone())
-                .unwrap_or_else(|| (*state.page).clone());
+            let cached = state.page_cache.get(&route);
+            let page = cached.map_or_else(|| (*state.page).clone(), |(p, _)| (**p).clone());
             let edits = state.page_edits.get(&route).copied();
-            (route, page, state.account, edits)
+            let taken = cached.map(|(_, stamp)| stamp.version);
+            (route, page, state.account, edits, taken)
         };
         let api = self.api.clone();
         self.spawn(
@@ -908,7 +910,7 @@ impl App {
                 (page, all)
             },
             move |app, (page, whole)| {
-                let page = app.store_completed_page(&route, account, edits, page, whole);
+                let page = app.store_completed_page(&route, account, edits, taken, page, whole);
                 let tracks = match Rc::try_unwrap(page) {
                     Ok(page) => page.into_header_tracks(),
                     Err(page) => page.header_tracks().to_vec(),
@@ -1099,42 +1101,59 @@ impl App {
         if !waits {
             self.play_card_tracks(tracks, radio);
         }
+        if more && shown > 0 {
+            self.queue_rest(route, page, shown, waits);
+        }
+    }
+
+    /// Fetches a long playlist's next step and queues its songs past the
+    /// `queued` first, then the step after, for as long as the queue is this one.
+    fn queue_rest(self: &Rc<Self>, route: Route, page: Rc<Page>, queued: usize, waits: bool) {
         // Read once the queue is set, so it is this queue's.
-        let (queue_generation, account, edits) = {
+        let (queue_generation, account, edits, taken, page) = {
             let state = self.state.borrow();
             let edits = state.page_edits.get(&route).copied();
-            (state.queue_generation, state.account, edits)
+            // Steps from the cached copy when it's as far on, so the open page's steps are shared.
+            let cached = state
+                .page_cache
+                .get(&route)
+                .filter(|(c, _)| c.header_tracks().len() >= page.header_tracks().len());
+            let taken = cached.map(|(_, stamp)| stamp.version);
+            let page = (**cached.map_or(&page, |(c, _)| c)).clone();
+            (state.queue_generation, state.account, edits, taken, page)
         };
-        if !more || shown == 0 {
-            return;
-        }
-        let owned_page = (*page).clone();
         let api = self.api.clone();
         self.spawn(
-            async move { api.complete(owned_page).await },
+            async move { api.complete(page).await },
             move |app, (page, whole)| {
-                // Edited since it was asked, the cached copy is newer.
-                let page = app.store_completed_page(&route, account, edits, page, whole);
+                let page = app.store_completed_page(&route, account, edits, taken, page, whole);
                 if app.state.borrow().queue_generation != queue_generation {
                     return;
                 }
-                let Some(Section::Tracks { tracks, .. }) = page.sections.first() else {
-                    return;
+                let tracks = page.header_tracks();
+                let len = tracks.len();
+                let all_out = waits && {
+                    let state = app.state.borrow();
+                    tracks.iter().all(|t| state.leaves_out(t))
                 };
-                if waits {
+                let next = (whole && page.more.is_some()).then(|| Rc::clone(&page));
+                if all_out {
                     // Every song filtered, it says so only once the whole list is in.
-                    let gave_up = !whole && {
-                        let state = app.state.borrow();
-                        tracks.iter().all(|t| state.leaves_out(t))
-                    };
-                    if gave_up {
-                        app.toast(tr!("Couldn't load the rest of this playlist"));
-                        return;
+                    match next {
+                        Some(next) => app.queue_rest(route, next, 0, true),
+                        None if !whole => app.toast(tr!("Couldn't load the rest of this playlist")),
+                        None => app.play_tracks(take_section_tracks(page, 0), false),
                     }
+                    return;
+                }
+                if waits {
                     app.play_tracks(take_section_tracks(page, 0), false);
-                } else if tracks.len() > shown {
+                } else if len > queued {
                     // Not deduplicated, as a playlist may list a song twice.
-                    app.append(take_section_tracks(page, shown));
+                    app.append(take_section_tracks(page, queued));
+                }
+                if let Some(next) = next {
+                    app.queue_rest(route, next, len, false);
                 }
             },
         );

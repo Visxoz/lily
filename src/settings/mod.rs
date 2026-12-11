@@ -574,6 +574,18 @@ impl DiscordDisplay {
     }
 }
 
+/// Playlists and albums whose song order is kept; the oldest go past it.
+const KEPT_LIST_SORTS: usize = 100;
+
+/// A playlist's or album's song order, when not YouTube's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListSort {
+    pub id: String,
+    pub by: crate::api::LibrarySort,
+    #[serde(default)]
+    pub reversed: bool,
+}
+
 /// Library playlists grouped locally, since YouTube Music has no folders.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlaylistFolder {
@@ -716,6 +728,9 @@ pub struct Settings {
     /// Per-section Library sort orders; defaults to `Added` when absent.
     #[serde(deserialize_with = "library_sorts")]
     pub library_sorts: HashMap<crate::api::LibraryList, crate::api::LibrarySort>,
+    /// Song orders of playlists and albums by ID, latest first, at most `KEPT_LIST_SORTS`.
+    #[serde(deserialize_with = "list_sorts")]
+    pub list_sorts: Vec<ListSort>,
     pub library_layout: LibraryLayout,
     pub new_releases: NewReleases,
     /// Local playlist folders in Library, first created first.
@@ -847,6 +862,21 @@ fn library_sorts<'de, D: serde::Deserializer<'de>>(
         }
     })?;
     Ok(kept)
+}
+
+/// Drops orders lists don't offer and repeated IDs, keeping the latest `KEPT_LIST_SORTS`.
+fn list_sorts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ListSort>, D::Error> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    read_seq_each::<ListSort, _>(d, |sort| {
+        if out.len() < KEPT_LIST_SORTS
+            && crate::api::LIST_SORTS.contains(&sort.by)
+            && seen.insert(sort.id.clone())
+        {
+            out.push(sort);
+        }
+    })?;
+    Ok(out)
 }
 
 /// Each folder read on its own, dropping duplicate IDs and unreadable entries.
@@ -1103,6 +1133,7 @@ impl Default for Settings {
             content_region: None,
             albums_by_artist: false,
             library_sorts: HashMap::new(),
+            list_sorts: Vec::new(),
             library_layout: LibraryLayout::Grid,
             new_releases: NewReleases::Everyone,
             folders: Vec::new(),
@@ -1338,6 +1369,24 @@ impl Settings {
 
     pub fn library_sort(&self, list: crate::api::LibraryList) -> crate::api::LibrarySort {
         self.library_sorts.get(&list).copied().unwrap_or_default()
+    }
+
+    /// How playlist or album `id` orders its songs, and whether reversed.
+    pub fn list_sort(&self, id: &str) -> (crate::api::LibrarySort, bool) {
+        (self.list_sorts.iter().find(|s| s.id == id))
+            .map(|s| (s.by, s.reversed))
+            .unwrap_or_default()
+    }
+
+    /// Remembers `id`'s order first, forgetting the oldest past `KEPT_LIST_SORTS`;
+    /// the default order is simply forgotten.
+    pub fn set_list_sort(&mut self, id: &str, by: crate::api::LibrarySort, reversed: bool) {
+        self.list_sorts.retain(|s| s.id != id);
+        if by != crate::api::LibrarySort::Added || reversed {
+            let id = id.to_owned();
+            self.list_sorts.insert(0, ListSort { id, by, reversed });
+            self.list_sorts.truncate(KEPT_LIST_SORTS);
+        }
     }
 
     pub fn translates_lyrics(&self) -> bool {
@@ -2012,6 +2061,37 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn list_sorts_keep_the_latest_and_forget_the_default() {
+        use crate::api::LibrarySort;
+        let read = Settings::parse(
+            br#"{"list_sorts": [{"id": "PLa", "by": "title", "reversed": true},
+                {"id": "PLb", "by": "year"}, {"id": "PLa", "by": "artist"}, {"id": 5}]}"#,
+        );
+        assert_eq!(read.list_sort("PLa"), (LibrarySort::Title, true));
+        assert_eq!(
+            read.list_sort("PLb"),
+            (LibrarySort::Added, false),
+            "not a list order"
+        );
+        assert_eq!(read.list_sorts.len(), 1, "repeats and bad entries dropped");
+
+        let mut settings = Settings::default();
+        for n in 0..=KEPT_LIST_SORTS {
+            settings.set_list_sort(&format!("PL{n}"), LibrarySort::Duration, false);
+        }
+        assert_eq!(settings.list_sorts.len(), KEPT_LIST_SORTS);
+        assert_eq!(settings.list_sorts[0].id, format!("PL{KEPT_LIST_SORTS}"));
+        assert_eq!(
+            settings.list_sort("PL0"),
+            (LibrarySort::Added, false),
+            "oldest gone"
+        );
+        settings.set_list_sort("PL5", LibrarySort::Added, false);
+        assert!(settings.list_sorts.iter().all(|s| s.id != "PL5"));
+        assert_eq!(settings.list_sorts.len(), KEPT_LIST_SORTS - 1);
     }
 
     #[test]

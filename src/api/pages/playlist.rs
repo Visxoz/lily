@@ -1,13 +1,14 @@
 //! Playlists, albums and the library's playlists.
 
 use std::collections::HashSet;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::library;
 use crate::api::{
-    ArtistRef, Card, CardKind, CardLayout, Header, MoreTracks, PLAYLIST_LIMIT, Page,
+    ArtistRef, Card, CardKind, CardLayout, Header, MoreTracks, PLAYLIST_LIMIT, PLAYLIST_STEP, Page,
     PlaylistPrivacy, QueueMode, Result, Section, Track, UPLOADED_ALBUM,
     convert::{CARD_THUMB, HEADER_THUMB, ROW_THUMB, card_section, join_artists, track_section},
     err,
@@ -426,21 +427,37 @@ fn next_rows(body: &str, language: &str) -> Result<(Vec<Track>, Option<String>)>
     Ok(rows_in(&continued(body)?.ok_or(UNEXPECTED)?, language))
 }
 
-/// The pages after `token` until `limit` songs, counting repeats so a list
-/// answered from its start again still ends (sooner when entries show it);
-/// and whether every page came.
+/// Most songs listed of an endless mix; real playlists have no cap.
+fn cap_for(id: &str) -> usize {
+    if id.starts_with("RD") {
+        PLAYLIST_LIMIT
+    } else {
+        usize::MAX
+    }
+}
+
+/// Tokens kept as hashes, as each can run to hundreds of bytes.
+fn token_hash(token: &str) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(token)
+}
+
+/// The pages after `token` until `limit` songs, stopping at a token already
+/// followed, or a page bringing nothing new, so a list that loops back still
+/// ends. Gives the token left once `limit` came, and whether every page came.
 async fn later(
     q: &Query,
     mut token: Option<String>,
     mut fetched: usize,
     limit: usize,
     seen: &mut HashSet<String>,
-) -> (Vec<Track>, bool) {
+    used: &mut HashSet<u64>,
+) -> (Vec<Track>, Option<String>, bool) {
     let q = q.pinned();
     let lang = q.hl();
     let mut tracks = Vec::new();
     while fetched < limit
         && let Some(next) = token.take()
+        && used.insert(token_hash(&next))
     {
         let page = q.continuation("browse", &next).await.map_err(err);
         match page.and_then(|body| next_rows(&body, &lang)) {
@@ -458,13 +475,14 @@ async fn later(
                 token = after;
             }
             Ok(_) => break,
+            // Ends the list, so a page draining it whole can't retry in a loop.
             Err(e) => {
                 log::warn!("could not load the rest of a playlist: {e}");
-                return (tracks, false);
+                return (tracks, None, false);
             }
         }
     }
-    (tracks, true)
+    (tracks, token, true)
 }
 
 /// Fetches up to `limit` tracks with the lightweight track mask, and reports if all pages came.
@@ -479,7 +497,7 @@ async fn fetch_tracks(q: &Query, id: &str, limit: usize) -> Result<(Vec<Track>, 
     let fetched = first.len();
     let mut seen = HashSet::new();
     let mut tracks = unseen(&mut seen, first);
-    let (more, whole) = later(&q, token, fetched, limit, &mut seen).await;
+    let (more, _, whole) = later(&q, token, fetched, limit, &mut seen, &mut HashSet::new()).await;
     tracks.extend(more);
     Ok((keep_entries(tracks, false), whole))
 }
@@ -540,7 +558,10 @@ fn playlist_page(body: &str, id: &str, language: &str) -> Result<(Page, Option<M
         sections: Vec::from_iter(track_section("", tracks, QueueMode::Section)),
         ..Default::default()
     };
-    let more = token.map(|token| MoreTracks { token, count, seen });
+    let more = token.map(|token| MoreTracks {
+        cap: cap_for(id),
+        ..MoreTracks::new(token, count, seen)
+    });
     Ok((page, more))
 }
 
@@ -603,27 +624,39 @@ fn head_podcast(page: &mut Page, show: Option<&str>, id: &str) {
     }
 }
 
-/// Up to `PLAYLIST_LIMIT`, signed in for private playlists; and whether all came.
+/// The next `PLAYLIST_STEP` songs, signed in for private playlists; what is
+/// still to come, and whether all asked for came.
 pub(super) async fn playlist_rest(
     q: &Query,
-    more: MoreTracks,
+    mut more: MoreTracks,
     shown: usize,
     own: bool,
     include_delete_menu: bool,
-) -> (Vec<Track>, bool) {
-    let MoreTracks {
-        token, mut seen, ..
-    } = more;
+) -> (Vec<Track>, Option<MoreTracks>, bool) {
     let q = q.clone().signed_in();
     let signed_in = q.is_signed_in();
     let q = q.field_mask(masks::playlist_tracks(signed_in, include_delete_menu));
-    let (tracks, whole) = later(&q, Some(token), shown, PLAYLIST_LIMIT, &mut seen).await;
-    (keep_entries(tracks, own), whole)
+    let limit = shown.saturating_add(PLAYLIST_STEP).min(more.cap);
+    let token = std::mem::take(&mut more.token);
+    let (tracks, left, whole) = later(
+        &q,
+        Some(token),
+        shown,
+        limit,
+        &mut more.seen,
+        &mut more.used,
+    )
+    .await;
+    // At the cap, an endless mix stops there.
+    let rest = left
+        .filter(|_| limit < more.cap)
+        .map(|token| MoreTracks { token, ..more });
+    (keep_entries(tracks, own), rest, whole)
 }
 
-/// Up to `PLAYLIST_LIMIT`, for playing from its card.
+/// Every song, or an endless mix's first `PLAYLIST_LIMIT`, for playing from its card.
 pub(super) async fn playlist_tracks(q: &Query, id: &str) -> Result<Vec<Track>> {
-    q.as_user(|q| async move { all_tracks(&q, id, PLAYLIST_LIMIT).await })
+    q.as_user(|q| async move { all_tracks(&q, id, cap_for(id)).await })
         .await
 }
 
@@ -666,7 +699,7 @@ fn list_video_ids(list: &List) -> (Vec<(String, Option<String>)>, Option<String>
     (rows, list.next())
 }
 
-/// Every video ID in a playlist up to `PLAYLIST_LIMIT`, failing if any continuation failed.
+/// Every video ID in a playlist, failing if any continuation failed.
 pub(in crate::api) async fn playlist_video_ids(q: &Query, id: &str) -> Result<HashSet<String>> {
     q.as_user(|q| async move {
         let signed_in = q.is_signed_in();
@@ -680,14 +713,17 @@ pub(in crate::api) async fn playlist_video_ids(q: &Query, id: &str) -> Result<Ha
             .unwrap_or_default();
         let mut fetched = first.len();
         let mut seen_entries = HashSet::new();
+        let mut used = HashSet::new();
         let mut ids = HashSet::with_capacity(fetched);
         for (vid, entry) in first {
             if entry.is_none_or(|e| seen_entries.insert(e)) {
                 ids.insert(vid);
             }
         }
-        while fetched < PLAYLIST_LIMIT
+        let cap = cap_for(id);
+        while fetched < cap
             && let Some(next) = token.take()
+            && used.insert(token_hash(&next))
         {
             let page = q.continuation("browse", &next).await.map_err(err)?;
             let list = continued(&page)?.ok_or(UNEXPECTED)?;
@@ -1076,13 +1112,14 @@ mod tests {
         let rest = rest.unwrap();
         assert_eq!(rest.token, "NEXT");
         assert_eq!(rest.seen.len(), 2, "entries kept to leave repeats out");
+        assert_eq!(rest.cap, usize::MAX, "a real playlist streams to its end");
         assert_eq!(page.header.unwrap().count, Some(1234));
         assert_eq!(page.sections[0].cards().len(), 0);
 
         // A mix's header gives no count, but must still open.
         let body = listing(false, json!({}), "RDTMAKmix", long);
         let (page, rest) = playlist_page(&body, "RDTMAKmix", "en").unwrap();
-        assert!(rest.is_some());
+        assert_eq!(rest.unwrap().cap, PLAYLIST_LIMIT, "an endless mix stops");
         let header = page.header.unwrap();
         assert_eq!(header.count, None);
         assert_eq!(header.meta, "");

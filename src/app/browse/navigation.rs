@@ -271,8 +271,10 @@ impl App {
         global.set_uploads_shown(false);
         global.set_upload_album(false);
         global.set_own_playlist(false);
+        global.set_can_reorder(false);
         global.set_more_paused(false);
         ui.set_page_error(SharedString::new());
+        self.close_find();
         match &route {
             Route::Search(query, kind) => {
                 ui.set_search_text(query.into());
@@ -947,21 +949,19 @@ impl App {
             // Checked at most once per 24 h unless forced on sign-in.
             self.load_account_photo(false);
         }
-        let (revision, edits, sorts, include_podcasts, oldest_first, songs_by_artist) = {
+        let (revision, edits, sorts, include_podcasts, oldest_first, sorted) = {
             let state = self.state.borrow();
             let oldest_first = matches!(
                 &route,
                 Route::Podcast(id) if state.settings.oldest_first_shows.contains(id)
             );
-            let songs_by_artist = route == Route::LibrarySongs
-                && state.settings.library_sort(LibraryList::Songs) == LibrarySort::Artist;
             (
                 state.library_revision,
                 state.page_edits.get(&route).copied(),
                 state.settings.library_sorts.clone(),
                 !state.settings.hides_podcasts,
                 oldest_first,
-                songs_by_artist,
+                super::page::sorted_here(&route, &state.settings),
             )
         };
         let api = self.api.clone();
@@ -971,7 +971,7 @@ impl App {
                 let mut page =
                     fetch_route(&api, &asked, signed_in, &sorts, include_podcasts).await?;
                 let needs_full =
-                    super::page::needs_full_page_with(&asked, &page, oldest_first, songs_by_artist);
+                    super::page::needs_full_page_with(&asked, &page, oldest_first, sorted);
                 if !asked.pages_on_scroll() || needs_full {
                     while page.more.is_some() {
                         let whole;

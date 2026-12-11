@@ -143,6 +143,8 @@ pub struct App {
     rows: RefCell<Rc<VecModel<RowItem>>>,
     /// The page `rows` were built for.
     rows_route: RefCell<Option<Route>>,
+    /// The rows shown while a find filters them.
+    found: RefCell<Option<Rc<browse::find::Found>>>,
     library: Rc<VecModel<CardItem>>,
     queue_model: Rc<VecModel<QueueItem>>,
     eq_gains: Rc<VecModel<f32>>,
@@ -499,6 +501,7 @@ impl App {
             }),
             rows: RefCell::default(),
             rows_route: RefCell::default(),
+            found: RefCell::default(),
             library: Rc::new(VecModel::default()),
             queue_model: Rc::new(VecModel::default()),
             eq_gains: Rc::new(VecModel::from(vec![0.0; eq::BANDS.len()])),

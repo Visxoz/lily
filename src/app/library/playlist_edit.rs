@@ -11,7 +11,12 @@ use std::{
 use slint::{ComponentHandle, Model};
 
 use super::local_library::created_playlist_card;
-use crate::app::{App, HistoryEntry, browse::items::track_row_with, s, undo::Edit};
+use crate::app::{
+    App, HistoryEntry,
+    browse::{items::track_row_with, page::sorted_here},
+    s,
+    undo::Edit,
+};
 use crate::{
     Api as ApiGlobal, RowKind,
     api::{
@@ -324,6 +329,12 @@ impl App {
         api.set_uploads_shown(uploads);
         api.set_upload_album(uploads && state.route.upload_entity().is_some());
         api.set_own_playlist(header.is_some());
+        // Dragging only makes sense with the songs in YouTube's order, all shown.
+        api.set_can_reorder(
+            header.is_some()
+                && !sorted_here(&state.route, &state.settings)
+                && self.found.borrow().is_none(),
+        );
         api.set_own_songs(state.page.header_tracks().len() as i32);
         api.set_own_privacy(match header.and_then(|h| h.privacy) {
             Some(PlaylistPrivacy::Public) => 0,
@@ -356,9 +367,19 @@ impl App {
         given
     }
 
+    /// After a rollback, drops a playlist's cached copy when it's sorted here,
+    /// as the shown copy's places don't fit YouTube's order.
+    fn forget_if_sorted(&self, target: &Target) {
+        let route = Route::Playlist(target.id.clone());
+        if sorted_here(&route, &self.state.borrow().settings) {
+            self.forget_page(&route);
+        }
+    }
+
     pub(in crate::app) fn header_changed(&self) {
         self.offer_edits();
         self.refresh_header();
+        self.offer_find();
     }
 
     /// The songs' rows follow their column labels.
@@ -625,6 +646,7 @@ impl App {
     /// Undone, or refused: the songs back where they were.
     pub(in crate::app) fn put_back_songs(&self, removed: &Removed) {
         let back = self.edit_page(&removed.target, |page| put_entries(page, &removed.taken));
+        self.forget_if_sorted(&removed.target);
         if let Some(restored) = back
             && !restored.is_empty()
         {
@@ -1083,6 +1105,9 @@ impl App {
         let Some(target) = self.own_playlist() else {
             return;
         };
+        if !self.ui().global::<ApiGlobal>().get_can_reorder() {
+            return;
+        }
         let (entry, before, to) = {
             let state = self.state.borrow();
             let tracks = state.page.header_tracks();

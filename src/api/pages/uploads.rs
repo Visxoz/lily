@@ -48,13 +48,7 @@ fn songs_page(header: Header, list: &List, language: &str) -> Page {
         meta: playlist_meta(None, &tracks, token.is_none()),
         ..header
     };
-    let more = token.map(|token| {
-        More::Tracks(MoreTracks {
-            token,
-            count: None,
-            seen,
-        })
-    });
+    let more = token.map(|token| More::Tracks(MoreTracks::new(token, None, seen)));
     page_of(header, track_section("", tracks, QueueMode::Section), more)
 }
 

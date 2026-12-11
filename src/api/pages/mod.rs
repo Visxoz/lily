@@ -393,13 +393,7 @@ impl Api {
                     meta: playlist_meta(None, &tracks, token.is_none()),
                     ..header
                 };
-                let more = token.map(|token| {
-                    More::Tracks(MoreTracks {
-                        token,
-                        count: None,
-                        seen,
-                    })
-                });
+                let more = token.map(|token| More::Tracks(MoreTracks::new(token, None, seen)));
                 return Ok(Page {
                     header: Some(header),
                     sections: Vec::from_iter(track_section("", tracks, QueueMode::Section)),
@@ -438,20 +432,21 @@ impl Api {
         let mut whole = true;
         match page.more.take() {
             None => {}
-            // The rest, up to `PLAYLIST_LIMIT`, in one go.
+            // `PLAYLIST_STEP` songs a step, any rest left for the next.
             Some(More::Tracks(rest)) => {
                 let count = rest.count;
                 let own = page.header.as_ref().is_some_and(|h| h.editable);
                 let tracks_now = page.header_tracks();
                 let shown = tracks_now.len();
                 let include_delete_menu = tracks_now.iter().any(|t| t.upload);
-                let (extra, all) =
+                let (extra, next, all) =
                     playlist::playlist_rest(q, rest, shown, own, include_delete_menu).await;
                 whole = all;
                 if let Some(Section::Tracks { tracks, .. }) = page.sections.first_mut() {
                     tracks.extend(extra);
                 }
-                let meta = playlist_meta(count, page.header_tracks(), whole);
+                page.more = next.map(More::Tracks);
+                let meta = playlist_meta(count, page.header_tracks(), whole && page.more.is_none());
                 if let Some(header) = &mut page.header {
                     header.meta = meta;
                 }
@@ -556,7 +551,7 @@ impl Api {
         }
     }
 
-    /// A playlist up to `PLAYLIST_LIMIT`, as its owner sees it.
+    /// A playlist as its owner sees it, an endless mix up to `PLAYLIST_LIMIT`.
     pub async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         playlist::playlist_tracks(&self.query(), id).await
     }

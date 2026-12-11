@@ -36,8 +36,10 @@ pub use pages::{Chapter, Credit, Markers, Replays, chapter_at};
 pub use parse::locale::AlbumType;
 pub(crate) use upload_file::{check_upload_size, check_upload_type};
 
-/// Longest playlist loaded in one go.
+/// Most songs listed of an endless mix, or of a search's songs.
 pub const PLAYLIST_LIMIT: usize = 500;
+/// Songs a long playlist's next step loads, as its rows near the end.
+const PLAYLIST_STEP: usize = 500;
 /// Most songs in a Home song shelf: five columns.
 const SHELF_SONGS: usize = 20;
 const VIDEO_ID_LEN: usize = 11;

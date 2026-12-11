@@ -1,5 +1,6 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, PageJump, PageSelection, RowItem, RowKind, UploadBanner } from "../types.slint";
+import { LineEdit } from "std-widgets.slint";
+import { Api, PageFind, PageJump, PageSelection, RowItem, RowKind, UploadBanner } from "../types.slint";
 import { PageHeaderState } from "../page/layout.slint";
 import { PageRow } from "../page/page-row.slint";
 import { PageDrag } from "../page/track-row.slint";
@@ -82,14 +83,14 @@ export component PageView inherits Rectangle {
 
     callback go(nav: string);
 
-    property <bool> own-playlist: Api.own-playlist;
-    // A drag cut short by leaving the page isn't to come back with it.
-    changed own-playlist => { PageDrag.from = -1; }
+    property <bool> can-reorder: Api.can-reorder;
+    // A drag cut short by leaving the page, a sort or a find isn't to come back with it.
+    changed can-reorder => { PageDrag.from = -1; }
     property <int> jump-seq: PageJump.seq;
     changed jump-seq => { list.scroll-to(PageJump.target-y); }
     property <length> banner-height: UploadBanner.running ? 48px : 0px;
     property <bool> has-nav-chips: root.rows.length > 0 && root.rows[0].kind == RowKind.nav-chips;
-    property <bool> dragging: Api.own-playlist && PageDrag.from >= 0;
+    property <bool> dragging: Api.can-reorder && PageDrag.from >= 0;
     // A song dragged under the sticky title, or near the bottom, scrolls the page;
     // not once off it, as a release there would miss the takeover below.
     property <bool> over-page: PageDrag.pointer-x >= root.absolute-position.x
@@ -132,7 +133,8 @@ export component PageView inherits Rectangle {
         }
     }
 
-    property <length> filters-height: filters.visible ? filters.height + 24px : 0;
+    property <length> pills-height: filters.visible ? filters.height + 24px : 0;
+    property <length> filters-height: root.pills-height + (PageFind.open ? find-bar.height + 16px : 0);
     // The page left keeps its place while it fades, as the filters come or go.
     property <length> rows-top;
     changed filters-height => {
@@ -214,6 +216,49 @@ export component PageView inherits Rectangle {
         picked(i) => { Api.pick-filter(i); }
     }
 
+    // Find in the song list, over the rows as the filters are, so typing never loses its field.
+    find-bar := Rectangle {
+        x: Theme.page-padding;
+        y: root.banner-height + root.pills-height + 8px;
+        width: root.width - 2 * Theme.page-padding;
+        height: 40px;
+        visible: PageFind.open;
+        property <int> focus-seq: PageFind.focus-seq;
+        changed focus-seq => { find-field.focus(); }
+        changed visible => {
+            if !self.visible {
+                find-field.text = "";
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            cross-axis-alignment: center;
+            find-field := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: @tr("Find in songs");
+                edited(text) => { PageFind.search(text); }
+            }
+
+            Text {
+                text: PageFind.count;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+
+            IconButton {
+                icon: Icons.close;
+                size: 32px;
+                icon-size: 18px;
+                accessible-role: button;
+                accessible-label: @tr("Close");
+                accessible-action-default => { PageFind.close(); }
+                clicked => { PageFind.close(); }
+            }
+        }
+    }
+
     // Library's More menu, at the top right of its rows and scrolling with them.
     if root.rows.length > 0 && root.rows[0].kind == RowKind.nav-chips && Api.signed-in && !root.page-loading && root.page-error == "": IconButton {
         x: root.width - self.width - Theme.page-padding + 8px;
@@ -293,7 +338,7 @@ export component PageView inherits Rectangle {
         y: root.banner-height;
         height: 64px;
         background: Theme.tint(root.tint.darker(0.35));
-        opacity: root.page-title != "" && -root.page-scroll > 280px && !root.page-loading && !filters.visible ? 1 : 0;
+        opacity: root.page-title != "" && -root.page-scroll > 280px && !root.page-loading && !filters.visible && !PageFind.open ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity { duration: Theme.normal; }
         TouchArea { }

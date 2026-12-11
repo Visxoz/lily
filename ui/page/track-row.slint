@@ -53,9 +53,9 @@ export component TrackRow inherits Rectangle {
     property <bool> playing: root.track.id != "" && Api.playing-id == root.track.id;
     // Nothing is hot while a song is dragged over the others.
     property <bool> hot: (touch.has-hover || more.has-hover) && PageDrag.from < 0;
-    property <bool> dragged: Api.own-playlist && PageDrag.from == root.index && PageDrag.song == root.track.id;
+    property <bool> dragged: Api.can-reorder && PageDrag.from == root.index && PageDrag.song == root.track.id;
     // The first song takes the pointer above it and the last below it.
-    property <bool> under: Api.own-playlist && PageDrag.from >= 0 && root.section == 0
+    property <bool> under: Api.can-reorder && PageDrag.from >= 0 && root.section == 0
         && (root.index == 0 || PageDrag.pointer >= root.absolute-position.y)
         && (root.index == Api.own-songs - 1 || PageDrag.pointer < root.absolute-position.y + root.height);
     init => {
@@ -276,7 +276,7 @@ export component TrackRow inherits Rectangle {
             }
         }
         moved => {
-            if !root.dragging && !PageSelection.active && self.pressed && Api.own-playlist && root.section == 0 && abs(self.mouse-y - root.pressed-y) > 6px {
+            if !root.dragging && !PageSelection.active && self.pressed && Api.can-reorder && root.section == 0 && abs(self.mouse-y - root.pressed-y) > 6px {
                 root.dragging = true;
                 PageDrag.target = root.index;
                 PageDrag.song = root.track.id;
@@ -483,7 +483,7 @@ export component TrackRow inherits Rectangle {
     }
 
     // Where the dragged song will land.
-    if Api.own-playlist && PageDrag.from >= 0 && PageDrag.target == root.index && PageDrag.target != PageDrag.from: Rectangle {
+    if Api.can-reorder && PageDrag.from >= 0 && PageDrag.target == root.index && PageDrag.target != PageDrag.from: Rectangle {
         y: PageDrag.target > PageDrag.from ? root.height - 1px : -1px;
         height: 2px;
         background: Theme.accent;

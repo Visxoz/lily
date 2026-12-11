@@ -448,6 +448,22 @@ pub struct MoreTracks {
     pub(super) count: Option<u64>,
     /// Entries listed, as YouTube may resend a page from the start.
     pub(super) seen: HashSet<String>,
+    /// Tokens already followed, hashed, so a list that loops back ends.
+    pub(super) used: HashSet<u64>,
+    /// Most songs listed: an endless mix stops, a real playlist doesn't.
+    pub(super) cap: usize,
+}
+
+impl MoreTracks {
+    pub(super) fn new(token: String, count: Option<u64>, seen: HashSet<String>) -> Self {
+        Self {
+            token,
+            count,
+            seen,
+            used: HashSet::new(),
+            cap: usize::MAX,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -500,18 +516,30 @@ pub enum LibraryList {
     Podcasts,
 }
 
-/// How a library section is ordered.
+/// How a library section, playlist or album is ordered.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum LibrarySort {
+    /// As YouTube lists it.
     #[default]
     Added,
     Title,
     Artist,
     Year,
+    Album,
+    Duration,
 }
+
+/// The orders a playlist or album can list its songs in.
+pub const LIST_SORTS: [LibrarySort; 5] = [
+    LibrarySort::Added,
+    LibrarySort::Title,
+    LibrarySort::Artist,
+    LibrarySort::Album,
+    LibrarySort::Duration,
+];
 
 impl LibraryList {
     pub fn browse_id(self) -> &'static str {

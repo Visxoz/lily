@@ -28,8 +28,8 @@ use crate::{
     Api as ApiGlobal, AppWindow, CardItem, PageHeaderState, PageJump, PageSelection, RowItem,
     RowKind, Rows, Theme,
     api::{
-        self, Card, CardKind, CardLayout, Header, LibraryList, LibrarySort, More, Page, QueueMode,
-        ReplayPeriod, Route, Section, Track,
+        self, Card, CardKind, CardLayout, Header, LIST_SORTS, LibraryList, LibrarySort, More, Page,
+        QueueMode, ReplayPeriod, Route, Section, Track,
     },
     i18n::{self, tr},
     images,
@@ -48,6 +48,8 @@ const PREVIEW_LIST: usize = 8;
 const EXPLORE_VIDEOS: usize = 20;
 /// Minimum sorted items in a single-section list before enabling the letter HUD.
 const LETTER_SCROLLER_MIN: usize = 60;
+/// The sort menu's target for a playlist's or album's songs.
+const LIST_TARGET: &str = "list";
 /// How long cached Release Radar cards stay fresh for Explore filtering.
 const RADAR_FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 
@@ -481,7 +483,48 @@ fn sort_label(sort: LibrarySort) -> &'static str {
         LibrarySort::Title => tr!("Title"),
         LibrarySort::Artist => tr!("Artist"),
         LibrarySort::Year => tr!("Year"),
+        LibrarySort::Album => tr!("Album"),
+        LibrarySort::Duration => tr!("Duration"),
     }
+}
+
+/// The playlist or album whose song order is kept.
+fn list_id(route: &Route) -> Option<&str> {
+    match route {
+        Route::Playlist(id) | Route::Album(id) => Some(id),
+        _ => None,
+    }
+}
+
+/// The open list's song order, unless YouTube's own.
+fn list_order(route: &Route, settings: &crate::settings::Settings) -> Option<(LibrarySort, bool)> {
+    list_id(route)
+        .map(|id| settings.list_sort(id))
+        .filter(|&order| order != Default::default())
+}
+
+/// Whether the open list's songs show in an order of this PC's, which takes them all.
+pub(in crate::app) fn sorted_here(route: &Route, settings: &crate::settings::Settings) -> bool {
+    match route {
+        Route::LibrarySongs => settings.library_sort(LibraryList::Songs) == LibrarySort::Artist,
+        _ => list_order(route, settings).is_some(),
+    }
+}
+
+/// The list order menu's labels, its last reversing the current one.
+fn list_sort_labels((current, reversed): (LibrarySort, bool)) -> Vec<SharedString> {
+    let label = |sort| match sort {
+        LibrarySort::Added => tr!("Default"),
+        sort => sort_label(sort),
+    };
+    LIST_SORTS
+        .iter()
+        .map(|&sort| match sort == current && reversed {
+            true => s(tr!("{} (reversed)", label(sort))),
+            false => s(label(sort)),
+        })
+        .chain([s(tr!("Reverse order"))])
+        .collect()
 }
 
 fn library_list_target(list: LibraryList) -> &'static str {
@@ -567,7 +610,7 @@ fn section_complete(page: &Page, kind: Option<CardKind>) -> bool {
 
 fn sort_cards(cards: &mut [Card], list: LibraryList, sort: LibrarySort) {
     match sort {
-        LibrarySort::Added | LibrarySort::Artist => {}
+        LibrarySort::Added | LibrarySort::Artist | LibrarySort::Album | LibrarySort::Duration => {}
         LibrarySort::Title => {
             let keep_lm = list == LibraryList::Playlists;
             cards.sort_by_cached_key(|c| (keep_lm && c.id != "LM", api::sort_key(&c.title)));
@@ -585,6 +628,7 @@ fn sort_cards(cards: &mut [Card], list: LibraryList, sort: LibrarySort) {
     }
 }
 
+/// Stable, so ties keep the list's order, and those missing what's sorted by go last.
 fn sort_tracks(tracks: &mut [Track], sort: LibrarySort) {
     match sort {
         LibrarySort::Added | LibrarySort::Year => {}
@@ -601,6 +645,21 @@ fn sort_tracks(tracks: &mut [Track], sort: LibrarySort) {
                 )
             });
         }
+        LibrarySort::Album => {
+            tracks.sort_by_cached_key(|t| {
+                let album = t.album_name();
+                (album.is_empty(), api::sort_key(album), t.track_nr)
+            });
+        }
+        LibrarySort::Duration => tracks.sort_by_key(|t| (t.duration.is_none(), t.duration)),
+    }
+}
+
+/// `tracks` in a list's order of this PC's.
+fn sort_list(tracks: &mut [Track], (sort, reversed): (LibrarySort, bool)) {
+    sort_tracks(tracks, sort);
+    if reversed {
+        tracks.reverse();
     }
 }
 
@@ -684,14 +743,14 @@ pub(super) fn needs_full_page_with(
     route: &Route,
     page: &Page,
     oldest_first: bool,
-    songs_by_artist: bool,
+    sorted: bool,
 ) -> bool {
     match route {
         // Own playlists need every entry's `set_video_id` for edit, dedup and reorder.
-        Route::Playlist(_) => page.header.as_ref().is_some_and(|h| h.editable),
+        Route::Playlist(_) => sorted || page.header.as_ref().is_some_and(|h| h.editable),
         Route::Podcast(_) => oldest_first && podcast_can_sort_oldest(page),
         // Added and Title are server-sorted by YouTube; only Artist requires full local sort.
-        Route::LibrarySongs => songs_by_artist,
+        Route::LibrarySongs => sorted,
         _ => false,
     }
 }
@@ -701,9 +760,7 @@ fn needs_full_page_for(route: &Route, page: &Page, settings: &crate::settings::S
         route,
         Route::Podcast(id) if settings.oldest_first_shows.contains(id)
     );
-    let songs_by_artist = *route == Route::LibrarySongs
-        && settings.library_sort(LibraryList::Songs) == LibrarySort::Artist;
-    needs_full_page_with(route, page, oldest_first, songs_by_artist)
+    needs_full_page_with(route, page, oldest_first, sorted_here(route, settings))
 }
 
 /// True when `route` scroll-pages a track list rather than a card grid.
@@ -715,7 +772,7 @@ fn scroll_pages_tracks(route: &Route) -> bool {
     }
 }
 
-fn visible_track_count(page: &Page) -> usize {
+pub(super) fn visible_track_count(page: &Page) -> usize {
     page.sections
         .iter()
         .map(|s| match s {
@@ -958,6 +1015,13 @@ fn transform_page(state: &State, mut page: Rc<Page>) -> Transformed {
         } else if page.sections.iter().any(Section::is_empty) {
             Rc::make_mut(&mut page).sections.retain(|s| !s.is_empty());
         }
+    }
+
+    if page.more.is_none()
+        && let Some(order) = list_order(route, &state.settings)
+        && let Some(Section::Tracks { tracks, .. }) = Rc::make_mut(&mut page).sections.first_mut()
+    {
+        sort_list(tracks, order);
     }
 
     let mut podcasts_new_episodes = None;
@@ -1276,6 +1340,15 @@ fn title_meta_for(
         }
         Route::Folder(_) => {
             meta.use_library_layout = true;
+        }
+        Route::Playlist(id) | Route::Album(id)
+            if section_index == 0
+                && matches!(section, Section::Tracks { tracks, .. } if tracks.len() > 1) =>
+        {
+            let order = state.settings.list_sort(id);
+            meta.sort_labels = list_sort_labels(order);
+            meta.sort_index = LIST_SORTS.iter().position(|&o| o == order.0).unwrap_or(0) as i32;
+            meta.sort_target = LIST_TARGET;
         }
         _ => {}
     }
@@ -1780,13 +1853,16 @@ impl App {
         // Rows are made afresh either way, so lazy grids say their lines again.
         self.grid_lines.borrow_mut().clear();
         LAZY_ART.with_borrow_mut(LazyArtState::clear_all);
+        // A find over these rows filters them again; another page's ends it.
         if in_place {
             self.rows().set_vec(rows);
         } else {
+            self.close_find();
             let model = Rc::new(VecModel::from(rows));
             *self.rows.borrow_mut() = Rc::clone(&model);
             ui.set_rows(ModelRc::from(model));
         }
+        self.offer_find();
         ui.set_page_scroll(restore.unwrap_or(0.0));
         *self.rows_route.borrow_mut() = Some(route.clone());
         self.mark_pins();
@@ -1829,6 +1905,9 @@ impl App {
             }
             self.reshow_page();
             return;
+        }
+        if target == LIST_TARGET {
+            return self.set_list_sort(index);
         }
         let Some(list) = library_list_from_target(target) else {
             return;
@@ -1876,6 +1955,26 @@ impl App {
             self.navigate(route, false);
             return;
         }
+        self.reshow_page();
+        self.drain_if_needed();
+    }
+
+    /// Orders the open playlist's or album's songs by `LIST_SORTS[index]`, or
+    /// past them reverses the current order.
+    fn set_list_sort(self: &Rc<Self>, index: usize) {
+        let (id, (by, reversed)) = {
+            let state = self.state.borrow();
+            let Some(id) = list_id(&state.route) else {
+                return;
+            };
+            (id.to_owned(), state.settings.list_sort(id))
+        };
+        let order = match LIST_SORTS.get(index) {
+            Some(&new) if new == by => return,
+            Some(&new) => (new, false),
+            None => (by, !reversed),
+        };
+        self.update_settings(|s| s.set_list_sort(&id, order.0, order.1));
         self.reshow_page();
         self.drain_if_needed();
     }
@@ -2630,13 +2729,14 @@ impl App {
         });
     }
 
-    /// Unpauses and drains remaining batches when a sort toggle requires the full list.
-    fn drain_if_needed(self: &Rc<Self>) {
+    /// Unpauses and drains remaining batches when a sort or find requires the full list.
+    pub(super) fn drain_if_needed(self: &Rc<Self>) {
+        let finding = self.finding();
         let next = {
             let mut state = self.state.borrow_mut();
             if state.page.more.is_some()
                 && state.more_paused == Some(state.page_generation)
-                && needs_full_page_for(&state.route, &state.page, &state.settings)
+                && (finding || needs_full_page_for(&state.route, &state.page, &state.settings))
             {
                 state.more_paused = None;
                 Some((state.route.clone(), state.page_generation))
@@ -2653,7 +2753,8 @@ impl App {
     /// Fetches the page's next step if it has one, or waits for its rows to
     /// near the end should it page on scroll.
     fn follow_more(self: &Rc<Self>, route: Route, generation: u64, more: bool, auto_fill: bool) {
-        let paused = {
+        // A find drains the list, but a failed step still waits for the next ask.
+        let paused = !(auto_fill && self.finding()) && {
             let state = self.state.borrow();
             should_pause_more(&route, &state.page, &state.settings, more, auto_fill)
         };
@@ -3298,6 +3399,37 @@ mod tests {
         sort_cards(&mut albums, LibraryList::Albums, LibrarySort::Year);
         let ids: Vec<&str> = albums.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["new_a", "new_b", "old", "none"]);
+    }
+
+    #[test]
+    fn list_sorts_put_missing_values_last_and_reverse_whole() {
+        let track = |id: &str, album: Option<(&str, u16)>, duration: Option<u32>| Track {
+            id: id.into(),
+            album: album.map(|(name, _)| (String::new(), name.into())),
+            track_nr: album.map(|(_, nr)| nr),
+            duration,
+            ..Default::default()
+        };
+        let tracks = [
+            track("a", Some(("Beta", 2)), Some(200)),
+            track("b", None, None),
+            track("c", Some(("alpha", 1)), Some(100)),
+            track("d", Some(("Beta", 1)), Some(200)),
+        ];
+        let order = |sort, reversed| {
+            let mut tracks = tracks.to_vec();
+            sort_list(&mut tracks, (sort, reversed));
+            tracks.iter().map(|t| t.id.as_str()).collect::<String>()
+        };
+        assert_eq!(order(LibrarySort::Added, false), "abcd");
+        assert_eq!(order(LibrarySort::Added, true), "dcba");
+        assert_eq!(order(LibrarySort::Album, false), "cdab");
+        assert_eq!(
+            order(LibrarySort::Duration, false),
+            "cadb",
+            "ties keep the list's order"
+        );
+        assert_eq!(order(LibrarySort::Duration, true), "bdac");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, CardItem } from "../types.slint";
+import { Api, CardItem, PageFind } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { ActionPill, IconButton, PillButton, PlayButton } from "../widgets/buttons.slint";
 import { MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
@@ -176,6 +176,14 @@ component HeaderActions inherits HorizontalLayout {
         text: @tr("Hide listened");
         primary: PageHeaderState.hides-listened;
         clicked => { Api.header-action("podcast-hide-listened"); }
+    }
+    if PageFind.available: HeaderIcon {
+        icon: Icons.search;
+        active: PageFind.open;
+        accessible-role: button;
+        accessible-label: @tr("Find in songs");
+        accessible-action-default => { PageFind.show(); }
+        clicked => { PageFind.show(); }
     }
     if PageHeaderState.can-share || PageHeaderState.can-dedup || Api.local-playlist: HeaderIcon {
         icon: Icons.more;
