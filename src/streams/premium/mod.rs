@@ -17,6 +17,7 @@ use serde_json::json;
 use sha1::{Digest, Sha1};
 
 use crate::{
+    api::{CREATOR, Client, REMIX},
     http::{FetchError, percent_decode, percent_encode},
     streams::{self, ResolvedStream},
 };
@@ -28,7 +29,6 @@ pub(crate) use player::{cached_player, suspect_player};
 
 pub(crate) const WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
-pub(crate) const WEB_REMIX_VERSION: &str = CLIENTS[0].version;
 /// Formats only Premium accounts get: 256 kbps Opus and AAC.
 const PREMIUM_ITAGS: &[u32] = &[774, 141];
 
@@ -38,27 +38,7 @@ pub(crate) fn is_premium_itag(itag: u32) -> bool {
 const LOG_LIMIT: u64 = 256 * 1024;
 
 /// Web clients that skip PO tokens for Premium accounts, in order of trial.
-struct Client {
-    name: &'static str,
-    id: &'static str,
-    version: &'static str,
-    host: &'static str,
-}
-
-const CLIENTS: &[Client] = &[
-    Client {
-        name: "WEB_REMIX",
-        id: "67",
-        version: "1.20261110.04.00",
-        host: "music.youtube.com",
-    },
-    Client {
-        name: "WEB_CREATOR",
-        id: "62",
-        version: "1.20260708.06.00",
-        host: "www.youtube.com",
-    },
-];
+const CLIENTS: &[Client] = &[REMIX, CREATOR];
 
 pub enum Outcome {
     /// A Premium stream, or with `any_format` the best the web client has.
@@ -175,12 +155,12 @@ async fn player_request(
     sts: u32,
     keep_tracking: bool,
 ) -> Result<streams::PlayerResponse, FetchError> {
-    let origin = format!("https://{}", client.host);
+    let origin = client.origin;
     let body = json!({
         "context": {
             "client": {
                 "clientName": client.name,
-                "clientVersion": client.version,
+                "clientVersion": client.version(),
                 "hl": "en",
                 "visitorData": visitor_data,
             }
@@ -197,18 +177,18 @@ async fn player_request(
     });
     let mask = player_mask(cookie.is_some(), keep_tracking, client.name);
     let mut request = streams::player_post(
-        &origin,
+        origin,
         WEB_USER_AGENT,
-        (client.id, client.version),
+        (client.id, client.version()),
         visitor_data,
         mask,
     )
-    .header("X-Origin", &origin);
+    .header("X-Origin", origin);
     if let Some(cookie) = cookie {
         request = request
             .header("Cookie", cookie)
             .header("X-Goog-AuthUser", "0");
-        if let Some(auth) = authorization(cookie, &origin, unix_secs()) {
+        if let Some(auth) = authorization(cookie, origin, unix_secs()) {
             request = request.header("Authorization", auth);
         }
     }
@@ -314,12 +294,7 @@ fn choose(
     any_format: bool,
     max_kbps: Option<u64>,
 ) -> Result<Option<streams::Format>, ()> {
-    let premium: Vec<streams::Format> = formats
-        .iter()
-        .filter(|f| PREMIUM_ITAGS.contains(&f.itag))
-        .cloned()
-        .collect();
-    match streams::best_audio(&premium, None, false) {
+    match streams::best_audio_where(formats, None, false, |f| is_premium_itag(f.itag)) {
         Some(format) if signed_in && max_kbps.is_none() => Ok(Some(format.clone())),
         _ if signed_in && !any_format => Err(()),
         _ => Ok(streams::best_audio(formats, max_kbps, false).cloned()),
@@ -447,6 +422,28 @@ mod tests {
         );
         assert!(!auth.contains("SAPISID1PHASH"), "no 1P cookie, no 1P hash");
         assert!(authorization("SID=a", "https://x", 0).is_none());
+    }
+
+    #[test]
+    fn skips_a_premium_dub_for_the_free_original() {
+        let format = |itag: u32, default: bool, xtags: &str| {
+            serde_json::from_value::<streams::Format>(serde_json::json!({
+                "itag": itag, "url": "https://a", "mimeType": r#"audio/webm; codecs="opus""#,
+                "bitrate": 140_000, "audioTrack": {"audioIsDefault": default}, "xtags": xtags,
+            }))
+            .unwrap()
+        };
+        let formats = [
+            format(774, true, "acont=dubbed-auto"),
+            format(251, true, "acont=dubbed-auto"),
+            format(251, false, "acont=original"),
+        ];
+        assert!(
+            choose(&formats, true, false, None).is_err(),
+            "no Premium original"
+        );
+        let chosen = choose(&formats, true, true, None).unwrap().unwrap();
+        assert_eq!(chosen.xtags.as_deref(), Some("acont=original"));
     }
 
     #[test]

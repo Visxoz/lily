@@ -1,6 +1,7 @@
 //! What belongs to the account signed in when it was saved: the Home feed,
 //! the sidebar's playlists, the pages kept, the visitor ID and when the
-//! sign-in was renewed, dropped on signing in or out.
+//! sign-in was renewed, dropped on signing in or out. Also the client version
+//! requests send, which outlives any account.
 
 use std::{
     path::{Path, PathBuf},
@@ -178,14 +179,35 @@ fn visitor_path() -> PathBuf {
 /// The visitor ID the last run fetched, while under a day old by the file's
 /// time; checked, as it goes into a request header.
 pub fn load_visitor() -> Option<String> {
-    let path = visitor_path();
-    let age = std::fs::metadata(&path)
+    let (id, age) = read_with_age(&visitor_path())?;
+    usable_visitor(id, age)
+}
+
+/// A small text file and how long since it was written.
+fn read_with_age(path: &Path) -> Option<(String, Duration)> {
+    let age = std::fs::metadata(path)
         .ok()?
         .modified()
         .ok()?
         .elapsed()
         .ok()?;
-    usable_visitor(std::fs::read_to_string(&path).ok()?, age)
+    Some((std::fs::read_to_string(path).ok()?, age))
+}
+
+fn client_version_path() -> PathBuf {
+    data_dir().join("client-version.txt")
+}
+
+/// YouTube Music's client version the last check found, and when by the file's
+/// time; checked by its user, as it goes into a request header.
+pub fn load_client_version() -> Option<(String, Duration)> {
+    read_with_age(&client_version_path()).filter(|(version, _)| version.len() <= 64)
+}
+
+pub fn save_client_version(version: &str) {
+    if let Err(e) = write_atomic(&client_version_path(), version.as_bytes()) {
+        log::warn!("could not save the client version: {e}");
+    }
 }
 
 fn usable_visitor(id: String, age: Duration) -> Option<String> {

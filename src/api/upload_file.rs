@@ -76,7 +76,7 @@ fn upload_request(
         .header("X-Origin", REMIX.origin)
         .header(REFERER, MUSIC_REFERER)
         .header("X-YouTube-Client-Name", REMIX.id)
-        .header("X-YouTube-Client-Version", REMIX.version)
+        .header("X-YouTube-Client-Version", REMIX.version())
         .header("X-Goog-Visitor-Id", visitor)
         .header("X-Goog-Upload-Protocol", "resumable")
 }
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(headers["x-origin"], REMIX.origin);
         assert_eq!(headers[REFERER], MUSIC_REFERER);
         assert_eq!(headers["x-youtube-client-name"], REMIX.id);
-        assert_eq!(headers["x-youtube-client-version"], REMIX.version);
+        assert_eq!(headers["x-youtube-client-version"], REMIX.version());
         assert_eq!(headers["x-goog-visitor-id"], "CgtTest%3D");
         assert_eq!(headers["x-goog-upload-protocol"], "resumable");
         assert_eq!(headers["x-goog-authuser"], "2");

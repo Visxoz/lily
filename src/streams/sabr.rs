@@ -16,10 +16,8 @@ use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT};
 use tokio::sync::Notify;
 use url::Url;
 
-use super::{
-    head::{HopError, follow_googlevideo},
-    premium::WEB_REMIX_VERSION,
-};
+use super::head::{HopError, follow_googlevideo};
+use crate::api::REMIX;
 use crate::proto::{
     Value as PbValue, decode_base64url, parse_fields, push_bytes_field, push_varint_field,
     read_varint,
@@ -343,7 +341,7 @@ impl SabrRequest<'_> {
         scratch.clear();
         push_bytes_field(&mut scratch, 1, b"en");
         push_varint_field(&mut scratch, 16, CLIENT_NAME as u64);
-        push_bytes_field(&mut scratch, 17, WEB_REMIX_VERSION.as_bytes());
+        push_bytes_field(&mut scratch, 17, REMIX.version().as_bytes());
 
         let mut context = Vec::with_capacity(scratch.len() + 64);
         push_bytes_field(&mut context, 1, &scratch);

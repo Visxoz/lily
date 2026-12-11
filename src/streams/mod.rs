@@ -22,8 +22,8 @@ use tokio::task::JoinSet;
 pub(crate) use head::next_ranged_redirect;
 pub use head::warm;
 pub(crate) use head::{query_ranged_url, send_query_ranged};
-use response::parse;
-pub(crate) use response::{Format, PlayerResponse, best_audio, parse_response};
+pub(crate) use response::{Format, PlayerResponse, best_audio, best_audio_where, parse_response};
+use response::{parse, same_format};
 
 use crate::http::FetchError;
 
@@ -612,10 +612,7 @@ async fn resolve_token_inner(
     let sabr_config = response.sabr_config();
     let over_sabr = response.sabr_address().is_some() && sabr_config.is_some();
     let chosen = match itag {
-        Some(itag) => response
-            .audio_formats()
-            .iter()
-            .find(|f| f.itag == itag && f.plain() && (over_sabr || f.has_url())),
+        Some(itag) => same_format(response.audio_formats(), itag, |f| over_sabr || f.has_url()),
         None => best_audio(response.audio_formats(), max_kbps, over_sabr),
     }
     .ok_or("no playable audio stream")?

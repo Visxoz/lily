@@ -17,7 +17,7 @@ macro_rules! playability_mask {
 
 macro_rules! plain_format_fields {
     () => {
-        "itag,url,bitrate,mimeType,contentLength,approxDurationMs,loudnessDb,isDrc,audioChannels,audioTrack(audioIsDefault,id)"
+        "itag,url,bitrate,mimeType,contentLength,approxDurationMs,loudnessDb,isDrc,audioChannels,audioTrack(audioIsDefault,id),xtags"
     };
 }
 
@@ -44,7 +44,7 @@ pub(crate) const SABR_FIELD_MASK: &str = concat!(
     playability_mask!(),
     ",streamingData(serverAbrStreamingUrl,adaptiveFormats(",
     plain_format_fields!(),
-    ",signatureCipher,lastModified,xtags)),playerConfig(",
+    ",signatureCipher,lastModified)),playerConfig(",
     audio_config_fields!(),
     ",mediaCommonConfig.mediaUstreamerRequestConfig.videoPlaybackUstreamerConfig)"
 );
@@ -179,13 +179,73 @@ impl Format {
         self.last_modified.as_deref()?.parse().ok()
     }
 
-    /// Not a dynamic-range compressed variant, dubbed track or surround
-    /// mix, which the decoders can't play.
-    pub fn plain(&self) -> bool {
-        !self.is_drc
-            && self.audio_channels.is_none_or(|c| c <= 2)
-            && self.audio_track.as_ref().is_none_or(|t| t.audio_is_default)
+    /// Not a dynamic-range compressed variant or surround mix, which the
+    /// decoders can't play.
+    fn plain(&self) -> bool {
+        !self.is_drc && self.audio_channels.is_none_or(|c| c <= 2)
     }
+
+    fn is_default_track(&self) -> bool {
+        self.audio_track.as_ref().is_none_or(|t| t.audio_is_default)
+    }
+
+    /// Tagged `acont=original`, either as text or as the usual base64 protobuf
+    /// of key/value pairs.
+    fn is_original(&self) -> bool {
+        use crate::proto::{decode_base64url, field_range};
+        let Some(xtags) = self.xtags.as_deref() else {
+            return false;
+        };
+        fn field(bytes: &[u8], n: u64) -> Option<&[u8]> {
+            field_range(bytes, n).map(|r| &bytes[r])
+        }
+        // Walks the repeated pairs in place rather than collecting them.
+        let tagged = |mut rest: &[u8]| {
+            while let Some(r) = field_range(rest, 1) {
+                let pair = &rest[r.clone()];
+                if field(pair, 1) == Some(b"acont") && field(pair, 2) == Some(b"original") {
+                    return true;
+                }
+                rest = &rest[r.end..];
+            }
+            false
+        };
+        xtags
+            .split([':', ',', ';', '&'])
+            .any(|t| t == "acont=original")
+            || decode_base64url(xtags).is_some_and(|bytes| tagged(&bytes))
+    }
+}
+
+/// Which formats carry the track to play: the original when a usable one's
+/// tagged, as YouTube sometimes marks an auto-dub default, else the default.
+fn wanted_track(
+    formats: &[Format],
+    usable: impl Fn(&Format) -> bool,
+) -> impl Fn(&Format) -> bool + Copy {
+    let original = formats
+        .iter()
+        .any(|f| (f.is_opus() || f.is_aac()) && f.plain() && usable(f) && f.is_original());
+    move |f: &Format| {
+        f.plain()
+            && if original {
+                f.is_original()
+            } else {
+                f.is_default_track()
+            }
+    }
+}
+
+/// Format `itag` of the wanted track, for carrying on with the same stream.
+pub(super) fn same_format(
+    formats: &[Format],
+    itag: u32,
+    usable: impl Fn(&Format) -> bool,
+) -> Option<&Format> {
+    let wanted = wanted_track(formats, &usable);
+    formats
+        .iter()
+        .find(|f| f.itag == itag && usable(f) && wanted(f))
 }
 
 impl PlayerResponse {
@@ -344,9 +404,7 @@ pub(super) fn parse(
     let response = parse_response(json)?;
     let formats = response.audio_formats();
     let format = match itag {
-        Some(itag) => formats
-            .iter()
-            .find(|f| f.itag == itag && f.url.is_some() && f.plain()),
+        Some(itag) => same_format(formats, itag, |f| f.url.is_some()),
         None => best_audio(formats, max_kbps, false),
     }
     .ok_or("no playable audio stream")?;
@@ -361,10 +419,23 @@ pub(crate) fn best_audio(
     max_kbps: Option<u64>,
     over_sabr: bool,
 ) -> Option<&Format> {
-    let candidates = |codec: fn(&Format) -> bool| {
+    best_audio_where(formats, max_kbps, over_sabr, |_| true)
+}
+
+/// [`best_audio`] among the formats `keep` allows, with the track still
+/// picked from all of them.
+pub(crate) fn best_audio_where(
+    formats: &[Format],
+    max_kbps: Option<u64>,
+    over_sabr: bool,
+    keep: fn(&Format) -> bool,
+) -> Option<&Format> {
+    let usable = move |f: &Format| over_sabr || f.has_url();
+    let wanted = wanted_track(formats, usable);
+    let candidates = move |codec: fn(&Format) -> bool| {
         formats
             .iter()
-            .filter(move |f| codec(f) && (over_sabr || f.has_url()) && f.plain())
+            .filter(move |f| codec(f) && keep(f) && usable(f) && wanted(f))
     };
     let pick = |codec: fn(&Format) -> bool| {
         candidates(codec)
@@ -573,6 +644,79 @@ mod tests {
         let stream = parse(&response(&[DUBBED, DEFAULT].join(",")), UA, None, None).unwrap();
         assert_eq!(stream.url, "https://a/orig");
         assert!(parse(&response(DUBBED), UA, None, None).is_err());
+    }
+
+    /// The wire form: base64url protobuf of repeated `{1: key, 2: value}` pairs.
+    fn xtags(pairs: &[(&str, &str)]) -> String {
+        use base64::Engine as _;
+        let mut out = Vec::new();
+        for (key, value) in pairs {
+            let mut pair = Vec::new();
+            crate::proto::push_bytes_field(&mut pair, 1, key.as_bytes());
+            crate::proto::push_bytes_field(&mut pair, 2, value.as_bytes());
+            crate::proto::push_bytes_field(&mut out, 1, &pair);
+        }
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
+    }
+
+    fn track(url: &str, default: bool, tags: &str) -> String {
+        format!(
+            r#"{{"itag":251,"url":"https://a/{url}","mimeType":"audio/webm; codecs=\"opus\"",
+            "bitrate":140000,"audioTrack":{{"audioIsDefault":{default}}},"xtags":"{tags}"}}"#
+        )
+    }
+
+    #[test]
+    fn prefers_the_original_track_over_a_default_dub() {
+        let dub = xtags(&[("acont", "dubbed-auto"), ("lang", "es")]);
+        let original = xtags(&[("lang", "en"), ("acont", "original")]);
+        for tags in [
+            original.as_str(),
+            "acont=original",
+            "lang=en:acont=original",
+        ] {
+            let all = response(&[track("dub", true, &dub), track("orig", false, tags)].join(","));
+            assert_eq!(parse(&all, UA, None, None).unwrap().url, "https://a/orig");
+            assert_eq!(
+                parse(&all, UA, None, Some(251)).unwrap().url,
+                "https://a/orig",
+                "carries on with the same track"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_tags_as_youtube_sends_them() {
+        // YouTube's own tag for a compressed variant: {1: {1: "drc", 2: "1"}}.
+        assert_eq!(xtags(&[("drc", "1")]), "CggKA2RyYxIBMQ");
+        let drc: Format = serde_json::from_str(&track("drc", true, "CggKA2RyYxIBMQ")).unwrap();
+        assert!(!drc.is_original());
+    }
+
+    #[test]
+    fn falls_back_to_the_default_track_without_an_original_tag() {
+        for junk in ["", "%%%", "AAAA", "CgA", "acont=originally", "_-_-"] {
+            let all = response(&[track("other", false, junk), track("def", true, junk)].join(","));
+            assert_eq!(parse(&all, UA, None, None).unwrap().url, "https://a/def");
+        }
+        let untracked = response(&[AAC, OPUS].join(","));
+        assert_eq!(
+            parse(&untracked, UA, None, None).unwrap().url,
+            "https://a/251"
+        );
+        // An original nobody can fetch doesn't knock out the default.
+        let unplayable = r#"{"itag":251,"signatureCipher":"s=a","mimeType":"audio/webm; codecs=\"opus\"",
+            "bitrate":140000,"audioTrack":{"audioIsDefault":false},"xtags":"acont=original"}"#;
+        let all = response(&[track("def", true, ""), unplayable.to_owned()].join(","));
+        let formats = parse_response(&all).unwrap();
+        assert_eq!(
+            same_format(formats.audio_formats(), 251, |f| f.url.is_some())
+                .and_then(|f| f.url.as_deref()),
+            Some("https://a/def")
+        );
+        let bare = unplayable.replace(r#""signatureCipher":"s=a","#, "");
+        let all = response(&[track("def", true, ""), bare].join(","));
+        assert_eq!(parse(&all, UA, None, None).unwrap().url, "https://a/def");
     }
 
     #[test]

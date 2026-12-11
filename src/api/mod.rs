@@ -25,6 +25,7 @@ pub use convert::{CARD_TIER, PLAYER_TIER, SMALL_TIER};
 pub use format::{format_duration, playlist_meta, plays, songs};
 pub use history::{Watched, Watchtime, forget_tracking, keep_tracking};
 pub use home_feed::{add_recent, arrange as arrange_home, shelf_title};
+pub(crate) use innertube::{CREATOR, Client, REMIX};
 pub use innertube::{ContentLocale, prune_cookies};
 pub use library::{PlaylistOption, Rating};
 pub use lyrics::Lyrics;
@@ -110,6 +111,7 @@ pub struct Api {
 
 impl Api {
     pub fn new() -> Self {
+        innertube::seed_version(crate::settings::load_client_version());
         Self::in_dir(
             &crate::settings::data_dir(),
             crate::settings::load_visitor(),

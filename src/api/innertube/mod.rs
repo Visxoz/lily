@@ -2,6 +2,7 @@
 
 mod auth;
 pub mod masks;
+mod version;
 
 use std::{
     borrow::Cow,
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 pub(in crate::api) use auth::Login;
 use auth::Store;
 pub use auth::{answered_signed_out, logged_in, prune_cookies};
+pub(in crate::api) use version::seed as seed_version;
 
 use crate::{http::FetchError, i18n, streams::premium::WEB_USER_AGENT};
 
@@ -67,8 +69,20 @@ impl ContentLocale {
 pub struct Client {
     pub(crate) name: &'static str,
     pub(crate) id: &'static str,
-    pub(crate) version: &'static str,
+    /// The built-in one; requests send `version()`.
+    version: &'static str,
     pub(crate) origin: &'static str,
+}
+
+impl Client {
+    /// `WEB_REMIX`'s is kept current from music.youtube.com, the rest are as built.
+    pub(crate) fn version(self) -> &'static str {
+        if self.id == REMIX.id {
+            version::current()
+        } else {
+            self.version
+        }
+    }
 }
 
 /// YouTube Music's own, as of November 2026.
@@ -84,6 +98,14 @@ pub const WEB: Client = Client {
     name: "WEB",
     id: "1",
     version: "2.20261112.10.00",
+    origin: "https://www.youtube.com",
+};
+
+/// YouTube Studio's, which skips PO tokens for Premium accounts.
+pub const CREATOR: Client = Client {
+    name: "WEB_CREATOR",
+    id: "62",
+    version: "1.20260708.06.00",
     origin: "https://www.youtube.com",
 };
 
@@ -638,7 +660,7 @@ impl Query {
         let locale = self.resolved_locale();
         let mut client_ctx = json!({
             "clientName": client.name,
-            "clientVersion": client.version,
+            "clientVersion": client.version(),
             "hl": locale.hl(),
         });
         if let Some(gl) = locale.gl() {
@@ -669,6 +691,9 @@ impl Query {
                     login.as_deref(),
                 )
                 .await;
+            if result.is_ok() && client.id == REMIX.id {
+                version::check_if_due();
+            }
             let refused = matches!(&result, Err(e) if e.stray_refusal());
             if watched && !matches!(result, Err(Error::Failed(_))) {
                 self.tube.answered(refused);
@@ -709,7 +734,7 @@ impl Query {
         let mut request = request(client, endpoint)
             .header("X-Origin", client.origin)
             .header("X-YouTube-Client-Name", client.id)
-            .header("X-YouTube-Client-Version", client.version)
+            .header("X-YouTube-Client-Version", client.version())
             .body(body.to_vec());
         if gzipped {
             request = request.header(CONTENT_ENCODING, "gzip");
@@ -796,7 +821,7 @@ async fn fetch_visitor() -> Result<String, Error> {
     }
     let body = json!({ "context": { "client": {
         "clientName": REMIX.name,
-        "clientVersion": REMIX.version,
+        "clientVersion": REMIX.version(),
     }}});
     let response = request(REMIX, "visitor_id")
         .header(COOKIE, "SOCS=CAISAiAD")
@@ -819,13 +844,18 @@ async fn fetch_visitor() -> Result<String, Error> {
         return Ok(answer.response_context.visitor_data);
     }
     log::warn!("the visitor_id endpoint answered in another shape; trying the home page");
-    let page = crate::http::client()
+    let html = crate::http::text(home_page(), "YouTube Music's page").await?;
+    version::learn(version::find(html.as_bytes()));
+    extract_visitor(&html).ok_or_else(|| Error::Failed("YouTube gave no visitor ID".into()))
+}
+
+/// YouTube Music's home page, signed out.
+fn home_page() -> reqwest::RequestBuilder {
+    crate::http::client()
         .get(format!("{}/", REMIX.origin))
         .header(USER_AGENT, WEB_USER_AGENT)
         // A dismissed consent banner's, so Europe gets the page.
-        .header(COOKIE, "SOCS=CAISAiAD");
-    let html = crate::http::text(page, "YouTube Music's page").await?;
-    extract_visitor(&html).ok_or_else(|| Error::Failed("YouTube gave no visitor ID".into()))
+        .header(COOKIE, "SOCS=CAISAiAD")
 }
 
 #[cfg(test)]
