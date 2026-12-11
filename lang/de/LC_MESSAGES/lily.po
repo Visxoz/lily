@@ -1883,6 +1883,9 @@ msgstr "Aug"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "Automix greift wieder auf die integrierte Tempoanalyse zurück, bis du die Beaterkennung erneut lädst."
 
+msgid "Backup"
+msgstr "Backup"
+
 msgid "Beat detection"
 msgstr "Beaterkennung"
 
@@ -2051,9 +2054,6 @@ msgstr "Gehört"
 msgid "Listening clock"
 msgstr "Höruhr"
 
-msgid "Look"
-msgstr "Darstellung"
-
 msgid "Mar"
 msgstr "Mär"
 
@@ -2106,9 +2106,6 @@ msgstr "Okt"
 msgid "Opening animations and title cards in episodes."
 msgstr "Eröffnungsanimationen und Titelkarten in Folgen."
 
-msgid "Output"
-msgstr "Ausgabe"
-
 msgid "Outros"
 msgstr "Outros"
 
@@ -2118,8 +2115,14 @@ msgstr "Bezahlte Werbung in Podcastfolgen."
 msgid "Parts from SponsorBlock"
 msgstr "Abschnitte von SponsorBlock"
 
+msgid "Pausing"
+msgstr "Pausieren"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Wähle die Dateien des erweiterten Streamingverlaufs von Spotify oder watch-history.json aus einem als JSON gesicherten Google Takeout."
+
+msgid "Player"
+msgstr "Player"
 
 msgid "Playlists on this PC"
 msgstr "Playlists auf diesem PC"
@@ -2221,9 +2224,6 @@ msgstr "Stereo"
 
 msgid "Storage"
 msgstr "Speicher"
-
-msgid "Streaming"
-msgstr "Streaming"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2329,17 +2329,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "D"
 
-msgid "Tone"
-msgstr "Klangbild"
-
 msgid "Top artist of {}"
 msgstr "Top-Künstler des Jahres {}"
 
 msgid "Transitions"
 msgstr "Übergänge"
-
-msgid "Troubleshooting"
-msgstr "Fehlerbehebung"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2352,9 +2346,6 @@ msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "{n} Playlist aktualisiert"
 msgstr[1] "{n} Playlists aktualisiert"
-
-msgid "Updates and backup"
-msgstr "Updates und Sicherung"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "Hochgeladen. Titel erscheinen, sobald YouTube sie verarbeitet hat."

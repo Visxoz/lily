@@ -1883,6 +1883,9 @@ msgstr "Ago"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "Automix volverá a usar su análisis de tempo integrado hasta que descargues de nuevo la detección de ritmo."
 
+msgid "Backup"
+msgstr "Copias de seguridad"
+
 msgid "Beat detection"
 msgstr "Detección de ritmo"
 
@@ -2051,9 +2054,6 @@ msgstr "Escuchado"
 msgid "Listening clock"
 msgstr "Reloj de escucha"
 
-msgid "Look"
-msgstr "Aspecto"
-
 msgid "Mar"
 msgstr "Mar"
 
@@ -2106,9 +2106,6 @@ msgstr "Oct"
 msgid "Opening animations and title cards in episodes."
 msgstr "Animaciones iniciales y pantallas de título en los episodios."
 
-msgid "Output"
-msgstr "Salida"
-
 msgid "Outros"
 msgstr "Cierres"
 
@@ -2118,8 +2115,14 @@ msgstr "Promociones pagadas en episodios de podcasts."
 msgid "Parts from SponsorBlock"
 msgstr "Partes de SponsorBlock"
 
+msgid "Pausing"
+msgstr "Pausa"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Elige los archivos del historial de streaming ampliado de Spotify, o watch-history.json de un Google Takeout guardado como JSON."
+
+msgid "Player"
+msgstr "Reproductor"
 
 msgid "Playlists on this PC"
 msgstr "Playlists en este equipo"
@@ -2221,9 +2224,6 @@ msgstr "Estéreo"
 
 msgid "Storage"
 msgstr "Almacenamiento"
-
-msgid "Streaming"
-msgstr "Streaming"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2329,17 +2329,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "J"
 
-msgid "Tone"
-msgstr "Tono"
-
 msgid "Top artist of {}"
 msgstr "Artista más escuchado de {}"
 
 msgid "Transitions"
 msgstr "Transiciones"
-
-msgid "Troubleshooting"
-msgstr "Solución de problemas"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2352,9 +2346,6 @@ msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "Se actualizó {n} playlist"
 msgstr[1] "Se actualizaron {n} playlists"
-
-msgid "Updates and backup"
-msgstr "Actualizaciones y copia de seguridad"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "Subido. Las canciones aparecen cuando YouTube las haya procesado."

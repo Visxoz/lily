@@ -1883,6 +1883,9 @@ msgstr "Août"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "Automix reviendra à son analyse de tempo intégrée jusqu’à ce que vous téléchargiez à nouveau la détection du rythme."
 
+msgid "Backup"
+msgstr "Sauvegarde"
+
 msgid "Beat detection"
 msgstr "Détection du rythme"
 
@@ -2051,9 +2054,6 @@ msgstr "Écouté"
 msgid "Listening clock"
 msgstr "Horloge d’écoute"
 
-msgid "Look"
-msgstr "Aspect"
-
 msgid "Mar"
 msgstr "Mars"
 
@@ -2106,9 +2106,6 @@ msgstr "Oct"
 msgid "Opening animations and title cards in episodes."
 msgstr "Animations d’ouverture et cartons de titre dans les épisodes."
 
-msgid "Output"
-msgstr "Sortie"
-
 msgid "Outros"
 msgstr "Outros"
 
@@ -2118,8 +2115,14 @@ msgstr "Promotions rémunérées dans les épisodes de podcast."
 msgid "Parts from SponsorBlock"
 msgstr "Passages signalés par SponsorBlock"
 
+msgid "Pausing"
+msgstr "Pause"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Choisissez les fichiers de l’historique de streaming étendu de Spotify, ou watch-history.json d’un Google Takeout enregistré au format JSON."
+
+msgid "Player"
+msgstr "Lecteur"
 
 msgid "Playlists on this PC"
 msgstr "Playlists sur ce PC"
@@ -2221,9 +2224,6 @@ msgstr "Stéréo"
 
 msgid "Storage"
 msgstr "Stockage"
-
-msgid "Streaming"
-msgstr "Streaming"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2329,17 +2329,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "J"
 
-msgid "Tone"
-msgstr "Tonalité"
-
 msgid "Top artist of {}"
 msgstr "Top artiste de {}"
 
 msgid "Transitions"
 msgstr "Transitions"
-
-msgid "Troubleshooting"
-msgstr "Dépannage"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2352,9 +2346,6 @@ msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "{n} playlist mise à jour"
 msgstr[1] "{n} playlists mises à jour"
-
-msgid "Updates and backup"
-msgstr "Mises à jour et sauvegarde"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "Importation terminée. Les morceaux apparaissent une fois traités par YouTube."

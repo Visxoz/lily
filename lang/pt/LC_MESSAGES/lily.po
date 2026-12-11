@@ -1883,6 +1883,9 @@ msgstr "Ago"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "O AutoMix voltará a usar a análise de andamento integrada até você baixar a detecção de batidas novamente."
 
+msgid "Backup"
+msgstr "Backup"
+
 msgid "Beat detection"
 msgstr "Detecção de batidas"
 
@@ -2051,9 +2054,6 @@ msgstr "Ouvido"
 msgid "Listening clock"
 msgstr "Relógio de Escuta"
 
-msgid "Look"
-msgstr "Visual"
-
 msgid "Mar"
 msgstr "Mar"
 
@@ -2106,9 +2106,6 @@ msgstr "Out"
 msgid "Opening animations and title cards in episodes."
 msgstr "Animações de abertura e cartelas de título em episódios."
 
-msgid "Output"
-msgstr "Saída"
-
 msgid "Outros"
 msgstr "Encerramentos"
 
@@ -2118,8 +2115,14 @@ msgstr "Promoções pagas em episódios de podcast."
 msgid "Parts from SponsorBlock"
 msgstr "Trechos do SponsorBlock"
 
+msgid "Pausing"
+msgstr "Pausa"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Escolha os arquivos do histórico de streaming estendido do Spotify ou o watch-history.json de um Google Takeout salvo em JSON."
+
+msgid "Player"
+msgstr "Reprodutor"
 
 msgid "Playlists on this PC"
 msgstr "Playlists neste Computador"
@@ -2221,9 +2224,6 @@ msgstr "Estéreo"
 
 msgid "Storage"
 msgstr "Armazenamento"
-
-msgid "Streaming"
-msgstr "Streaming"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2329,17 +2329,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "Q"
 
-msgid "Tone"
-msgstr "Timbre"
-
 msgid "Top artist of {}"
 msgstr "Top artista de {}"
 
 msgid "Transitions"
 msgstr "Transições"
-
-msgid "Troubleshooting"
-msgstr "Solução de Problemas"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2352,9 +2346,6 @@ msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "{n} playlist atualizada"
 msgstr[1] "{n} playlists atualizadas"
-
-msgid "Updates and backup"
-msgstr "Atualizações e Backup"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "Enviado. As músicas aparecem quando o YouTube terminar de processá-las."

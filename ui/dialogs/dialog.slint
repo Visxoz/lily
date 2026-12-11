@@ -188,8 +188,7 @@ export component ToggleRow inherits SettingRow {
 /// Sub-heading grouping related settings rows inside a Settings tab.
 export component SectionHeading inherits VerticalLayout {
     in property <string> title;
-    in property <bool> first;
-    padding-top: root.first ? 0px : 10px;
+    padding-top: 10px;
     Text {
         text: root.title;
         font-size: 17px;

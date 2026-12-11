@@ -1860,6 +1860,9 @@ msgstr "8月"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "在重新下载节拍检测之前，自动过渡将回退使用内置的节奏分析。"
 
+msgid "Backup"
+msgstr "备份"
+
 msgid "Beat detection"
 msgstr "节拍检测"
 
@@ -2027,9 +2030,6 @@ msgstr "已播放"
 msgid "Listening clock"
 msgstr "收听时钟"
 
-msgid "Look"
-msgstr "样式"
-
 msgid "Mar"
 msgstr "3月"
 
@@ -2082,9 +2082,6 @@ msgstr "10月"
 msgid "Opening animations and title cards in episodes."
 msgstr "单集中的片头动画和标题卡片。"
 
-msgid "Output"
-msgstr "输出"
-
 msgid "Outros"
 msgstr "片尾"
 
@@ -2094,8 +2091,14 @@ msgstr "播客单集中的付费推广。"
 msgid "Parts from SponsorBlock"
 msgstr "来自 SponsorBlock 的片段"
 
+msgid "Pausing"
+msgstr "暂停"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "选择 Spotify 扩展播放历史记录的文件，或从以 JSON 格式保存的 Google Takeout 中选择 watch-history.json。"
+
+msgid "Player"
+msgstr "播放器"
 
 msgid "Playlists on this PC"
 msgstr "此电脑上的播放列表"
@@ -2195,9 +2198,6 @@ msgstr "立体声"
 
 msgid "Storage"
 msgstr "储存空间"
-
-msgid "Streaming"
-msgstr "流播放"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2303,17 +2303,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "四"
 
-msgid "Tone"
-msgstr "音效"
-
 msgid "Top artist of {}"
 msgstr "{} 年热门艺人"
 
 msgid "Transitions"
 msgstr "歌曲过渡"
-
-msgid "Troubleshooting"
-msgstr "故障排除"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2325,9 +2319,6 @@ msgstr "取消屏蔽"
 msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "已更新 {n} 个播放列表"
-
-msgid "Updates and backup"
-msgstr "更新与备份"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "已上传。YouTube 处理完成后歌曲就会显示。"

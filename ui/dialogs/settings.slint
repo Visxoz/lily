@@ -499,18 +499,13 @@ export component SettingsDialog inherits Dialog {
     open: root.settings-open;
     close => { root.settings-open = false; }
     SectionTabs {
-        labels: [@tr("Playback"), @tr("Sound"), @tr("Library"), @tr("Appearance"), @tr("Account"), @tr("About")];
+        labels: [@tr("Playback"), @tr("Sound"), @tr("Library"), @tr("Appearance"), @tr("Account")];
         current: root.tab;
         picked(i) => { root.tab = i; }
     }
 
     if root.tab == 0: Tab {
         height: root.tab-height;
-        SectionHeading {
-            title: @tr("Streaming");
-            first: true;
-        }
-
         SettingRow {
             label: @tr("Audio quality");
             detail: root.quality == 0 ? @tr("About 50 kbps, a third of the data of Normal.")
@@ -636,6 +631,48 @@ export component SettingsDialog inherits Dialog {
         }
 
         SectionHeading {
+            title: @tr("Pausing");
+        }
+
+        ToggleRow {
+            label: @tr("Pause when unplugged");
+            detail: @tr("Pauses when the device playing is unplugged.");
+            checked: root.pause-on-unplug;
+            toggled(v) => { root.set-pause-on-unplug(v); }
+        }
+
+        SectionHeading {
+            title: @tr("Radio and autoplay");
+        }
+
+        ToggleRow {
+            label: @tr("Autoplay");
+            detail: @tr("Keeps playing similar music when the queue ends.");
+            checked: root.autoplay;
+            toggled(v) => { root.set-autoplay(v); }
+        }
+
+        SettingRow {
+            label: @tr("Radios");
+            detail: @tr("What radios and autoplay add to the queue.");
+            ChoiceButton {
+                text: root.radio-lengths[root.radio-length];
+                choices: root.radio-lengths;
+                current: root.radio-length;
+                menu-width: 140px;
+                picked(i) => { root.set-radio-length(i); }
+            }
+
+            ChoiceButton {
+                text: self.choices[self.current];
+                choices: [@tr("Songs and videos"), @tr("Songs only")];
+                current: root.radio-songs-only ? 1 : 0;
+                menu-width: 180px;
+                picked(i) => { root.set-radio-songs-only(i == 1); }
+            }
+        }
+
+        SectionHeading {
             title: "SponsorBlock";
         }
 
@@ -693,44 +730,62 @@ export component SettingsDialog inherits Dialog {
         }
 
         SectionHeading {
-            title: @tr("Radio and autoplay");
-        }
-
-        ToggleRow {
-            label: @tr("Autoplay");
-            detail: @tr("Keeps playing similar music when the queue ends.");
-            checked: root.autoplay;
-            toggled(v) => { root.set-autoplay(v); }
+            title: @tr("Blocking");
         }
 
         SettingRow {
-            label: @tr("Radios");
-            detail: @tr("What radios and autoplay add to the queue.");
-            ChoiceButton {
-                text: root.radio-lengths[root.radio-length];
-                choices: root.radio-lengths;
-                current: root.radio-length;
-                menu-width: 140px;
-                picked(i) => { root.set-radio-length(i); }
-            }
+            label: @tr("Blocked artists");
+            detail: root.blocked-artists.length == 0
+                ? @tr("Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu.")
+                : @tr("Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back.");
+        }
 
-            ChoiceButton {
-                text: self.choices[self.current];
-                choices: [@tr("Songs and videos"), @tr("Songs only")];
-                current: root.radio-songs-only ? 1 : 0;
-                menu-width: 180px;
-                picked(i) => { root.set-radio-songs-only(i == 1); }
+        if root.blocked-artists.length > 0: BlockedArtistList {
+            names: root.blocked-artists;
+            unblock(i) => { root.unblock-artist(i); }
+        }
+
+        SettingRow {
+            label: @tr("Blocked songs");
+            detail: SettingsExtras.blocked-songs.length == 0
+                ? @tr("They are left out of what plays unless you pick one yourself. Block a song from its menu.")
+                : @tr("They are left out of what plays unless you pick one yourself. Unblock one here to bring it back.");
+        }
+
+        if SettingsExtras.blocked-songs.length > 0: BlockedSongList {
+            songs: SettingsExtras.blocked-songs;
+            unblock(i) => { SettingsExtras.unblock-song(i); }
+        }
+
+        ToggleRow {
+            label: @tr("Block AI music");
+            detail: @tr("Experimental. Leaves out songs by artists on a community list.");
+            // Two-way, so a cancelled popup can put it back off.
+            checked <=> root.block-ai;
+            toggled(v) => {
+                if v {
+                    root.block-ai-open = true;
+                } else {
+                    root.set-block-ai(false);
+                }
+            }
+        }
+
+        SettingRow {
+            label: @tr("Explicit songs");
+            detail: @tr("Skip leaves songs YouTube marks explicit out of what plays unless you pick one yourself. Hide takes them off pages too.");
+            PillGroup {
+                y: (parent.height - self.height) / 2;
+                height: self.preferred-height;
+                labels: [@tr("Off"), @tr("Skip"), @tr("Hide")];
+                current: SettingsExtras.explicit-filter;
+                picked(i) => { SettingsExtras.set-explicit-filter(i); }
             }
         }
     }
 
     if root.tab == 1: Tab {
         height: root.tab-height;
-        SectionHeading {
-            title: @tr("Output");
-            first: true;
-        }
-
         SettingRow {
             label: @tr("Output device");
             detail: root.output-detail;
@@ -744,17 +799,6 @@ export component SettingsDialog inherits Dialog {
                 opening => { root.list-output-devices(); }
                 picked(i) => { root.set-output-device(i); }
             }
-        }
-
-        ToggleRow {
-            label: @tr("Pause when unplugged");
-            detail: @tr("Pauses when the device playing is unplugged.");
-            checked: root.pause-on-unplug;
-            toggled(v) => { root.set-pause-on-unplug(v); }
-        }
-
-        SectionHeading {
-            title: @tr("Tone");
         }
 
         SettingRow {
@@ -838,30 +882,6 @@ export component SettingsDialog inherits Dialog {
 
     if root.tab == 2: Tab {
         height: root.tab-height;
-        SectionHeading {
-            title: @tr("Storage");
-            first: true;
-        }
-
-        SettingRow {
-            label: @tr("Audio cache");
-            detail: root.audio-cache-detail;
-            ChoiceButton {
-                text: root.audio-cache-sizes[root.audio-cache-size];
-                choices: root.audio-cache-sizes;
-                current: root.audio-cache-size;
-                menu-width: 120px;
-                picked(i) => { root.set-audio-cache(i); }
-            }
-
-            PillButton {
-                y: (parent.height - self.height) / 2;
-                text: @tr("Clear");
-                small: true;
-                clicked => { root.clear-audio-cache(); }
-            }
-        }
-
         SettingRow {
             label: @tr("Local files");
             detail: root.local-folders.length == 0
@@ -888,67 +908,31 @@ export component SettingsDialog inherits Dialog {
         }
 
         SectionHeading {
-            title: @tr("Blocking");
+            title: @tr("Storage");
         }
 
         SettingRow {
-            label: @tr("Explicit songs");
-            detail: @tr("Skip leaves songs YouTube marks explicit out of what plays unless you pick one yourself. Hide takes them off pages too.");
-            PillGroup {
+            label: @tr("Audio cache");
+            detail: root.audio-cache-detail;
+            ChoiceButton {
+                text: root.audio-cache-sizes[root.audio-cache-size];
+                choices: root.audio-cache-sizes;
+                current: root.audio-cache-size;
+                menu-width: 120px;
+                picked(i) => { root.set-audio-cache(i); }
+            }
+
+            PillButton {
                 y: (parent.height - self.height) / 2;
-                height: self.preferred-height;
-                labels: [@tr("Off"), @tr("Skip"), @tr("Hide")];
-                current: SettingsExtras.explicit-filter;
-                picked(i) => { SettingsExtras.set-explicit-filter(i); }
+                text: @tr("Clear");
+                small: true;
+                clicked => { root.clear-audio-cache(); }
             }
-        }
-
-        ToggleRow {
-            label: @tr("Block AI music");
-            detail: @tr("Experimental. Leaves out songs by artists on a community list.");
-            // Two-way, so a cancelled popup can put it back off.
-            checked <=> root.block-ai;
-            toggled(v) => {
-                if v {
-                    root.block-ai-open = true;
-                } else {
-                    root.set-block-ai(false);
-                }
-            }
-        }
-
-        SettingRow {
-            label: @tr("Blocked artists");
-            detail: root.blocked-artists.length == 0
-                ? @tr("Their songs are left out of what plays unless you pick one yourself. Block an artist from a song's or artist's menu.")
-                : @tr("Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back.");
-        }
-
-        if root.blocked-artists.length > 0: BlockedArtistList {
-            names: root.blocked-artists;
-            unblock(i) => { root.unblock-artist(i); }
-        }
-
-        SettingRow {
-            label: @tr("Blocked songs");
-            detail: SettingsExtras.blocked-songs.length == 0
-                ? @tr("They are left out of what plays unless you pick one yourself. Block a song from its menu.")
-                : @tr("They are left out of what plays unless you pick one yourself. Unblock one here to bring it back.");
-        }
-
-        if SettingsExtras.blocked-songs.length > 0: BlockedSongList {
-            songs: SettingsExtras.blocked-songs;
-            unblock(i) => { SettingsExtras.unblock-song(i); }
         }
     }
 
     if root.tab == 3: Tab {
         height: root.tab-height;
-        SectionHeading {
-            title: @tr("Look");
-            first: true;
-        }
-
         SettingRow {
             label: @tr("Theme");
             PillGroup {
@@ -1010,32 +994,27 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
-        SectionHeading {
-            title: @tr("App");
+        // Its one row needs an account.
+        if Api.signed-in: SectionHeading {
+            title: @tr("Player");
         }
 
-        SettingRow {
-            label: @tr("Language");
-            detail: root.language-choice == root.language-shown ? @tr("Lily's own words. Songs, artists and albums keep the names YouTube gives them.")
-                : @tr("Applies from Lily's next start.");
-            ChoiceButton {
-                text: root.languages[root.language-choice];
-                choices: root.languages;
-                current: root.language-choice;
-                menu-width: 180px;
-                picked(i) => { root.set-language(i); }
-            }
-        }
-
-        ToggleRow {
-            label: @tr("Close to the system tray");
-            detail: @tr("Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.");
-            checked: root.close-to-tray;
-            toggled(v) => { root.set-close-to-tray(v); }
+        if Api.signed-in: ToggleRow {
+            label: @tr("Like and dislike buttons");
+            detail: @tr("Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.");
+            checked: root.rating-buttons;
+            toggled(v) => { root.set-rating-buttons(v); }
         }
 
         SectionHeading {
             title: @tr("Browsing");
+        }
+
+        ToggleRow {
+            label: @tr("Albums first on artist pages");
+            detail: @tr("Artist pages show albums before songs.");
+            checked: root.albums-by-artist;
+            toggled(v) => { root.set-albums-by-artist(v); }
         }
 
         SettingRow {
@@ -1048,13 +1027,6 @@ export component SettingsDialog inherits Dialog {
                 current: SettingsExtras.library-layout;
                 picked(i) => { SettingsExtras.set-library-layout(i); }
             }
-        }
-
-        ToggleRow {
-            label: @tr("Albums first on artist pages");
-            detail: @tr("Artist pages show albums before songs.");
-            checked: root.albums-by-artist;
-            toggled(v) => { root.set-albums-by-artist(v); }
         }
 
         ToggleRow {
@@ -1085,15 +1057,34 @@ export component SettingsDialog inherits Dialog {
                 clicked => { SettingsExtras.open-locale-picker(true); }
             }
         }
+
+        SectionHeading {
+            title: @tr("App");
+        }
+
+        SettingRow {
+            label: @tr("Language");
+            detail: root.language-choice == root.language-shown ? @tr("Lily's own words. Songs, artists and albums keep the names YouTube gives them.")
+                : @tr("Applies from Lily's next start.");
+            ChoiceButton {
+                text: root.languages[root.language-choice];
+                choices: root.languages;
+                current: root.language-choice;
+                menu-width: 180px;
+                picked(i) => { root.set-language(i); }
+            }
+        }
+
+        ToggleRow {
+            label: @tr("Close to the system tray");
+            detail: @tr("Closing the window keeps the music playing, with Lily's icon in the system tray to bring it back or quit.");
+            checked: root.close-to-tray;
+            toggled(v) => { root.set-close-to-tray(v); }
+        }
     }
 
     if root.tab == 4: Tab {
         height: root.tab-height;
-        SectionHeading {
-            title: "YouTube Music";
-            first: true;
-        }
-
         SettingRow {
             label: Api.signed-in ? @tr("Signed in") : @tr("Not signed in");
             detail: Api.signed-in ? @tr("Your library and history come from your YouTube account.") : @tr("Sign in to see your library and history.");
@@ -1110,13 +1101,6 @@ export component SettingsDialog inherits Dialog {
                     }
                 }
             }
-        }
-
-        if Api.signed-in: ToggleRow {
-            label: @tr("Like and dislike buttons");
-            detail: @tr("Shows them beside the song playing. Liking adds a song to your Liked music; disliking steers your recommendations away from it.");
-            checked: root.rating-buttons;
-            toggled(v) => { root.set-rating-buttons(v); }
         }
 
         SectionHeading {
@@ -1243,13 +1227,9 @@ export component SettingsDialog inherits Dialog {
             checked: root.discord-hide-episodes;
             toggled(v) => { root.toggle-discord-hide-episodes(v); }
         }
-    }
 
-    if root.tab == 5: Tab {
-        height: root.tab-height;
         SectionHeading {
             title: @tr("Network");
-            first: true;
         }
 
         SettingRow {
@@ -1275,24 +1255,7 @@ export component SettingsDialog inherits Dialog {
         }
 
         SectionHeading {
-            title: @tr("Updates and backup");
-        }
-
-        SettingRow {
-            label: @tr("Updates");
-            detail: root.update-status;
-            if root.update-version != "" && !root.update-busy: PillButton {
-                y: (parent.height - self.height) / 2;
-                text: @tr("Update to {}", root.update-version);
-                primary: true;
-                small: true;
-                clicked => { root.install-update(); }
-            }
-            if root.update-version == "": Toggle {
-                y: (parent.height - self.height) / 2;
-                checked: root.check-updates;
-                toggled(v) => { root.set-check-updates(v); }
-            }
+            title: @tr("Backup");
         }
 
         SettingRow {
@@ -1314,7 +1277,24 @@ export component SettingsDialog inherits Dialog {
         }
 
         SectionHeading {
-            title: @tr("Troubleshooting");
+            title: @tr("About");
+        }
+
+        SettingRow {
+            label: @tr("Updates");
+            detail: root.update-status;
+            if root.update-version != "" && !root.update-busy: PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Update to {}", root.update-version);
+                primary: true;
+                small: true;
+                clicked => { root.install-update(); }
+            }
+            if root.update-version == "": Toggle {
+                y: (parent.height - self.height) / 2;
+                checked: root.check-updates;
+                toggled(v) => { root.set-check-updates(v); }
+            }
         }
 
         SettingRow {

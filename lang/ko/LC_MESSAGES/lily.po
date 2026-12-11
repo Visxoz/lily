@@ -1860,6 +1860,9 @@ msgstr "8월"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "비트 감지를 다시 다운로드할 때까지 Automix는 기본 내장 템포 분석 기능을 사용합니다."
 
+msgid "Backup"
+msgstr "백업"
+
 msgid "Beat detection"
 msgstr "비트 감지"
 
@@ -2027,9 +2030,6 @@ msgstr "들음"
 msgid "Listening clock"
 msgstr "감상 시간대"
 
-msgid "Look"
-msgstr "스타일"
-
 msgid "Mar"
 msgstr "3월"
 
@@ -2082,9 +2082,6 @@ msgstr "10월"
 msgid "Opening animations and title cards in episodes."
 msgstr "에피소드의 오프닝 애니메이션과 타이틀 카드입니다."
 
-msgid "Output"
-msgstr "출력"
-
 msgid "Outros"
 msgstr "아웃트로"
 
@@ -2094,8 +2091,14 @@ msgstr "팟캐스트 에피소드의 유료 광고입니다."
 msgid "Parts from SponsorBlock"
 msgstr "SponsorBlock 구간"
 
+msgid "Pausing"
+msgstr "일시 정지"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Spotify의 확장 스트리밍 기록 파일이나 JSON으로 저장한 Google Takeout의 watch-history.json 파일을 선택하십시오."
+
+msgid "Player"
+msgstr "플레이어"
 
 msgid "Playlists on this PC"
 msgstr "이 PC의 플레이리스트"
@@ -2195,9 +2198,6 @@ msgstr "스테레오"
 
 msgid "Storage"
 msgstr "저장 공간"
-
-msgid "Streaming"
-msgstr "스트리밍"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2303,17 +2303,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "목"
 
-msgid "Tone"
-msgstr "음색"
-
 msgid "Top artist of {}"
 msgstr "{}년 가장 많이 들은 아티스트"
 
 msgid "Transitions"
 msgstr "전환"
-
-msgid "Troubleshooting"
-msgstr "문제 해결"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2325,9 +2319,6 @@ msgstr "차단 해제"
 msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "플레이리스트 {n}개 업데이트됨"
-
-msgid "Updates and backup"
-msgstr "업데이트 및 백업"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "업로드했습니다. YouTube에서 처리가 끝나면 노래가 표시됩니다."

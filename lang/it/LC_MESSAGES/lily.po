@@ -1883,6 +1883,9 @@ msgstr "Ago"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "Automix tornerà a usare la propria analisi del tempo integrata finché non scarichi di nuovo il rilevamento del ritmo."
 
+msgid "Backup"
+msgstr "Backup"
+
 msgid "Beat detection"
 msgstr "Rilevamento del ritmo"
 
@@ -2051,9 +2054,6 @@ msgstr "Ascoltata"
 msgid "Listening clock"
 msgstr "Orologio d’ascolto"
 
-msgid "Look"
-msgstr "Stile"
-
 msgid "Mar"
 msgstr "Mar"
 
@@ -2106,9 +2106,6 @@ msgstr "Ott"
 msgid "Opening animations and title cards in episodes."
 msgstr "Animazioni iniziali e schermate del titolo nelle puntate."
 
-msgid "Output"
-msgstr "Output"
-
 msgid "Outros"
 msgstr "Outro"
 
@@ -2118,8 +2115,14 @@ msgstr "Promozioni a pagamento nelle puntate dei podcast."
 msgid "Parts from SponsorBlock"
 msgstr "Parti da SponsorBlock"
 
+msgid "Pausing"
+msgstr "Pausa"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Scegli i file della cronologia di streaming estesa di Spotify, oppure watch-history.json da un Google Takeout salvato in formato JSON."
+
+msgid "Player"
+msgstr "Player"
 
 msgid "Playlists on this PC"
 msgstr "Playlist su questo PC"
@@ -2221,9 +2224,6 @@ msgstr "Stereo"
 
 msgid "Storage"
 msgstr "Spazio"
-
-msgid "Streaming"
-msgstr "Streaming"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2329,17 +2329,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "G"
 
-msgid "Tone"
-msgstr "Tono"
-
 msgid "Top artist of {}"
 msgstr "Artista più ascoltato del {}"
 
 msgid "Transitions"
 msgstr "Transizioni"
-
-msgid "Troubleshooting"
-msgstr "Risoluzione dei problemi"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2352,9 +2346,6 @@ msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "Aggiornata {n} playlist"
 msgstr[1] "Aggiornate {n} playlist"
-
-msgid "Updates and backup"
-msgstr "Aggiornamenti e backup"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "Caricamento completato. I brani appaiono quando YouTube li ha elaborati."

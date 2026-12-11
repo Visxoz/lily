@@ -1906,6 +1906,9 @@ msgstr "Авг"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "Automix вернется к встроенному анализу темпа, пока вы снова не загрузите определение ритма."
 
+msgid "Backup"
+msgstr "Резервное копирование"
+
 msgid "Beat detection"
 msgstr "Определение ритма"
 
@@ -2075,9 +2078,6 @@ msgstr "Прослушано"
 msgid "Listening clock"
 msgstr "Прослушивание по часам"
 
-msgid "Look"
-msgstr "Внешний вид"
-
 msgid "Mar"
 msgstr "Мар"
 
@@ -2130,9 +2130,6 @@ msgstr "Окт"
 msgid "Opening animations and title cards in episodes."
 msgstr "Вступительные анимации и заставки с названием в выпусках."
 
-msgid "Output"
-msgstr "Вывод"
-
 msgid "Outros"
 msgstr "Концовки"
 
@@ -2142,8 +2139,14 @@ msgstr "Платная реклама в выпусках подкастов."
 msgid "Parts from SponsorBlock"
 msgstr "Фрагменты из SponsorBlock"
 
+msgid "Pausing"
+msgstr "Пауза"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Выберите файлы расширенной истории прослушивания Spotify или файл watch-history.json из архива Google Takeout в формате JSON."
+
+msgid "Player"
+msgstr "Плеер"
 
 msgid "Playlists on this PC"
 msgstr "Плейлисты на этом компьютере"
@@ -2247,9 +2250,6 @@ msgstr "Стерео"
 
 msgid "Storage"
 msgstr "Хранилище"
-
-msgid "Streaming"
-msgstr "Потоковое воспроизведение"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2355,17 +2355,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "Ч"
 
-msgid "Tone"
-msgstr "Звучание"
-
 msgid "Top artist of {}"
 msgstr "Топ-артист {} года"
 
 msgid "Transitions"
 msgstr "Переходы"
-
-msgid "Troubleshooting"
-msgstr "Устранение неполадок"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2379,9 +2373,6 @@ msgid_plural "Updated {n} playlists"
 msgstr[0] "Обновлен {n} плейлист"
 msgstr[1] "Обновлено {n} плейлиста"
 msgstr[2] "Обновлено {n} плейлистов"
-
-msgid "Updates and backup"
-msgstr "Обновления и резервная копия"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "Загружено. Песни появятся, когда YouTube их обработает."

@@ -1860,6 +1860,9 @@ msgstr "8月"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "ビート検出をもう一度ダウンロードするまで、Automixは内蔵のテンポ解析を使用します。"
 
+msgid "Backup"
+msgstr "バックアップ"
+
 msgid "Beat detection"
 msgstr "ビート検出"
 
@@ -2027,9 +2030,6 @@ msgstr "再生済み"
 msgid "Listening clock"
 msgstr "時間帯別の再生"
 
-msgid "Look"
-msgstr "見た目"
-
 msgid "Mar"
 msgstr "3月"
 
@@ -2082,9 +2082,6 @@ msgstr "10月"
 msgid "Opening animations and title cards in episodes."
 msgstr "エピソードのオープニングアニメーションやタイトルカードです。"
 
-msgid "Output"
-msgstr "出力"
-
 msgid "Outros"
 msgstr "アウトロ"
 
@@ -2094,8 +2091,14 @@ msgstr "ポッドキャストのエピソード内の有料プロモーション
 msgid "Parts from SponsorBlock"
 msgstr "SponsorBlockの区間"
 
+msgid "Pausing"
+msgstr "一時停止"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Spotifyの拡張ストリーミング履歴のファイル、またはJSON形式で保存したGoogle Takeoutのwatch-history.jsonを選択してください。"
+
+msgid "Player"
+msgstr "プレーヤー"
 
 msgid "Playlists on this PC"
 msgstr "このPCのプレイリスト"
@@ -2195,9 +2198,6 @@ msgstr "ステレオ"
 
 msgid "Storage"
 msgstr "ストレージ"
-
-msgid "Streaming"
-msgstr "ストリーミング"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2303,17 +2303,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "木"
 
-msgid "Tone"
-msgstr "トーン"
-
 msgid "Top artist of {}"
 msgstr "トップアーティスト（{}）"
 
 msgid "Transitions"
 msgstr "曲のつなぎ"
-
-msgid "Troubleshooting"
-msgstr "トラブルシューティング"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2325,9 +2319,6 @@ msgstr "ブロックを解除"
 msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "{n}個のプレイリストを更新しました"
-
-msgid "Updates and backup"
-msgstr "アップデートとバックアップ"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "アップロードしました。YouTubeでの処理が終わると曲が表示されます。"

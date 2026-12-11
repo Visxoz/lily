@@ -1883,6 +1883,9 @@ msgstr "Ağu"
 msgid "Automix will fall back to its built-in tempo analysis until you download beat detection again."
 msgstr "Ritim algılamayı tekrar indirene kadar Otomatik miks, yerleşik tempo analizine geri döner."
 
+msgid "Backup"
+msgstr "Yedekleme"
+
 msgid "Beat detection"
 msgstr "Ritim algılama"
 
@@ -2051,9 +2054,6 @@ msgstr "Dinlendi"
 msgid "Listening clock"
 msgstr "Dinleme Saati"
 
-msgid "Look"
-msgstr "Stil"
-
 msgid "Mar"
 msgstr "Mar"
 
@@ -2106,9 +2106,6 @@ msgstr "Eki"
 msgid "Opening animations and title cards in episodes."
 msgstr "Bölümlerdeki açılış animasyonları ve başlık kartları."
 
-msgid "Output"
-msgstr "Çıkış"
-
 msgid "Outros"
 msgstr "Bitişler"
 
@@ -2118,8 +2115,14 @@ msgstr "Podcast bölümlerindeki ücretli tanıtımlar."
 msgid "Parts from SponsorBlock"
 msgstr "SponsorBlock Kısımları"
 
+msgid "Pausing"
+msgstr "Duraklatma"
+
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
 msgstr "Spotify’ın genişletilmiş akış geçmişi dosyalarını ya da JSON olarak kaydedilmiş bir Google Takeout’taki watch-history.json dosyasını seçin."
+
+msgid "Player"
+msgstr "Oynatıcı"
 
 msgid "Playlists on this PC"
 msgstr "Bu bilgisayardaki oynatma listeleri"
@@ -2221,9 +2224,6 @@ msgstr "Stereo"
 
 msgid "Storage"
 msgstr "Saklama Alanı"
-
-msgid "Streaming"
-msgstr "Akış"
 
 msgctxt "Sunday"
 msgid "S"
@@ -2329,17 +2329,11 @@ msgctxt "Thursday"
 msgid "T"
 msgstr "P"
 
-msgid "Tone"
-msgstr "Ton"
-
 msgid "Top artist of {}"
 msgstr "{} yılında en çok dinlediğiniz sanatçı"
 
 msgid "Transitions"
 msgstr "Geçişler"
-
-msgid "Troubleshooting"
-msgstr "Sorun giderme"
 
 msgctxt "Tuesday"
 msgid "T"
@@ -2352,9 +2346,6 @@ msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] "{n} oynatma listesi güncellendi"
 msgstr[1] "{n} oynatma listesi güncellendi"
-
-msgid "Updates and backup"
-msgstr "Güncellemeler ve yedekleme"
 
 msgid "Uploaded. Songs show up once YouTube has processed them."
 msgstr "Yüklendi. Parçalar, YouTube onları işledikten sonra görünür."

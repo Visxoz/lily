@@ -2501,6 +2501,10 @@ msgid "Automix will fall back to its built-in tempo analysis until you download 
 msgstr ""
 
 #: ui/dialogs/settings.slint
+msgid "Backup"
+msgstr ""
+
+#: ui/dialogs/settings.slint
 msgid "Beat detection"
 msgstr ""
 
@@ -2723,10 +2727,6 @@ msgstr ""
 msgid "Listening clock"
 msgstr ""
 
-#: ui/dialogs/settings.slint
-msgid "Look"
-msgstr ""
-
 #: src/app/library/replay.rs
 msgid "Mar"
 msgstr ""
@@ -2797,10 +2797,6 @@ msgid "Opening animations and title cards in episodes."
 msgstr ""
 
 #: ui/dialogs/settings.slint
-msgid "Output"
-msgstr ""
-
-#: ui/dialogs/settings.slint
 msgid "Outros"
 msgstr ""
 
@@ -2812,8 +2808,16 @@ msgstr ""
 msgid "Parts from SponsorBlock"
 msgstr ""
 
+#: ui/dialogs/settings.slint
+msgid "Pausing"
+msgstr ""
+
 #: ui/dialogs/history-import.slint
 msgid "Pick the files of Spotify's extended streaming history, or watch-history.json from a Google Takeout saved as JSON."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Player"
 msgstr ""
 
 #: src/app/library/local_library.rs
@@ -2947,10 +2951,6 @@ msgstr ""
 
 #: ui/dialogs/settings.slint
 msgid "Storage"
-msgstr ""
-
-#: ui/dialogs/settings.slint
-msgid "Streaming"
 msgstr ""
 
 #: ui/page/replay.slint
@@ -3091,20 +3091,12 @@ msgctxt "Thursday"
 msgid "T"
 msgstr ""
 
-#: ui/dialogs/settings.slint
-msgid "Tone"
-msgstr ""
-
 #: src/app/library/replay.rs
 msgid "Top artist of {}"
 msgstr ""
 
 #: ui/dialogs/settings.slint
 msgid "Transitions"
-msgstr ""
-
-#: ui/dialogs/settings.slint
-msgid "Troubleshooting"
 msgstr ""
 
 #: ui/page/replay.slint
@@ -3121,10 +3113,6 @@ msgid "Updated {n} playlist"
 msgid_plural "Updated {n} playlists"
 msgstr[0] ""
 msgstr[1] ""
-
-#: ui/dialogs/settings.slint
-msgid "Updates and backup"
-msgstr ""
 
 #: src/app/library/uploads.rs
 msgid "Uploaded. Songs show up once YouTube has processed them."
