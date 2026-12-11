@@ -1066,7 +1066,7 @@ export component SettingsDialog inherits Dialog {
             label: @tr("Accent colour");
             detail: root.accents[root.accent-choice].artwork ? @tr("Follows the artwork of the song playing.") : root.accents[root.accent-choice].name;
             HorizontalLayout {
-                alignment: center;
+                alignment: end;
                 spacing: 2px;
                 for accent[i] in root.accents: Swatch {
                     y: (parent.height - self.height) / 2;
