@@ -912,10 +912,10 @@ index 0000000..3dd4a83
 +}
 diff --git b/d3d12_surface.rs b/d3d12_surface.rs
 new file mode 100644
-index 0000000..237cb11
+index 0000000..f78194d
 --- /dev/null
 +++ b/d3d12_surface.rs
-@@ -0,0 +1,545 @@
+@@ -0,0 +1,544 @@
 +use std::cell::{Cell, RefCell};
 +use std::ffi::c_void;
 +use std::rc::Rc;
@@ -1275,7 +1275,6 @@ index 0000000..237cb11
 +        options.glyph_cache_texture_maximum_bytes = 4 * 1024 * 1024;
 +        options.allow_multiple_glyph_cache_textures = Enable::Yes;
 +        options.internal_multisample_count = 0;
-+        options.reduced_shader_variations = true;
 +        options.runtime_program_cache_size = 256;
 +        options.suppress_mipmap_support = true;
 +        options.reduce_ops_task_splitting = Enable::Yes;
