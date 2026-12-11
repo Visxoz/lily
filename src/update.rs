@@ -5,7 +5,7 @@
 use std::{
     fs,
     future::Future,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -54,6 +54,9 @@ struct Release {
     #[serde(default)]
     prerelease: bool,
     assets: Vec<Asset>,
+    /// The release notes, in Markdown.
+    #[serde(default)]
+    body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,13 +77,46 @@ impl CachedRelease {
 #[derive(Debug, Clone)]
 pub struct Update {
     pub version: String,
+    /// Its release notes, in Markdown.
+    pub notes: String,
     kind: Kind,
     asset: Asset,
     sums: Asset,
 }
 
-/// The command that takes over once the app has closed.
-static PENDING: Mutex<Option<Command>> = Mutex::new(None);
+impl Update {
+    /// Whether it's an installer, which can wait in the data folder until quit.
+    pub fn stages_quietly(&self) -> bool {
+        self.kind == Kind::Installed
+    }
+}
+
+/// A download that matched its checksum, and the hash it must still match.
+#[derive(Debug, Clone)]
+pub struct Staged {
+    path: PathBuf,
+    sha256: String,
+}
+
+impl Staged {
+    /// Hashes the file again, deleting it on a mismatch.
+    fn verified(&self) -> bool {
+        let fine = file_sha256(&self.path).is_ok_and(|hash| hash == self.sha256);
+        if !fine {
+            let _ = fs::remove_file(&self.path);
+        }
+        fine
+    }
+}
+
+/// What takes over once the app has closed, and the installer it runs, which
+/// is checked again first.
+struct Pending {
+    command: Command,
+    installer: Option<Staged>,
+}
+
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
 // Owned short-lived client so rare update checks don't pin an idle pool forever.
 fn client() -> reqwest::Client {
@@ -119,6 +155,40 @@ fn version(text: &str) -> Option<(u64, u64, u64)> {
 
 fn cache_path() -> PathBuf {
     data_dir().join("app-release.json")
+}
+
+fn staged_dir() -> PathBuf {
+    data_dir().join("update")
+}
+
+const STAGED_PREFIX: &str = "lily-";
+const STAGED_SUFFIX: &str = "-setup.exe";
+
+/// Deletes staged installers `keep` turns down, and any not newer than this build.
+fn sweep_staged(dir: &Path, keep: impl Fn((u64, u64, u64)) -> bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let current = version(CURRENT);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let staged = name.to_str().and_then(|name| {
+            version(
+                name.strip_prefix(STAGED_PREFIX)?
+                    .strip_suffix(STAGED_SUFFIX)?,
+            )
+        });
+        if !staged.is_some_and(|v| Some(v) > current && keep(v)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// This build's release notes, from the release cached when it was found.
+pub fn installed_notes() -> Option<String> {
+    let release = load_cached(&cache_path())?.release?;
+    (version(&release.tag_name) == version(CURRENT) && !release.body.trim().is_empty())
+        .then_some(release.body)
 }
 
 fn unix_now() -> u64 {
@@ -225,7 +295,7 @@ pub async fn check() -> Result<Option<Update>, String> {
 pub async fn check_with(force: bool) -> Result<Option<Update>, String> {
     let path = cache_path();
     let metered = crate::platform::network::metered();
-    check_in(
+    let found = check_in(
         &path,
         force,
         metered,
@@ -241,7 +311,14 @@ pub async fn check_with(force: bool) -> Result<Option<Update>, String> {
                 .map_err(|e| format!("could not check for updates: {e}"))
         },
     )
-    .await
+    .await?;
+    // A staged installer for anything but the newest is no use now.
+    let newest = found.as_ref().and_then(|update| version(&update.version));
+    let _ = tokio::task::spawn_blocking(move || {
+        sweep_staged(&staged_dir(), |staged| Some(staged) == newest);
+    })
+    .await;
+    Ok(found)
 }
 
 fn newer(release: Release, current: &str, kind: Kind) -> Result<Option<Update>, String> {
@@ -276,6 +353,7 @@ fn newer(release: Release, current: &str, kind: Kind) -> Result<Option<Update>, 
     let sums = find(&|name| name == SUMS).ok_or("the release has no checksums")?;
     Ok(Some(Update {
         version: format!("{}.{}.{}", latest.0, latest.1, latest.2),
+        notes: release.body,
         kind,
         asset,
         sums,
@@ -283,10 +361,13 @@ fn newer(release: Release, current: &str, kind: Kind) -> Result<Option<Update>, 
 }
 
 /// Where the download goes: beside the exe for a portable copy, so it can
-/// be renamed into place, or the temp folder for an installer.
+/// be renamed into place, or named by version in the data folder for an
+/// installer, which may wait there until quit.
 fn download_path(update: &Update) -> Result<PathBuf, String> {
     match update.kind {
-        Kind::Installed => Ok(std::env::temp_dir().join(&update.asset.name)),
+        Kind::Installed => {
+            Ok(staged_dir().join(format!("{STAGED_PREFIX}{}{STAGED_SUFFIX}", update.version)))
+        }
         Kind::Portable => {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             Ok(exe.with_extension("exe.new"))
@@ -301,8 +382,15 @@ fn expected_hash(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-/// `progress` gets the fraction done.
-pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf, String> {
+fn file_sha256(path: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// `progress` gets the fraction done. An installer an earlier run staged is
+/// kept if it still matches.
+pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<Staged, String> {
     let fail = |e: reqwest::Error| format!("the download failed: {e}");
     let http = client();
     let sums = crate::http::text(
@@ -310,10 +398,22 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf
         "the download failed",
     )
     .await?;
-    let expected =
-        expected_hash(&sums, &update.asset.name).ok_or("the release has no checksum for it")?;
+    let staged = Staged {
+        path: download_path(update)?,
+        sha256: expected_hash(&sums, &update.asset.name)
+            .ok_or("the release has no checksum for it")?,
+    };
+    if update.kind == Kind::Installed {
+        let earlier = staged.clone();
+        if tokio::task::spawn_blocking(move || earlier.verified())
+            .await
+            .unwrap_or(false)
+        {
+            return Ok(staged);
+        }
+    }
 
-    let path = download_path(update)?;
+    let path = staged.path.clone();
     let mut response = http
         .get(&update.asset.browser_download_url)
         .send()
@@ -325,6 +425,9 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf
     let writer = tokio::task::spawn_blocking({
         let path = path.clone();
         move || -> std::io::Result<String> {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
             let mut file = fs::File::create(&path)?;
             let mut hasher = Sha256::new();
             while let Some(chunk) = rx.blocking_recv() {
@@ -358,7 +461,7 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf
         .unwrap_or_else(|e| Err(e.into()))
         .map_err(|e| format!("could not save the update: {e}"));
     let checked = streamed.and_then(|done| {
-        (written? == expected && done == size)
+        (written? == staged.sha256 && done == size)
             .then_some(())
             .ok_or_else(mismatch)
     });
@@ -366,20 +469,23 @@ pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<PathBuf
         let _ = fs::remove_file(&path);
         return Err(e);
     }
-    Ok(path)
+    Ok(staged)
 }
 
-pub fn stage(update: &Update, downloaded: PathBuf) -> Result<(), String> {
-    let command = match update.kind {
+/// Sets the update to take over on exit; `relaunch` opens the new version
+/// once an installer is done, as a portable copy always does.
+pub fn stage(update: &Update, staged: Staged, relaunch: bool) -> Result<(), String> {
+    let pending = match update.kind {
         Kind::Installed => {
-            let mut command = Command::new(&downloaded);
-            command.args([
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-                "/relaunch=1",
-            ]);
-            command
+            let mut command = Command::new(&staged.path);
+            command.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]);
+            if relaunch {
+                command.arg("/relaunch=1");
+            }
+            Pending {
+                command,
+                installer: Some(staged),
+            }
         }
         Kind::Portable => {
             // A running exe can be renamed, though not overwritten.
@@ -387,32 +493,53 @@ pub fn stage(update: &Update, downloaded: PathBuf) -> Result<(), String> {
             let old = exe.with_extension("exe.old");
             let _ = fs::remove_file(&old);
             fs::rename(&exe, &old).map_err(|e| format!("could not replace the app: {e}"))?;
-            if let Err(e) = fs::rename(&downloaded, &exe) {
+            if let Err(e) = fs::rename(&staged.path, &exe) {
                 let _ = fs::rename(&old, &exe);
                 return Err(format!("could not replace the app: {e}"));
             }
-            Command::new(&exe)
+            Pending {
+                command: Command::new(&exe),
+                installer: None,
+            }
         }
     };
-    *PENDING.lock().unwrap() = Some(command);
+    *PENDING.lock().unwrap() = Some(pending);
     Ok(())
 }
 
 /// Starts a staged update. Called as the app exits, after it has let go of
 /// its single-instance lock, which the new copy needs.
 pub fn launch_pending() {
-    if let Some(mut command) = PENDING.lock().unwrap().take()
-        && let Err(e) = command.spawn()
-    {
+    let Some(Pending {
+        mut command,
+        installer,
+    }) = PENDING.lock().unwrap().take()
+    else {
+        return;
+    };
+    // It sat on disk since it was checked, so it's checked again.
+    if installer.is_some_and(|staged| !staged.verified()) {
+        log::warn!("the staged update no longer matched its checksum");
+        return;
+    }
+    if let Err(e) = command.spawn() {
         log::warn!("could not start the update: {e}");
     }
 }
 
-/// Removes the exe a portable update replaced.
+/// Keeps a staged update from starting, as Windows is ending the session and
+/// would cut an install short.
+pub fn cancel_pending() {
+    PENDING.lock().unwrap().take();
+}
+
+/// Removes the exe a portable update replaced, and staged installers this
+/// build has made old.
 pub fn clean_up() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = fs::remove_file(exe.with_extension("exe.old"));
     }
+    sweep_staged(&staged_dir(), |_| true);
 }
 
 #[cfg(test)]
@@ -432,6 +559,7 @@ mod tests {
                     size: 1,
                 })
                 .collect(),
+            body: "## Notes".into(),
         }
     }
 
@@ -466,6 +594,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(update.version, "0.2.0");
+        assert_eq!(update.notes, "## Notes");
         assert_eq!(update.asset.name, "lily_0.2.0_x64-portable.exe");
         let mut draft = release("v0.2.0", ASSETS);
         draft.prerelease = true;
@@ -502,6 +631,54 @@ mod tests {
             Some("def456")
         );
         assert_eq!(expected_hash(sums, "other.exe"), None);
+    }
+
+    #[test]
+    fn keeps_only_the_newest_staged_installer() {
+        let dir = std::env::temp_dir().join(format!("lily-upd-staged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let newer = |minor: u64| format!("{STAGED_PREFIX}9999.{minor}.0{STAGED_SUFFIX}");
+        for name in [
+            newer(1),
+            newer(2),
+            format!("{STAGED_PREFIX}{CURRENT}{STAGED_SUFFIX}"),
+            "stray.exe".into(),
+        ] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        let left = || {
+            let mut names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        sweep_staged(&dir, |_| true);
+        assert_eq!(left(), [newer(1), newer(2)], "this build's and strays go");
+        sweep_staged(&dir, |v| v == (9999, 2, 0));
+        assert_eq!(left(), [newer(2)]);
+        sweep_staged(&dir, |_| false);
+        assert!(left().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runs_no_installer_that_changed() {
+        let dir = std::env::temp_dir().join(format!("lily-upd-verify-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("setup.exe");
+        fs::write(&path, b"lily").unwrap();
+        let staged = Staged {
+            sha256: file_sha256(&path).unwrap(),
+            path: path.clone(),
+        };
+        assert!(staged.verified());
+        fs::write(&path, b"evil").unwrap();
+        assert!(!staged.verified());
+        assert!(!path.exists(), "a mismatch is deleted");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

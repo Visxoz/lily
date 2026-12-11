@@ -26,6 +26,7 @@ mod platform;
 mod presence;
 mod proto;
 mod queue;
+mod release_notes;
 mod scrobbling;
 mod self_test;
 mod settings;
@@ -274,7 +275,6 @@ fn main() {
     let Some(instance) = platform::single_instance::acquire(WINDOW_CLASS, &arguments) else {
         return;
     };
-    update::clean_up();
     settings::move_data_dir();
     let _ = std::fs::create_dir_all(settings::data_dir());
     logger::open_file();
@@ -300,6 +300,7 @@ fn main() {
     audio_cache::set_budget(settings::mb_bytes(settings.audio_cache_mb));
     // Run every startup cache sweep sequentially on one blocking thread.
     runtime.spawn_blocking(|| {
+        update::clean_up();
         images::prune_disk();
         settings::sweep_pages();
         lyrics_cache::sweep();

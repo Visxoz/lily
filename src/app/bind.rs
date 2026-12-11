@@ -7,7 +7,7 @@ use crate::{
     AboutTextState, Api as ApiGlobal, AppWindow, ConfirmDedupState, CreditsDialogState,
     FolderDialogState, HistoryImport, LocalMatchState, LocalePicker, LyricShare, LyricsExtras,
     PageSelection, PlaylistImport, PlaylistPickerExtras, ReplayExtras, ReplayStory, SelfTest,
-    SettingsExtras, UploadBanner, VersionsDialogState,
+    SettingsExtras, UploadBanner, VersionsDialogState, WhatsNew,
     api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -363,6 +363,9 @@ impl App {
         on!(prefs.on_remove_beat_model, |app| app.remove_beat_model());
         on!(prefs.on_set_skip_silence, |app, on| app
             .set_skip_silence(on));
+        on!(prefs.on_set_auto_download_updates, |app, on| app
+            .set_auto_download_updates(on));
+        on!(prefs.on_show_update_notes, |app| app.show_update_notes());
         on!(prefs.on_set_sponsor_block, |app, index, on| {
             if let Some(&category) = SegmentCategory::ALL.get(index as usize) {
                 app.set_sponsor_block(category, on);
@@ -655,6 +658,15 @@ impl App {
         let about = ui.global::<AboutTextState>();
         on!(about.on_copy, |app| app.copy_about_text());
         on!(about.on_close, |app| app.close_about_text());
+
+        let notes = ui.global::<WhatsNew>();
+        on!(notes.on_close, |app| app.close_notes());
+        // The parser only writes web links, and this checks again.
+        notes.on_open_link(|url| {
+            if let Ok(url) = url::Url::parse(&url) {
+                crate::http::open_in_browser(&url);
+            }
+        });
 
         let dedup = ui.global::<ConfirmDedupState>();
         on!(dedup.on_confirm, |app| app.confirm_dedup());

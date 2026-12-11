@@ -129,7 +129,11 @@ impl App {
                 let volume = self.state.borrow().settings.volume + step;
                 self.set_volume(volume.clamp(0.0, 1.0));
             }
-            Action::Quit | Action::EndSession => self.quit(),
+            Action::Quit => self.quit(),
+            Action::EndSession => {
+                crate::update::cancel_pending();
+                self.quit();
+            }
             Action::SettingChanged => self.follow_system_look(),
             Action::PowerChanged => self.power_changed(),
         }
@@ -144,10 +148,12 @@ impl App {
             self.stop_motion();
             self.forget_guess();
             self.cancel_prefetches(None);
+            self.stop_quiet_download();
         } else {
             self.refresh_motion();
             self.prefetch_sung();
             self.load_replays();
+            self.download_update_quietly();
         }
     }
 

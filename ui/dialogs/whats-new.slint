@@ -1,0 +1,69 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { Dialog } from "dialog.slint";
+
+/// A heading from a release's notes and the text under it.
+export struct NoteSection {
+    heading: string,
+    body: styled-text,
+}
+
+export global WhatsNew {
+    in-out property <bool> open;
+    in property <string> version;
+    in property <[NoteSection]> sections;
+    callback open-link(url: string);
+    callback close();
+}
+
+/// A release's notes, from the update row or once after an update.
+export component WhatsNewDialog inherits Dialog {
+    title: @tr("What's new in Lily {}", WhatsNew.version);
+    dialog-width: 540px;
+    open: WhatsNew.open;
+    close => { WhatsNew.close(); }
+
+    box := Rectangle {
+        height: min(400px, notes.preferred-height);
+        ScrollView {
+            width: box.width + 14px;
+            height: box.height;
+            content-width: self.visible-width;
+            content-height: notes.preferred-height;
+            notes := VerticalLayout {
+                width: box.width;
+                spacing: 16px;
+                alignment: start;
+                for section in WhatsNew.sections: VerticalLayout {
+                    spacing: 6px;
+                    if section.heading != "": Text {
+                        text: section.heading;
+                        font-size: 17px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+
+                    StyledText {
+                        text: section.body;
+                        default-font-size: 14px;
+                        default-color: Theme.text-secondary;
+                        link-color: Theme.accent;
+                        link-clicked(url) => { WhatsNew.open-link(url); }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        PillButton {
+            text: @tr("Close");
+            primary: true;
+            small: true;
+            clicked => { WhatsNew.close(); }
+        }
+    }
+}

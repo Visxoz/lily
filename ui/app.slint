@@ -15,6 +15,7 @@ import { SelfTest, SelfTestDialog, SelfTestRow } from "dialogs/self-test.slint";
 import { AnimatedArtDialog, BlockAiDialog, BlockedSongItem, HotkeyRow, RemoveBeatModelDialog, SettingsDialog, SettingsExtras } from "dialogs/settings.slint";
 import { SignInDialog } from "dialogs/sign-in.slint";
 import { VersionsDialog } from "dialogs/versions.slint";
+import { NoteSection, WhatsNew, WhatsNewDialog } from "dialogs/whats-new.slint";
 import { LyricLine, LyricsClock, LyricsExtras, LyricWord } from "panel/lyrics.slint";
 import { Drag } from "panel/queue.slint";
 import { SidePanel } from "panel/side-panel.slint";
@@ -59,6 +60,8 @@ export {
     UploadBanner,
     VersionChoice,
     VersionsDialogState,
+    WhatsNew,
+    NoteSection,
     Drag,
     HistoryImport,
     LocaleOption,
@@ -542,7 +545,7 @@ export component AppWindow inherits Window {
     changed light => { Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark; }
     changed spotify-signed-in => { Api.spotify-signed-in = root.spotify-signed-in; }
 
-    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.block-ai-open || root.animated-art-open || root.remove-beat-model-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open;
+    property <bool> dialog-open: root.settings-open || root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.block-ai-open || root.animated-art-open || root.remove-beat-model-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open || WhatsNew.open;
 
     function toggle-sidebar() {
         root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -630,6 +633,9 @@ export component AppWindow inherits Window {
     }
     about-text-linger := Linger {
         open: AboutTextState.open;
+    }
+    whats-new-linger := Linger {
+        open: WhatsNew.open;
     }
     update-linger := Linger {
         open: root.update-prompt;
@@ -757,6 +763,9 @@ export component AppWindow inherits Window {
                 }
                 if AboutTextState.open {
                     AboutTextState.close();
+                }
+                if WhatsNew.open {
+                    WhatsNew.close();
                 }
                 if ConfirmDedupState.open {
                     ConfirmDedupState.close();
@@ -1252,6 +1261,8 @@ export component AppWindow inherits Window {
         if folder-linger.shown: FolderDialog { }
 
         if about-text-linger.shown: AboutTextDialog { }
+
+        if whats-new-linger.shown: WhatsNewDialog { }
 
         if confirm-dedup-linger.shown: ConfirmDialog {
             asking <=> ConfirmDedupState.open;

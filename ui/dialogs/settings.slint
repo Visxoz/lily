@@ -52,6 +52,9 @@ export global SettingsExtras {
     in property <[HotkeyRow]> hotkeys;
     /// The row recording keys, or -1.
     in property <int> hotkey-capturing: -1;
+    in property <bool> auto-download-updates;
+    /// The found update has release notes to show.
+    in property <bool> update-notes;
 
     callback install-beat-model();
     callback cancel-beat-model-install();
@@ -72,6 +75,8 @@ export global SettingsExtras {
     /// -1 stops recording.
     callback capture-hotkey(index: int);
     callback set-hotkey(index: int, on: bool);
+    callback set-auto-download-updates(value: bool);
+    callback show-update-notes();
 }
 
 component Swatch inherits Rectangle {
@@ -1400,6 +1405,12 @@ export component SettingsDialog inherits Dialog {
         SettingRow {
             label: @tr("Updates");
             detail: root.update-status;
+            if root.update-version != "" && SettingsExtras.update-notes: PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("What's new");
+                small: true;
+                clicked => { SettingsExtras.show-update-notes(); }
+            }
             if root.update-version != "" && !root.update-busy: PillButton {
                 y: (parent.height - self.height) / 2;
                 text: @tr("Update to {}", root.update-version);
@@ -1412,6 +1423,13 @@ export component SettingsDialog inherits Dialog {
                 checked: root.check-updates;
                 toggled(v) => { root.set-check-updates(v); }
             }
+        }
+
+        ToggleRow {
+            label: @tr("Download updates automatically");
+            detail: @tr("Gets a new version in the background and installs it when you quit Lily. Not on a metered connection or in Battery Saver.");
+            checked: SettingsExtras.auto-download-updates;
+            toggled(v) => { SettingsExtras.set-auto-download-updates(v); }
         }
 
         SettingRow {

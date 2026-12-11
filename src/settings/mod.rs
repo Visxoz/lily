@@ -668,6 +668,10 @@ pub struct Settings {
     #[serde(serialize_with = "write_hotkeys", deserialize_with = "read_hotkeys")]
     pub hotkeys: Hotkeys,
     pub check_updates: bool,
+    /// Downloads a found update in the background and installs it on quit.
+    pub auto_download_updates: bool,
+    /// The version that last ran, so the first run after an update shows its notes.
+    pub last_version: String,
     pub equaliser: bool,
     /// Each band's gain in dB, kept while the equaliser is off.
     #[serde(deserialize_with = "equaliser_gains")]
@@ -1066,6 +1070,8 @@ impl Default for Settings {
             close_to_tray: true,
             hotkeys: Hotkeys::default(),
             check_updates: true,
+            auto_download_updates: true,
+            last_version: String::new(),
             equaliser: false,
             equaliser_gains: Default::default(),
             equaliser_presets: Vec::new(),
@@ -1229,6 +1235,7 @@ impl Settings {
         backup.output_device.clone_from(&self.output_device);
         backup.headphones.clone_from(&self.headphones);
         backup.account_photo.clone_from(&self.account_photo);
+        backup.last_version.clone_from(&self.last_version);
         // The run's AI music list.
         backup
             .blocked_artists

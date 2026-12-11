@@ -189,6 +189,10 @@ pub struct App {
     /// In-flight animated artwork lookup aborted on hide, skip, or stop.
     motion_fetch: Cell<Option<AbortHandle>>,
     update: RefCell<Option<update::Update>>,
+    /// The found update's verified installer, waiting for quit.
+    update_staged: RefCell<Option<update::Staged>>,
+    /// The installer download under way, aborted when Battery Saver comes on.
+    update_download: RefCell<Option<AbortHandle>>,
     update_timer: Timer,
     cookie_timer: Timer,
     /// Fetches the AI music list again once a day, or after a failure.
@@ -501,6 +505,8 @@ impl App {
             motion_delay_timer: Timer::default(),
             motion_fetch: Cell::new(None),
             update: RefCell::new(None),
+            update_staged: RefCell::new(None),
+            update_download: RefCell::new(None),
             update_timer: Timer::default(),
             cookie_timer: Timer::default(),
             ai_artists_timer: Timer::default(),
@@ -1049,6 +1055,7 @@ impl App {
         self.arm_idle_trim();
         // Once at startup, then again on their timers for a copy left running.
         let weak = Rc::downgrade(self);
+        self.show_notes_once_updated();
         Timer::single_shot(AFTER_STARTUP, move || {
             if let Some(app) = weak.upgrade() {
                 app.check_for_update();
