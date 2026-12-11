@@ -380,9 +380,15 @@ msgstr "Quantità di riverbero"
 msgid "{}%"
 msgstr "{}%"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "Leggero"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "Medio"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "Forte"
 

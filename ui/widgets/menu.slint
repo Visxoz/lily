@@ -88,9 +88,8 @@ export component LibraryEntry inherits VerticalLayout {
     }
 }
 
-/// A song menu's YouTube entries: rating the song, saving it to the library
-/// or a playlist, and pinning it to Library. Its menu asks
-/// `Api.ask-song-library` as it opens.
+/// A song menu's YouTube entries: rating, saving to the library or a playlist,
+/// and pinning to Library. Its menu asks `Api.ask-song-library` as it opens.
 export component SongAccountEntries inherits VerticalLayout {
     in property <string> song;
     /// `Api.rating-of`'s for the song.

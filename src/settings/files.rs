@@ -272,7 +272,7 @@ pub fn prune(
     remove: impl Fn(&Path) -> bool,
     counts: impl Fn(&Path) -> bool,
 ) {
-    let mut files = scan(dir, counts);
+    let mut files: Vec<_> = scan(dir, counts).collect();
     files.sort_unstable_by_key(|(modified, ..)| *modified);
     let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
     let now = SystemTime::now();
@@ -291,7 +291,7 @@ pub fn prune(
 
 /// Deletes all but the newest `max` files in `dir` that `counts` takes.
 pub fn prune_count(dir: &Path, max: usize, counts: impl Fn(&Path) -> bool) {
-    let mut files = scan(dir, counts);
+    let mut files: Vec<_> = scan(dir, counts).collect();
     if files.len() <= max {
         return;
     }
@@ -304,24 +304,23 @@ pub fn prune_count(dir: &Path, max: usize, counts: impl Fn(&Path) -> bool) {
 
 /// The bytes the files in `dir` that `counts` takes hold. Blocking.
 pub fn size(dir: &Path, counts: impl Fn(&Path) -> bool) -> u64 {
-    scan(dir, counts).iter().map(|(_, size, _)| size).sum()
+    scan(dir, counts).map(|(_, size, _)| size).sum()
 }
 
-fn scan(dir: &Path, counts: impl Fn(&Path) -> bool) -> Vec<(SystemTime, u64, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let path = e.path();
-            if !counts(&path) {
-                return None;
-            }
-            let meta = e.metadata().ok()?;
-            Some((meta.modified().ok()?, meta.len(), path))
-        })
-        .collect()
+fn scan(
+    dir: &Path,
+    counts: impl Fn(&Path) -> bool,
+) -> impl Iterator<Item = (SystemTime, u64, PathBuf)> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten();
+    entries.filter_map(move |e| {
+        let e = e.ok()?;
+        let path = e.path();
+        if !counts(&path) {
+            return None;
+        }
+        let meta = e.metadata().ok()?;
+        Some((meta.modified().ok()?, meta.len(), path))
+    })
 }
 
 /// Marks a kept file as just used, for the prune's order; false when there

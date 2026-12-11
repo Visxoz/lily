@@ -22,6 +22,7 @@ mod lru;
 mod lyrics_cache;
 mod lyrics_pass;
 mod motion;
+mod mp4;
 mod platform;
 mod presence;
 mod proto;
@@ -148,12 +149,8 @@ fn keep_composed(window: &Window, size: dpi::PhysicalSize<u32>) {
     };
 }
 
-/// Keeps the full player composed, follows minimising and restoring, closes
-/// the search box on a press outside it, as rows and cards take no focus,
-/// ends a queue drag released off the panel, steps back and forward on the
-/// mouse's side buttons and shows a resting cursor; watched in winit's events so the
-/// press still does its own work. A window keeps one winit event filter, so
-/// other watchers belong in this one.
+/// Watches winit's events, letting each still do its own work; a window keeps
+/// one event filter, so every watcher belongs in this one.
 fn watch_window_events(ui: &AppWindow, app: &Rc<App>) {
     let weak = ui.as_weak();
     let app = Rc::downgrade(app);
@@ -436,8 +433,11 @@ fn main() {
         if tray_start {
             start_app.start_in_tray();
         }
-        // --play picks what plays itself.
-        if !matches!(command, Some(launch::Command::Play(_))) {
+        // --play picks what plays itself, and a start with Windows stays quiet.
+        if !matches!(
+            command,
+            Some(launch::Command::Play(_) | launch::Command::Autostart(_))
+        ) {
             start_app.resume_on_open();
         }
         if let Some(command) = command {

@@ -1,9 +1,9 @@
 import { Icons, Theme } from "../theme.slint";
 import { Api, RelatedItem } from "../types.slint";
-import { Art } from "../widgets/art.slint";
 import { Icon } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
 import { ListPlaceholder } from "../widgets/skeleton.slint";
+import { PanelRowBody } from "queue.slint";
 
 component RelatedRow inherits Rectangle {
     in property <RelatedItem> item;
@@ -54,41 +54,13 @@ component RelatedRow inherits Rectangle {
         clicked => { root.open(); }
     }
 
-    Rectangle {
+    PanelRowBody {
         y: root.head-height;
-        height: Theme.queue-row;
-        border-radius: 6px;
         background: touch.has-hover ? Theme.hover : transparent;
-        animate background { duration: Theme.fast; }
-
-        Art {
-            x: 8px;
-            width: 44px;
-            height: 44px;
-            source: root.item.art;
-            round: root.item.round;
-        }
-
-        VerticalLayout {
-            x: 64px;
-            width: parent.width - 72px;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.item.title;
-                overflow: elide;
-                font-size: 14px;
-                font-weight: 500;
-                color: Theme.text;
-            }
-
-            if root.item.subtitle != "": Text {
-                text: root.item.subtitle;
-                overflow: elide;
-                font-size: 13px;
-                color: Theme.text-secondary;
-            }
-        }
+        art: root.item.art;
+        round: root.item.round;
+        title: root.item.title;
+        subtitle: root.item.subtitle;
     }
 }
 

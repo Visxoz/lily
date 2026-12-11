@@ -102,18 +102,14 @@ impl Inner {
         };
         let mut id = 0;
         [(previous, tr!("Previous")), middle, (next, tr!("Next"))].map(|(icon, tip)| {
-            let mut button = THUMBBUTTON {
+            let button = THUMBBUTTON {
                 dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
                 iId: id,
                 hIcon: icon,
+                szTip: super::tray::tip(tip),
                 dwFlags: flags,
                 ..Default::default()
             };
-            // Leaves the last unit for the terminating NUL.
-            let room = button.szTip.len() - 1;
-            for (to, from) in button.szTip[..room].iter_mut().zip(tip.encode_utf16()) {
-                *to = from;
-            }
             id += 1;
             button
         })

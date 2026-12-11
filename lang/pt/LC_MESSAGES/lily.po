@@ -380,9 +380,15 @@ msgstr "Mistura da Reverberação"
 msgid "{}%"
 msgstr "{}%"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "Leve"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "Médio"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "Forte"
 

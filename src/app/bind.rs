@@ -35,25 +35,7 @@ impl App {
             };
         }
 
-        on!(on_go, |app, nav| match nav.as_str() {
-            "home" => app.navigate(Route::Home, true),
-            "explore" => app.navigate(Route::Explore, true),
-            "library" => app.navigate(Route::Library, true),
-            "history" => app.navigate(Route::History, true),
-            "downloads" => app.navigate(Route::Downloads, true),
-            "local" => app.navigate(Route::LocalFiles, true),
-            "release-radar" => app.navigate(Route::ReleaseRadar, true),
-            "replay" => app.navigate(Route::Replay(ReplayPeriod::Month(this_month())), true),
-            "uploads" => app.navigate(Route::Uploads(UploadList::Songs), true),
-            "uploaded-albums" => app.navigate(Route::Uploads(UploadList::Albums), true),
-            "uploaded-artists" => app.navigate(Route::Uploads(UploadList::Artists), true),
-            "new-playlist" => app.open_new_playlist_dialog(),
-            "new-folder" => app.open_new_folder_dialog(),
-            "add-folder" => app.add_folder(),
-            "import-file" => app.import_from_file(),
-            "import-spotify" => app.import_from_spotify(),
-            _ => app.reload(),
-        });
+        on!(on_go, |app, nav| app.go(&nav));
         on!(on_back, |app| app.go_back());
         on!(on_forward, |app| app.go_forward());
         on!(on_search, |app, query| app.search(&query));
@@ -249,7 +231,8 @@ impl App {
                 });
             }
         });
-        on!(on_set_crossfeed, |app, index| {
+        let prefs = ui.global::<SettingsExtras>();
+        on!(prefs.on_set_crossfeed, |app, index| {
             let crossfeed = crate::audio::Crossfeed::from_index(index);
             app.update_settings(|s| s.crossfeed = crossfeed);
             app.player.set_crossfeed(crossfeed);
@@ -264,22 +247,24 @@ impl App {
             app.player.set_reverb(reverb);
         });
         on!(on_set_balance, |app, value, done| {
-            // Whole percents, snapping to centre near the middle; saved once
-            // the slider is let go.
+            // Whole percents, snapping to centre near the middle.
             let balance = ((value * 2.0 - 1.0) * 100.0).round() / 100.0;
             let balance = if balance.abs() < 0.05 { 0.0 } else { balance };
-            if done || app.state.borrow().settings.balance != balance {
-                app.player.set_balance(balance);
-                app.change_settings(done, |s| s.balance = balance);
-            }
+            app.slide(
+                balance,
+                done,
+                |s| &mut s.balance,
+                |app, b| app.player.set_balance(b),
+            );
         });
-        on!(on_set_reverb_mix, |app, value, done| {
-            // Whole percents, saved once the slider is let go.
+        on!(prefs.on_set_reverb_mix, |app, value, done| {
             let mix = (value * 100.0).round() / 100.0;
-            if done || app.state.borrow().settings.reverb_mix != mix {
-                app.player.set_reverb_mix(mix);
-                app.change_settings(done, |s| s.reverb_mix = mix);
-            }
+            app.slide(
+                mix,
+                done,
+                |s| &mut s.reverb_mix,
+                |app, mix| app.player.set_reverb_mix(mix),
+            );
         });
         on!(on_set_look, |app, index| {
             app.update_settings(|s| s.look = Look::from_index(index));
@@ -314,7 +299,7 @@ impl App {
         on!(on_toast_hovered, |app, on| app.toast_hovered(on));
         on!(on_set_rating_buttons, |app, value| app
             .update_settings(|s| s.rating_buttons = value));
-        on!(on_set_skip_disliked, |app, value| app
+        on!(prefs.on_set_skip_disliked, |app, value| app
             .set_skip_disliked(value));
         on!(on_retry_library, |app| app.load_library());
         let extras = ui.global::<LyricsExtras>();
@@ -363,7 +348,6 @@ impl App {
         on!(history_import.on_back, |app| app.reset_history_import());
         on!(history_import.on_close, |app| app.close_history_import());
         on!(history_import.on_closed, |app| app.history_import_closed());
-        let prefs = ui.global::<SettingsExtras>();
         on!(prefs.on_install_beat_model, |app| app.install_beat_model());
         on!(prefs.on_cancel_beat_model_install, |app| app
             .cancel_beat_model_install());
@@ -386,13 +370,16 @@ impl App {
         on!(prefs.on_set_hides_podcasts, |app, on| app
             .set_hides_podcasts(on));
         on!(prefs.on_set_lyrics_offset, |app, value, done| {
-            // Whole tenths, saved once the slider is let go.
             let max = f32::from(MAX_LYRICS_OFFSET);
             let tenths = ((value * 2.0 - 1.0) * max).round() as i8;
-            if done || app.state.borrow().settings.lyrics_offset != tenths {
-                app.change_settings(done, |s| s.lyrics_offset = tenths);
-                app.show_lyric_line(f64::from(app.ui().get_np_position()));
-            }
+            app.slide(
+                tenths,
+                done,
+                |s| &mut s.lyrics_offset,
+                |app, _| {
+                    app.show_lyric_line(f64::from(app.ui().get_np_position()));
+                },
+            );
         });
         on!(prefs.on_set_explicit_filter, |app, index| app
             .set_explicit_filter(index));
@@ -460,13 +447,15 @@ impl App {
             .remove_folder(index as usize));
         on!(on_unblock_artist, |app, index| app
             .unblock_at(index as usize));
-        on!(on_set_proxy, |app, address| app
+        on!(prefs.on_set_proxy, |app, address| app
             .set_proxy(ProxyChoice::Custom(&address)));
-        on!(on_set_proxy_mode, |app, mode| app.set_proxy(if mode == 1 {
-            ProxyChoice::Direct
-        } else {
-            ProxyChoice::System
-        }));
+        on!(prefs.on_set_proxy_mode, |app, mode| app.set_proxy(
+            if mode == 1 {
+                ProxyChoice::Direct
+            } else {
+                ProxyChoice::System
+            }
+        ));
         on!(on_back_up_settings, |app| app.back_up_settings());
         on!(on_restore_settings, |app| app.restore_settings());
         ui.on_open_data_folder(|| {
@@ -516,29 +505,7 @@ impl App {
         );
 
         let api = ui.global::<ApiGlobal>();
-        on!(api.on_navigate, |app, kind, id| {
-            let id = id.to_string();
-            if kind == "song" {
-                app.play_song_card(&id);
-                return;
-            }
-            let route = match kind.as_str() {
-                "album" => Route::Album(id),
-                "playlist" => Route::Playlist(id),
-                "artist" => Route::Artist(id),
-                "genre" => Route::Genre(id),
-                "podcast" => Route::Podcast(id),
-                "folder" => Route::Folder(id),
-                "local-playlist" => Route::LocalPlaylist(id),
-                "release-radar" => Route::ReleaseRadar,
-                "replay" => Route::Replay(ReplayPeriod::Month(this_month())),
-                "uploads" => Route::Uploads(UploadList::Songs),
-                "uploaded-albums" => Route::Uploads(UploadList::Albums),
-                "uploaded-artists" => Route::Uploads(UploadList::Artists),
-                _ => return,
-            };
-            app.navigate(route, true);
-        });
+        on!(api.on_navigate, |app, kind, id| app.open_kind(&kind, &id));
         on!(api.on_track_select, |app, section, index, shift| app
             .track_select(section as usize, index as usize, shift));
         on!(api.on_section_sort, |app, target, index| app
@@ -714,10 +681,54 @@ impl App {
         let palette = ui.global::<CommandPalette>();
         on!(palette.on_show, |app| app.show_palette());
         on!(palette.on_edited, |app, text| app.palette_edited(&text));
-        on!(palette.on_used, |app, action, id| app
-            .palette_used(&action, &id));
+        on!(palette.on_used, |app, item| app.palette_used(&item));
         on!(palette.on_closed, |app| app.palette_closed());
-        on!(palette.on_check_updates, |app| app.check_for_update_asked());
-        on!(palette.on_quit, |app| app.quit());
+    }
+
+    /// The sidebar's and palette's pages and actions, by name.
+    pub(super) fn go(self: &Rc<Self>, nav: &str) {
+        match nav {
+            "home" => self.navigate(Route::Home, true),
+            "explore" => self.navigate(Route::Explore, true),
+            "library" => self.navigate(Route::Library, true),
+            "history" => self.navigate(Route::History, true),
+            "downloads" => self.navigate(Route::Downloads, true),
+            "local" => self.navigate(Route::LocalFiles, true),
+            "release-radar" => self.navigate(Route::ReleaseRadar, true),
+            "replay" => self.navigate(Route::Replay(ReplayPeriod::Month(this_month())), true),
+            "uploads" => self.navigate(Route::Uploads(UploadList::Songs), true),
+            "uploaded-albums" => self.navigate(Route::Uploads(UploadList::Albums), true),
+            "uploaded-artists" => self.navigate(Route::Uploads(UploadList::Artists), true),
+            "new-playlist" => self.open_new_playlist_dialog(),
+            "new-folder" => self.open_new_folder_dialog(),
+            "add-folder" => self.add_folder(),
+            "import-file" => self.import_from_file(),
+            "import-spotify" => self.import_from_spotify(),
+            _ => self.reload(),
+        }
+    }
+
+    /// A card's or palette entry's page by its kind, or a song card played.
+    pub(super) fn open_kind(self: &Rc<Self>, kind: &str, id: &str) {
+        let id = id.to_owned();
+        if kind == "song" {
+            return self.play_song_card(&id);
+        }
+        let route = match kind {
+            "album" => Route::Album(id),
+            "playlist" => Route::Playlist(id),
+            "artist" => Route::Artist(id),
+            "genre" => Route::Genre(id),
+            "podcast" => Route::Podcast(id),
+            "folder" => Route::Folder(id),
+            "local-playlist" => Route::LocalPlaylist(id),
+            "release-radar" => Route::ReleaseRadar,
+            "replay" => Route::Replay(ReplayPeriod::Month(this_month())),
+            "uploads" => Route::Uploads(UploadList::Songs),
+            "uploaded-albums" => Route::Uploads(UploadList::Albums),
+            "uploaded-artists" => Route::Uploads(UploadList::Artists),
+            _ => return,
+        };
+        self.navigate(route, true);
     }
 }

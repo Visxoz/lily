@@ -8,9 +8,33 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use super::{App, s};
 use crate::{
     Api as ApiGlobal, AppWindow, CommandPalette, Icons, PaletteItem,
-    api::lyrics::matching::{fold_into, folded_plain},
+    api::{
+        Rating,
+        lyrics::matching::{fold_into, folded_plain},
+    },
     i18n::{tr, trn},
 };
+
+/// What a pick does, named in its recents too, so never renamed.
+mod act {
+    pub const GO: &str = "go";
+    pub const MORE: &str = "more";
+    pub const OPEN: &str = "open";
+    pub const SETTINGS: &str = "settings";
+    pub const PLAY: &str = "play";
+    pub const NEXT: &str = "next";
+    pub const PREVIOUS: &str = "previous";
+    pub const SHUFFLE: &str = "shuffle";
+    pub const REPEAT: &str = "repeat";
+    pub const LIKE: &str = "like";
+    pub const LYRICS: &str = "lyrics";
+    pub const QUEUE: &str = "queue";
+    pub const MINI: &str = "mini";
+    pub const FULL: &str = "full";
+    pub const SLEEP: &str = "sleep";
+    pub const UPDATES: &str = "updates";
+    pub const QUIT: &str = "quit";
+}
 
 /// The most results shown at once.
 const SHOWN: usize = 50;
@@ -191,10 +215,46 @@ impl App {
         self.ui().global::<CommandPalette>().set_current(0);
     }
 
-    pub(super) fn palette_used(&self, action: &str, id: &str) {
-        let mut state = self.state.borrow_mut();
-        if remember(&mut state.settings.palette_recent, action, id) {
-            state.settings.save();
+    /// Runs a pick as its key or button would, remembering it to rank first.
+    pub(super) fn palette_used(self: &Rc<Self>, item: &PaletteItem) {
+        let (action, id) = (item.action.as_str(), item.id.as_str());
+        {
+            let mut state = self.state.borrow_mut();
+            if remember(&mut state.settings.palette_recent, action, id) {
+                state.settings.save();
+            }
+        }
+        let ui = self.ui();
+        // Pages load under the full player, so leave it first.
+        if matches!(action, act::GO | act::MORE | act::OPEN) {
+            ui.set_full_player(false);
+        }
+        match action {
+            act::GO => self.go(id),
+            act::MORE => self.open_section_more(id),
+            act::OPEN => self.open_kind(&item.kind, id),
+            act::SETTINGS => {
+                ui.set_settings_tab(id.parse().unwrap_or(0));
+                ui.set_settings_open(true);
+            }
+            act::PLAY => self.toggle_play(),
+            act::NEXT => self.skip(),
+            act::PREVIOUS => self.previous(),
+            act::SHUFFLE => self.toggle_shuffle(),
+            act::REPEAT => self.cycle_repeat(),
+            act::LIKE => {
+                if let Some(playing) = self.playing_id() {
+                    self.rate(playing, Rating::Like, self.playing_rating());
+                }
+            }
+            act::LYRICS => ui.invoke_open_panel(1),
+            act::QUEUE => ui.invoke_open_panel(0),
+            act::MINI => self.toggle_mini_player(),
+            act::FULL => ui.set_full_player(!ui.get_full_player()),
+            act::SLEEP => self.set_sleep(id.parse().unwrap_or(0)),
+            act::UPDATES => self.check_for_update_asked(),
+            act::QUIT => self.quit(),
+            _ => {}
         }
     }
 
@@ -225,9 +285,9 @@ impl App {
             });
         };
 
-        add(tr!("Home"), "", icons.get_home(), "go", "home");
-        add(tr!("Explore"), "", icons.get_explore(), "go", "explore");
-        add(tr!("Library"), "", icons.get_library(), "go", "library");
+        add(tr!("Home"), "", icons.get_home(), act::GO, "home");
+        add(tr!("Explore"), "", icons.get_explore(), act::GO, "explore");
+        add(tr!("Library"), "", icons.get_library(), act::GO, "library");
         // Signed out, these only ask to sign in.
         if signed_in {
             let library = tr!("Library");
@@ -235,28 +295,28 @@ impl App {
                 tr!("Playlists"),
                 library,
                 icons.get_library(),
-                "more",
+                act::MORE,
                 "library-playlists",
             );
             add(
                 tr!("Albums"),
                 library,
                 icons.get_album(),
-                "more",
+                act::MORE,
                 "library-albums",
             );
             add(
                 tr!("Artists"),
                 library,
                 icons.get_account(),
-                "more",
+                act::MORE,
                 "library-artists",
             );
             add(
                 tr!("Songs"),
                 library,
                 icons.get_note(),
-                "more",
+                act::MORE,
                 "library-songs",
             );
             if !hides_podcasts {
@@ -264,22 +324,22 @@ impl App {
                     tr!("Podcasts"),
                     library,
                     icons.get_podcast(),
-                    "more",
+                    act::MORE,
                     "library-podcasts",
                 );
             }
         }
-        add(tr!("History"), "", icons.get_history(), "go", "history");
+        add(tr!("History"), "", icons.get_history(), act::GO, "history");
         add(
             tr!("Downloads"),
             "",
             icons.get_download(),
-            "go",
+            act::GO,
             "downloads",
         );
-        add(tr!("Local files"), "", icons.get_folder(), "go", "local");
+        add(tr!("Local files"), "", icons.get_folder(), act::GO, "local");
         let settings = tr!("Settings");
-        add(settings, "", icons.get_tune(), "settings", "0");
+        add(settings, "", icons.get_tune(), act::SETTINGS, "0");
         // In Settings' tab order, as the id is the tab.
         for (section, tab) in [
             tr!("Playback"),
@@ -291,43 +351,55 @@ impl App {
         .into_iter()
         .zip(["0", "1", "2", "3", "4"])
         {
-            add(section, settings, icons.get_tune(), "settings", tab);
+            add(section, settings, icons.get_tune(), act::SETTINGS, tab);
         }
 
         if has_track {
-            add(tr!("Play or pause"), "", icons.get_play(), "play", "");
-            add(tr!("Next"), "", icons.get_next(), "next", "");
-            add(tr!("Previous"), "", icons.get_previous(), "previous", "");
+            add(tr!("Play or pause"), "", icons.get_play(), act::PLAY, "");
+            add(tr!("Next"), "", icons.get_next(), act::NEXT, "");
+            add(tr!("Previous"), "", icons.get_previous(), act::PREVIOUS, "");
         }
-        add(tr!("Shuffle"), "", icons.get_shuffle(), "shuffle", "");
-        add(tr!("Repeat"), "", icons.get_repeat(), "repeat", "");
+        add(tr!("Shuffle"), "", icons.get_shuffle(), act::SHUFFLE, "");
+        add(tr!("Repeat"), "", icons.get_repeat(), act::REPEAT, "");
         // As the player bar offers it.
         if has_track && signed_in && !api.get_playing_local() {
-            let (title, icon) = if self.playing_rating() == crate::api::Rating::Like {
+            let (title, icon) = if self.playing_rating() == Rating::Like {
                 (tr!("Remove from liked songs"), icons.get_thumb_up_filled())
             } else {
                 (tr!("Like"), icons.get_thumb_up())
             };
-            add(title, "", icon, "like", "");
+            add(title, "", icon, act::LIKE, "");
         }
         // Episodes with chapters show those in the lyrics' place.
         if !ui.get_np_podcast() && self.chapters_model.row_count() == 0 {
-            add(tr!("Lyrics"), "", icons.get_lyrics(), "lyrics", "");
+            add(tr!("Lyrics"), "", icons.get_lyrics(), act::LYRICS, "");
         }
-        add(tr!("Queue"), "", icons.get_queue(), "queue", "");
-        add(tr!("Mini player"), "", icons.get_mini_player(), "mini", "");
+        add(tr!("Queue"), "", icons.get_queue(), act::QUEUE, "");
+        add(
+            tr!("Mini player"),
+            "",
+            icons.get_mini_player(),
+            act::MINI,
+            "",
+        );
         if has_track {
-            add(tr!("Full player"), "", icons.get_fullscreen(), "full", "");
+            add(
+                tr!("Full player"),
+                "",
+                icons.get_fullscreen(),
+                act::FULL,
+                "",
+            );
             let sleep = tr!("Sleep timer");
             for (minutes, id) in [(15, "15"), (30, "30"), (60, "60")] {
                 let after = trn!("{n} minute", "{n} minutes", minutes);
-                add(sleep, &after, icons.get_bedtime(), "sleep", id);
+                add(sleep, &after, icons.get_bedtime(), act::SLEEP, id);
             }
             add(
                 sleep,
                 tr!("End of song"),
                 icons.get_bedtime(),
-                "sleep",
+                act::SLEEP,
                 "-1",
             );
             if ui.get_sleep_minutes() != 0 {
@@ -335,7 +407,7 @@ impl App {
                     tr!("Turn off sleep timer"),
                     "",
                     icons.get_close(),
-                    "sleep",
+                    act::SLEEP,
                     "0",
                 );
             }
@@ -344,12 +416,12 @@ impl App {
             tr!("Check for updates"),
             "",
             icons.get_info(),
-            "updates",
+            act::UPDATES,
             "",
         );
-        add(tr!("Quit"), "", icons.get_close(), "quit", "");
+        add(tr!("Quit"), "", icons.get_close(), act::QUIT, "");
 
-        let open = s("open");
+        let open = s(act::OPEN);
         for (row, card) in self.library.iter().enumerate() {
             items.push(PaletteItem {
                 title: card.title,
@@ -373,7 +445,7 @@ mod tests {
         let items = (titles.iter().enumerate())
             .map(|(i, title)| PaletteItem {
                 title: s(title),
-                action: s("go"),
+                action: s(act::GO),
                 id: s(i.to_string()),
                 ..Default::default()
             })
@@ -458,13 +530,13 @@ mod tests {
     fn recent_picks_stay_few_and_once_each() {
         let mut recent = Vec::new();
         for id in 0..RECENT + 2 {
-            assert!(remember(&mut recent, "go", &id.to_string()));
+            assert!(remember(&mut recent, act::GO, &id.to_string()));
         }
         assert_eq!(recent.len(), RECENT);
         assert_eq!(recent[0], format!("go:{}", RECENT + 1));
-        assert!(!remember(&mut recent, "go", &(RECENT + 1).to_string()));
+        assert!(!remember(&mut recent, act::GO, &(RECENT + 1).to_string()));
         assert!(remember(&mut recent, "open", "PL:x"));
-        assert!(remember(&mut recent, "go", "5"));
+        assert!(remember(&mut recent, act::GO, "5"));
         assert_eq!(recent[..2], ["go:5", "open:PL:x"]);
         assert_eq!(recent.iter().filter(|key| *key == "go:5").count(), 1);
         assert!(is_key(&recent[1], "open", "PL:x"));

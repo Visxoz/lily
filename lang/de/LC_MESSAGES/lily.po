@@ -380,9 +380,15 @@ msgstr "Hallanteil"
 msgid "{}%"
 msgstr "{} %"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "Leicht"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "Mittel"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "Stark"
 

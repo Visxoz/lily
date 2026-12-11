@@ -47,10 +47,9 @@ impl App {
         if !force && !self.state.borrow().settings.check_updates {
             return;
         }
-        // Already found, so the timer just retries a download a metered network put off.
-        if self.update.borrow().is_some() {
-            self.download_update_quietly();
-            return;
+        // The network may have turned metered since a download started.
+        if self.skips_prefetch() {
+            self.stop_quiet_download();
         }
         let check = async move {
             if force {
@@ -61,7 +60,24 @@ impl App {
         };
         self.spawn(check, move |app, result| match result {
             Ok(Some(found)) => {
+                let known = app
+                    .update
+                    .borrow()
+                    .as_ref()
+                    .map(|u| u.version == found.version);
+                // The same one retries a download a metered network put off.
+                if known == Some(true) || app.ui().get_update_busy() {
+                    return app.download_update_quietly();
+                }
                 log::info!("Lily {} is available", found.version);
+                if known.is_some() {
+                    // A newer one replaces it; the check swept its staged file.
+                    if let Some(download) = app.update_download.take() {
+                        download.abort();
+                    }
+                    update::cancel_pending();
+                    app.update_staged.take();
+                }
                 let ui = app.ui();
                 ui.set_update_version(s(&found.version));
                 ui.set_update_status(available_status(&found.version));

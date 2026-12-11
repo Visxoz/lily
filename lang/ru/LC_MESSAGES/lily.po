@@ -382,9 +382,15 @@ msgstr "Уровень реверберации"
 msgid "{}%"
 msgstr "{}%"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "Слабый"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "Средний"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "Сильный"
 

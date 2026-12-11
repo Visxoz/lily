@@ -587,10 +587,8 @@ impl App {
         }
     }
 
-    /// Keeps where the episode or long track shown got to, once it has
-    /// sounded or knows where to start, as one stopped was kept as it
-    /// stopped. Returns whether that moved. Each tick moves it in memory, so
-    /// a skip keeps it and an ending clears it, and any save then writes it.
+    /// Keeps, in memory each tick, where the episode or long track got to once it
+    /// sounded or knows its start; returns whether that moved.
     pub(super) fn keep_place(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
         let playback = &state.playback;

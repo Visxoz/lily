@@ -504,10 +504,17 @@ msgid "{}%"
 msgstr ""
 
 #: ui/dialogs/settings.slint
+msgctxt "crossfeed"
+msgid "Light"
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr ""
 
 #: ui/dialogs/settings.slint
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr ""
 

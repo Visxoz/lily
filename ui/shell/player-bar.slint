@@ -3,7 +3,7 @@ import { Api } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { IconButton, PlayButton } from "../widgets/buttons.slint";
 import { LibraryEntry, MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
-import { Slider } from "../widgets/slider.slint";
+import { Slider, Volume } from "../widgets/slider.slint";
 import { Spinner } from "../widgets/spinner.slint";
 
 // Below lyrics and queue, which people reach for most.
@@ -37,7 +37,7 @@ export component PlayerBar inherits Rectangle {
     in property <int> repeat-mode;
     in property <bool> lyrics-active;
     in property <bool> queue-active;
-    in property <bool> rating-buttons;
+    in property <bool> can-rate;
     in property <bool> mini-open;
     /// The sleep timer's minutes left, -1 for end of song, -n for n songs, 0 for off.
     in property <int> sleep-minutes;
@@ -337,7 +337,7 @@ export component PlayerBar inherits Rectangle {
                 }
             }
 
-            if !Api.playing-local && root.has-track && Api.signed-in && root.rating-buttons: HorizontalLayout {
+            if root.has-track && root.can-rate: HorizontalLayout {
                 property <int> rating: Api.rating-of(Api.playing-id, Api.playing-rating);
                 cross-axis-alignment: center;
                 IconButton {
@@ -590,7 +590,7 @@ export component PlayerBar inherits Rectangle {
         }
 
         IconButton {
-            icon: root.muted || root.volume == 0 ? Icons.volume-off : root.volume < 0.5 ? Icons.volume-low : Icons.volume;
+            icon: Volume.icon(root.muted ? 0 : root.volume);
             accessible-label: root.muted ? @tr("Unmute") : @tr("Mute");
             clicked => { root.toggle-mute(); }
         }

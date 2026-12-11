@@ -1,7 +1,5 @@
-//! What belongs to the account signed in when it was saved: the Home feed,
-//! the sidebar's playlists, the pages kept, the visitor ID and when the
-//! sign-in was renewed, dropped on signing in or out. Also the client version
-//! requests send, which outlives any account.
+//! The signed-in account's saved data (Home, sidebar, pages, visitor ID, renewal),
+//! dropped on signing in or out; also the client version, which outlives it.
 
 use std::{
     path::{Path, PathBuf},

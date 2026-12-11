@@ -2,10 +2,7 @@
 
 use std::rc::Rc;
 
-use slint::{
-    ComponentHandle, Model, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::App;
 use crate::{
@@ -53,17 +50,6 @@ impl App {
             row.note = note;
             rows.set_row_data(index, row);
         }
-    }
-
-    fn main_hwnd(&self) -> Option<*mut std::ffi::c_void> {
-        self.ui().window().with_winit_window(crate::hwnd).flatten()
-    }
-
-    /// Shown and holding the keyboard, so the show/hide hotkey should hide it.
-    pub(super) fn in_front(&self) -> bool {
-        // SAFETY: no arguments; it only reads which window is in front.
-        let front = unsafe { GetForegroundWindow() };
-        super::window::is_shown(&self.ui()) && self.main_hwnd() == Some(front)
     }
 
     /// Drops a running capture; the caller registers the hotkeys again.

@@ -8,6 +8,9 @@ use crate::{
     app::{App, SPEEDS, session::Flush},
 };
 
+/// A volume hotkey's step, out of 1, as Slint's `Volume.step`.
+const VOLUME_STEP: f32 = 0.05;
+
 /// Pressing previous later than this restarts the track instead.
 const RESTART_AFTER_SECS: f64 = 3.0;
 
@@ -371,7 +374,15 @@ impl App {
         self.report_playback();
     }
 
+    pub(in crate::app) fn step_volume(&self, up: bool) {
+        let step = if up { VOLUME_STEP } else { -VOLUME_STEP };
+        let volume = self.state.borrow().settings.volume + step;
+        self.set_volume(volume);
+    }
+
+    /// Clamped to 0..=1, as a step past either end asks for the end.
     pub(in crate::app) fn set_volume(&self, volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
         self.player.set_volume(volume);
         let mut state = self.state.borrow_mut();
         state.settings.volume = volume;

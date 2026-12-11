@@ -41,9 +41,6 @@ use windows_sys::{
 use super::{hotkeys::Command, single_instance};
 use crate::i18n::tr;
 
-/// A volume hotkey's step, out of 1.
-const VOLUME_STEP: f32 = 0.05;
-
 /// Windows' Battery Saver status GUID.
 const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xe00958c0_c213_4ace_ac77_fecced2eeea5);
 
@@ -67,8 +64,8 @@ pub enum Action {
     PlayPause,
     Next,
     Previous,
-    /// A global hotkey's step up or down.
-    Volume(f32),
+    /// A global hotkey's step, true for up.
+    Volume(bool),
     /// The show/hide hotkey, which brings a buried window up rather than hiding it.
     ShowHide,
     Quit,
@@ -108,9 +105,9 @@ struct Handler {
 const TIP_LEN: usize = 128;
 
 /// `text` as a tooltip, cut with an ellipsis to fit beside the NUL, never mid-character.
-fn tip(text: &str) -> [u16; TIP_LEN] {
-    let mut tip = [0; TIP_LEN];
-    let text = crate::presence::clamp_text_within(text, TIP_LEN - 1, 0).unwrap_or_default();
+pub(super) fn tip<const N: usize>(text: &str) -> [u16; N] {
+    let mut tip = [0; N];
+    let text = crate::presence::clamp_text_within(text, N - 1, 0).unwrap_or_default();
     for (to, from) in tip.iter_mut().zip(text.encode_utf16()) {
         *to = from;
     }
@@ -259,8 +256,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     Command::PlayPause => Action::PlayPause,
                     Command::Next => Action::Next,
                     Command::Previous => Action::Previous,
-                    Command::VolumeUp => Action::Volume(VOLUME_STEP),
-                    Command::VolumeDown => Action::Volume(-VOLUME_STEP),
+                    Command::VolumeUp => Action::Volume(true),
+                    Command::VolumeDown => Action::Volume(false),
                     Command::ShowHide => Action::ShowHide,
                 });
                 if let Some(action) = action {
@@ -431,6 +428,6 @@ mod tests {
         let cut = text(&tip(&long));
         assert!(cut.encode_utf16().count() < TIP_LEN);
         assert!(cut.ends_with('…'));
-        assert_eq!(tip("").iter().filter(|&&u| u != 0).count(), 0);
+        assert_eq!(tip::<TIP_LEN>("").iter().filter(|&&u| u != 0).count(), 0);
     }
 }

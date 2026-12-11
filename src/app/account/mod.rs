@@ -130,7 +130,7 @@ impl App {
         ui.set_signing_in(true);
         ui.set_sign_in_error(SharedString::new());
         // An edit still held goes while the old cookie still works.
-        self.commit_undo(true, move |app| app.swap_sign_in(cookie));
+        self.commit_undo_then(move |app| app.swap_sign_in(cookie));
     }
 
     fn swap_sign_in(self: &Rc<Self>, cookie: String) {
@@ -707,7 +707,7 @@ impl App {
     pub(super) fn sign_out(self: &Rc<Self>) {
         let account = self.state.borrow().account;
         // An edit still held goes while the cookie still works.
-        self.commit_undo(true, move |app| {
+        self.commit_undo_then(move |app| {
             // Signed out or in again meanwhile, by a click that didn't wait.
             if app.state.borrow().account != account {
                 return;

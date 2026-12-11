@@ -177,9 +177,18 @@ impl Command {
                 .strip_prefix('/')
                 .filter(|id| is_video_id(id))
                 .map(|id| Link::Song(id.to_owned(), 0)),
-            ("open", "") => url
-                .query_pairs()
-                .find_map(|(key, value)| (key == "url").then(|| Link::parse(&value)))?,
+            ("open", "") => {
+                let query =
+                    |key: &str| url.query_pairs().find_map(|(k, v)| (k == key).then_some(v));
+                match Link::parse(&query("url")?)? {
+                    // An unencoded inner link leaves its `&t=` out here.
+                    Link::Song(id, 0) => {
+                        let start = query("t").and_then(|t| start_time(&t)).unwrap_or(0);
+                        Some(Link::Song(id, start))
+                    }
+                    link => Some(link),
+                }
+            }
             _ => None,
         };
         link.map(|link| Self::Play(Some(link)))
@@ -324,6 +333,16 @@ mod tests {
             ("https://youtu.be/dQw4w9WgXcQ?t=99999999999", 0),
         ] {
             assert_eq!(Link::parse(link), song(start), "{link}");
+        }
+        for (link, start) in [
+            ("lily://open?url=https://youtu.be/dQw4w9WgXcQ&t=90", 90),
+            (
+                "lily://open?url=https://youtu.be/dQw4w9WgXcQ%3Ft%3D30&t=90",
+                30,
+            ),
+            ("lily://open?url=https://youtu.be/dQw4w9WgXcQ&t=junk", 0),
+        ] {
+            assert_eq!(parse(&[link]), Some(Command::Play(song(start))), "{link}");
         }
         let page = |route| Some(Link::Page(route));
         for (link, route) in [

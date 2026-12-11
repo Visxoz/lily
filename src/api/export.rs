@@ -1,17 +1,20 @@
 //! Playlists written out for elsewhere: CSV for spreadsheets, JSON for
 //! anything else. Lily's own import reads the CSV back.
 
+use std::io::{self, Write};
+
 use serde::{Serialize, Serializer};
 
 use super::{ArtistRef, Track, format_duration, is_video_id, link};
 
 const CSV_HEADER: &[u8] = b"\xEF\xBB\xBFtitle,artists,album,duration,video id,url\r\n";
 
-/// RFC 4180 with a BOM, so Excel reads it as UTF-8.
-pub fn csv(tracks: &[Track]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(CSV_HEADER.len() + tracks.len() * 128);
-    out.extend_from_slice(CSV_HEADER);
+/// RFC 4180 with a BOM, so Excel reads it as UTF-8; a row at a time.
+pub fn csv(tracks: &[Track], to: &mut impl Write) -> io::Result<()> {
+    to.write_all(CSV_HEADER)?;
+    let mut out = Vec::with_capacity(256);
     for track in tracks {
+        out.clear();
         let duration = track.duration.map(format_duration).unwrap_or_default();
         let url = song_url(track).unwrap_or_default();
         let cells = [
@@ -30,8 +33,9 @@ pub fn csv(tracks: &[Track]) -> Vec<u8> {
             push_cell(&mut out, cell, i < 3);
         }
         out.extend_from_slice(b"\r\n");
+        to.write_all(&out)?;
     }
-    out
+    Ok(())
 }
 
 /// One cell, quoted only when it must be. A leading apostrophe on `text`
@@ -55,30 +59,33 @@ fn push_cell(out: &mut Vec<u8>, cell: &str, text: bool) {
     }
 }
 
-/// A list of songs, durations in seconds.
-pub fn json(tracks: &[Track]) -> Vec<u8> {
-    #[derive(Serialize)]
-    struct Song<'a> {
-        title: &'a str,
-        artists: Names<'a>,
-        album: Option<&'a str>,
-        duration: Option<u32>,
-        video_id: &'a str,
-        url: Option<String>,
-    }
-    let songs: Vec<Song> = tracks
-        .iter()
-        .map(|t| Song {
+/// A list of songs, durations in seconds, serialised straight from `tracks`.
+pub fn json(tracks: &[Track], to: &mut impl Write) -> io::Result<()> {
+    serde_json::to_writer_pretty(to, &Songs(tracks)).map_err(io::Error::other)
+}
+
+struct Songs<'a>(&'a [Track]);
+
+impl Serialize for Songs<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Song<'a> {
+            title: &'a str,
+            artists: Names<'a>,
+            album: Option<&'a str>,
+            duration: Option<u32>,
+            video_id: &'a str,
+            url: Option<String>,
+        }
+        s.collect_seq(self.0.iter().map(|t| Song {
             title: &t.title,
             artists: Names(&t.artists),
             album: t.album.as_ref().map(|(_, name)| name.as_str()),
             duration: t.duration,
             video_id: &t.id,
             url: song_url(t),
-        })
-        .collect();
-    // Plain data with string keys can't fail to serialise.
-    serde_json::to_vec_pretty(&songs).unwrap_or_default()
+        }))
+    }
 }
 
 /// Artists by name alone, written straight from the track.
@@ -125,7 +132,9 @@ mod tests {
             song("abcdefghijk", "two\r\nlines", &["+plus"], None),
             song("-CmadmM5cOk", "Dash", &["A"], None),
         ];
-        let out = String::from_utf8(csv(&tracks)).unwrap();
+        let mut out = Vec::new();
+        csv(&tracks, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
         let rows: Vec<&str> = out.split_inclusive("\r\n").collect();
         assert_eq!(
             rows[0],
@@ -159,7 +168,12 @@ mod tests {
         let mut local = song(r"C:\Music\a.flac", "Local", &[], None);
         local.duration = None;
         let tracks = [song("dQw4w9WgXcQ", "Plain", &["A", "B"], Some("LP")), local];
-        let read: serde_json::Value = serde_json::from_slice(&json(&tracks)).unwrap();
+        let written = |tracks: &[Track]| {
+            let mut out = Vec::new();
+            json(tracks, &mut out).unwrap();
+            out
+        };
+        let read: serde_json::Value = serde_json::from_slice(&written(&tracks)).unwrap();
         assert_eq!(read[0]["title"], "Plain");
         assert_eq!(read[0]["artists"], serde_json::json!(["A", "B"]));
         assert_eq!(read[0]["album"], "LP");
@@ -171,6 +185,6 @@ mod tests {
         );
         assert!(read[1]["url"].is_null(), "a file on this PC has no link");
         assert!(read[1]["duration"].is_null());
-        assert_eq!(json(&[]), b"[]");
+        assert_eq!(written(&[]), b"[]");
     }
 }

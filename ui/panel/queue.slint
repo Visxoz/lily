@@ -26,6 +26,64 @@ export component PanelAction inherits Text {
     }
 }
 
+/// A panel row's artwork, title and line under it, for the queue and Related;
+/// anything else in the row goes on top.
+export component PanelRowBody inherits Rectangle {
+    in property <image> art;
+    in property <bool> round;
+    in property <string> title;
+    in property <color> title-colour: Theme.text;
+    in property <string> subtitle;
+    /// A sparkle before the subtitle, for a song autoplay added.
+    in property <bool> recommended;
+    /// Kept clear at the right, for the row's own buttons.
+    in property <length> end-room: 8px;
+    height: Theme.queue-row;
+    border-radius: 6px;
+    animate background { duration: Theme.fast; }
+
+    Art {
+        x: 8px;
+        width: 44px;
+        height: 44px;
+        source: root.art;
+        round: root.round;
+    }
+
+    VerticalLayout {
+        x: 64px;
+        width: parent.width - 64px - root.end-room;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            overflow: elide;
+            font-size: 14px;
+            font-weight: 500;
+            color: root.title-colour;
+        }
+
+        if root.subtitle != "" || root.recommended: HorizontalLayout {
+            spacing: 4px;
+            if root.recommended: Icon {
+                y: (parent.height - self.height) / 2;
+                path: Icons.sparkle;
+                size: 12px;
+                color: Theme.text-secondary;
+            }
+
+            Text {
+                text: root.subtitle;
+                overflow: elide;
+                font-size: 13px;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+
+    @children
+}
+
 export component QueueRow inherits Rectangle {
     in property <QueueItem> item;
     in property <int> index;
@@ -248,22 +306,18 @@ export component QueueRow inherits Rectangle {
         }
     }
 
-    Rectangle {
+    PanelRowBody {
         y: root.head-height;
-        height: Theme.queue-row;
         visible: !root.dragged;
-        border-radius: 6px;
         background: root.ghost ? Theme.menu : root.item.selected ? Theme.highlight : root.hot ? Theme.hover : transparent;
         drop-shadow-blur: root.ghost ? 16px : 0;
         drop-shadow-color: root.ghost ? #00000080 : transparent;
-        animate background { duration: Theme.fast; }
-
-        Art {
-            x: 8px;
-            width: 44px;
-            height: 44px;
-            source: root.item.art;
-        }
+        art: root.item.art;
+        title: root.item.title;
+        title-colour: root.item.current ? Theme.accent : Theme.text;
+        subtitle: root.item.artists;
+        recommended: root.item.recommended;
+        end-room: 56px;
 
         if root.item.current: Rectangle {
             x: 8px;
@@ -274,36 +328,6 @@ export component QueueRow inherits Rectangle {
             Equalizer {
                 active: Api.is-playing;
                 color: Theme.on-colour;
-            }
-        }
-        VerticalLayout {
-            x: 64px;
-            width: parent.width - 64px - 56px;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.item.title;
-                overflow: elide;
-                font-size: 14px;
-                font-weight: 500;
-                color: root.item.current ? Theme.accent : Theme.text;
-            }
-
-            HorizontalLayout {
-                spacing: 4px;
-                if root.item.recommended: Icon {
-                    y: (parent.height - self.height) / 2;
-                    path: Icons.sparkle;
-                    size: 12px;
-                    color: Theme.text-secondary;
-                }
-
-                Text {
-                    text: root.item.artists;
-                    overflow: elide;
-                    font-size: 13px;
-                    color: Theme.text-secondary;
-                }
             }
         }
 

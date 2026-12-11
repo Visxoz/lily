@@ -82,12 +82,8 @@ fn redirects_if(allowed: impl Fn(&Url) -> bool + Send + Sync + 'static) -> redir
     })
 }
 
-/// The user's own proxy choice, read once at startup by `load_proxy`, as the
-/// clients are built once. Unset, they follow Windows' proxy setting; `None`
-/// goes direct.
-// shortcut: reqwest reads only Windows' manual "Use a proxy server" address,
-// not a setup script, automatic detection or per-protocol servers; PAC would
-// need WinHTTP's WinHttpGetProxyForUrl.
+/// The user's proxy, read once at startup; unset follows Windows, `None` goes direct.
+// shortcut: reqwest reads only Windows' manual proxy address, not PAC; WinHttpGetProxyForUrl would.
 static PROXY: OnceLock<Option<(Url, reqwest::Proxy)>> = OnceLock::new();
 
 /// Saved for no proxy at all; older versions read it as a bad address and follow Windows.
@@ -128,9 +124,8 @@ pub fn load_proxy() {
     }
 }
 
-/// Saves `choice` for the next start. Returns its address without any
-/// password, and whether it differs from the one in use, credentials
-/// included. Errors are in English.
+/// Saves `choice` for the next start, giving its address less any password and
+/// whether it differs from the one in use. Errors are in English.
 pub fn save_proxy(choice: ProxyChoice) -> Result<(Option<String>, bool), &'static str> {
     let write = |text: &str| {
         crate::platform::secret::write(&proxy_path(), text)

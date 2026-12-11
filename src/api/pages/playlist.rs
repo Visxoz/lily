@@ -441,9 +441,8 @@ fn token_hash(token: &str) -> u64 {
     BuildHasherDefault::<DefaultHasher>::default().hash_one(token)
 }
 
-/// The pages after `token` until `limit` songs, stopping at a token already
-/// followed, or a page bringing nothing new, so a list that loops back still
-/// ends. Gives the token left once `limit` came, and whether every page came.
+/// The pages after `token` up to `limit` songs, ending at a repeated token or an empty page;
+/// gives the token left and whether every page came.
 async fn later(
     q: &Query,
     mut token: Option<String>,

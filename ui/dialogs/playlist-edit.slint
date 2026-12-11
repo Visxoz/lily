@@ -2,9 +2,8 @@ import { LineEdit, TextEdit } from "std-widgets.slint";
 import { PillButton } from "../widgets/buttons.slint";
 import { ConfirmDialog, Dialog } from "dialog.slint";
 
-/// Renames one of the account's own playlists, starting from the name as it
-/// is, and edits its description when `describes`; also names a new
-/// equaliser preset.
+/// Renames one of the account's playlists, and edits its description when
+/// `describes`; also names a new equaliser preset.
 export component RenameDialog inherits Dialog {
     in-out property <bool> rename-open;
     in property <string> name;

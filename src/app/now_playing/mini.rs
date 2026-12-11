@@ -226,10 +226,7 @@ impl App {
         mini.set_volume(ui.get_volume());
         mini.set_muted(ui.get_muted());
         mini.set_rating(self.playing_rating().index());
-        // As the player bar shows its rating buttons.
-        mini.set_can_rate(
-            ui.get_rating_buttons() && api.get_signed_in() && !api.get_playing_local(),
-        );
+        mini.set_can_rate(ui.get_can_rate());
         mini.set_loading(ui.get_np_loading());
         mini.set_podcast(ui.get_np_podcast());
         let duration = ui.get_np_duration();

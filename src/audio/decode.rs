@@ -5,6 +5,7 @@ use super::{
     opus::{self, OpusDecoder},
     stretch::Stretch,
 };
+use crate::mp4;
 use std::io::{Read, Seek, SeekFrom};
 use symphonia::core::{
     codecs::audio::{
@@ -366,27 +367,26 @@ impl Edit {
 /// The first track's edit from an MP4's head, stopping at its media so this
 /// never reads further than the demuxer is about to anyway.
 fn edit_list(r: &mut (impl Read + Seek)) -> Option<Edit> {
-    let (kind, mut end) = next_box(r, u64::MAX)?;
+    let (kind, _, mut end) = mp4::next_box(r, 0, u64::MAX)?;
     if kind != *b"ftyp" {
         return None;
     }
-    let moov = loop {
-        r.seek(SeekFrom::Start(end)).ok()?;
-        let (kind, box_end) = next_box(r, u64::MAX)?;
+    let (mut at, moov) = loop {
+        let (kind, body, box_end) = mp4::next_box(r, end, u64::MAX)?;
         match &kind {
-            b"moov" => break box_end,
+            b"moov" => break (body, box_end),
             b"mdat" | b"moof" => return None,
             _ => end = box_end,
         }
     };
     let (mut movie_scale, mut trak) = (None, None);
-    while let Some((kind, end)) = next_box(r, moov) {
+    while let Some((kind, body, end)) = mp4::next_box(r, at, moov) {
         match &kind {
             b"mvhd" => movie_scale = after_times(&leaf(r, end)?),
-            b"trak" if trak.is_none() => trak = track_edit(r, end),
+            b"trak" if trak.is_none() => trak = track_edit(r, body, end),
             _ => {}
         }
-        r.seek(SeekFrom::Start(end)).ok()?;
+        at = end;
     }
     let (track, timescale, start, duration) = trak?;
     // A zero duration runs to the end, as fragmented files tend to say.
@@ -407,52 +407,20 @@ fn edit_list(r: &mut (impl Read + Seek)) -> Option<Edit> {
 }
 
 /// A trak's id, media timescale and single real edit (start, movie-time duration).
-fn track_edit(r: &mut (impl Read + Seek), end: u64) -> Option<(u32, u32, u64, u64)> {
+fn track_edit(r: &mut (impl Read + Seek), mut at: u64, end: u64) -> Option<(u32, u32, u64, u64)> {
     let (mut id, mut timescale, mut edit) = (None, None, None);
-    while let Some((kind, child)) = next_box(r, end) {
+    while let Some((kind, body, child)) = mp4::next_box(r, at, end) {
+        let found = |r: &mut _, kind| mp4::find_child(r, body, child, kind).map(|(_, end)| end);
         match &kind {
             b"tkhd" => id = after_times(&leaf(r, child)?),
-            b"edts" => edit = find(r, child, b"elst").and_then(|e| first_edit(&leaf(r, e)?)),
-            b"mdia" => timescale = find(r, child, b"mdhd").and_then(|e| after_times(&leaf(r, e)?)),
+            b"edts" => edit = found(r, *b"elst").and_then(|e| first_edit(&leaf(r, e)?)),
+            b"mdia" => timescale = found(r, *b"mdhd").and_then(|e| after_times(&leaf(r, e)?)),
             _ => {}
         }
-        r.seek(SeekFrom::Start(child)).ok()?;
+        at = child;
     }
     let (start, duration) = edit?;
     Some((id?, timescale?, start, duration))
-}
-
-/// The next box before `end`: its type and where it ends, with the reader at its body.
-fn next_box(r: &mut (impl Read + Seek), end: u64) -> Option<([u8; 4], u64)> {
-    let at = r.stream_position().ok()?;
-    if at.checked_add(8)? > end {
-        return None;
-    }
-    let mut head = [0; 8];
-    r.read_exact(&mut head).ok()?;
-    let (size, header) = match u32::from_be_bytes(be(&head, 0)?) {
-        0 => (end - at, 8),
-        1 => {
-            let mut wide = [0; 8];
-            r.read_exact(&mut wide).ok()?;
-            (u64::from_be_bytes(wide), 16)
-        }
-        n => (u64::from(n), 8),
-    };
-    let box_end = at.checked_add(size)?;
-    // Shorter than its own header would loop for ever.
-    (size >= header && box_end <= end).then_some((be(&head, 4)?, box_end))
-}
-
-/// Moves to the body of the first `kind` box before `end`, returning where it ends.
-fn find(r: &mut (impl Read + Seek), end: u64, kind: &[u8; 4]) -> Option<u64> {
-    loop {
-        let (found, box_end) = next_box(r, end)?;
-        if found == *kind {
-            return Some(box_end);
-        }
-        r.seek(SeekFrom::Start(box_end)).ok()?;
-    }
 }
 
 /// A small box's body up to `end`; none past 4 KB, far more than a header box needs.
@@ -534,6 +502,7 @@ fn push_channels(out: &mut Vec<f32>, samples: &[f32], from: usize, to: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mp4::mp4_box;
 
     #[test]
     fn reads_opus_pre_skip() {
@@ -563,13 +532,6 @@ mod tests {
         assert_eq!(kept(4_096, 1_024, 2_112, end), (0, 1_024));
         let last = (total - 1_024) as i64;
         assert_eq!(kept(last, 1_024, 2_112, end), (0, 1_024 - 448));
-    }
-
-    fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut out = ((8 + body.len()) as u32).to_be_bytes().to_vec();
-        out.extend_from_slice(kind);
-        out.extend_from_slice(body);
-        out
     }
 
     /// A full box's version and flags, then its creation and modification

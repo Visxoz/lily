@@ -163,21 +163,15 @@ unsafe extern "system" fn on_crash(info: *const EXCEPTION_POINTERS) -> i32 {
         .rsplit(|&c| c == u16::from(b'\\'))
         .next()
         .unwrap_or_default();
-    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     let mut line = StackLine {
         buf: [0; 512],
         len: 0,
     };
+    let _ = write_time(&mut line);
     let _ = write!(
         line,
-        "{}-{:02}-{:02} {:02}:{:02}:{:02} [CRASH] exception {:#010x} in ",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-        record.ExceptionCode as u32,
+        "[CRASH] exception {:#010x} in ",
+        record.ExceptionCode as u32
     );
     if name.is_empty() {
         let _ = line.write_str("an unknown module");
@@ -191,10 +185,8 @@ unsafe extern "system" fn on_crash(info: *const EXCEPTION_POINTERS) -> i32 {
         (at as usize).wrapping_sub(module as usize)
     );
     with_sink_tried(|mut sink| {
-        if let Some(sink) = sink.as_mut()
-            && sink.file.write_all(&line.buf[..line.len]).is_ok()
-        {
-            sink.written += line.len as u64;
+        if let Some(sink) = sink.as_mut() {
+            sink.append(&line.buf[..line.len]);
         }
     });
     match PREVIOUS_FILTER.get().copied().flatten() {
@@ -254,27 +246,44 @@ fn to_file(line: &str) {
     write(FILE.lock().unwrap_or_else(PoisonError::into_inner), &line);
 }
 
-/// The line as the file holds it, made before taking the lock.
-fn stamp(line: &str) -> String {
+/// The local time a line starts with; it allocates nothing, for the crash path.
+fn write_time(out: &mut impl std::fmt::Write) -> std::fmt::Result {
     let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-    format!(
-        "{} {:02}:{:02}:{:02} {}\r\n",
-        now.date(),
+    write!(
+        out,
+        "{}-{:02}-{:02} {:02}:{:02}:{:02} ",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
         now.hour(),
         now.minute(),
-        now.second(),
-        redact(line)
+        now.second()
     )
+}
+
+/// The line as the file holds it, made before taking the lock.
+fn stamp(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 24);
+    let _ = write_time(&mut out);
+    out.push_str(&redact(line));
+    out.push_str("\r\n");
+    out
+}
+
+impl Sink {
+    /// Unbuffered, so a line written just before an abort is kept.
+    fn append(&mut self, bytes: &[u8]) {
+        if self.file.write_all(bytes).is_ok() {
+            self.written += bytes.len() as u64;
+        }
+    }
 }
 
 fn write(mut sink: MutexGuard<Option<Sink>>, line: &str) {
     let Some(open_sink) = sink.as_mut() else {
         return;
     };
-    // Unbuffered, so a line written just before an abort is kept.
-    if open_sink.file.write_all(line.as_bytes()).is_ok() {
-        open_sink.written += line.len() as u64;
-    }
+    open_sink.append(line.as_bytes());
     if open_sink.written >= MAX_FILE_BYTES {
         let path = open_sink.path.clone();
         // Closed before it is moved aside.

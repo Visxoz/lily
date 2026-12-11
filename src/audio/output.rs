@@ -97,18 +97,23 @@ impl Output {
 
     pub(super) fn reset(&mut self, base_secs: f64) {
         self.samples.clear();
-        self.base_secs = base_secs;
-        self.frames_played = 0;
-        self.switch_at = None;
-        self.loop_back = None;
-        self.warp = None;
-        self.next_warp = None;
+        self.restart_clock(base_secs);
         // What follows a seek or load fades in, from no limiting.
         self.gain = 0.0;
         self.limiter.reset();
         self.stereo.reset();
         // Whether or not the format change it ramped out for came.
         self.reverb.closing = false;
+    }
+
+    /// Counts time on from `base_secs`, dropping any switch, loop or warp to come.
+    pub(super) fn restart_clock(&mut self, base_secs: f64) {
+        self.base_secs = base_secs;
+        self.frames_played = 0;
+        self.switch_at = None;
+        self.loop_back = None;
+        self.warp = None;
+        self.next_warp = None;
     }
 
     // Swaps out the sample queue so callers drop its heap buffer outside the mutex.

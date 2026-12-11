@@ -1,7 +1,7 @@
 //! Find in a page's song list: a filtered view over its rows, so no song is
 //! copied and each row still plays and acts as unfiltered.
 
-use std::{borrow::Cow, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use slint::{ComponentHandle, FilterModel, Model, ModelRc, SharedString, VecModel};
 
@@ -9,7 +9,7 @@ use super::page::{fold_artist_name, visible_track_count};
 use crate::app::App;
 use crate::{
     PageFind, RowItem, RowKind, TrackItem,
-    api::{Route, Section},
+    api::{Route, Section, lyrics::matching::fold_into},
 };
 
 /// Song lists this long offer a find.
@@ -25,31 +25,27 @@ fn words(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// A row's title, artists and album folded, the buffers kept across rows and keystrokes.
+type Folded = [String; 3];
+
 /// Whether every word is in the song's title, artists or album.
-fn matches(words: &[String], track: &TrackItem) -> bool {
-    // ASCII fields skip folding, the byte compare ignoring their case instead.
-    fn fold(field: &str) -> Cow<'_, str> {
-        match field.is_ascii() {
-            true => Cow::Borrowed(field),
-            false => Cow::Owned(fold_artist_name(field)),
-        }
+fn matches(words: &[String], track: &TrackItem, folded: &mut Folded) -> bool {
+    for (field, into) in [&track.title, &track.artists, &track.album]
+        .into_iter()
+        .zip(&mut *folded)
+    {
+        fold_into(field, into);
     }
-    let fields = [fold(&track.title), fold(&track.artists), fold(&track.album)];
-    words.iter().all(|word| {
-        fields.iter().any(|field| {
-            field
-                .as_bytes()
-                .windows(word.len())
-                .any(|at| at.eq_ignore_ascii_case(word.as_bytes()))
-        })
-    })
+    words
+        .iter()
+        .all(|word| folded.iter().any(|field| field.contains(word.as_str())))
 }
 
 /// The rows a find shows: matching songs and what frames them, less the
 /// header, so the songs found lead.
-fn shows(words: &[String], row: &RowItem) -> bool {
+fn shows(words: &[String], row: &RowItem, folded: &mut Folded) -> bool {
     match row.kind {
-        RowKind::Track => matches(words, &row.track),
+        RowKind::Track => matches(words, &row.track, folded),
         RowKind::Header => false,
         _ => true,
     }
@@ -86,7 +82,9 @@ impl App {
             self.show_all_rows();
             return;
         }
-        let filter: Box<dyn Fn(&RowItem) -> bool> = Box::new(move |row| shows(&words, row));
+        let folded = RefCell::new(Folded::default());
+        let filter: Box<dyn Fn(&RowItem) -> bool> =
+            Box::new(move |row| shows(&words, row, &mut folded.borrow_mut()));
         let found = Rc::new(FilterModel::new(self.rows(), filter));
         let ui = self.ui();
         ui.set_rows(ModelRc::from(Rc::clone(&found)));
@@ -155,18 +153,17 @@ mod tests {
     #[test]
     fn finds_every_word_across_fields_ignoring_case_and_accents() {
         let track = song("Café del Mar", "Energy 52", "Café del Mar (Remixes)");
-        assert!(matches(&words("cafe"), &track));
+        let finds =
+            |query, track: &TrackItem| matches(&words(query), track, &mut Folded::default());
+        assert!(finds("cafe", &track));
         assert!(
-            matches(&words("  ENERGY   mar "), &track),
+            finds("  ENERGY   mar ", &track),
             "words in any field, any order"
         );
+        assert!(!finds("cafe techno", &track), "every word must match");
+        assert!(!finds("mar energy52", &track));
         assert!(
-            !matches(&words("cafe techno"), &track),
-            "every word must match"
-        );
-        assert!(!matches(&words("mar energy52"), &track));
-        assert!(
-            !matches(&words("moonlight"), &song("Moon", "Light", "")),
+            !finds("moonlight", &song("Moon", "Light", "")),
             "a word can't span two fields"
         );
         assert!(words(" \t ").is_empty());
@@ -179,8 +176,9 @@ mod tests {
             kind,
             ..Default::default()
         };
-        assert!(!shows(&words, &row(RowKind::Header)));
-        assert!(shows(&words, &row(RowKind::Columns)));
-        assert!(!shows(&words, &row(RowKind::Track)));
+        let folded = &mut Folded::default();
+        assert!(!shows(&words, &row(RowKind::Header), folded));
+        assert!(shows(&words, &row(RowKind::Columns), folded));
+        assert!(!shows(&words, &row(RowKind::Track), folded));
     }
 }

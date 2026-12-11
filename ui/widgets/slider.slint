@@ -1,5 +1,14 @@
-import { Theme } from "../theme.slint";
+import { Icons, Theme } from "../theme.slint";
 import { SeekBand } from "../types.slint";
+
+/// A wheel notch's or Ctrl+Up/Down's volume step, as Rust's `VOLUME_STEP`.
+export global Volume {
+    out property <float> step: 0.05;
+
+    public pure function icon(level: float) -> string {
+        level == 0 ? Icons.volume-off : level < 0.5 ? Icons.volume-low : Icons.volume
+    }
+}
 
 /// `changed` fires while dragging, `seek` on release.
 export component Slider {
@@ -11,7 +20,7 @@ export component Slider {
     /// What lies behind the slider, so the chapter ticks read as gaps.
     in property <color> surface: Theme.background;
     /// How far a wheel notch moves, and the furthest it goes.
-    in property <float> wheel-step: 0.05;
+    in property <float> wheel-step: Volume.step;
     in property <float> wheel-max: 1;
     /// Above zero, notches add up and seek once the wheel has rested this long.
     in property <duration> wheel-settle;

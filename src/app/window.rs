@@ -11,8 +11,12 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Timer,
     winit_030::{WinitWindowAccessor, winit::window::Window},
 };
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CLOAKED, DWMWA_TRANSITIONS_FORCEDISABLED, DwmGetWindowAttribute, DwmSetWindowAttribute,
+use windows_sys::Win32::{
+    Graphics::Dwm::{
+        DWMWA_CLOAKED, DWMWA_TRANSITIONS_FORCEDISABLED, DwmGetWindowAttribute,
+        DwmSetWindowAttribute,
+    },
+    UI::WindowsAndMessaging::GetForegroundWindow,
 };
 
 use super::App;
@@ -161,10 +165,7 @@ impl App {
             Action::PlayPause => self.toggle_play(),
             Action::Next => self.skip(),
             Action::Previous => self.previous(),
-            Action::Volume(step) => {
-                let volume = self.state.borrow().settings.volume + step;
-                self.set_volume(volume.clamp(0.0, 1.0));
-            }
+            Action::Volume(up) => self.step_volume(up),
             Action::Quit => self.quit(),
             Action::EndSession => {
                 crate::update::cancel_pending();
@@ -178,8 +179,19 @@ impl App {
         }
     }
 
+    pub(super) fn main_hwnd(&self) -> Option<*mut std::ffi::c_void> {
+        self.ui().window().with_winit_window(crate::hwnd).flatten()
+    }
+
+    /// Shown and holding the keyboard.
+    pub(super) fn in_front(&self) -> bool {
+        // SAFETY: no arguments; it only reads which window is in front.
+        let front = unsafe { GetForegroundWindow() };
+        is_shown(&self.ui()) && self.main_hwnd() == Some(front)
+    }
+
     pub(super) fn attach_thumbbar(self: &Rc<Self>, ui: &AppWindow) {
-        let Some(hwnd) = crate::hwnd(&ui.window().window_handle()) else {
+        let Some(hwnd) = self.main_hwnd() else {
             return;
         };
         let icons = ui.global::<Icons>();
@@ -220,9 +232,12 @@ impl App {
         }
     }
 
-    /// Toasts the new song once skipping settles, when it's on.
+    /// Toasts the new song once skipping settles, when it's on. A portable copy
+    /// has no Start-menu shortcut with Lily's app ID, so Windows may drop them.
     pub(super) fn announce_song(self: &Rc<Self>) {
-        if !self.state.borrow().settings.song_notifications {
+        if !self.state.borrow().settings.song_notifications
+            || crate::update::kind() == crate::update::Kind::Portable
+        {
             return;
         }
         let generation = self.song_toast_gen.fetch_add(1, Ordering::Relaxed) + 1;
@@ -237,12 +252,7 @@ impl App {
         if !self.state.borrow().settings.song_notifications {
             return;
         }
-        let ui = self.ui();
-        let focused = ui
-            .window()
-            .with_winit_window(|window| window.has_focus())
-            .unwrap_or(false);
-        if focused || ui.get_mini_open() {
+        if self.in_front() || self.ui().get_mini_open() {
             return;
         }
         let Some((title, artist, thumb)) = self.state.borrow().queue.current().map(|track| {

@@ -378,9 +378,15 @@ msgstr "リバーブの量"
 msgid "{}%"
 msgstr "{}%"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "弱"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "中"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "強"
 

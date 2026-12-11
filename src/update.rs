@@ -133,15 +133,18 @@ fn client() -> reqwest::Client {
 
 /// An installed copy has Inno Setup's uninstaller beside it.
 pub fn kind() -> Kind {
-    let installed = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("unins000.exe")))
-        .is_some_and(|uninstaller| uninstaller.exists());
-    if installed {
-        Kind::Installed
-    } else {
-        Kind::Portable
-    }
+    static KIND: std::sync::OnceLock<Kind> = std::sync::OnceLock::new();
+    *KIND.get_or_init(|| {
+        let installed = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("unins000.exe")))
+            .is_some_and(|uninstaller| uninstaller.exists());
+        if installed {
+            Kind::Installed
+        } else {
+            Kind::Portable
+        }
+    })
 }
 
 /// `x.y.z`, with or without a leading `v`; anything else, such as a
@@ -360,9 +363,8 @@ fn newer(release: Release, current: &str, kind: Kind) -> Result<Option<Update>, 
     }))
 }
 
-/// Where the download goes: beside the exe for a portable copy, so it can
-/// be renamed into place, or named by version in the data folder for an
-/// installer, which may wait there until quit.
+/// Beside the exe for a portable copy, to be renamed into place; in the data
+/// folder by version for an installer, which may wait there until quit.
 fn download_path(update: &Update) -> Result<PathBuf, String> {
     match update.kind {
         Kind::Installed => {

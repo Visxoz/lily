@@ -378,9 +378,15 @@ msgstr "리버브 양"
 msgid "{}%"
 msgstr "{}%"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "약하게"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "중간"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "강하게"
 

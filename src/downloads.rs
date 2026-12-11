@@ -145,9 +145,8 @@ impl Saved {
         })
     }
 
-    /// Moves `track`'s stream from the audio cache should it hold that very
-    /// file, else downloads it, saves its cover, then drops the cache's copy.
-    /// Blocking; `cancel` stops it, leaving nothing behind.
+    /// Moves `track`'s stream from the audio cache if it holds that file, else downloads
+    /// it, then saves its cover. Blocking; `cancel` stops it, leaving nothing behind.
     pub fn fetch(
         track: Track,
         stream: ResolvedStream,

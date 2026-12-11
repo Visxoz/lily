@@ -1,7 +1,7 @@
 //! Crossfeed, mono and balance for headphones, run in the device callback
 //! after the equaliser and the reverb so a change is heard at once.
 
-use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
+use std::f32::consts::PI;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,17 +48,6 @@ impl Crossfeed {
     }
 }
 
-/// Each side's gain for `balance`, keeping the sum of their powers, with
-/// both at exactly 1 in the centre.
-fn sides(balance: f32) -> [f32; 2] {
-    if balance == 0.0 {
-        return [1.0, 1.0];
-    }
-    let (right, left) = ((balance + 1.0) * FRAC_PI_4).sin_cos();
-    // Clamped, as cos(PI / 2) rounds a hair under 0.
-    [(left * SQRT_2).max(0.0), (right * SQRT_2).max(0.0)]
-}
-
 #[derive(Debug, Default)]
 pub(super) struct Stereo {
     pub(super) crossfeed: Crossfeed,
@@ -97,9 +86,7 @@ impl Stereo {
             self.rate = rate;
         }
         let step = 1.0 / (RAMP_SECS * rate as f32);
-        let mut gains = sides(self.now[2]);
         for frame in samples.as_chunks_mut::<2>().0 {
-            let balance = self.now[2];
             for (now, target) in self.now.iter_mut().zip(target) {
                 *now = if *now < target {
                     (*now + step).min(target)
@@ -107,11 +94,7 @@ impl Stereo {
                     (*now - step).max(target)
                 };
             }
-            // Only while it ramps, sparing the trig once settled.
-            if self.now[2] != balance {
-                gains = sides(self.now[2]);
-            }
-            let [feed, mono, _] = self.now;
+            let [feed, mono, balance] = self.now;
             let [l, r] = *frame;
             for (low, x) in self.lows.iter_mut().zip([l, r]) {
                 *low += self.pole * (x - *low);
@@ -121,7 +104,7 @@ impl Stereo {
             let (l, r) = (l + shift, r - shift);
             let shift = mono * 0.5 * (r - l);
             let (l, r) = (l + shift, r - shift);
-            *frame = [l * gains[0], r * gains[1]];
+            *frame = [l * (1.0 - balance.max(0.0)), r * (1.0 + balance.min(0.0))];
         }
         for z in &mut self.lows {
             if z.abs() < DENORMAL || !z.is_finite() {
@@ -167,18 +150,19 @@ mod tests {
     }
 
     #[test]
-    fn balance_moves_the_sound_and_keeps_its_power() {
-        assert_eq!(sides(0.0), [1.0, 1.0]);
-        assert_eq!(sides(-1.0), [SQRT_2, 0.0]);
-        assert_eq!(sides(1.0), [0.0, SQRT_2]);
-        for balance in [-0.75, -0.25, 0.5, 0.9] {
+    fn balance_lowers_the_other_side() {
+        for (balance, gains) in [
+            (0.0, [1.0, 1.0]),
+            (-1.0, [1.0, 0.0]),
+            (1.0, [0.0, 1.0]),
+            (0.5, [0.5, 1.0]),
+            (-0.25, [1.0, 0.75]),
+        ] {
             let mut stereo = Stereo {
                 balance,
                 ..Default::default()
             };
-            let [l, r] = run(&mut stereo, [1.0, 1.0]);
-            assert!((l * l + r * r - 2.0).abs() < 1e-5, "{balance}: {l} {r}");
-            assert!((l < r) == (balance > 0.0), "{balance}: {l} {r}");
+            assert_eq!(run(&mut stereo, [1.0, 1.0]), gains, "{balance}");
         }
     }
 

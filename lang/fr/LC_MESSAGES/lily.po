@@ -380,9 +380,15 @@ msgstr "Dosage de la réverbération"
 msgid "{}%"
 msgstr "{} %"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "Léger"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "Moyen"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "Fort"
 

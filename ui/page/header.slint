@@ -180,9 +180,7 @@ component HeaderActions inherits HorizontalLayout {
     if PageFind.available: HeaderIcon {
         icon: Icons.search;
         active: PageFind.open;
-        accessible-role: button;
         accessible-label: @tr("Find in songs");
-        accessible-action-default => { PageFind.show(); }
         clicked => { PageFind.show(); }
     }
     if PageHeaderState.can-share || PageHeaderState.can-dedup || Api.local-playlist: HeaderIcon {

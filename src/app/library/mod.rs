@@ -270,12 +270,13 @@ impl App {
         self.sync_mini();
     }
 
-    /// Forgets every rating, as they were another account's.
+    /// Forgets every rating, as they were another account's, and any lookup on its way.
     pub(super) fn clear_ratings(&self) {
         {
             let mut state = self.state.borrow_mut();
             state.ratings.clear();
             state.ratings.shrink_to_fit();
+            state.rating_generation += 1;
         }
         self.redraw_ratings();
     }
@@ -365,16 +366,14 @@ impl App {
         };
         // YouTube never heard of an unlike still held, so this rating replaces it.
         let unliked = |edit: &Edit| matches!(edit, Edit::Unlike { id: held, .. } if *held == id);
+        if rating == Rating::Like && self.undo.borrow().as_ref().is_some_and(unliked) {
+            // Still liked there, so it's an Undo.
+            return self.toast_acted();
+        }
         let mut held = None;
         if rating != Rating::None
             && let Some(Edit::Unlike { was, .. }) = self.take_undo_if(unliked)
         {
-            if rating == Rating::Like {
-                // Still liked there, so it's an Undo.
-                self.toast_timer.stop();
-                self.ui().set_toast_visible(false);
-                return self.put_back_like(&id, was);
-            }
             self.drop_toast_action();
             held = Some(was);
         }

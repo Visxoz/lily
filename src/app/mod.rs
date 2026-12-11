@@ -624,9 +624,10 @@ impl App {
         ui.set_animated_art(app.state.borrow().settings.animated_art);
         ui.set_spotify_signed_in(app.motion.spotify_signed_in());
         let (proxy, off) = (crate::http::proxy_in_use(), crate::http::proxy_off());
-        ui.set_proxy_mode(proxy_mode(off, proxy.is_some()));
-        ui.set_proxy_detail(proxy_detail(off, proxy.is_some(), false).into());
-        ui.set_proxy_address(proxy.unwrap_or_default().into());
+        let prefs = ui.global::<SettingsExtras>();
+        prefs.set_proxy_mode(proxy_mode(off, proxy.is_some()));
+        prefs.set_proxy_detail(proxy_detail(off, proxy.is_some(), false).into());
+        prefs.set_proxy_address(proxy.unwrap_or_default().into());
         app.show_folders();
         app.show_blocked();
         app.apply_theme(ui);
@@ -643,7 +644,6 @@ impl App {
         ui.set_chapters(ModelRc::from(Rc::clone(&app.chapters_model)));
         ui.set_eq_gains(ModelRc::from(Rc::clone(&app.eq_gains)));
         ui.set_eq_max_db(eq::MAX_DB);
-        let prefs = ui.global::<SettingsExtras>();
         prefs.set_beat_model_size(preferences::size_text(beat_model::DOWNLOAD_BYTES).into());
         prefs.set_version(env!("CARGO_PKG_VERSION").into());
         let labels: Vec<SharedString> = eq::BANDS
@@ -1029,7 +1029,7 @@ impl App {
     fn toast_with(self: &Rc<Self>, message: String, action: &str) {
         // Its Undo goes with the toast it replaces.
         self.sponsor_undo.set(None);
-        self.commit_undo(false, |_| {});
+        self.commit_undo();
         log::info!("{message}");
         let ui = self.ui();
         ui.set_toast(message.into());
@@ -1038,7 +1038,7 @@ impl App {
         self.after(&self.toast_timer, TOAST_FOR, |app| {
             app.ui().set_toast_visible(false);
             app.sponsor_undo.set(None);
-            app.commit_undo(false, |_| {});
+            app.commit_undo();
         });
     }
 

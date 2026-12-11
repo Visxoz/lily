@@ -251,9 +251,7 @@ export component PageView inherits Rectangle {
                 icon: Icons.close;
                 size: 32px;
                 icon-size: 18px;
-                accessible-role: button;
                 accessible-label: @tr("Close");
-                accessible-action-default => { PageFind.close(); }
                 clicked => { PageFind.close(); }
             }
         }

@@ -380,9 +380,15 @@ msgstr "Yankı miktarı"
 msgid "{}%"
 msgstr "%{}"
 
+msgctxt "crossfeed"
+msgid "Light"
+msgstr "Hafif"
+
+msgctxt "crossfeed"
 msgid "Medium"
 msgstr "Orta"
 
+msgctxt "crossfeed"
 msgid "Strong"
 msgstr "Güçlü"
 

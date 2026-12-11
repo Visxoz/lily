@@ -23,7 +23,10 @@ use symphonia::core::{
 };
 
 use super::Song;
-use crate::api::{ArtistRef, Lyrics, Rating, Track};
+use crate::{
+    api::{ArtistRef, Lyrics, Rating, Track},
+    mp4,
+};
 
 /// What the decoders built in play.
 const EXTENSIONS: [&str; 9] = [
@@ -353,7 +356,6 @@ fn aac_rates(data: &[u8]) -> Option<(u32, Option<u32>)> {
     Some((core, ext))
 }
 
-const MP4_MAX_BOXES: usize = 256;
 const MP4_MAX_TEXT: u64 = 512 * 1024;
 
 #[derive(Default)]
@@ -368,59 +370,6 @@ struct Mp4Ilst {
     gain: Option<f32>,
     itunsmpb: Option<String>,
     lyrics: [Vec<String>; 3],
-}
-
-fn mp4_next_box<R: Read + Seek>(
-    file: &mut R,
-    offset: u64,
-    limit: u64,
-) -> Option<([u8; 4], u64, u64)> {
-    if offset.checked_add(8)? > limit {
-        return None;
-    }
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut head = [0u8; 8];
-    file.read_exact(&mut head).ok()?;
-    let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
-    let kind = [head[4], head[5], head[6], head[7]];
-    let (body, end) = match size32 {
-        0 => (offset + 8, limit),
-        1 => {
-            if offset.checked_add(16)? > limit {
-                return None;
-            }
-            let mut ext = [0u8; 8];
-            file.read_exact(&mut ext).ok()?;
-            let size64 = u64::from_be_bytes(ext);
-            if size64 < 16 {
-                return None;
-            }
-            (offset + 16, offset.checked_add(size64)?)
-        }
-        n if n >= 8 => (offset + 8, offset.checked_add(u64::from(n))?),
-        _ => return None,
-    };
-    (end <= limit && body <= end).then_some((kind, body, end))
-}
-
-fn mp4_find_child<R: Read + Seek>(
-    file: &mut R,
-    start: u64,
-    end: u64,
-    target: [u8; 4],
-) -> Option<(u64, u64)> {
-    let mut offset = start;
-    for _ in 0..MP4_MAX_BOXES {
-        let (kind, body, next) = mp4_next_box(file, offset, end)?;
-        if kind == target {
-            return Some((body, next));
-        }
-        if next <= offset {
-            return None;
-        }
-        offset = next;
-    }
-    None
 }
 
 fn mp4_data_head<R: Read + Seek>(file: &mut R, body: u64, end: u64) -> Option<(u32, u64)> {
@@ -469,8 +418,8 @@ fn mp4_read_text<R: Read + Seek>(
 
 fn mp4_item_text<R: Read + Seek>(file: &mut R, start: u64, end: u64) -> Option<String> {
     let mut offset = start;
-    for _ in 0..MP4_MAX_BOXES {
-        let (kind, body, next) = mp4_next_box(file, offset, end)?;
+    for _ in 0..mp4::MAX_BOXES {
+        let (kind, body, next) = mp4::next_box(file, offset, end)?;
         if kind == *b"data"
             && let Some((data_type, payload)) = mp4_data_head(file, body, next)
             && matches!(data_type, 1 | 2)
@@ -494,8 +443,8 @@ fn mp4_item_texts<R: Read + Seek>(
     mut each: impl FnMut(String),
 ) {
     let mut offset = start;
-    for _ in 0..MP4_MAX_BOXES {
-        let Some((kind, body, next)) = mp4_next_box(file, offset, end) else {
+    for _ in 0..mp4::MAX_BOXES {
+        let Some((kind, body, next)) = mp4::next_box(file, offset, end) else {
             break;
         };
         if kind == *b"data"
@@ -515,8 +464,8 @@ fn mp4_item_texts<R: Read + Seek>(
 
 fn mp4_item_u16<R: Read + Seek>(file: &mut R, start: u64, end: u64) -> Option<u16> {
     let mut offset = start;
-    for _ in 0..MP4_MAX_BOXES {
-        let (kind, body, next) = mp4_next_box(file, offset, end)?;
+    for _ in 0..mp4::MAX_BOXES {
+        let (kind, body, next) = mp4::next_box(file, offset, end)?;
         if kind == *b"data"
             && let Some((0, payload)) = mp4_data_head(file, body, next)
             && payload.checked_add(4)? <= next
@@ -539,8 +488,8 @@ fn mp4_item_u16<R: Read + Seek>(file: &mut R, start: u64, end: u64) -> Option<u1
 
 fn mp4_has_data<R: Read + Seek>(file: &mut R, start: u64, end: u64) -> bool {
     let mut offset = start;
-    for _ in 0..MP4_MAX_BOXES {
-        let Some((kind, body, next)) = mp4_next_box(file, offset, end) else {
+    for _ in 0..mp4::MAX_BOXES {
+        let Some((kind, body, next)) = mp4::next_box(file, offset, end) else {
             break;
         };
         if kind == *b"data" && body.checked_add(8).is_some_and(|p| p < next) {
@@ -560,10 +509,10 @@ fn open_mp4_ilst(path: &Path) -> Option<(BufReader<File>, u64, u64)> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut file = BufReader::new(file);
-    let (moov_body, moov_end) = mp4_find_child(&mut file, 0, len, *b"moov")?;
-    let (meta_body, meta_end) = mp4_find_child(&mut file, moov_body, moov_end, *b"udta")
-        .and_then(|(b, e)| mp4_find_child(&mut file, b, e, *b"meta"))
-        .or_else(|| mp4_find_child(&mut file, moov_body, moov_end, *b"meta"))?;
+    let (moov_body, moov_end) = mp4::find_child(&mut file, 0, len, *b"moov")?;
+    let (meta_body, meta_end) = mp4::find_child(&mut file, moov_body, moov_end, *b"udta")
+        .and_then(|(b, e)| mp4::find_child(&mut file, b, e, *b"meta"))
+        .or_else(|| mp4::find_child(&mut file, moov_body, moov_end, *b"meta"))?;
     if meta_body.checked_add(8)? > meta_end {
         return None;
     }
@@ -576,7 +525,7 @@ fn open_mp4_ilst(path: &Path) -> Option<(BufReader<File>, u64, u64)> {
     } else {
         meta_body + 4
     };
-    let (ilst_body, ilst_end) = mp4_find_child(&mut file, meta_children, meta_end, *b"ilst")?;
+    let (ilst_body, ilst_end) = mp4::find_child(&mut file, meta_children, meta_end, *b"ilst")?;
     Some((file, ilst_body, ilst_end))
 }
 
@@ -585,8 +534,8 @@ fn read_mp4_ilst(path: &Path, want_lyrics: bool) -> Option<Mp4Ilst> {
     let (mut file, ilst_body, ilst_end) = open_mp4_ilst(path)?;
     let mut out = Mp4Ilst::default();
     let mut offset = ilst_body;
-    for _ in 0..MP4_MAX_BOXES {
-        let Some((kind, body, next)) = mp4_next_box(&mut file, offset, ilst_end) else {
+    for _ in 0..mp4::MAX_BOXES {
+        let Some((kind, body, next)) = mp4::next_box(&mut file, offset, ilst_end) else {
             break;
         };
         match &kind {
@@ -628,8 +577,8 @@ fn read_mp4_ilst(path: &Path, want_lyrics: bool) -> Option<Mp4Ilst> {
                 // Single pass over freeform children; payload is read only for names we use.
                 let (mut name_span, mut data_span) = (None, None);
                 let mut child = body;
-                for _ in 0..MP4_MAX_BOXES {
-                    let Some((ckind, cbody, cnext)) = mp4_next_box(&mut file, child, next) else {
+                for _ in 0..mp4::MAX_BOXES {
+                    let Some((ckind, cbody, cnext)) = mp4::next_box(&mut file, child, next) else {
                         break;
                     };
                     if ckind == *b"name" && name_span.is_none() {
@@ -693,12 +642,12 @@ fn read_mp4_ilst(path: &Path, want_lyrics: bool) -> Option<Mp4Ilst> {
 fn read_mp4_cover(path: &Path) -> Option<Vec<u8>> {
     let (mut file, ilst_body, ilst_end) = open_mp4_ilst(path)?;
     let mut offset = ilst_body;
-    for _ in 0..MP4_MAX_BOXES {
-        let (kind, body, next) = mp4_next_box(&mut file, offset, ilst_end)?;
+    for _ in 0..mp4::MAX_BOXES {
+        let (kind, body, next) = mp4::next_box(&mut file, offset, ilst_end)?;
         if kind == *b"covr" {
             let mut child = body;
-            for _ in 0..MP4_MAX_BOXES {
-                let Some((ckind, cbody, cnext)) = mp4_next_box(&mut file, child, next) else {
+            for _ in 0..mp4::MAX_BOXES {
+                let Some((ckind, cbody, cnext)) = mp4::next_box(&mut file, child, next) else {
                     break;
                 };
                 if ckind == *b"data"
@@ -1045,6 +994,7 @@ pub fn lyrics(path: &Path) -> Option<Lyrics> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mp4::mp4_box;
 
     #[test]
     fn knows_audio_by_its_extension() {
@@ -1110,13 +1060,6 @@ mod tests {
                 None
             ]
         );
-    }
-
-    fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
-        out.extend_from_slice(kind);
-        out.extend_from_slice(body);
-        out
     }
 
     fn mp4_item(kind: &[u8; 4], text: &str) -> Vec<u8> {

@@ -3,6 +3,8 @@
 
 use std::{rc::Rc, time::Duration};
 
+use tokio::task::{AbortHandle, JoinHandle};
+
 use super::{
     App,
     library::playlist_edit::{Deleted, Removed},
@@ -40,22 +42,24 @@ enum Request {
 }
 
 impl Request {
-    /// Bounded when `waited_on`; `None` for no answer by then, perhaps held in a back-off.
-    async fn send(self, api: Api, waited_on: bool) -> Option<api::Result<()>> {
-        let send = async move {
-            match self {
-                Request::History(token) => api.remove_from_history(&token).await,
-                Request::Songs(id, tracks) => api.remove_from_playlist(&id, &tracks).await,
-                Request::Unlike(id) => api.rate(&id, Rating::None).await,
-                Request::Delete(id) => api.delete_playlist(&id).await,
-            }
-        };
-        if waited_on {
-            tokio::time::timeout(WAIT, send).await.ok()
-        } else {
-            Some(send.await)
+    async fn send(self, api: Api) -> api::Result<()> {
+        match self {
+            Request::History(token) => api.remove_from_history(&token).await,
+            Request::Songs(id, tracks) => api.remove_from_playlist(&id, &tracks).await,
+            Request::Unlike(id) => api.rate(&id, Rating::None).await,
+            Request::Delete(id) => api.delete_playlist(&id).await,
         }
     }
+}
+
+/// Waits, at most `WAIT`, for `sends` to finish; they carry on past it.
+async fn finish(sends: Vec<AbortHandle>) {
+    let finished = async {
+        while sends.iter().any(|send| !send.is_finished()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let _ = tokio::time::timeout(WAIT, finished).await;
 }
 
 impl Edit {
@@ -64,6 +68,7 @@ impl Edit {
         match self {
             Edit::History(removal) => removal.track.set_video_id.clone().map(Request::History),
             Edit::Queue(_) => None,
+            // Cloned, as a refusal puts them back.
             Edit::Songs(removed) => Some(Request::Songs(
                 removed.target.id.clone(),
                 removed.taken.iter().map(|(_, t)| t.clone()).collect(),
@@ -119,36 +124,34 @@ impl App {
         }
     }
 
-    /// Tells YouTube of the held edit, then runs `then`, soon if `waited_on`.
-    pub(super) fn commit_undo(
-        self: &Rc<Self>,
-        waited_on: bool,
-        then: impl FnOnce(&Rc<Self>) + 'static,
-    ) {
+    /// Tells YouTube of the held edit.
+    pub(super) fn commit_undo(self: &Rc<Self>) {
         let Some(edit) = self.undo.borrow_mut().take() else {
-            return then(self);
+            return;
         };
         self.drop_toast_action();
         let Some(request) = edit.request() else {
-            self.edit_sent(edit);
-            return then(self);
+            return self.edit_sent(edit);
         };
-        let send = request.send(self.api.clone(), waited_on);
-        let sending = self.spawn(send, move |app, result| {
-            match result {
-                Some(Ok(())) => app.edit_sent(edit),
-                Some(Err(e)) => app.edit_refused(edit, &e),
-                // It may have gone or still be held, so isn't put back.
-                None => {
-                    log::warn!("YouTube didn't answer an edit in time");
-                    app.edit_settled(&edit);
-                }
-            }
-            then(app);
+        let send = request.send(self.api.clone());
+        let sending = self.spawn(send, move |app, result| match result {
+            Ok(()) => app.edit_sent(edit),
+            Err(e) => app.edit_refused(edit, &e),
         });
         let mut sends = self.undo_send.borrow_mut();
         sends.retain(|send| !send.is_finished());
         sends.push(sending);
+    }
+
+    /// Commits the held edit, then runs `then` once every edit on its way is
+    /// answered or `WAIT` has passed.
+    pub(super) fn commit_undo_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
+        self.commit_undo();
+        let sends = self.undo_send.borrow().clone();
+        if sends.iter().all(AbortHandle::is_finished) {
+            return then(self);
+        }
+        self.spawn(finish(sends), move |app, ()| then(app));
     }
 
     /// Whether YouTube's copy of `route` would bring back what the held edit took.
@@ -163,7 +166,7 @@ impl App {
         then: impl FnOnce(&Rc<Self>, Route) + 'static,
     ) {
         if self.undo_touches(&route) {
-            self.commit_undo(true, move |app| then(app, route));
+            self.commit_undo_then(move |app| then(app, route));
         } else {
             then(self, route);
         }
@@ -178,22 +181,35 @@ impl App {
         }
     }
 
-    /// The held edit, sent before the runtime stops, waiting a little.
+    /// The held edit sent, and those on their way given up to `WAIT` before
+    /// the runtime stops.
     pub(super) fn commit_undo_on_exit(&self) {
-        let Some(edit) = self.undo.borrow_mut().take() else {
+        let held = self.undo.borrow_mut().take();
+        let request = held.as_ref().and_then(Edit::request);
+        if let (Some(edit), None) = (&held, &request) {
+            self.edit_settled(edit);
+        }
+        let task = request.map(|request| self.rt.spawn(request.send(self.api.clone())));
+        let mut sends = self.undo_send.take();
+        sends.extend(task.as_ref().map(JoinHandle::abort_handle));
+        if sends.is_empty() {
+            return;
+        }
+        self.rt.block_on(finish(sends));
+        // Any cookie their answers renewed.
+        self.api.save_session();
+        let (Some(edit), Some(task)) = (held, task) else {
             return;
         };
-        if let Some(request) = edit.request() {
-            let task = self.rt.spawn(request.send(self.api.clone(), true));
-            let sent = (self.rt.block_on(task).map_err(|e| e.to_string()))
-                .and_then(|sent| sent.unwrap_or_else(|| Err("YouTube didn't answer".into())));
-            // Any cookie its answer renewed.
-            self.api.save_session();
-            if let Err(e) = sent {
-                return log::warn!("could not send an edit as the app quit: {e}");
-            }
+        let sent = if task.is_finished() {
+            (self.rt.block_on(task).map_err(|e| e.to_string())).and_then(|sent| sent)
+        } else {
+            Err("YouTube didn't answer".into())
+        };
+        match sent {
+            Ok(()) => self.edit_settled(&edit),
+            Err(e) => log::warn!("could not send an edit as the app quit: {e}"),
         }
-        self.edit_settled(&edit);
     }
 
     fn edit_sent(self: &Rc<Self>, edit: Edit) {

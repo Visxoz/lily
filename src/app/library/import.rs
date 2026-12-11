@@ -1,6 +1,5 @@
-//! A playlist imported from a CSV file or Spotify: each song matched to
-//! YouTube Music's by a search, a few at a time, then saved as a private
-//! playlist. Also a playlist exported to a CSV or JSON file.
+//! Playlists imported from a CSV file or Spotify, each song matched by a
+//! search and saved as a private playlist; also exported to CSV or JSON.
 
 use std::{collections::HashSet, rc::Rc};
 
@@ -351,13 +350,12 @@ impl App {
             let (Route::Playlist(id), Some(header)) = (&state.route, &state.page.header) else {
                 return;
             };
-            let tracks = state.page.header_tracks();
-            // Under the cap and whole, the page has every song already.
-            let whole = state.page.more.is_none() && tracks.len() < api::PLAYLIST_LIMIT;
+            // Whole, the page has every song already, less any held behind Undo.
+            let whole = state.page.more.is_none();
             (
                 id.clone(),
                 header.title.clone(),
-                whole.then(|| tracks.to_vec()),
+                whole.then(|| state.page.header_tracks().to_vec()),
             )
         };
         let name = format!(
@@ -369,28 +367,45 @@ impl App {
             Pick::Save(name),
             |path| path,
             move |app, path| {
-                let api = app.api.clone();
-                app.spawn(
-                    async move {
-                        let tracks = match shown {
-                            Some(tracks) => tracks,
-                            None => api.whole_playlist(&id).await?,
-                        };
-                        let bytes = if csv {
-                            api::export::csv(&tracks)
-                        } else {
-                            api::export::json(&tracks)
-                        };
-                        settings::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
-                        Ok(tracks.len())
-                    },
-                    |app, written: api::Result<usize>| match written {
-                        Ok(n) => {
-                            app.toast(trn!("Exported {n} song", "Exported {n} songs", n as u64))
-                        }
-                        Err(e) => app.toast(tr!("Couldn't export the playlist: {}", e)),
-                    },
-                );
+                let whole = shown.is_some();
+                let export = move |app: &Rc<App>, id: String| {
+                    let api = app.api.clone();
+                    app.spawn(
+                        async move {
+                            let tracks = match shown {
+                                Some(tracks) => tracks,
+                                None => api.whole_playlist(&id).await?,
+                            };
+                            let write = move || {
+                                settings::write_atomic_parts(&path, |file| {
+                                    let mut to = std::io::BufWriter::new(file);
+                                    if csv {
+                                        api::export::csv(&tracks, &mut to)?;
+                                    } else {
+                                        api::export::json(&tracks, &mut to)?;
+                                    }
+                                    std::io::Write::flush(&mut to)
+                                })
+                                .map(|()| tracks.len())
+                            };
+                            let written = tokio::task::spawn_blocking(write).await;
+                            (written.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+                        },
+                        |app, written: api::Result<usize>| match written {
+                            Ok(n) => {
+                                app.toast(trn!("Exported {n} song", "Exported {n} songs", n as u64))
+                            }
+                            Err(e) => app.toast(tr!("Couldn't export the playlist: {}", e)),
+                        },
+                    );
+                };
+                if whole {
+                    export(app, id);
+                } else {
+                    // A removal held behind Undo goes first, so the fetch leaves it out.
+                    let route = Route::Playlist(id.clone());
+                    app.commit_undo_for(route, move |app, _| export(app, id));
+                }
             },
         );
     }

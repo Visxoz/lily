@@ -5,9 +5,8 @@ import { AccentChoice, Api } from "../types.slint";
 import { IconButton, PillButton, PillGroup } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
 import { MenuEntry, PopupMenu } from "../widgets/menu.slint";
-import { Slider } from "../widgets/slider.slint";
 import { Toggle } from "../widgets/toggle.slint";
-import { ConfirmDialog, Dialog, SectionHeading, SettingRow, ToggleRow } from "dialog.slint";
+import { ConfirmDialog, Dialog, SectionHeading, SettingRow, SliderRow, ToggleRow } from "dialog.slint";
 
 /// One blocked song listed under Settings > Library > Blocking.
 export struct BlockedSongItem {
@@ -48,6 +47,8 @@ export global SettingsExtras {
     in property <bool> hides-podcasts;
     /// Tenths of a second every song's lyrics move later, earlier below zero.
     in property <int> lyrics-offset;
+    /// Rust's `MAX_LYRICS_OFFSET`, the furthest either way.
+    in property <int> max-lyrics-offset: 1;
     /// 0 Off, 1 Skip, 2 Hide.
     in property <int> explicit-filter;
     /// 0 Equal power, 1 Linear, 2 Smooth.
@@ -67,8 +68,20 @@ export global SettingsExtras {
     /// What every cache takes together, the audio one too.
     in property <string> caches-total;
     in property <bool> song-notifications;
+    /// A portable copy, which can't show song notifications.
+    in property <bool> portable;
     /// 0 Off, 1 Open normally, 2 Start in the tray, as Windows' Run key holds it.
     in property <int> launch-at-sign-in;
+    in property <bool> skip-disliked;
+    /// Off, Light, Medium or Strong, by index.
+    in property <int> crossfeed;
+    /// From 0 to 1, with 0.5 the space's own level.
+    in property <float> reverb-mix;
+    in property <string> proxy-detail;
+    /// The saved proxy without any password, or none.
+    in property <string> proxy-address;
+    /// Windows' proxy, none, or the user's own.
+    in property <int> proxy-mode;
 
     callback install-beat-model();
     callback cancel-beat-model-install();
@@ -99,6 +112,14 @@ export global SettingsExtras {
     /// Reads `launch-at-sign-in` afresh, as Task Manager can change it too.
     callback show-launch-at-sign-in();
     callback set-launch-at-sign-in(index: int);
+    callback set-skip-disliked(value: bool);
+    callback set-crossfeed(index: int);
+    /// The mix slider moved; `done` once it is let go.
+    callback set-reverb-mix(value: float, done: bool);
+    /// Saves a proxy for the next start, answering why the address won't do, or nothing.
+    callback set-proxy(address: string) -> string;
+    /// Saves Windows' proxy (0) or none (1), answering any failure.
+    callback set-proxy-mode(mode: int) -> string;
 }
 
 component Swatch inherits Rectangle {
@@ -430,16 +451,12 @@ export component SettingsDialog inherits Dialog {
     in property <string> hp-model;
     in property <bool> hp-on;
     property <string> correction: root.hp-on ? root.hp-model : "";
-    in property <int> crossfeed;
     in property <bool> mono;
     in property <float> balance;
     in property <int> reverb;
-    in property <float> reverb-mix;
-    callback set-crossfeed(index: int);
     callback set-mono(value: bool);
     callback set-balance(value: float, done: bool);
     callback set-reverb(index: int);
-    callback set-reverb-mix(value: float, done: bool);
     in property <bool> autoplay;
     in property <[string]> radio-lengths;
     in property <int> radio-length;
@@ -448,7 +465,6 @@ export component SettingsDialog inherits Dialog {
     in property <bool> history-paused;
     in property <int> play-counts-after;
     in property <bool> rating-buttons;
-    in property <bool> skip-disliked;
     in property <bool> discord;
     in property <int> discord-display;
     in property <bool> discord-show-paused;
@@ -482,10 +498,6 @@ export component SettingsDialog inherits Dialog {
     in property <[string]> blocked-artists;
     in-out property <bool> block-ai;
     in-out property <bool> block-ai-open;
-    in property <string> proxy-detail;
-    /// The saved proxy without any password, or none.
-    in property <string> proxy-address;
-    in property <int> proxy-mode;
     callback set-quality(value: int);
     callback set-metered-quality(value: int);
     callback set-normalise(value: int);
@@ -506,7 +518,6 @@ export component SettingsDialog inherits Dialog {
     callback set-history-paused(value: bool);
     callback set-play-counts-after(index: int);
     callback set-rating-buttons(value: bool);
-    callback set-skip-disliked(value: bool);
     callback set-discord(value: bool);
     callback set-discord-display(index: int);
     callback toggle-discord-show-paused(value: bool);
@@ -532,8 +543,6 @@ export component SettingsDialog inherits Dialog {
     callback set-own-flacs(value: bool);
     callback unblock-artist(index: int);
     callback set-block-ai(value: bool);
-    callback set-proxy(address: string) -> string;
-    callback set-proxy-mode(mode: int) -> string;
     callback open-data-folder();
     callback back-up-settings();
     callback restore-settings();
@@ -927,40 +936,24 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
-        if root.reverb != 0: SettingRow {
+        if root.reverb != 0: SliderRow {
             label: @tr("Reverb mix");
-            detail: @tr("{}%", round(root.reverb-mix * 100));
-            Slider {
-                y: (parent.height - self.height) / 2;
-                width: 160px;
-                value: root.reverb-mix;
-                accessible-role: slider;
-                accessible-label: @tr("Reverb mix");
-                accessible-value: parent.detail;
-                changed(v) => { root.set-reverb-mix(v, false); }
-                seek(v) => { root.set-reverb-mix(v, true); }
-            }
+            detail: @tr("{}%", round(SettingsExtras.reverb-mix * 100));
+            value: SettingsExtras.reverb-mix;
+            moved(v, released) => { SettingsExtras.set-reverb-mix(v, released); }
         }
 
         SectionHeading {
             title: @tr("Stereo");
         }
 
-        SettingRow {
+        SliderRow {
             label: @tr("Balance");
             detail: root.balance == 0 ? @tr("Centre")
                 : root.balance < 0 ? @tr("Left {}%", round(abs(root.balance) * 100))
                 : @tr("Right {}%", round(abs(root.balance) * 100));
-            Slider {
-                y: (parent.height - self.height) / 2;
-                width: 160px;
-                value: (root.balance + 1) / 2;
-                accessible-role: slider;
-                accessible-label: @tr("Balance");
-                accessible-value: parent.detail;
-                changed(v) => { root.set-balance(v, false); }
-                seek(v) => { root.set-balance(v, true); }
-            }
+            value: (root.balance + 1) / 2;
+            moved(v, released) => { root.set-balance(v, released); }
         }
 
         SettingRow {
@@ -968,10 +961,10 @@ export component SettingsDialog inherits Dialog {
             detail: @tr("For headphones: blends a little of each side into the other, as speakers do.");
             ChoiceButton {
                 text: self.choices[self.current];
-                choices: [@tr("Off"), @tr("Light"), @tr("Medium"), @tr("Strong")];
-                current: root.crossfeed;
+                choices: [@tr("Off"), @tr("crossfeed" => "Light"), @tr("crossfeed" => "Medium"), @tr("crossfeed" => "Strong")];
+                current: SettingsExtras.crossfeed;
                 menu-width: 140px;
-                picked(i) => { root.set-crossfeed(i); }
+                picked(i) => { SettingsExtras.set-crossfeed(i); }
             }
         }
 
@@ -1133,25 +1126,16 @@ export component SettingsDialog inherits Dialog {
         if Api.signed-in: ToggleRow {
             label: @tr("Skip disliked songs");
             detail: @tr("Songs you've disliked are skipped when they come up, unless you play one yourself.");
-            checked: root.skip-disliked;
-            toggled(v) => { root.set-skip-disliked(v); }
+            checked: SettingsExtras.skip-disliked;
+            toggled(v) => { SettingsExtras.set-skip-disliked(v); }
         }
 
-        SettingRow {
+        SliderRow {
             label: @tr("Lyrics timing");
             detail: SettingsExtras.lyrics-offset == 0 ? @tr("Moves every song's lyrics earlier or later, as wireless headphones play a moment behind.")
                 : @tr("{} s for every song, on top of its own timing.", LyricsExtras.seconds(SettingsExtras.lyrics-offset));
-            Slider {
-                y: (parent.height - self.height) / 2;
-                width: 160px;
-                // Two seconds either way, as `MAX_LYRICS_OFFSET`.
-                value: (SettingsExtras.lyrics-offset / 20 + 1) / 2;
-                accessible-role: slider;
-                accessible-label: @tr("Lyrics timing");
-                accessible-value: parent.detail;
-                changed(v) => { SettingsExtras.set-lyrics-offset(v, false); }
-                seek(v) => { SettingsExtras.set-lyrics-offset(v, true); }
-            }
+            value: (SettingsExtras.lyrics-offset / SettingsExtras.max-lyrics-offset + 1) / 2;
+            moved(v, released) => { SettingsExtras.set-lyrics-offset(v, released); }
         }
 
         SectionHeading {
@@ -1242,7 +1226,7 @@ export component SettingsDialog inherits Dialog {
             }
         }
 
-        ToggleRow {
+        if !SettingsExtras.portable: ToggleRow {
             label: @tr("Song notifications");
             detail: @tr("A silent notification names each new song while Lily is out of sight.");
             checked: SettingsExtras.song-notifications;
@@ -1433,31 +1417,31 @@ export component SettingsDialog inherits Dialog {
 
         SettingRow {
             label: @tr("Proxy");
-            detail: root.proxy-error != "" ? root.proxy-error : root.proxy-detail;
-            detail-room: root.proxy-detail;
+            detail: root.proxy-error != "" ? root.proxy-error : SettingsExtras.proxy-detail;
+            detail-room: SettingsExtras.proxy-detail;
             PillGroup {
                 y: (parent.height - self.height) / 2;
                 height: self.preferred-height;
                 labels: [@tr("Windows"), @tr("Off"), @tr("Custom")];
-                current: root.proxy-custom ? 2 : root.proxy-mode;
+                current: root.proxy-custom ? 2 : SettingsExtras.proxy-mode;
                 picked(i) => {
                     root.proxy-custom = i == 2;
                     if i != 2 {
-                        root.proxy-error = root.set-proxy-mode(i);
+                        root.proxy-error = SettingsExtras.set-proxy-mode(i);
                     }
                 }
             }
         }
 
-        if root.proxy-custom || root.proxy-mode == 2: SettingRow {
+        if root.proxy-custom || SettingsExtras.proxy-mode == 2: SettingRow {
             label: @tr("Proxy address");
             AddressField {
                 y: (parent.height - self.height) / 2;
-                placeholder: root.proxy-address != "" ? root.proxy-address : "http://host:port";
+                placeholder: SettingsExtras.proxy-address != "" ? SettingsExtras.proxy-address : "http://host:port";
                 name: @tr("Proxy address");
                 edited => { root.proxy-error = ""; }
                 accepted(text) => {
-                    root.proxy-error = root.set-proxy(text);
+                    root.proxy-error = SettingsExtras.set-proxy(text);
                     return root.proxy-error;
                 }
             }

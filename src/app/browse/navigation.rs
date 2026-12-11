@@ -1424,8 +1424,7 @@ impl App {
         global.set_page_filter(picked);
     }
 
-    /// Shows the search through its filter at `index`, or Replay for its
-    /// period there, or Home through a mood chip, in place of the page shown,
+    /// Swaps the page for its search filter, Replay period or Home mood at `index`,
     /// so Back leaves the page rather than stepping through its filters.
     pub(in crate::app) fn pick_filter(self: &Rc<Self>, index: i32) {
         let route = {

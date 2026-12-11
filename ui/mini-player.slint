@@ -1,7 +1,7 @@
 import { Icons, Theme } from "theme.slint";
 import { Art } from "widgets/art.slint";
 import { Icon, IconButton, PlayButton } from "widgets/buttons.slint";
-import { Slider } from "widgets/slider.slint";
+import { Slider, Volume } from "widgets/slider.slint";
 import { Spinner } from "widgets/spinner.slint";
 
 /// Its globals are its own, so Rust sets its `Theme` too.
@@ -72,7 +72,7 @@ export component MiniPlayer inherits Window {
             if !root.over-art || ev.delta-y == 0 {
                 return reject;
             }
-            root.set-volume(clamp(root.shown-volume + (ev.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+            root.set-volume(root.shown-volume + (ev.delta-y > 0 ? Volume.step : -Volume.step));
             accept
         }
     }
@@ -91,7 +91,7 @@ export component MiniPlayer inherits Window {
                 background: Theme.elevated.with-alpha(0.75);
                 Icon {
                     y: 14px;
-                    path: root.shown-volume == 0 ? Icons.volume-off : root.shown-volume < 0.5 ? Icons.volume-low : Icons.volume;
+                    path: Volume.icon(root.shown-volume);
                     size: 22px;
                 }
 
@@ -182,6 +182,7 @@ export component MiniPlayer inherits Window {
                     icon: root.rating == 1 ? Icons.thumb-up-filled : Icons.thumb-up;
                     icon-size: 20px;
                     color: root.rating == 1 ? Theme.text : Theme.text-secondary;
+                    accessible-label: root.rating == 1 ? @tr("Remove from liked songs") : @tr("Like");
                     clicked => { root.like(); }
                 }
             }

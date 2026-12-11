@@ -1058,12 +1058,7 @@ pub(super) fn fade_queue(output: &mut Output, secs: f64, base_secs: f64) -> bool
         let gain = equal_power(i as f32 / frames as f32).1;
         frame.iter_mut().for_each(|sample| *sample *= gain);
     }
-    output.switch_at = None;
-    output.loop_back = None;
-    output.warp = None;
-    output.next_warp = None;
-    output.base_secs = base_secs;
-    output.frames_played = 0;
+    output.restart_clock(base_secs);
     true
 }
 

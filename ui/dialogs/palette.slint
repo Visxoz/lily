@@ -29,11 +29,10 @@ export global CommandPalette {
     /// Builds the list and opens the palette.
     callback show();
     callback edited(text: string);
-    callback used(action: string, id: string);
+    /// Picked, run by Rust.
+    callback used(item: PaletteItem);
     /// Faded out, so the list can go.
     callback closed();
-    callback check-updates();
-    callback quit();
 }
 
 component PaletteRow inherits Rectangle {
@@ -106,7 +105,6 @@ component PaletteRow inherits Rectangle {
 /// Ctrl+K: type to jump to a page or playlist, or run an action.
 export component PaletteDialog inherits Dialog {
     in property <[CardItem]> library;
-    callback run(item: PaletteItem);
     callback search(query: string);
     property <length> line: 48px;
 
@@ -129,8 +127,7 @@ export component PaletteDialog inherits Dialog {
         if index >= 0 && index < CommandPalette.results.length {
             let item = CommandPalette.results[index];
             CommandPalette.open = false;
-            CommandPalette.used(item.action, item.id);
-            root.run(item);
+            CommandPalette.used(item);
         } else if CommandPalette.query != "" {
             CommandPalette.open = false;
             root.search(CommandPalette.query);

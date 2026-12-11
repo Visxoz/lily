@@ -66,7 +66,6 @@ impl App {
                 .unwrap_or_default() as i32,
         );
         ui.set_rating_buttons(settings.rating_buttons);
-        ui.set_skip_disliked(settings.skip_disliked);
         ui.set_quality(settings.quality.index());
         // 0 for the same, then each quality.
         ui.set_metered_quality(settings.metered_quality.map_or(0, |q| q.index() + 1));
@@ -109,18 +108,20 @@ impl App {
         for (band, &db) in settings.equaliser_gains.iter().enumerate() {
             self.eq_gains.set_row_data(band, db);
         }
-        ui.set_crossfeed(settings.crossfeed.index());
         ui.set_mono(settings.mono);
         ui.set_balance(settings.balance);
         ui.set_reverb(settings.reverb.index());
-        ui.set_reverb_mix(settings.reverb_mix);
         ui.set_accent_choice(settings.accent.index());
         ui.set_look_choice(settings.look.index());
         ui.set_language_choice(crate::i18n::choice(&settings.language) as i32);
 
         let prefs = ui.global::<SettingsExtras>();
         prefs.set_skip_silence(settings.skip_silence);
+        prefs.set_skip_disliked(settings.skip_disliked);
+        prefs.set_crossfeed(settings.crossfeed.index());
+        prefs.set_reverb_mix(settings.reverb_mix);
         prefs.set_lyrics_offset(settings.lyrics_offset.into());
+        prefs.set_max_lyrics_offset(crate::settings::MAX_LYRICS_OFFSET.into());
         prefs.set_auto_download_updates(settings.auto_download_updates);
         prefs.set_resume_on_open(settings.resume_on_open);
         prefs.set_sponsor_music_offtopic(
@@ -158,6 +159,7 @@ impl App {
         prefs.set_explicit_filter(settings.explicit_filter.index());
         prefs.set_crossfade_curve(settings.crossfade_curve.index());
         prefs.set_song_notifications(settings.song_notifications);
+        prefs.set_portable(crate::update::kind() == crate::update::Kind::Portable);
     }
 
     /// Lists the music folders, and lets their files be read; run as they change.
@@ -193,9 +195,8 @@ impl App {
         });
     }
 
-    /// Run as Windows' settings change, which they do in bursts and for many
-    /// reasons, so the window restyles only when System's look or Windows'
-    /// accent moved.
+    /// Run as Windows' settings change, often and in bursts, so it restyles
+    /// only when the system look or accent moved.
     pub(super) fn follow_system_look(&self) {
         let ui = self.ui();
         let (look, accent) = {
@@ -265,6 +266,21 @@ impl App {
         } else {
             change(&mut self.state.borrow_mut().settings);
             self.apply_settings_to_ui(&self.ui());
+        }
+    }
+
+    /// A slider's rounded `value`: taken as it moves only when that changes it,
+    /// saved once `done`, then handed to `apply`.
+    pub(super) fn slide<T: PartialEq + Copy>(
+        self: &Rc<Self>,
+        value: T,
+        done: bool,
+        field: fn(&mut Settings) -> &mut T,
+        apply: impl FnOnce(&Rc<Self>, T),
+    ) {
+        if done || *field(&mut self.state.borrow_mut().settings) != value {
+            self.change_settings(done, |s| *field(s) = value);
+            apply(self, value);
         }
     }
 
@@ -484,7 +500,7 @@ impl App {
         work: impl FnOnce(PathBuf) -> T + Send + 'static,
         done: impl FnOnce(&Rc<Self>, T) + 'static,
     ) {
-        let Some(owner) = crate::hwnd(&self.ui().window().window_handle()) else {
+        let Some(owner) = self.main_hwnd() else {
             return;
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -506,7 +522,7 @@ impl App {
         work: impl FnOnce(Vec<PathBuf>) -> T + Send + 'static,
         done: impl FnOnce(&Rc<Self>, T) + 'static,
     ) {
-        let Some(owner) = crate::hwnd(&self.ui().window().window_handle()) else {
+        let Some(owner) = self.main_hwnd() else {
             return;
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -863,6 +879,9 @@ impl App {
         if new.check_updates != old.check_updates {
             self.set_check_updates(new.check_updates);
         }
+        if new.auto_download_updates != old.auto_download_updates {
+            self.set_auto_download_updates(new.auto_download_updates);
+        }
         if new.close_to_tray != old.close_to_tray {
             self.set_close_to_tray(new.close_to_tray);
         }
@@ -892,10 +911,11 @@ impl App {
         match crate::http::save_proxy(choice) {
             Ok((saved, pending)) => {
                 let ui = self.ui();
+                let prefs = ui.global::<SettingsExtras>();
                 let off = choice == ProxyChoice::Direct;
-                ui.set_proxy_mode(proxy_mode(off, saved.is_some()));
-                ui.set_proxy_detail(proxy_detail(off, saved.is_some(), pending).into());
-                ui.set_proxy_address(saved.unwrap_or_default().into());
+                prefs.set_proxy_mode(proxy_mode(off, saved.is_some()));
+                prefs.set_proxy_detail(proxy_detail(off, saved.is_some(), pending).into());
+                prefs.set_proxy_address(saved.unwrap_or_default().into());
                 SharedString::new()
             }
             Err(e) => crate::i18n::text(e).into(),

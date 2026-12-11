@@ -1,5 +1,6 @@
 import { Icons, Theme } from "../theme.slint";
 import { IconButton, PillButton } from "../widgets/buttons.slint";
+import { Slider } from "../widgets/slider.slint";
 import { Toggle } from "../widgets/toggle.slint";
 
 /// A modal card that fades and scales in, and out again once `open` is
@@ -185,6 +186,22 @@ export component ToggleRow inherits SettingRow {
         y: (parent.height - self.height) / 2;
         checked <=> root.checked;
         toggled(v) => { root.toggled(v); }
+    }
+}
+
+/// A setting on a slider, read out with its detail; `moved` says whether it was let go.
+export component SliderRow inherits SettingRow {
+    in property <float> value;
+    callback moved(value: float, released: bool);
+    Slider {
+        y: (parent.height - self.height) / 2;
+        width: 160px;
+        value: root.value;
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-value: root.detail;
+        changed(v) => { root.moved(v, false); }
+        seek(v) => { root.moved(v, true); }
     }
 }
 
