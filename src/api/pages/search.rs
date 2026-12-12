@@ -250,18 +250,27 @@ fn scoped_page(json: &str, query: &str, language: &str) -> Result<Page> {
     let sections: Vec<Section> = (shelves.into_iter())
         .flat_map(|s| each::<SectionItem>(&s.contents))
         .filter_map(|s| s.music_shelf_renderer)
-        .filter_map(|list| {
-            let tracks: Vec<Track> = tracks_in(&list, language).take(PLAYLIST_LIMIT).collect();
-            if tracks.is_empty() {
-                let cards = cards_in(&list, language).take(SEARCH_CARDS).collect();
-                return card_section(&list.title(), cards, CardLayout::Carousel);
+        .flat_map(|list| {
+            // An album's row plays too, so what it opens comes first.
+            let (mut tracks, mut cards) = (Vec::new(), Vec::new());
+            for row in rows(&list) {
+                match row.card_in(language) {
+                    Some(card) if cards.len() < SEARCH_CARDS => cards.push(card),
+                    Some(_) => {}
+                    None if tracks.len() < PLAYLIST_LIMIT => tracks.extend(row.track_in(language)),
+                    None => {}
+                }
             }
-            Some(Section::Tracks {
-                title: list.title(),
+            let title = list.title();
+            let tracks = (!tracks.is_empty()).then(|| Section::Tracks {
+                title: title.clone(),
                 tracks,
                 mode: QueueMode::Radio,
                 numbered: false,
-            })
+            });
+            card_section(&title, cards, CardLayout::Carousel)
+                .into_iter()
+                .chain(tracks)
         })
         .collect();
     if sections.is_empty() {
@@ -890,7 +899,13 @@ mod tests {
         };
         let songs = titled("Songs", &[row("song1", &format!("[{ARTIST}]"), SONG, "")]);
         let year = format!(r#"[{{"text":"Album"}},{DOT_RUN},{{"text":"1998"}}]"#);
-        let albums = titled("Albums", &[card_row("MPREb_a", "ALBUM", &year)]);
+        // As YouTube gives them: an album's row has a play button, an artist is the library's.
+        let play = r#""overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":
+            {"playNavigationEndpoint":{"watchEndpoint":{"videoId":"first"}}}}}},"navigationEndpoint""#;
+        let album =
+            card_row("MPREb_a", "ALBUM", &year).replacen(r#""navigationEndpoint""#, play, 1);
+        let albums = titled("Albums", &[album]);
+        let artists = titled("Artists", &[card_row("MPLAUCa", "LIBRARY_ARTIST", "[]")]);
         let tab = |selected: bool, sections: &[String]| {
             format!(
                 r#"{{"tabRenderer":{{"selected":{selected},"content":{{"sectionListRenderer":{{"contents":[{}]}}}}}}}}"#,
@@ -901,24 +916,37 @@ mod tests {
         let json = format!(
             r#"{{"contents":{{"tabbedSearchResultsRenderer":{{"tabs":[{},{}]}}}}}}"#,
             tab(false, &[other]),
-            tab(true, &[songs, albums]),
+            tab(true, &[songs, albums, artists]),
         );
         let page = scoped_page(&json, "q", "en").unwrap();
         let [
             Section::Tracks { title, tracks, .. },
             Section::Cards {
-                title: cards_title,
-                cards,
+                title: albums_title,
+                cards: albums,
+                ..
+            },
+            Section::Cards {
+                title: artists_title,
+                cards: artists,
                 ..
             },
         ] = page.sections.as_slice()
         else {
-            panic!("a song shelf then a card shelf");
+            panic!("a song shelf then two card shelves");
         };
         assert_eq!((title.as_str(), tracks[0].id.as_str()), ("Songs", "song1"));
         assert_eq!(
-            (cards_title.as_str(), cards[0].id.as_str()),
-            ("Albums", "MPREb_a")
+            (albums_title.as_str(), albums[0].kind, albums[0].id.as_str()),
+            ("Albums", CardKind::Album, "MPREb_a")
+        );
+        assert_eq!(
+            (
+                artists_title.as_str(),
+                artists[0].kind,
+                artists[0].id.as_str()
+            ),
+            ("Artists", CardKind::Artist, "UCa")
         );
         assert!(page.more.is_none());
         let empty = format!(

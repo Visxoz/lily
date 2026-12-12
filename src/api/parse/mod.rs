@@ -428,6 +428,11 @@ impl Browse {
         Some(match self.page_type() {
             "MUSIC_PAGE_TYPE_ALBUM" => (CardKind::Album, id.clone()),
             "MUSIC_PAGE_TYPE_ARTIST" => (CardKind::Artist, id.clone()),
+            // The library's view of an artist, opened here as their own page.
+            "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" => (
+                CardKind::Artist,
+                id.strip_prefix("MPLA").unwrap_or(id).to_owned(),
+            ),
             "MUSIC_PAGE_TYPE_PLAYLIST" => (
                 CardKind::Playlist,
                 id.strip_prefix("VL").unwrap_or(id).to_owned(),
