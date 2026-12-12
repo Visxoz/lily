@@ -393,7 +393,7 @@ fn file_sha256(path: &Path) -> io::Result<String> {
 /// `progress` gets the fraction done. An installer an earlier run staged is
 /// kept if it still matches.
 pub async fn download(update: &Update, progress: impl Fn(f32)) -> Result<Staged, String> {
-    let fail = |e: reqwest::Error| format!("the download failed: {e}");
+    let fail = |e: reqwest::Error| format!("the download failed: {}", e.without_url());
     let http = client();
     let sums = crate::http::text(
         http.get(&update.sums.browser_download_url),

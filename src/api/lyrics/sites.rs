@@ -47,7 +47,7 @@ async fn get(host: &str, path: &str, query: &[(&str, &str)]) -> Option<Vec<u8>> 
 pub(super) async fn read(response: reqwest::Response) -> Option<Vec<u8>> {
     let response = response
         .error_for_status()
-        .map_err(|e| log::debug!("lyrics: {e}"))
+        .map_err(|e| log::debug!("lyrics: {}", e.without_url()))
         .ok()?;
     crate::http::body(response, MAX_BODY).await.ok()
 }
