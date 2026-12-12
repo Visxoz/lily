@@ -97,6 +97,21 @@ pub fn songs(n: u64) -> String {
     trn!("{n} song", "{n} songs", n)
 }
 
+/// A card's subtitle with the count `songs` wrote in it moved by `change`;
+/// none without one.
+pub fn recount_songs(subtitle: &str, change: i64) -> Option<String> {
+    let dot = super::parse::DOT;
+    let (at, n) = subtitle.split(dot).enumerate().find_map(|(at, part)| {
+        let n = number(part)?;
+        (songs(n) == part).then_some((at, n))
+    })?;
+    let count = songs(n.saturating_add_signed(change));
+    let parts: Vec<&str> = (subtitle.split(dot).enumerate())
+        .map(|(i, part)| if i == at { &count } else { part })
+        .collect();
+    Some(parts.join(dot))
+}
+
 pub fn plays(n: u64) -> String {
     trn!("{n} play", "{n} plays", n)
 }
@@ -733,6 +748,29 @@ mod tests {
         assert_eq!(compact_in(999_600_000, "es"), "1 mil M");
         assert_eq!(format_duration(59), "0:59");
         assert_eq!(format_duration(3725), "1:02:05");
+    }
+
+    #[test]
+    fn moves_the_song_count_a_card_shows() {
+        let moved = |subtitle, change| recount_songs(subtitle, change);
+        assert_eq!(
+            moved("Playlist • 0 songs", 2).as_deref(),
+            Some("Playlist • 2 songs")
+        );
+        assert_eq!(
+            moved("Auto playlist • 1 song", -1).as_deref(),
+            Some("Auto playlist • 0 songs")
+        );
+        assert_eq!(
+            moved("Playlist • Band 7 • 12 songs", 1).as_deref(),
+            Some("Playlist • Band 7 • 13 songs")
+        );
+        assert_eq!(
+            moved("Playlist • 0 songs", -1).as_deref(),
+            Some("Playlist • 0 songs")
+        );
+        assert_eq!(moved("Auto playlist", 1), None);
+        assert_eq!(moved("Playlist • 12 views", 1), None);
     }
 
     #[test]

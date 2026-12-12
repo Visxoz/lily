@@ -23,7 +23,7 @@ pub use convert::{
 };
 #[cfg(test)]
 pub use convert::{CARD_TIER, PLAYER_TIER, SMALL_TIER};
-pub use format::{format_duration, playlist_meta, plays, songs};
+pub use format::{format_duration, playlist_meta, plays, recount_songs, songs};
 pub use history::{Watched, Watchtime, forget_tracking, keep_tracking};
 pub use home_feed::{add_recent, arrange as arrange_home, shelf_title};
 pub(crate) use innertube::{CREATOR, Client, REMIX};

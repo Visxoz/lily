@@ -122,11 +122,12 @@ fn missing_video_ids(video_ids: &[String], existing: &HashSet<String>) -> Vec<St
         .collect()
 }
 
+/// How many of `ids` it added.
 async fn add_missing_with<Add, AddFut, Read, ReadFut>(
     ids: Vec<String>,
     mut add: Add,
     read: Read,
-) -> Result<()>
+) -> Result<usize>
 where
     Add: FnMut(Vec<String>) -> AddFut,
     AddFut: Future<Output = Result<()>>,
@@ -134,19 +135,20 @@ where
     ReadFut: Future<Output = Result<HashSet<String>>>,
 {
     match add(ids.clone()).await {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(ids.len()),
         Err(err) if ids.len() > 1 && err == PLAYLIST_UNCHANGED => {
             let Ok(existing) = read().await else {
                 return Err(err);
             };
             let missing = missing_video_ids(&ids, &existing);
             if missing.is_empty() {
-                Ok(())
+                Ok(0)
             } else if missing.len() == ids.len() {
                 // None were duplicates, so resending the exact same batch would fail again.
                 Err(err)
             } else {
-                add(missing).await
+                let added = missing.len();
+                add(missing).await.map(|()| added)
             }
         }
         Err(err) => Err(err),
@@ -258,8 +260,8 @@ impl Api {
     }
 
     /// Adds `video_ids`, retrying with only missing tracks if YouTube refuses a batch
-    /// because some of the songs are already in the playlist.
-    pub async fn add_missing(&self, playlist_id: &str, video_ids: &[String]) -> Result<()> {
+    /// because some of the songs are already in the playlist; says how many it added.
+    pub async fn add_missing(&self, playlist_id: &str, video_ids: &[String]) -> Result<usize> {
         let ids = unique_video_ids(video_ids)?;
         add_missing_with(
             ids,
@@ -1305,7 +1307,7 @@ pub(super) mod tests {
             || async { Ok(HashSet::from(["aaaaaaaaaaa".to_owned()])) },
         )
         .await;
-        assert_eq!(res, Ok(()));
+        assert_eq!(res, Ok(1), "counts only the song added");
         assert_eq!(
             *calls.lock().unwrap(),
             vec![ids, vec!["bbbbbbbbbbb".to_owned()]]

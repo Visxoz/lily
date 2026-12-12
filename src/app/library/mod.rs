@@ -88,12 +88,13 @@ fn picker_diff(
     (to_add, to_remove)
 }
 
-/// Removes every playlist entry matching `video_ids` from one of the account's own playlists.
+/// Removes every playlist entry matching `video_ids` from one of the account's
+/// own playlists, saying how many went.
 async fn remove_ids_from_playlist(
     api: &api::Api,
     playlist_id: &str,
     video_ids: &[String],
-) -> api::Result<()> {
+) -> api::Result<usize> {
     let mut page = api
         .page(&Route::Playlist(playlist_id.to_owned()), true)
         .await?;
@@ -111,9 +112,10 @@ async fn remove_ids_from_playlist(
         .filter(|t| wanted.contains(t.id.as_str()) && t.set_video_id.is_some())
         .collect();
     if matching.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
-    api.remove_from_playlist(playlist_id, &matching).await
+    api.remove_from_playlist(playlist_id, &matching).await?;
+    Ok(matching.len())
 }
 
 fn picker_choices_model(
@@ -394,15 +396,22 @@ impl App {
             }
         }
         if (before, rating) == (Rating::Like, Rating::None) {
+            self.recount_in_sidebar("LM", -1, None);
             let message = tr!("Removed from your liked songs").into();
             return self.offer_undo(message, Edit::Unlike { id, was: undo });
         }
         let api = self.api.clone();
         let rated = id.clone();
+        let account = self.state.borrow().account;
+        // Liked music gains or loses the song.
+        let liked = i64::from(rating == Rating::Like) - i64::from(before == Rating::Like);
         self.spawn(
             async move { api.rate(&rated, rating).await },
             move |app, result| match result {
                 Ok(()) => {
+                    if app.state.borrow().account == account {
+                        app.recount_in_sidebar("LM", liked, None);
+                    }
                     app.ratings_changed();
                     app.toast(match (rating, before) {
                         (Rating::Like, _) => tr!("Added to your liked songs"),
@@ -550,9 +559,10 @@ impl App {
     }
 
     /// An unlike undone, or refused: back as it was, unless rated again since.
-    pub(in crate::app) fn put_back_like(&self, id: &str, was: Option<Rating>) {
+    pub(in crate::app) fn put_back_like(self: &Rc<Self>, id: &str, was: Option<Rating>) {
         if self.state.borrow().ratings.get(id) == Some(&Rating::None) {
             self.set_rating(id, was);
+            self.recount_in_sidebar("LM", 1, None);
         }
     }
 
@@ -1081,6 +1091,7 @@ impl App {
         }
 
         let api = self.api.clone();
+        let art = local_library::card_thumb(&tracks);
         let add_count = to_add.len();
         let total = add_count + to_remove.len();
         self.spawn(
@@ -1119,10 +1130,16 @@ impl App {
                 let mut first_error = None;
                 for (_, playlist, added, res) in outcomes {
                     match res {
-                        Ok(()) => {
+                        Ok(changed) => {
                             if same_account {
                                 // Shown afresh with the new songs when next opened.
                                 app.forget_page(&Route::Playlist(playlist.id.clone()));
+                                let (change, art) = if added {
+                                    (changed as i64, art.clone().filter(|_| changed > 0))
+                                } else {
+                                    (-(changed as i64), None)
+                                };
+                                app.recount_in_sidebar(&playlist.id, change, art);
                             }
                             if added {
                                 added_ok.push(playlist);

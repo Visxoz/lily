@@ -625,6 +625,7 @@ impl App {
         let indices: Vec<usize> = taken.iter().map(|(i, _)| *i).collect();
         self.take_rows(&indices);
         self.header_changed();
+        self.recount_in_sidebar(&target.id, -(taken.len() as i64), None);
         let count = taken.len() as u64;
         let message = if dedup {
             trn!("Removed {n} duplicate", "Removed {n} duplicates", count)
@@ -644,9 +645,13 @@ impl App {
     }
 
     /// Undone, or refused: the songs back where they were.
-    pub(in crate::app) fn put_back_songs(&self, removed: &Removed) {
+    pub(in crate::app) fn put_back_songs(self: &Rc<Self>, removed: &Removed) {
         let back = self.edit_page(&removed.target, |page| put_entries(page, &removed.taken));
         self.forget_if_sorted(&removed.target);
+        let target = &removed.target;
+        if self.state.borrow().account == target.account {
+            self.recount_in_sidebar(&target.id, removed.taken.len() as i64, None);
+        }
         if let Some(restored) = back
             && !restored.is_empty()
         {
@@ -685,6 +690,55 @@ impl App {
     pub(in crate::app) fn edit_library(self: &Rc<Self>, edit: impl FnOnce(&mut Vec<Card>)) {
         self.save_library_edit(edit);
         self.list_library();
+    }
+
+    /// Moves the sidebar playlist `id`'s song count by `change`, and gives it
+    /// `thumb` should it have no art, from what's in hand rather than a reload.
+    pub(in crate::app) fn recount_in_sidebar(
+        self: &Rc<Self>,
+        id: &str,
+        change: i64,
+        thumb: Option<String>,
+    ) {
+        let (subtitle, thumb) = {
+            let state = self.state.borrow();
+            let Some(card) = state.library.iter().find(|c| c.id == id) else {
+                return;
+            };
+            let subtitle = (change != 0)
+                .then(|| api::recount_songs(&card.subtitle, change))
+                .flatten();
+            (subtitle, thumb.filter(|_| card.thumb.is_none()))
+        };
+        if subtitle.is_none() && thumb.is_none() {
+            return;
+        }
+        // Library's own cards show the count too.
+        self.forget_page(&Route::Library);
+        self.forget_page(&Route::LibraryPlaylists);
+        let new_art = thumb.is_some();
+        let shown = subtitle.clone();
+        self.save_library_edit(|cards| {
+            if let Some(card) = cards.iter_mut().find(|c| c.id == id) {
+                if let Some(subtitle) = subtitle {
+                    card.subtitle = subtitle;
+                }
+                if thumb.is_some() {
+                    card.thumb = thumb;
+                }
+            }
+        });
+        if new_art {
+            return self.list_library();
+        }
+        // Only the words changed, so the sidebar keeps its art.
+        let at = self.library.iter().position(|item| item.id == id);
+        if let (Some(at), Some(subtitle)) = (at, shown)
+            && let Some(mut item) = self.library.row_data(at)
+        {
+            item.subtitle = s(subtitle);
+            self.library.set_row_data(at, item);
+        }
     }
 
     /// Saves `ids` as a private playlist called `title`, toasting how it went,

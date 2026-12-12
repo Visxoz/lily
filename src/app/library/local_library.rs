@@ -178,6 +178,15 @@ pub(super) fn created_playlist_card(
     }
 }
 
+/// A YouTube playlist card's art, from the first of `tracks` that's on YouTube.
+pub(super) fn card_thumb(tracks: &[Track]) -> Option<String> {
+    tracks
+        .iter()
+        .find(|t| api::is_video_id(&t.id))
+        .and_then(|t| t.thumb.as_deref())
+        .map(|url| api::resize_thumb(url, CARD_THUMB))
+}
+
 fn build_migrated_playlist(
     playlist: &LocalPlaylist,
     id: String,
@@ -185,12 +194,7 @@ fn build_migrated_playlist(
     skipped_local: usize,
     failed: Option<String>,
 ) -> MigratedPlaylist {
-    let thumb = playlist
-        .tracks
-        .iter()
-        .find(|t| api::is_video_id(&t.id))
-        .and_then(|t| t.thumb.as_deref())
-        .map(|url| api::resize_thumb(url, CARD_THUMB));
+    let thumb = card_thumb(&playlist.tracks);
     MigratedPlaylist {
         card: created_playlist_card(id, playlist.title.trim().to_owned(), saved, thumb),
         saved,
