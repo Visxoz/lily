@@ -1,5 +1,5 @@
 diff --git a/src/demuxer.rs b/src/demuxer.rs
-index 14b7780..2328c4c 100644
+index 14b7780..d313161 100644
 --- a/src/demuxer.rs
 +++ b/src/demuxer.rs
 @@ -44,6 +44,8 @@ pub struct TrackState {
@@ -19,7 +19,18 @@ index 14b7780..2328c4c 100644
              };
  
              // Create the track.
-@@ -517,11 +520,11 @@ impl<'s> MkvReader<'s> {
+@@ -471,6 +474,10 @@ impl<'s> MkvReader<'s> {
+                         // The parent is the document. The media has ended.
+                         return Ok(false);
+                     }
++                    // The media has ended. Stays in the Segment, as a seek back starts there.
++                    Some(parent) if parent.element_type() == MkvElement::Segment => {
++                        return Ok(false);
++                    }
+                     Some(parent) if parent.element_type() == MkvElement::Cluster => {
+                         // The parent was a cluster element. Reset the cluster state.
+                         self.current_cluster = None;
+@@ -517,11 +524,11 @@ impl<'s> MkvReader<'s> {
                          };
  
                          // Get block data and duration.
@@ -34,7 +45,7 @@ index 14b7780..2328c4c 100644
                              }
                              _ => unreachable!(),
                          };
-@@ -537,6 +540,14 @@ impl<'s> MkvReader<'s> {
+@@ -537,6 +544,14 @@ impl<'s> MkvReader<'s> {
                              warn!("pts for block is too large");
                              return Ok(false);
                          }
@@ -49,7 +60,7 @@ index 14b7780..2328c4c 100644
                      }
                      // All other elements.
                      other => {
-@@ -634,12 +645,14 @@ impl FormatReader for MkvReader<'_> {
+@@ -634,12 +649,14 @@ impl FormatReader for MkvReader<'_> {
      fn next_packet(&mut self) -> Result<Option<Packet>> {
          loop {
              if let Some(frame) = self.frames.pop_front() {

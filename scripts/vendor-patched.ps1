@@ -41,10 +41,11 @@ $crates = @(
         Hint    = 'Slint changed the Skia renderer. Check D3D12 surface, idle cache trim, and minimize teardown, and update the patch.'
     },
     @{
-        # Carries WebM Opus DiscardPadding into the packet's trim_end, so YouTube joins stay gapless.
+        # Carries WebM Opus DiscardPadding into the packet's trim_end, so YouTube joins stay gapless,
+        # and stays in the Segment at its end, so a seek back still works.
         Name    = 'symphonia-format-mkv'
         Version = { Get-LockedVersion 'symphonia-format-mkv' }
-        Hint    = 'Symphonia changed its mkv demuxer. Check a BlockGroup''s DiscardPadding still reaches trim_end, and update the patch.'
+        Hint    = 'Symphonia changed its mkv demuxer. Check a BlockGroup''s DiscardPadding still reaches trim_end and a seek after the end still works, and update the patch.'
     }
 )
 

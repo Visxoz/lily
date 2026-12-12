@@ -664,6 +664,98 @@ mod tests {
         assert_eq!(heard, [&before[..FLAC_BLOCK], after].concat());
     }
 
+    /// An EBML element, its size always 8 bytes long.
+    fn ebml(id: u32, body: &[u8]) -> Vec<u8> {
+        let id = id.to_be_bytes();
+        let mut out = id[id.iter().position(|&b| b != 0).unwrap_or(3)..].to_vec();
+        out.push(1);
+        out.extend_from_slice(&(body.len() as u64).to_be_bytes()[1..]);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn ebml_uint(id: u32, value: u64) -> Vec<u8> {
+        ebml(id, &value.to_be_bytes())
+    }
+
+    /// Mono WebM Opus in one-second clusters of empty 20 ms packets, cued
+    /// ahead of them as YouTube's are.
+    fn webm_opus(secs: u64) -> Vec<u8> {
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 1, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0]);
+        let audio = [ebml(0xB5, &48_000f64.to_be_bytes()), ebml_uint(0x9F, 1)].concat();
+        let entry = [
+            ebml_uint(0xD7, 1),
+            ebml_uint(0x73C5, 1),
+            ebml_uint(0x83, 2),
+            ebml(0x86, b"A_OPUS"),
+            ebml(0x63A2, &head),
+            ebml_uint(0x23E383, 20_000_000),
+            ebml(0xE1, &audio),
+        ]
+        .concat();
+        let info = [ebml(0x4D80, b"lily"), ebml(0x5741, b"lily")].concat();
+        let lead = [
+            ebml(0x1549A966, &info),
+            ebml(0x1654AE6B, &ebml(0xAE, &entry)),
+        ]
+        .concat();
+        let clusters: Vec<Vec<u8>> = (0..secs)
+            .map(|s| {
+                let mut body = ebml_uint(0xE7, s * 1_000);
+                for at in (0..1_000i16).step_by(20) {
+                    // Track 1, its time in the cluster, a keyframe, then a TOC-only packet.
+                    let block = [&[0x81][..], &at.to_be_bytes(), &[0x80, 0xF8]].concat();
+                    body.extend(ebml(0xA3, &block));
+                }
+                ebml(0x1F43B675, &body)
+            })
+            .collect();
+        let cues = |at: &[u64]| {
+            let points = at.iter().zip(0..).flat_map(|(&pos, s): (_, u64)| {
+                let place = [ebml_uint(0xF7, 1), ebml_uint(0xF1, pos)].concat();
+                ebml(
+                    0xBB,
+                    &[ebml_uint(0xB3, s * 1_000), ebml(0xB7, &place)].concat(),
+                )
+            });
+            ebml(0x1C53BB6B, &points.collect::<Vec<_>>())
+        };
+        // Fixed-length sizes keep the cues as long whatever they point at.
+        let mut at = (lead.len() + cues(&vec![0; clusters.len()]).len()) as u64;
+        let positions: Vec<u64> = clusters
+            .iter()
+            .map(|c| {
+                at += c.len() as u64;
+                at - c.len() as u64
+            })
+            .collect();
+        let segment = [lead, cues(&positions), clusters.concat()].concat();
+        [
+            ebml(0x1A45DFA3, &ebml(0x4282, b"webm")),
+            ebml(0x18538067, &segment),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn seeks_back_after_reading_a_webm_to_its_end() {
+        let mut decoder = Decoder::open(std::io::Cursor::new(webm_opus(4)), "audio/webm").unwrap();
+        let mut out = Vec::new();
+        while let Decoded::Samples = decoder.decode_next(&mut out).unwrap() {}
+        assert!(out.len() > 3 * 48_000, "decoded only {}", out.len());
+        for secs in [1.5, 3.2, 0.5] {
+            let reached = decoder.seek(secs).unwrap();
+            assert!((reached - secs).abs() < 0.03, "{secs} reached {reached}");
+            out.clear();
+            assert!(matches!(
+                decoder.decode_next(&mut out),
+                Ok(Decoded::Samples)
+            ));
+            while let Decoded::Samples = decoder.decode_next(&mut out).unwrap() {}
+        }
+    }
+
     #[test]
     fn remaps_channels() {
         let mut out = Vec::new();
