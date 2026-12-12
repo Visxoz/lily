@@ -496,7 +496,8 @@ impl SongLibrary {
     }
 }
 
-/// The queued song's library toggle; its default icon says which way it is.
+/// The queued song's library toggle: its default icon says which way its
+/// default endpoint goes, and `isToggled` whether the other one is showing.
 fn parse_song_library(json: &str) -> Option<SongLibrary> {
     let v: Value = serde_json::from_str(json).ok()?;
     let content = v.pointer("/queueDatas/0/content")?;
@@ -508,9 +509,9 @@ fn parse_song_library(json: &str) -> Option<SongLibrary> {
     let items = song.pointer("/menu/menuRenderer/items")?.as_array()?;
     items.iter().find_map(|item| {
         let toggle = item.get("toggleMenuServiceItemRenderer")?;
-        let saved = match toggle.pointer("/defaultIcon/iconType")?.as_str()? {
-            "LIBRARY_ADD" => false,
-            "LIBRARY_SAVED" => true,
+        let removes = match toggle.pointer("/defaultIcon/iconType")?.as_str()? {
+            "BOOKMARK_BORDER" | "LIBRARY_ADD" => false,
+            "BOOKMARK" | "LIBRARY_SAVED" => true,
             _ => return None,
         };
         let token = |endpoint: &str| {
@@ -519,15 +520,16 @@ fn parse_song_library(json: &str) -> Option<SongLibrary> {
                 .pointer("/feedbackEndpoint/feedbackToken")?;
             token.as_str().map(str::to_owned)
         };
-        let (shown, other) = (
+        let (default, toggled) = (
             token("defaultServiceEndpoint")?,
             token("toggledServiceEndpoint")?,
         );
-        let (add, remove) = if saved {
-            (other, shown)
+        let (add, remove) = if removes {
+            (toggled, default)
         } else {
-            (shown, other)
+            (default, toggled)
         };
+        let saved = removes != (toggle["isToggled"] == true);
         Some(SongLibrary { saved, add, remove })
     })
 }
@@ -678,15 +680,16 @@ pub(super) mod tests {
         assert!(refused(&answer(false)));
     }
 
-    fn queued(icon: &str, wrapped: bool) -> String {
+    /// `music/get_queue`'s answer as masked, its toggles in the order YouTube gives them.
+    fn queued(icon: &str, toggled: &str, wrapped: bool) -> String {
         let toggle = format!(
             r#"{{"menu":{{"menuRenderer":{{"items":[
-              {{"toggleMenuServiceItemRenderer":{{"defaultIcon":{{"iconType":"KEEP"}},
-                "defaultServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"pin"}}}},
-                "toggledServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"unpin"}}}}}}}},
               {{"toggleMenuServiceItemRenderer":{{"defaultIcon":{{"iconType":"{icon}"}},
                 "defaultServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"first"}}}},
-                "toggledServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"second"}}}}}}}}]}}}}}}"#
+                "toggledServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"second"}}}}{toggled}}}}},
+              {{"toggleMenuServiceItemRenderer":{{"defaultIcon":{{"iconType":"KEEP"}},
+                "defaultServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"pin"}}}},
+                "toggledServiceEndpoint":{{"feedbackEndpoint":{{"feedbackToken":"unpin"}}}}}}}}]}}}}}}"#
         );
         let song = format!(r#"{{"playlistPanelVideoRenderer":{toggle}}}"#);
         let content = if wrapped {
@@ -699,24 +702,45 @@ pub(super) mod tests {
 
     #[test]
     fn reads_whether_a_song_is_in_the_library() {
-        let out = parse_song_library(&queued("LIBRARY_ADD", false)).unwrap();
+        let not_saved = SongLibrary {
+            saved: false,
+            add: "first".into(),
+            remove: "second".into(),
+        };
+        let saved = SongLibrary {
+            saved: true,
+            ..not_saved.clone()
+        };
+        let read = |icon, toggled, wrapped| parse_song_library(&queued(icon, toggled, wrapped));
+        // Today's toggle always starts at "Save to library"; `isToggled` says it's saved.
+        let off = r#","isToggled":false"#;
+        let on = r#","isToggled":true"#;
         assert_eq!(
-            out,
-            SongLibrary {
-                saved: false,
-                add: "first".into(),
-                remove: "second".into()
-            }
+            read("BOOKMARK_BORDER", off, true).as_ref(),
+            Some(&not_saved)
         );
-        assert_eq!(out.toggle(), "first");
-        let saved = parse_song_library(&queued("LIBRARY_SAVED", true)).unwrap();
-        assert!(saved.saved, "found inside a wrapper too");
+        assert_eq!(read("BOOKMARK_BORDER", on, true).as_ref(), Some(&saved));
         assert_eq!(
-            (saved.add.as_str(), saved.remove.as_str()),
-            ("second", "first")
+            read("BOOKMARK_BORDER", "", false).as_ref(),
+            Some(&not_saved)
         );
-        assert_eq!(saved.toggle(), "first");
-        assert_eq!(parse_song_library(&queued("KEEP_OFF", false)), None);
+        // A default icon saying it's saved puts the removal first.
+        let saved_first = SongLibrary {
+            saved: true,
+            add: "second".into(),
+            remove: "first".into(),
+        };
+        assert_eq!(read("BOOKMARK", "", false).as_ref(), Some(&saved_first));
+        let toggled_off = SongLibrary {
+            saved: false,
+            ..saved_first.clone()
+        };
+        assert_eq!(read("BOOKMARK", on, false).as_ref(), Some(&toggled_off));
+        assert_eq!(read("LIBRARY_ADD", "", false).as_ref(), Some(&not_saved));
+        assert_eq!(read("LIBRARY_SAVED", "", true).as_ref(), Some(&saved_first));
+        assert_eq!(not_saved.toggle(), "first");
+        assert_eq!(saved.toggle(), "second");
+        assert_eq!(read("KEEP_OFF", "", false), None);
         assert_eq!(parse_song_library("{}"), None);
     }
 
