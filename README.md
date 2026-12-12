@@ -92,12 +92,7 @@ A single exe in Rust, drawn by the GPU, with a mini player that stays on top. It
 
 <img src="docs/fullscreen.png" width="100%" alt="The full-screen player on Kanye West's Flashing Lights: Graduation's moving cover fills the window behind the album cover, its title and the next song, beside large synced lyrics">
 
-<table>
-<tr>
-<td width="50%"><img src="docs/queue.png" alt="The queue beside Tame Impala's Currents, shuffled, with two Smart Shuffle picks marked with a sparkle among the album's songs"></td>
-<td width="50%"><img src="docs/downloads.png" alt="The Downloads page, listing downloaded songs from several albums"></td>
-</tr>
-</table>
+<img src="docs/shots.svg" width="100%" alt="The queue beside Tame Impala's Currents, shuffled, with two Smart Shuffle picks marked with a sparkle among the album's songs, and the Downloads page, listing downloaded songs from several albums">
 
 ## And more
 
