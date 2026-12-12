@@ -367,10 +367,23 @@ pub(super) async fn songs(q: &Query, query: &str) -> Result<Vec<Track>> {
         .collect())
 }
 
-/// Adds `new` up to `cap`; says whether it added any with room left.
-fn grow<T>(list: &mut Vec<T>, new: impl Iterator<Item = T>, cap: usize) -> bool {
+/// Adds those of `new` not in `list` already, as YouTube repeats some from
+/// page to page, up to `cap`; says whether it added any with room left.
+fn grow<T>(
+    list: &mut Vec<T>,
+    new: impl Iterator<Item = T>,
+    cap: usize,
+    same: impl Fn(&T, &T) -> bool,
+) -> bool {
     let before = list.len();
-    list.extend(new.take(cap.saturating_sub(before)));
+    for item in new {
+        if list.len() >= cap {
+            break;
+        }
+        if !list.iter().any(|kept| same(kept, &item)) {
+            list.push(item);
+        }
+    }
     (before + 1..cap).contains(&list.len())
 }
 
@@ -501,8 +514,16 @@ fn cards_in<'a>(list: &'a List, language: &'a str) -> impl Iterator<Item = Card>
 /// while this one added some with room left.
 fn add_to_in(list: &List, section: &mut Section, language: &str) -> Option<String> {
     let room = match section {
-        Section::Tracks { tracks: t, .. } => grow(t, tracks_in(list, language), PLAYLIST_LIMIT),
-        Section::Cards { cards: c, .. } => grow(c, cards_in(list, language), SEARCH_CARDS),
+        Section::Tracks { tracks: t, .. } => {
+            grow(t, tracks_in(list, language), PLAYLIST_LIMIT, |a, b| {
+                a.id == b.id
+            })
+        }
+        Section::Cards { cards: c, .. } => {
+            grow(c, cards_in(list, language), SEARCH_CARDS, |a, b| {
+                a.id == b.id
+            })
+        }
     };
     room.then(|| list.next()).flatten()
 }
@@ -723,14 +744,15 @@ mod tests {
 
     #[test]
     fn follows_continuations() {
-        let rows: Vec<String> = (0..3)
+        let rows: Vec<String> = (0..5)
             .map(|i| row(&format!("song{i}"), &format!("[{ARTIST}]"), SONG, ""))
             .collect();
         let next = r#"[{"nextContinuationData":{"continuation":"NEXT"}}]"#;
-        let first = search(&[shelf_of(&rows, next)]);
+        let first = search(&[shelf_of(&rows[..3], next)]);
+        // YouTube repeats a song from the page before at times.
         let more = format!(
             r#"{{"continuationContents":{{"musicShelfContinuation":{{"contents":[{}],"continuations":{next}}}}}}}"#,
-            rows.join(",")
+            rows[2..].join(",")
         );
         let mut section = Section::Tracks {
             title: String::new(),
@@ -745,7 +767,8 @@ mod tests {
         let Section::Tracks { tracks, .. } = &section else {
             unreachable!()
         };
-        assert_eq!(tracks.len(), 6);
+        let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["song0", "song1", "song2", "song3", "song4"]);
 
         let empty = r#"{"continuationContents":{"musicShelfContinuation":{"contents":[]}}}"#;
         let ended = add_to_in(&shelf(empty).unwrap(), &mut section, "en");
@@ -822,11 +845,20 @@ mod tests {
 
     #[test]
     fn results_stop_at_the_cap() {
+        let same = |a: &i32, b: &i32| a == b;
         let mut list = vec![0, 1];
-        assert!(grow(&mut list, 2..4, 5), "added, with room left");
-        assert!(!grow(&mut list, 4..14, 5), "full");
+        assert!(
+            grow(&mut list, [1, 2, 2, 3].into_iter(), 5, same),
+            "added, with room left"
+        );
+        assert_eq!(list, [0, 1, 2, 3], "each once");
+        assert!(
+            !grow(&mut list, [0, 1].into_iter(), 5, same),
+            "only repeats"
+        );
+        assert!(!grow(&mut list, 4..14, 5, same), "full");
         assert_eq!(list, [0, 1, 2, 3, 4], "never past the cap");
-        assert!(!grow(&mut list, 5..6, 5), "nothing added");
+        assert!(!grow(&mut list, 5..6, 5, same), "nothing added");
     }
 
     #[test]
