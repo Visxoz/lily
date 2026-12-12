@@ -1500,6 +1500,7 @@ export component SettingsDialog inherits Dialog {
             label: @tr("Download updates automatically");
             detail: @tr("Gets a new version in the background and installs it when you quit Lily. Not on a metered connection or in Battery Saver.");
             checked: SettingsExtras.auto-download-updates;
+            enabled: root.check-updates;
             toggled(v) => { SettingsExtras.set-auto-download-updates(v); }
         }
 

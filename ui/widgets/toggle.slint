@@ -2,12 +2,14 @@ import { Theme } from "../theme.slint";
 
 export component Toggle {
     in-out property <bool> checked;
+    in property <bool> enabled: true;
     callback toggled(bool);
     width: 40px;
     height: 22px;
     Rectangle {
         border-radius: self.height / 2;
-        background: root.checked ? Theme.accent : Theme.ink.with-alpha(0.22);
+        background: !root.enabled ? Theme.ink.with-alpha(root.checked ? 0.3 : 0.1)
+            : root.checked ? Theme.accent : Theme.ink.with-alpha(0.22);
         animate background { duration: Theme.normal; }
     }
 
@@ -25,7 +27,8 @@ export component Toggle {
     }
 
     TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => {
             root.checked = !root.checked;
             root.toggled(root.checked);

@@ -181,10 +181,12 @@ export component SettingRow inherits HorizontalLayout {
 
 export component ToggleRow inherits SettingRow {
     in-out property <bool> checked;
+    in property <bool> enabled: true;
     callback toggled(bool);
     Toggle {
         y: (parent.height - self.height) / 2;
         checked <=> root.checked;
+        enabled: root.enabled;
         toggled(v) => { root.toggled(v); }
     }
 }
