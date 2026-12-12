@@ -668,8 +668,8 @@ msgstr "El registro de Lily está en su carpeta de datos, para enviarlo con un i
 msgid "Open folder"
 msgstr "Abrir carpeta"
 
-msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr "Atajos: Espacio reproducir/pausar • Ctrl+K buscar • Ctrl+B barra lateral • Ctrl+←/→ anterior/siguiente"
+msgid "Shortcuts: Space play/pause • Ctrl+F search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr "Atajos: Espacio reproducir/pausar • Ctrl+F buscar • Ctrl+B barra lateral • Ctrl+←/→ anterior/siguiente"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "Esto es experimental. Las canciones de artistas que figuran en una lista comunitaria de música generada con IA se omiten de colas, radios y reproducciones aleatorias, por coincidencia de nombre. La lista es de terceros, no de Lily, y Lily no puede verificarla: puede incluir artistas reales, y también se omite a cualquiera que comparta el nombre de un artista de la lista. Una canción que elijas reproducir sí suena."

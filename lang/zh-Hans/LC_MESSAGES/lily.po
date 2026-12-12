@@ -666,8 +666,8 @@ msgstr "Lily 的日志位于其数据文件夹中，可在报告问题时一并�
 msgid "Open folder"
 msgstr "打开文件夹"
 
-msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr "快捷键：空格 播放/暂停 • Ctrl+K 搜索 • Ctrl+B 侧边栏 • Ctrl+←/→ 上一首/下一首"
+msgid "Shortcuts: Space play/pause • Ctrl+F search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr "快捷键：空格 播放/暂停 • Ctrl+F 搜索 • Ctrl+B 侧边栏 • Ctrl+←/→ 上一首/下一首"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "这是一项实验性功能。社区整理的 AI 生成音乐列表中的艺人，其歌曲将按名称匹配，并从队列、电台和随机播放中略过。该列表来自第三方，而非 Lily，Lily 无法核实：其中可能包含真实艺人，与列表中艺人同名的人也会被略过。你亲自选择播放的歌曲仍会播放。"

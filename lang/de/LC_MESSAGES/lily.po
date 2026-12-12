@@ -668,8 +668,8 @@ msgstr "Das Protokoll liegt im Datenordner von Lily, zum Mitsenden bei einer Pro
 msgid "Open folder"
 msgstr "Ordner öffnen"
 
-msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr "Tastenkombinationen: Leertaste Wiedergabe/Pause • Strg+K Suchen • Strg+B Seitenleiste • Strg+←/→ vorheriger/nächster Titel"
+msgid "Shortcuts: Space play/pause • Ctrl+F search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr "Tastenkombinationen: Leertaste Wiedergabe/Pause • Strg+F Suchen • Strg+B Seitenleiste • Strg+←/→ vorheriger/nächster Titel"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "Diese Funktion ist experimentell. Titel von Künstlern auf einer Community-Liste KI-generierter Musik werden anhand des Namens aus Wartelisten, Radios und Zufallswiedergaben herausgelassen. Die Liste stammt von Dritten, nicht von Lily, und Lily kann sie nicht prüfen: Sie kann echte Künstler nennen, und wer denselben Namen wie ein gelisteter Künstler trägt, wird ebenfalls herausgelassen. Ein Titel, den du selbst auswählst, wird trotzdem gespielt."

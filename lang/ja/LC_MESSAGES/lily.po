@@ -666,8 +666,8 @@ msgstr "Lilyのログはデータフォルダにあります。問題を報告�
 msgid "Open folder"
 msgstr "フォルダを開く"
 
-msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr "ショートカット:Space 再生/一時停止 • Ctrl+K 検索 • Ctrl+B サイドバー • Ctrl+←/→ 前/次の曲"
+msgid "Shortcuts: Space play/pause • Ctrl+F search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr "ショートカット:Space 再生/一時停止 • Ctrl+F 検索 • Ctrl+B サイドバー • Ctrl+←/→ 前/次の曲"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "これは試験的な機能です。AI生成音楽のコミュニティリストに載っているアーティストの曲を、名前で照合してキュー、ラジオ、シャッフルから除外します。リストはLilyではなく第三者が提供しているもので、Lilyでは内容を確認できません。実在のアーティストが含まれている可能性があり、リストのアーティストと同じ名前のアーティストも除外されます。自分で選んだ曲は再生されます。"

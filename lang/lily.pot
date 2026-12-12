@@ -889,7 +889,7 @@ msgid "Open folder"
 msgstr ""
 
 #: ui/dialogs/settings.slint
-msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgid "Shortcuts: Space play/pause • Ctrl+F search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
 msgstr ""
 
 #: ui/dialogs/settings.slint

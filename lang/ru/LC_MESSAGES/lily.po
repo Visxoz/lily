@@ -670,8 +670,8 @@ msgstr "Журнал Lily находится в папке данных — ег
 msgid "Open folder"
 msgstr "Открыть папку"
 
-msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr "Сочетания клавиш: Пробел — воспроизведение/пауза • Ctrl+K — поиск • Ctrl+B — боковая панель • Ctrl+←/→ — предыдущая/следующая"
+msgid "Shortcuts: Space play/pause • Ctrl+F search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr "Сочетания клавиш: Пробел — воспроизведение/пауза • Ctrl+F — поиск • Ctrl+B — боковая панель • Ctrl+←/→ — предыдущая/следующая"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "Это экспериментальная функция. Песни артистов из составленного сообществом списка ИИ-музыки исключаются из очередей, радио и перемешивания; совпадение определяется по имени. Список ведет третья сторона, а не Lily, и Lily не может его проверить: в нем могут оказаться реальные артисты, а любой артист с тем же именем, что и в списке, тоже будет исключен. Песня, выбранная вручную, все равно воспроизводится."

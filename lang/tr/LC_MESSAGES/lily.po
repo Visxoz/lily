@@ -668,8 +668,8 @@ msgstr "Lily'nin günlüğü veri klasöründedir; bir sorun bildirirken gönder
 msgid "Open folder"
 msgstr "Klasörü aç"
 
-msgid "Shortcuts: Space play/pause • Ctrl+K search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
-msgstr "Kısayollar: Boşluk oynat/duraklat • Ctrl+K ara • Ctrl+B kenar çubuğu • Ctrl+←/→ önceki/sonraki"
+msgid "Shortcuts: Space play/pause • Ctrl+F search • Ctrl+B sidebar • Ctrl+←/→ previous/next"
+msgstr "Kısayollar: Boşluk oynat/duraklat • Ctrl+F ara • Ctrl+B kenar çubuğu • Ctrl+←/→ önceki/sonraki"
 
 msgid "This is experimental. Songs by artists on a community list of AI-generated music are left out of queues, radios and shuffles, matched by name. The list comes from a third party, not from Lily, and Lily can't check it: it may name real artists, and anyone sharing a listed artist's name is left out too. A song you pick to play still plays."
 msgstr "Bu özellik deneyseldir. Topluluk tarafından hazırlanan yapay zekâ müziği sanatçıları listesinde bulunan isimlerin şarkıları, ada göre eşleştirilerek kuyruklardan, radyolardan ve karıştırılmış çalma listelerinden çıkarılır. Liste Lily tarafından değil, üçüncü bir tarafça sağlanır ve Lily listeyi doğrulayamaz. Gerçek sanatçılar yanlışlıkla listelenmiş olabilir; listedeki bir sanatçıyla aynı adı taşıyan herkes de engellenebilir. Kendiniz seçerek çaldığınız şarkılar yine çalınır."
