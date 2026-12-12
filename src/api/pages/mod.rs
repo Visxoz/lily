@@ -19,6 +19,7 @@ pub(super) use explore::{Genre, MoodsCache};
 pub(super) use next::{TabIds, extract_tab_ids};
 pub(super) use playlist::playlist_video_ids;
 pub use replays::{Chapter, Markers, Replays, chapter_at};
+pub use search::no_results;
 
 use super::{
     Api, Card, CardKind, CardLayout, Header, LibraryList, LibrarySort, Lyrics, More, MoreTracks,

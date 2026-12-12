@@ -24,7 +24,8 @@ use crate::i18n::tr;
 /// Under songs' cap, as a grid holds all its art outside the cache's budget.
 const SEARCH_CARDS: usize = 60;
 
-fn no_results(query: &str) -> String {
+/// What a search finding nothing answers, which isn't a failure.
+pub fn no_results(query: &str) -> String {
     tr!("No results for \u{201c}{}\u{201d}", query)
 }
 

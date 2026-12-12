@@ -927,7 +927,13 @@ impl App {
                 self.show_loaded(page);
             }
             Err(e) => {
-                log::warn!("page failed: {e}");
+                let empty = matches!(
+                    &self.state.borrow().route,
+                    Route::Search(query, _) if e == api::no_results(query)
+                );
+                if !empty {
+                    log::warn!("page failed: {e}");
+                }
                 self.show_error(i18n::text(&e).into());
             }
         }
