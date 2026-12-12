@@ -97,6 +97,9 @@ msgstr "Удалить плейлист"
 msgid "Delete “{}”? This can't be undone."
 msgstr "Удалить плейлист «{}»? Это действие нельзя отменить."
 
+msgid "Delete “{}”?"
+msgstr "Удалить плейлист «{}»?"
+
 msgid "Delete"
 msgstr "Удалить"
 

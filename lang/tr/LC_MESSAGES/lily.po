@@ -97,6 +97,9 @@ msgstr "Oynatma listesini sil"
 msgid "Delete “{}”? This can't be undone."
 msgstr "“{}” silinsin mi? Bu işlem geri alınamaz."
 
+msgid "Delete “{}”?"
+msgstr "“{}” silinsin mi?"
+
 msgid "Delete"
 msgstr "Sil"
 

@@ -125,8 +125,12 @@ msgstr ""
 msgid "Delete playlist"
 msgstr ""
 
-#: ui/dialogs/playlist-edit.slint
+#: ui/app.slint
 msgid "Delete “{}”? This can't be undone."
+msgstr ""
+
+#: ui/dialogs/playlist-edit.slint
+msgid "Delete “{}”?"
 msgstr ""
 
 #: ui/dialogs/playlist-edit.slint

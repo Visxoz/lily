@@ -97,6 +97,9 @@ msgstr "Elimina playlist"
 msgid "Delete “{}”? This can't be undone."
 msgstr "Eliminare “{}”? Questa azione non può essere annullata."
 
+msgid "Delete “{}”?"
+msgstr "Eliminare “{}”?"
+
 msgid "Delete"
 msgstr "Elimina"
 

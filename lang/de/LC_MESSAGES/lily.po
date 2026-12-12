@@ -97,6 +97,9 @@ msgstr "Playlist löschen"
 msgid "Delete “{}”? This can't be undone."
 msgstr "„{}“ löschen? Das kann nicht widerrufen werden."
 
+msgid "Delete “{}”?"
+msgstr "„{}“ löschen?"
+
 msgid "Delete"
 msgstr "Löschen"
 

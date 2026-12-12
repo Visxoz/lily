@@ -97,6 +97,9 @@ msgstr "删除播放列表"
 msgid "Delete “{}”? This can't be undone."
 msgstr "要删除“{}”吗？此操作无法撤销。"
 
+msgid "Delete “{}”?"
+msgstr "要删除“{}”吗？"
+
 msgid "Delete"
 msgstr "删除"
 

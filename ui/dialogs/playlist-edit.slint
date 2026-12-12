@@ -58,10 +58,11 @@ export component RenameDialog inherits Dialog {
 }
 
 /// Asks before deleting one of the account's own playlists, or uploads.
+/// A YouTube playlist's delete offers Undo, so only uploads warn it's for good.
 export component DeleteDialog inherits ConfirmDialog {
     in property <string> name;
     in property <string> heading: @tr("Delete playlist");
     title: root.heading;
-    message: @tr("Delete “{}”? This can't be undone.", root.name);
+    message: @tr("Delete “{}”?", root.name);
     action: @tr("Delete");
 }

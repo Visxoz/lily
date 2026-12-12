@@ -97,6 +97,9 @@ msgstr "Eliminar playlist"
 msgid "Delete “{}”? This can't be undone."
 msgstr "¿Eliminar “{}”? No se puede deshacer."
 
+msgid "Delete “{}”?"
+msgstr "¿Eliminar “{}”?"
+
 msgid "Delete"
 msgstr "Eliminar"
 

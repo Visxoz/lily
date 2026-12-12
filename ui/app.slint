@@ -1344,6 +1344,7 @@ export component AppWindow inherits Window {
             asking <=> root.delete-upload-open;
             heading: @tr("Delete from uploads");
             name: root.edit-title;
+            message: @tr("Delete “{}”? This can't be undone.", root.edit-title);
             confirm => { root.delete-upload(root.edit-playlist); }
         }
 
