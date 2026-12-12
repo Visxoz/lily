@@ -1008,9 +1008,8 @@ impl Engine {
         self.keep_loop();
     }
 
-    /// Once the loop's end is queued, cuts the queue there and carries on from its start,
-    /// so the loop keeps its exact length, fading what followed the end out under the
-    /// start. Waits for the last jump to be heard first.
+    /// Once the loop's end is queued, cuts there and carries on from its start, under a
+    /// fade from what followed the end. Waits for the last jump to be heard first.
     fn keep_loop(&mut self) {
         let Some((start, end)) = self.ab_loop else {
             return;
@@ -1042,7 +1041,8 @@ impl Engine {
             let per_sec = f64::from(output.rate) / output.speed;
             // Frames from the playhead to the end, none if it's already past.
             let to_end = ((end - output.position()) * per_sec).round().max(0.0) as u64;
-            // The fade's audio past the end must be decoded and in the device queue.
+            // Waits for the end plus the fade to be decoded, or the song's end, and all of
+            // that to be in the device queue.
             let past = (to_end + fade).min(queued);
             if (to_end + fade > queued && !track.finished) || past > in_queue {
                 return;
@@ -1053,7 +1053,8 @@ impl Engine {
                 fade as usize,
             )
         };
-        // Off the lock, so the device plays on while the decoder seeks.
+        // Off the lock, so the device plays on while the decoder seeks and this allocates.
+        self.loop_tail.reserve(fade * channels);
         let start = match track.seek_exact(start) {
             Ok(start) => start,
             Err(e) => {
