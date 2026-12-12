@@ -915,7 +915,8 @@ export component AppWindow inherits Window {
                 PageFind.show();
                 return accept;
             }
-            if ev.modifiers.control && (ev.text == "f" || ev.text == "l") {
+            // From another box too, as a browser's do, but not behind a dialog.
+            if ev.modifiers.control && (ev.text == "f" || ev.text == "l") && !root.dialog-open {
                 top-bar.focus-input();
                 return accept;
             }
