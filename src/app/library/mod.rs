@@ -405,6 +405,8 @@ impl App {
         let account = self.state.borrow().account;
         // Liked music gains or loses the song.
         let liked = i64::from(rating == Rating::Like) - i64::from(before == Rating::Like);
+        // A held unlike taken here is still liked there, so a refusal counts it back.
+        let unlike_held = held.is_some();
         self.spawn(
             async move { api.rate(&rated, rating).await },
             move |app, result| match result {
@@ -425,6 +427,9 @@ impl App {
                     // Undone, unless rated again meanwhile.
                     if app.state.borrow().ratings.get(&id) == Some(&rating) {
                         app.set_rating(&id, undo);
+                        if unlike_held && app.state.borrow().account == account {
+                            app.recount_in_sidebar("LM", 1, None);
+                        }
                     }
                     app.toast(tr!("Couldn't rate the song: {}", e));
                 }
