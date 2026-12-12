@@ -3150,6 +3150,7 @@ impl App {
         };
         let title = s(&header.title);
         let meta = s(&header.meta);
+        let description = s(header.description.as_deref().unwrap_or(""));
         let tracks = state.page.header_tracks();
         let downloaded =
             !tracks.is_empty() && tracks.iter().all(|t| state.downloads.contains(&t.id));
@@ -3165,6 +3166,7 @@ impl App {
             let hdr = ui.global::<PageHeaderState>();
             hdr.set_title(title);
             hdr.set_meta(meta);
+            hdr.set_description(description);
             hdr.set_downloaded(downloaded);
             hdr.set_can_dedup(can_dedup);
         }
