@@ -294,6 +294,8 @@ pub(super) struct Engine {
     planned_automix: Option<PlannedAutomix>,
     /// The A-B loop's start and end in song seconds; it holds off moving on to the next track.
     ab_loop: Option<(f64, f64)>,
+    /// The audio past the loop's end, faded out under its start once that's queued.
+    loop_tail: Vec<f32>,
 }
 
 impl Engine {
@@ -336,6 +338,7 @@ impl Engine {
             automix_store: None,
             planned_automix: None,
             ab_loop: None,
+            loop_tail: Vec::new(),
         }
     }
 
@@ -1006,7 +1009,8 @@ impl Engine {
     }
 
     /// Once the loop's end is queued, cuts the queue there and carries on from its start,
-    /// so the jump is sample-exact. Waits for the last jump to be heard first.
+    /// so the loop keeps its exact length, fading what followed the end out under the
+    /// start. Waits for the last jump to be heard first.
     fn keep_loop(&mut self) {
         let Some((start, end)) = self.ab_loop else {
             return;
@@ -1017,24 +1021,37 @@ impl Engine {
         let Some(track) = &mut self.track else {
             return;
         };
-        let (cut, channels) = {
-            let output = self
+        let (cut, channels, fade) = {
+            let mut output = self
                 .shared
                 .output
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if output.loop_back.is_some() || output.switch_at.is_some() || output.rate == 0 {
+            let channels = output.channels.max(1);
+            if let Some((at, _)) = output.loop_back {
+                let from = at.saturating_sub(output.frames_played) as usize * channels;
+                gapless::fade_under(&mut output.samples, from, &mut self.loop_tail, channels);
                 return;
             }
-            let channels = output.channels.max(1);
-            let queued = ((output.samples.len() + self.held.len()) / channels) as u64;
+            if output.switch_at.is_some() || output.rate == 0 {
+                return;
+            }
+            let in_queue = (output.samples.len() / channels) as u64;
+            let queued = in_queue + (self.held.len() / channels) as u64;
+            let fade = gapless::samples_in(gapless::SEEK_FADE_SECS, output.rate, 1) as u64;
             let per_sec = f64::from(output.rate) / output.speed;
             // Frames from the playhead to the end, none if it's already past.
             let to_end = ((end - output.position()) * per_sec).round().max(0.0) as u64;
-            if to_end >= queued && !track.finished {
+            // The fade's audio past the end must be decoded and in the device queue.
+            let past = (to_end + fade).min(queued);
+            if (to_end + fade > queued && !track.finished) || past > in_queue {
                 return;
             }
-            (output.frames_played + to_end.min(queued), channels)
+            (
+                output.frames_played + to_end.min(queued),
+                channels,
+                fade as usize,
+            )
         };
         // Off the lock, so the device plays on while the decoder seeks.
         let start = match track.seek_exact(start) {
@@ -1052,6 +1069,12 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let keep = cut.saturating_sub(output.frames_played);
+        let from = (keep as usize * channels).min(output.samples.len());
+        let until = (from + fade * channels).min(output.samples.len());
+        self.loop_tail.clear();
+        self.loop_tail.extend(output.samples.range(from..until));
+        // Short of the song's end, silence, so the start still fades in.
+        self.loop_tail.resize(fade * channels, 0.0);
         gapless::keep_queued(
             &mut self.held,
             &mut output.samples,

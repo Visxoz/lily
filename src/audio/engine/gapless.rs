@@ -1062,6 +1062,25 @@ pub(super) fn fade_queue(output: &mut Output, secs: f64, base_secs: f64) -> bool
     true
 }
 
+/// Fades `tail` out under the samples queued from `from`, once they're all
+/// there, then empties it.
+pub(super) fn fade_under(
+    samples: &mut VecDeque<f32>,
+    from: usize,
+    tail: &mut Vec<f32>,
+    channels: usize,
+) {
+    if tail.is_empty() || samples.len() < from + tail.len() {
+        return;
+    }
+    let frames = (tail.len() / channels) as f32;
+    for (i, (sample, &old)) in samples.range_mut(from..).zip(tail.iter()).enumerate() {
+        let (rise, fall) = equal_power((i / channels) as f32 / frames);
+        *sample = *sample * rise + old * fall;
+    }
+    tail.clear();
+}
+
 /// Interleaved samples in `secs` of audio, in whole frames.
 pub(super) fn samples_in(secs: f64, rate: u32, channels: usize) -> usize {
     (secs * f64::from(rate)) as usize * channels
@@ -3144,8 +3163,19 @@ mod tests {
     /// `heard` is `song` up to frame `end`, then laps of `start..end`.
     fn loops_like(heard: &[f32], song: &[f32], start: usize, end: usize) {
         assert!(heard[..end] == song[..end], "plays up to the end");
-        for (i, lap) in heard[end..].chunks(end - start).enumerate() {
-            assert!(lap == &song[start..start + lap.len()], "lap {i}");
+        for lap in heard[end..].chunks(end - start) {
+            lap_like(lap, song, start, end);
+        }
+    }
+
+    /// A lap of `start..end`, with what followed `end` fading out under its start.
+    fn lap_like(lap: &[f32], song: &[f32], start: usize, end: usize) {
+        let fade = samples_in(SEEK_FADE_SECS, 8_000, 1) as f32;
+        for (i, &heard) in lap.iter().enumerate() {
+            // Past the fade, exactly the song.
+            let (rise, fall) = equal_power(i as f32 / fade);
+            let past = song.get(end + i).copied().unwrap_or(0.0);
+            assert!(heard == song[start + i] * rise + past * fall, "sample {i}");
         }
     }
 
@@ -3178,8 +3208,8 @@ mod tests {
             run.play(|_, heard| heard >= 100_000);
             assert!(run.heard[72_000..76_000] == first[40_000..44_000]);
             if span.is_some() {
-                assert!(run.heard[76_000..96_000] == first[24_000..44_000]);
-                assert!(run.heard[96_000..100_000] == first[24_000..28_000]);
+                lap_like(&run.heard[76_000..96_000], &first, 24_000, 44_000);
+                lap_like(&run.heard[96_000..100_000], &first, 24_000, 44_000);
             } else {
                 assert!(run.heard[76_000..100_000] == first[44_000..68_000]);
             }
@@ -3219,7 +3249,7 @@ mod tests {
         run.engine.set_loop(Some((1.0, 5.5)));
         run.play(|_, heard| heard >= 60_000);
         assert!(run.heard[40_000..44_000] == first[40_000..44_000]);
-        assert!(run.heard[44_000..60_000] == first[8_000..24_000]);
+        lap_like(&run.heard[44_000..60_000], &first, 8_000, 44_000);
         // Past the end altogether, it jumps back at once, past a fade-in should it re-seek.
         run.engine.set_loop(Some((1.0, 2.5)));
         run.play(|_, heard| heard >= 64_000);
@@ -3266,6 +3296,24 @@ mod tests {
         assert!(crossings.abs_diff(880) < 10);
         assert!((position(&run) - 6.0).abs() < NEAR_SECS);
         assert_eq!(run.events(), ["Started", "Ended"]);
+    }
+
+    #[test]
+    fn a_loop_jump_fades_across_rather_than_clicking() {
+        let step = std::f64::consts::TAU * 110.0 / 8_000.0;
+        let sine: Vec<f32> = (0..40_000)
+            .map(|i| (0.5 * (i as f64 * step).sin()) as f32)
+            .collect();
+        let (a, _) = written("loop-declick", &sine, 1);
+        let mut run = Run::new(&a);
+        // Mid-wave at the end and not at the start, so a hard jump steps about 0.45.
+        run.engine.set_loop(Some((1.0, 2.53)));
+        run.play(|_, heard| heard >= 40_000);
+        let _ = std::fs::remove_file(a);
+        let worst = (run.heard.windows(2)).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(worst < 0.1, "jumped by {worst}");
+        // Two laps of 12_240 frames after the first 20_240.
+        assert!((position(&run) - (1.0 + 7_520.0 / 8_000.0)).abs() < NEAR_SECS);
     }
 
     #[test]
