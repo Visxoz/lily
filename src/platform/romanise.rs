@@ -36,15 +36,11 @@ const TRANSLITERABLE: [(u32, u32); 7] = [
     (0x3130, 0x318F),
     (0xAC00, 0xD7AF),
 ];
-/// Abjads and Indic to Khmer scripts, which ICU reads badly, so Google does.
-/// Skips FE00-FE6F, as emoji carry its variation selectors.
-const ONLINE: [(u32, u32); 5] = [
-    (0x0590, 0x08FF),
-    (0x0900, 0x109F),
-    (0x1780, 0x17FF),
-    (0xFB1D, 0xFDFF),
-    (0xFE70, 0xFEFC),
-];
+/// Abjads, Hebrew to Arabic, all written right to left. Skips FE00-FE6F, as
+/// emoji carry its variation selectors.
+const RIGHT_TO_LEFT: [(u32, u32); 3] = [(0x0590, 0x08FF), (0xFB1D, 0xFDFF), (0xFE70, 0xFEFC)];
+/// Indic to Khmer scripts, which ICU reads badly, so Google does, as abjads.
+const INDIC: [(u32, u32); 2] = [(0x0900, 0x109F), (0x1780, 0x17FF)];
 
 fn within(ranges: &[(u32, u32)], c: char) -> bool {
     ranges
@@ -76,7 +72,13 @@ pub fn wanted(lines: &[String]) -> bool {
 
 /// Whether `line` is in a script only Google reads, for when `romanised` left it unread.
 pub fn online(line: &str) -> bool {
-    line.chars().any(|c| within(&ONLINE, c))
+    line.chars()
+        .any(|c| within(&RIGHT_TO_LEFT, c) || within(&INDIC, c))
+}
+
+/// Whether `text` reads right to left, by its first letter.
+pub fn right_to_left(text: &str) -> bool {
+    (text.chars().find(|c| c.is_alphabetic())).is_some_and(|c| within(&RIGHT_TO_LEFT, c))
 }
 
 /// Each line in Latin letters, `""` where already or unreadable; blocks.
@@ -330,6 +332,23 @@ mod tests {
         }
         for line in ["Walking home", "мир", "そら", "山", "Hi ❤️"] {
             assert!(!online(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn reads_direction_from_the_first_letter() {
+        for line in ["على الطريق", "שלום עולם", "(2) حبيبي, baby", "ﻻ"] {
+            assert!(right_to_left(line), "{line}");
+        }
+        for line in [
+            "Walking home",
+            "baby حبيبي",
+            "山上的风",
+            "そらへ",
+            "",
+            "♪ 123",
+        ] {
+            assert!(!right_to_left(line), "{line}");
         }
     }
 

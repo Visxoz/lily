@@ -903,8 +903,9 @@ impl App {
                 .map(Into::into)
                 .unwrap_or_default()
         };
+        // A right-to-left line lights up whole, as its words, laid out one by one, would run backwards.
         let model = |line: &str, words: &[api::lyrics::Word]| {
-            if words.is_empty() {
+            if words.is_empty() || romanise::right_to_left(line) {
                 return ModelRc::default();
             }
             ModelRc::new(VecModel::from_iter(words.iter().map(|word| LyricWord {

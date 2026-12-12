@@ -28,7 +28,10 @@ use crate::{
     api::Lyrics,
     i18n::{self, tr},
     images,
-    platform::file_dialog::{self, Pick},
+    platform::{
+        file_dialog::{self, Pick},
+        romanise,
+    },
     settings,
 };
 
@@ -177,10 +180,11 @@ impl App {
             let words: Vec<ModelRc<LyricWord>> = picked_indices
                 .iter()
                 .map(|&i| {
-                    if !synced {
+                    let line = &panel.shown.lines[i];
+                    // Whole, as the panel shows a right-to-left line.
+                    if !synced || romanise::right_to_left(line) {
                         return ModelRc::default();
                     }
-                    let line = &panel.shown.lines[i];
                     let timed = panel.shown.timed_words(i);
                     ModelRc::new(VecModel::from_iter(timed.into_iter().map(|w| LyricWord {
                         text: w.text(line).into(),
