@@ -192,10 +192,11 @@ fn parse_proxy(text: &str) -> Result<(Url, reqwest::Proxy), &'static str> {
     } else {
         tr_noop!("That isn't a proxy address, like http://127.0.0.1:8080.")
     };
-    let url = if text.contains("://") {
-        Url::parse(text)
-    } else {
+    let bare = !text.contains("://");
+    let url = if bare {
         Url::parse(&format!("http://{text}"))
+    } else {
+        Url::parse(text)
     }
     .map_err(|_| bad)?;
     if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") {
@@ -204,7 +205,16 @@ fn parse_proxy(text: &str) -> Result<(Url, reqwest::Proxy), &'static str> {
     if url.host_str().is_none_or(str::is_empty) {
         return Err(tr_noop!("The address needs a host."));
     }
-    if url.port_or_known_default().is_none() {
+    if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
+        return Err(bad);
+    }
+    // Without a scheme, as `ftp:/x` reads as host `ftp`, only a port makes it an address.
+    let port = if bare {
+        url.port()
+    } else {
+        url.port_or_known_default()
+    };
+    if port.is_none_or(|port| port == 0) {
         return Err(tr_noop!("The address needs a port, like :1080."));
     }
     // hyper-util parses it again as an `http::Uri`, and goes direct should
@@ -1259,6 +1269,23 @@ mod tests {
         assert!(address("socks5://proxy").is_err(), "no port to assume");
         assert!(address("http://:8080").is_err());
         assert!(address("not a proxy").is_err());
+        assert_eq!(address("proxy.lan:3128/").unwrap(), "http://proxy.lan:3128");
+        for typed in [
+            "ftp:/bad",
+            "proxy.lan",
+            "proxy:0",
+            "proxy:0x50",
+            "proxy:99999",
+        ] {
+            assert!(address(typed).is_err(), "{typed}");
+        }
+        for typed in [
+            "http://proxy:8080/path",
+            "http://proxy:8080?a",
+            "socks5://proxy:1080#a",
+        ] {
+            assert!(address(typed).is_err(), "{typed}");
+        }
         assert!(address("socks5://prøxy.lan:1080").is_err(), "not a URI");
         assert!(
             address("http://user:pa#ss@proxy:8080")
