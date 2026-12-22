@@ -5,6 +5,11 @@ use std::collections::HashSet;
 
 use super::{Entry, Identity, Queue, Spread};
 
+enum Selection {
+    One(usize),
+    Many(Vec<bool>, usize),
+}
+
 impl<T: Clone + Spread> Queue<T> {
     /// The uid the next entry put in gets, so two reads bound the entries
     /// put in between them.
@@ -145,6 +150,31 @@ impl<T: Clone + Spread> Queue<T> {
         self.enqueue([item], false);
     }
 
+    // Only a selection of two or more distinct songs needs a bitmap to
+    // deduplicate the rows and visit them in queue order.
+    fn selection(
+        &self,
+        indices: impl IntoIterator<Item = usize>,
+        current: usize,
+    ) -> Option<Selection> {
+        let mut rows = indices
+            .into_iter()
+            .filter(|&i| i != current && i < self.entries.len());
+        let first = rows.next()?;
+        let Some(second) = rows.find(|&i| i != first) else {
+            return Some(Selection::One(first));
+        };
+        let mut selected = vec![false; self.entries.len()];
+        selected[first] = true;
+        selected[second] = true;
+        let mut count = 2;
+        for row in rows {
+            count += usize::from(!selected[row]);
+            selected[row] = true;
+        }
+        Some(Selection::Many(selected, count))
+    }
+
     /// Never removes the current entry. Returns what went, in order, to put back.
     pub fn remove_many(&mut self, indices: impl IntoIterator<Item = usize>) -> Taken<T> {
         let mut taken = Taken {
@@ -155,26 +185,22 @@ impl<T: Clone + Spread> Queue<T> {
         let Some(current) = self.current else {
             return taken;
         };
-        let mut drop = vec![false; self.entries.len()];
-        for index in indices {
-            if index != current && index < drop.len() {
-                drop[index] = true;
+        match self.selection(indices, current) {
+            None => return taken,
+            Some(Selection::One(i)) => taken.entries = vec![(i, self.entries.remove(i))],
+            Some(Selection::Many(drop, count)) => {
+                let mut kept = Vec::with_capacity(self.entries.len() - count);
+                taken.entries.reserve_exact(count);
+                for (index, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
+                    if drop[index] {
+                        taken.entries.push((index, entry));
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                self.entries = kept;
             }
         }
-        let count = drop.iter().filter(|&&d| d).count();
-        if count == 0 {
-            return taken;
-        }
-        let mut kept = Vec::with_capacity(self.entries.len() - count);
-        taken.entries.reserve_exact(count);
-        for (index, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
-            if drop[index] {
-                taken.entries.push((index, entry));
-            } else {
-                kept.push(entry);
-            }
-        }
-        self.entries = kept;
         if let Some(order) = &mut self.unshuffled {
             if let [(_, entry)] = taken.entries.as_slice() {
                 if let Some(pos) = order.iter().position(|&u| u == entry.uid) {
@@ -201,17 +227,24 @@ impl<T: Clone + Spread> Queue<T> {
         if taken.revision != self.revision || taken.entries.is_empty() {
             return false;
         }
-        let current = self.current_uid();
-        let mut kept = std::mem::take(&mut self.entries).into_iter();
-        let mut entries = Vec::with_capacity(kept.len() + taken.entries.len());
-        for (at, entry) in taken.entries {
-            entries.extend(kept.by_ref().take(at.saturating_sub(entries.len())));
-            entries.push(entry);
+        // A song may have ended since the removal. Follow the live cursor.
+        let mut removed = taken.entries.into_iter();
+        if removed.len() == 1 {
+            let (at, entry) = removed.next().unwrap();
+            self.entries.insert(at.min(self.entries.len()), entry);
+            self.current = self.current.map(|i| i + usize::from(i >= at));
+        } else {
+            let current = self.current_uid();
+            let mut kept = std::mem::take(&mut self.entries).into_iter();
+            let mut entries = Vec::with_capacity(kept.len() + removed.len());
+            for (at, entry) in removed {
+                entries.extend(kept.by_ref().take(at.saturating_sub(entries.len())));
+                entries.push(entry);
+            }
+            entries.extend(kept);
+            self.entries = entries;
+            self.current = current.and_then(|uid| self.find_uid(uid));
         }
-        entries.extend(kept);
-        self.entries = entries;
-        // Found by uid, as a song may have ended meanwhile.
-        self.current = current.and_then(|uid| self.find_uid(uid));
         match taken.unshuffled {
             TakenOrder::None => {}
             TakenOrder::Single(pos, uid) => {
@@ -258,24 +291,22 @@ impl<T: Clone + Spread> Queue<T> {
         let Some(current) = self.current else {
             return false;
         };
-        let mut pick = vec![false; self.entries.len()];
-        for index in indices {
-            if index != current && index < pick.len() {
-                pick[index] = true;
+        let (pick, picked) = match self.selection(indices, current) {
+            None => return false,
+            Some(Selection::One(from)) => {
+                // Moving a past song up shifts the current one left.
+                let to = if from < current { current } else { current + 1 };
+                if from != to {
+                    return self.move_to(from, to);
+                }
+                return self.settle_next(to..to + 1);
             }
-        }
-        let picked = pick.iter().filter(|&&p| p).count();
-        if picked == 0 {
-            return false;
-        }
+            Some(Selection::Many(pick, picked)) => (pick, picked),
+        };
         let already_next = pick[..current].iter().all(|&p| !p)
             && pick[current + 1..].iter().take(picked).all(|&p| p);
         if already_next {
-            let settled = self.settle(current + 1..current + 1 + picked);
-            if settled {
-                self.revision += 1;
-            }
-            return settled;
+            return self.settle_next(current + 1..current + 1 + picked);
         }
         self.revision += 1;
         let mut kept = Vec::with_capacity(self.entries.len());
@@ -297,6 +328,15 @@ impl<T: Clone + Spread> Queue<T> {
         self.entries = kept;
         self.settle(new_current + 1..new_current + 1 + picked);
         true
+    }
+
+    // Already next, so only a change of flags counts as an edit.
+    fn settle_next(&mut self, rows: std::ops::Range<usize>) -> bool {
+        let changed = self.settle(rows);
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     /// Entries landing in the queued run right after the current join it,

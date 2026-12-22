@@ -5,6 +5,23 @@ use std::collections::{HashMap, HashSet};
 
 use super::{Queue, Spread};
 
+/// Apply a permutation of source indices without another buffer of tracks.
+/// Follow each cycle, marking its slots fixed as we go.
+fn reorder<T>(items: &mut [T], mut sources: Vec<usize>) {
+    debug_assert_eq!(items.len(), sources.len());
+    for start in 0..sources.len() {
+        let mut to = start;
+        loop {
+            let from = std::mem::replace(&mut sources[to], to);
+            if from == start {
+                break;
+            }
+            items.swap(to, from);
+            to = from;
+        }
+    }
+}
+
 impl<T: Clone + Spread> Queue<T> {
     fn random(&mut self) -> u64 {
         // xorshift64
@@ -32,16 +49,16 @@ impl<T: Clone + Spread> Queue<T> {
 
     pub(super) fn shuffle_after_current(&mut self) {
         let start = self.queued_end();
-        let mut rest = self.entries.split_off(start);
+        let mut entries = std::mem::take(&mut self.entries);
+        let rest = &mut entries[start..];
         // Queued ones cut off from the run, as by going back, shuffle with the list.
-        for entry in &mut rest {
+        for entry in rest.iter_mut() {
             entry.queued = false;
         }
         let items: Vec<&T> = rest.iter().map(|e| &e.item).collect();
         let order = self.spread(&items, &[T::artist, T::album]);
-        let mut rest: Vec<_> = rest.into_iter().map(Some).collect();
-        self.entries
-            .extend(order.into_iter().filter_map(|i| rest[i].take()));
+        reorder(rest, order);
+        self.entries = entries;
         // The spread doesn't see the entry before `start`, so its artist may follow it.
         if start > 0 {
             let artist = self.entries[start - 1].item.artist();
@@ -89,6 +106,48 @@ impl<T: Clone + Spread> Queue<T> {
         placed.into_iter().map(|(_, i)| i).collect()
     }
 
+    // A fresh playlist, including any continuation pages, normally has
+    // consecutive uids. Check for a complete permutation before swapping:
+    // a missing or repeated uid would leave a cycle without a destination.
+    fn consecutive_order(&self, order: &[u64]) -> Option<Vec<usize>> {
+        let &first = order.first()?;
+        if order.len() != self.entries.len()
+            || !order.iter().copied().eq((first..).take(order.len()))
+        {
+            return None;
+        }
+        let mut sources = vec![usize::MAX; order.len()];
+        for (i, entry) in self.entries.iter().enumerate() {
+            let slot = sources.get_mut(entry.uid.checked_sub(first)? as usize)?;
+            if *slot != usize::MAX {
+                return None;
+            }
+            *slot = i;
+        }
+        Some(sources)
+    }
+
+    // Each entry from the saved order brings along the songs queued or
+    // recommended immediately after it. Walk backwards to find the end of
+    // each such run. An unranked prefix stays at the front.
+    fn edited_order(&self, order: &[u64]) -> Vec<usize> {
+        let mut rank: HashMap<_, _> = order.iter().enumerate().map(|(i, &uid)| (uid, i)).collect();
+        let mut runs = vec![0..0; order.len()];
+        let mut end = self.entries.len();
+        for (i, entry) in self.entries.iter().enumerate().rev() {
+            if let Some(r) = rank.remove(&entry.uid) {
+                runs[r] = i..end;
+                end = i;
+            }
+        }
+        let mut sources = Vec::with_capacity(self.entries.len());
+        sources.extend(0..end);
+        for run in runs {
+            sources.extend(run);
+        }
+        sources
+    }
+
     pub fn set_shuffle(&mut self, on: bool) {
         match (on, self.unshuffled.is_some()) {
             (true, false) => {
@@ -99,29 +158,13 @@ impl<T: Clone + Spread> Queue<T> {
             (false, true) => {
                 self.revision += 1;
                 let order = self.unshuffled.take().unwrap_or_default();
-                let current_uid = self.current_uid();
-                let rank: HashMap<u64, usize> = order
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, uid)| (uid, i))
-                    .collect();
-                // Entries pushed, played next or recommended while shuffled,
-                // which the order doesn't know, stay behind the entry they
-                // followed, so the one playing never jumps to the end.
-                let mut anchor = None;
-                let mut keyed: Vec<_> = std::mem::take(&mut self.entries)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, e)| {
-                        if let Some(&r) = rank.get(&e.uid) {
-                            anchor = Some(r);
-                        }
-                        ((anchor, i), e)
-                    })
-                    .collect();
-                keyed.sort_by_key(|(key, _)| *key);
-                self.entries = keyed.into_iter().map(|(_, e)| e).collect();
-                self.current = current_uid.and_then(|uid| self.find_uid(uid));
+                let sources = self
+                    .consecutive_order(&order)
+                    .unwrap_or_else(|| self.edited_order(&order));
+                self.current = self
+                    .current
+                    .and_then(|c| sources.iter().position(|&i| i == c));
+                reorder(&mut self.entries, sources);
             }
             _ => {}
         }
@@ -133,6 +176,9 @@ impl<T: Clone + Spread> Queue<T> {
         // Behind the entries played next or recommended right after the
         // current, which the order doesn't know, so they still play next.
         let mut start = self.unshuffled.as_ref().map(|order| {
+            if order.len() == self.entries.len() {
+                return self.queued_end();
+            }
             let known: HashSet<u64> = order.iter().copied().collect();
             let after = self.current.map_or(0, |c| c + 1);
             after
@@ -140,6 +186,17 @@ impl<T: Clone + Spread> Queue<T> {
                     .iter()
                     .take_while(|e| !known.contains(&e.uid) || e.queued)
                     .count()
+        });
+        // For a page of tracks, insert just the indices and move the tracks
+        // once the order is known. Small additions can slide directly into
+        // place more cheaply than permuting the whole remaining queue.
+        let items = items.into_iter();
+        let count = items.size_hint().0;
+        let mut plan = start.filter(|_| count >= 16).map(|base| {
+            let remaining = self.entries.len() - base;
+            let mut sources = Vec::with_capacity(remaining + count);
+            sources.extend(0..remaining);
+            (base, sources)
         });
         for item in items {
             let entry = self.entry(item);
@@ -151,7 +208,7 @@ impl<T: Clone + Spread> Queue<T> {
                     let mut at = start;
                     for _ in 0..4 {
                         at = start + self.random_below(self.entries.len() - start + 1);
-                        if !self.beside(at, entry.item.artist()) {
+                        if !self.beside(at, entry.item.artist(), plan.as_ref()) {
                             break;
                         }
                     }
@@ -159,22 +216,33 @@ impl<T: Clone + Spread> Queue<T> {
                 }
                 _ => self.entries.len(),
             };
-            self.entries.insert(at, entry);
+            if let Some((base, sources)) = &mut plan {
+                sources.insert(at - *base, sources.len());
+                self.entries.push(entry);
+            } else {
+                self.entries.insert(at, entry);
+            }
             if self.current.is_none() {
                 self.current = Some(at);
                 // The rest go after it, or one landing in front would take its place.
                 start = start.map(|_| at + 1);
             }
         }
+        if let Some((base, sources)) = plan {
+            reorder(&mut self.entries[base..], sources);
+        }
     }
 
-    /// Whether an item put in at `at` would sit beside one by `artist`.
-    fn beside(&self, at: usize, artist: &str) -> bool {
+    // Look up neighbours in the planned order, including the last song
+    // before the suffix being shuffled.
+    fn beside(&self, at: usize, artist: &str, plan: Option<&(usize, Vec<usize>)>) -> bool {
         let same = |i: usize| {
-            self.entries
-                .get(i)
-                .is_some_and(|e| e.item.artist() == artist)
+            let source = match plan {
+                Some((base, sources)) if i >= *base => base + sources[i - base],
+                _ => i,
+            };
+            self.entries[source].item.artist() == artist
         };
-        (at > 0 && same(at - 1)) || same(at)
+        (at > 0 && same(at - 1)) || (at < self.entries.len() && same(at))
     }
 }

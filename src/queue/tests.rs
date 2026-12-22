@@ -122,6 +122,33 @@ fn a_playlist_arriving_in_pages_is_spread_too() {
 }
 
 #[test]
+fn shuffled_pages_match_inserting_one_track_at_a_time() {
+    for seed in 0..20 {
+        for len in [0, 1, 80] {
+            let mut batch = Queue::with_seed(seed);
+            batch.set((0..len).collect(), 0, true);
+            if len > 1 {
+                batch.jump(7);
+                batch.play_next(500);
+                batch.insert_recommended(9, 501);
+            }
+            let mut single = batch.clone();
+            batch.extend(100..200);
+            for song in 100..200 {
+                single.extend([song]);
+            }
+            assert_eq!(items(&batch), items(&single));
+            assert_eq!(batch.current_index(), single.current_index());
+            assert_eq!(batch.unshuffled, single.unshuffled);
+            assert_eq!(batch.rng, single.rng);
+            batch.set_shuffle(false);
+            single.set_shuffle(false);
+            assert_eq!(items(&batch), items(&single));
+        }
+    }
+}
+
+#[test]
 fn extending_an_empty_shuffled_queue_starts_on_the_first() {
     for seed in 0..20 {
         let mut q = Queue::with_seed(seed);
@@ -228,6 +255,47 @@ fn shuffle_keeps_current_and_restores_order() {
     q.set_shuffle(false);
     assert_eq!(items(&q), (0..20).collect::<Vec<_>>());
     assert_eq!(q.current(), Some(&playing));
+}
+
+#[test]
+fn unshuffle_follows_the_playing_copy_across_playlist_changes() {
+    let mut q = queue(37);
+    // The new uids start well above the queue length. Equal songs still
+    // have their own slots, including those arriving on the next page.
+    q.set(vec![5, 5, 5, 5, 5], 3, true);
+    q.extend([5, 5]);
+    let original = q.unshuffled.clone().unwrap();
+    q.jump(4);
+    let playing = q.current_uid();
+    let revision = q.revision();
+    q.set_shuffle(false);
+    assert!(q.entries.iter().map(|e| e.uid).eq(original));
+    assert_eq!(q.current_uid(), playing);
+    assert_eq!(q.revision(), revision + 1);
+
+    // All the same uids, but an edit before the next shuffle changed
+    // their saved order.
+    q.jump(0);
+    q.move_to(6, 2);
+    let edited: Vec<_> = q.entries.iter().map(|e| e.uid).collect();
+    q.set_shuffle(true);
+    q.set_shuffle(false);
+    assert!(q.entries.iter().map(|e| e.uid).eq(edited));
+}
+
+#[test]
+fn unshuffle_keeps_an_unranked_prefix_and_runs_with_their_neighbours() {
+    let mut q = queue(8);
+    q.jump(2);
+    q.set_shuffle(true);
+    q.play_next(90);
+    q.move_to(3, 0);
+    q.enqueue([91, 92], true);
+    q.jump(5);
+    q.remove_many([2]);
+    q.set_shuffle(false);
+    assert_eq!(items(&q), [90, 0, 2, 91, 92, 3, 4, 5, 6, 7]);
+    assert_eq!(q.current(), Some(&92));
 }
 
 #[test]
@@ -411,6 +479,26 @@ fn removes_many_but_never_the_current() {
 }
 
 #[test]
+fn undo_one_removal_follows_playback_and_restores_shuffle_order() {
+    for row in [0, 3, 7] {
+        let mut q = queue(8);
+        q.jump(2);
+        q.set_shuffle(true);
+        let before = items(&q);
+        let taken = q.remove_many([2, row, 99, row]);
+        assert!(taken.indices().eq([row]));
+        assert_eq!(q.current(), Some(&2));
+        let playing = *q.advance(false).unwrap();
+        assert!(q.put_back(taken));
+        assert_eq!(items(&q), before);
+        assert_eq!(q.current(), Some(&playing));
+        q.set_shuffle(false);
+        assert_eq!(items(&q), (0..8).collect::<Vec<_>>());
+        assert_eq!(q.current(), Some(&playing));
+    }
+}
+
+#[test]
 fn puts_back_removals_exactly_while_untouched() {
     let mut q = queue(8);
     q.jump(1);
@@ -467,6 +555,30 @@ fn plays_a_selection_next_in_queue_order() {
     assert!(!q.play_next_many([2]), "the current track never moves");
     assert!(!q.play_next_many([]));
     assert_eq!(q.revision(), revision);
+}
+
+#[test]
+fn playing_one_song_next_settles_it_on_either_side_of_the_cursor() {
+    for row in [1, 4, 6] {
+        let mut q = queue(8);
+        q.jump(3);
+        q.set_shuffle(true);
+        q.mark_recommended([row]);
+        let picked = *q.get(row).unwrap();
+        let revision = q.revision();
+        assert!(q.play_next_many([99, 3, row, row]));
+        assert_eq!(q.current(), Some(&3));
+        assert_eq!(q.peek_next(), Some(&picked));
+        let next = q.current_index().unwrap() + 1;
+        assert!(q.is_queued(next) && !q.is_recommended(next));
+        assert!(!q.play_next_many([next]));
+        assert_eq!(q.revision(), revision + 1);
+        q.set_shuffle(false);
+        let mut expected: Vec<_> = (0..8).filter(|&i| i != picked).collect();
+        expected.insert(next, picked);
+        assert_eq!(items(&q), expected);
+        assert_eq!(q.current(), Some(&3));
+    }
 }
 
 #[test]
