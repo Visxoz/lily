@@ -200,6 +200,11 @@ fn is_finished_last(
         && last_sent == current_entry
 }
 
+// an idle status gives no place, only 0, so one short of the end keeps where the song got to
+fn stopped_short(state: CastMediaState, idle_reason: Option<CastIdleReason>) -> bool {
+    state == CastMediaState::Idle && idle_reason != Some(CastIdleReason::Finished)
+}
+
 // keeps the set bounded by what the queue still holds
 fn prune_skipped(skipped: &mut HashSet<u64>, queue: &Queue<Track>) {
     skipped.retain(|uid| queue.find_uid(*uid).is_some());
@@ -1342,7 +1347,7 @@ impl App {
 
     fn cast_media_changed(self: &Rc<Self>, status: CastMediaStatus) {
         let current_entry = self.state.borrow().queue.current_uid();
-        let (playing_entry, prev_pos, prev_state, seek, position) = {
+        let (playing_entry, this_song, prev_pos, prev_state, seek, position) = {
             let mut link = self.cast_link.borrow_mut();
             let Some(link) = link.as_mut() else {
                 return;
@@ -1368,25 +1373,28 @@ impl App {
             }
             let prev_state = link.state;
             let prev_pos = link.now();
+            // a status naming no item counts as this song
+            let this_song = playing.is_none_or(|e| Some(e) == current_entry);
             let mut position = status.position;
             if let Some(at) = seek {
                 link.seeked = Some((Instant::now(), at));
                 position = at;
             } else if let Some((at, target)) = link.seeked {
-                // a status naming no item counts as this song
-                let this_song = playing.is_none_or(|e| Some(e) == current_entry);
                 if this_song && holds_seek(target, at.elapsed(), position) {
                     position = prev_pos;
                 } else {
                     link.seeked = None;
                 }
             }
+            if this_song && seek.is_none() && stopped_short(status.state, status.idle_reason) {
+                position = prev_pos;
+            }
             link.hold(position, status.state);
             if let Some(entry) = playing {
                 link.confirmed = Some(entry);
             }
             let seek = seek.map(|at| (link.session.clone(), at));
-            (playing, prev_pos, prev_state, seek, position)
+            (playing, this_song, prev_pos, prev_state, seek, position)
         };
         if let Some((session, at)) = seek {
             session.seek(at);
@@ -1503,7 +1511,11 @@ impl App {
                         was_ui_playing,
                     );
                 }
-                Some(CastIdleReason::Finished) => {}
+                Some(CastIdleReason::Finished) => {
+                    if this_song {
+                        self.mark_ended();
+                    }
+                }
             },
         }
         self.report_playback_at(position);
@@ -1559,8 +1571,8 @@ impl App {
     ) -> bool {
         let index = self.state.borrow().queue.find_uid(entry);
         let outgoing_pos = clamped_position(prev_pos, self.state.borrow().playback.duration);
+        // left where it got to, as a skip on the TV's remote is no end
         self.listened(outgoing_pos);
-        self.mark_ended();
         let shown = index.and_then(|index| self.state.borrow_mut().queue.jump(index).cloned());
         let Some(shown) = shown else {
             self.next(false);
@@ -2166,6 +2178,23 @@ mod tests {
             Some(9),
             Some(9),
         ));
+    }
+
+    #[test]
+    fn only_an_idle_short_of_the_end_keeps_the_place() {
+        for reason in [
+            None,
+            Some(CastIdleReason::Cancelled),
+            Some(CastIdleReason::Interrupted),
+            Some(CastIdleReason::Error),
+        ] {
+            assert!(stopped_short(CastMediaState::Idle, reason));
+        }
+        assert!(!stopped_short(
+            CastMediaState::Idle,
+            Some(CastIdleReason::Finished)
+        ));
+        assert!(!stopped_short(CastMediaState::Playing, None));
     }
 
     #[test]

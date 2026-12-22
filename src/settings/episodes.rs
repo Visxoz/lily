@@ -353,6 +353,13 @@ mod tests {
             "replaying keeps the listened mark"
         );
 
+        episodes.leave("b", 700.0, 600.0, true);
+        assert_eq!(episodes.place("b"), None);
+        assert!(
+            episodes.is_listened("b"),
+            "run on past its end, as a Cast guess can"
+        );
+
         let revision = episodes.revision;
         assert!(
             !episodes.leave("a", 580.0, 0.0, true),
