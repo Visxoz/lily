@@ -1,21 +1,27 @@
-//! The recent searches the search box offers before anything is typed.
+//! The recent searches, and the songs played from their results, that the
+//! search box offers before anything is typed.
 
 use std::{collections::VecDeque, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{data_dir, read_json, save_json};
+use crate::api::Track;
 
 /// The last few searches, newest first. Saved as soon as they change, being
 /// tiny, and again on exit should that write have failed.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Searches {
     queries: VecDeque<String>,
+    /// Songs started from search results, newest first; missing from older files.
+    #[serde(default)]
+    played: VecDeque<Track>,
     #[serde(skip)]
     changed: bool,
 }
 
 const SEARCHES_LIMIT: usize = 5;
+const PLAYED_LIMIT: usize = 8;
 
 fn searches_path() -> PathBuf {
     data_dir().join("searches.json")
@@ -28,12 +34,15 @@ impl Searches {
             .cleaned()
     }
 
-    /// Replays the searches oldest first through `record`, so a file edited
-    /// by hand cannot bring in blanks, repeats or more than the limit.
+    /// Replays both lists oldest first through `record` and `record_play`, so a
+    /// file edited by hand cannot bring in blanks, repeats or more than the limits.
     fn cleaned(self) -> Self {
         let mut searches = Self::default();
         for query in self.queries.iter().rev() {
             searches.record(query);
+        }
+        for track in self.played.iter().rev() {
+            searches.record_play(track);
         }
         searches.changed = false;
         searches
@@ -66,6 +75,24 @@ impl Searches {
         let removed = self.queries.len() != before;
         self.changed |= removed;
         removed
+    }
+
+    /// Newest first.
+    pub fn played(&self) -> impl Iterator<Item = &Track> {
+        self.played.iter()
+    }
+
+    /// Puts a song started from search results first, dropping an earlier play
+    /// of it. Episodes are left to their shows. Returns whether the songs changed.
+    pub fn record_play(&mut self, track: &Track) -> bool {
+        if track.is_episode() || self.played.front() == Some(track) {
+            return false;
+        }
+        self.played.retain(|t| t.id != track.id);
+        self.played.push_front(track.clone());
+        self.played.truncate(PLAYED_LIMIT);
+        self.changed = true;
+        true
     }
 
     pub fn save(&mut self) {
@@ -110,5 +137,37 @@ mod tests {
             ["x", "y", "a", "b", "c"],
             "trimmed, without blanks or repeats, the newest five"
         );
+    }
+
+    #[test]
+    fn songs_played_from_search_keep_the_newest_eight_once_each() {
+        let song = |id: &str| Track {
+            id: id.into(),
+            title: id.to_uppercase(),
+            ..Track::default()
+        };
+        let ids = |searches: &Searches| {
+            let ids = searches.played().map(|t| t.id.as_str());
+            ids.collect::<Vec<_>>().join(" ")
+        };
+        let mut searches = Searches::default();
+        for id in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] {
+            assert!(searches.record_play(&song(id)));
+        }
+        assert_eq!(ids(&searches), "i h g f e d c b");
+        assert!(searches.record_play(&song("d")));
+        assert_eq!(ids(&searches), "d i h g f e c b");
+        assert!(!searches.record_play(&song("d")), "already the newest");
+        let episode = Track {
+            episode: Some(Box::default()),
+            ..song("show")
+        };
+        assert!(!searches.record_play(&episode), "left to its show");
+
+        let json = serde_json::to_vec(&searches).unwrap();
+        let back: Searches = serde_json::from_slice(&json).unwrap();
+        assert_eq!(ids(&back.cleaned()), "d i h g f e c b");
+        let old: Searches = serde_json::from_str(r#"{"queries":["x"]}"#).unwrap();
+        assert_eq!(old.played().count(), 0, "saved before songs were kept");
     }
 }

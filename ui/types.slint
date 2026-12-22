@@ -257,6 +257,11 @@ export global Api {
     in property <string> related-error;
     callback retry-related();
 
+    /// Songs played from search results, which the search box offers under the recent searches.
+    in property <[CardItem]> search-played;
+    callback search-played-art();
+    callback play-search-played(id: string);
+
     callback track-select(section: int, index: int, shift: bool);
     callback section-sort(target: string, index: int);
     callback section-more(route: string);

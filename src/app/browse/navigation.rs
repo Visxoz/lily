@@ -10,17 +10,19 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use super::{actions::page_song, items::card_item};
 use crate::app::{
-    App, HistoryEntry, HomeAheadOutcome, library, s,
+    App, HistoryEntry, HomeAheadOutcome, State, library, s,
     state::{HistoryCache, InFlightPage, PageStamp},
 };
 use crate::{
-    Api as ApiGlobal, AppWindow, PageFind,
+    Api as ApiGlobal, AppWindow, CardItem, PageFind,
     api::{
         self, Card, CardLayout, Header, HomeChip, LibraryList, LibrarySort, More, Page, QueueMode,
-        ReplayPeriod, Route, Section, UploadList,
+        ReplayPeriod, Route, Section, Track, UploadList,
     },
     i18n::{self, tr, trn},
+    images,
     launch::Link,
     platform::network::Online,
     settings,
@@ -2077,10 +2079,68 @@ impl App {
     }
 
     pub(in crate::app) fn show_recent_searches(&self) {
-        let recent: VecModel<SharedString> =
-            self.state.borrow().searches.queries().map(s).collect();
-        self.ui()
-            .set_recent_searches(ModelRc::from(Rc::new(recent)));
+        let (recent, played) = {
+            let state = self.state.borrow();
+            let recent: VecModel<SharedString> = state.searches.queries().map(s).collect();
+            let played: VecModel<CardItem> = (state.searches.played())
+                .map(|track| card_item(&Card::song(track), images::ROW))
+                .collect();
+            (recent, played)
+        };
+        let ui = self.ui();
+        ui.set_recent_searches(ModelRc::from(Rc::new(recent)));
+        ui.global::<ApiGlobal>()
+            .set_search_played(ModelRc::from(Rc::new(played)));
+    }
+
+    /// Artwork for the songs under the recent searches, loaded as they show.
+    pub(in crate::app) fn load_search_played_art(self: &Rc<Self>) {
+        let songs = self.ui().global::<ApiGlobal>().get_search_played();
+        let thumbs: Vec<Option<String>> = (self.state.borrow().searches.played())
+            .map(|track| track.thumb.clone())
+            .collect();
+        for (row, thumb) in thumbs.into_iter().enumerate() {
+            let songs = songs.clone();
+            if songs
+                .row_data(row)
+                .is_none_or(|song| song.art.size().width > 0)
+            {
+                continue;
+            }
+            self.load_image(thumb, images::ROW, move |_, image| {
+                if let Some(song) = songs.row_data(row) {
+                    songs.set_row_data(row, CardItem { art: image, ..song });
+                }
+            });
+        }
+    }
+
+    /// Plays one of the songs under the recent searches, a radio after it as after a song's card.
+    pub(in crate::app) fn play_search_played(self: &Rc<Self>, id: &str) {
+        let track = (self.state.borrow().searches.played())
+            .find(|track| track.id == id)
+            .cloned();
+        if let Some(track) = track {
+            self.play_with_radio(track);
+        }
+    }
+
+    /// Keeps a song started from search results for the search box to offer again.
+    pub(super) fn keep_search_play(&self, id: &str) {
+        let kept = {
+            let mut state = self.state.borrow_mut();
+            let State {
+                route,
+                page,
+                searches,
+                ..
+            } = &mut *state;
+            matches!(route, Route::Search(..))
+                && page_song(page, id).is_some_and(|track| searches.record_play(track))
+        };
+        if kept {
+            self.recent_searches_changed();
+        }
     }
 
     fn drop_suggestions(&self) {
@@ -2605,10 +2665,10 @@ mod tests {
             page: Rc::new(Page {
                 sections: vec![Section::Tracks {
                     title: String::new(),
-                    tracks: vec![api::Track {
+                    tracks: vec![Track {
                         id: id.into(),
                         set_video_id: Some(token.into()),
-                        ..api::Track::default()
+                        ..Track::default()
                     }],
                     mode: QueueMode::Section,
                     numbered: false,

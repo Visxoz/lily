@@ -209,17 +209,21 @@ pub(in crate::app) fn card_kind(kind: &str) -> Option<CardKind> {
     }
 }
 
+/// A song on `page` by its ID, on a row or a card.
+pub(super) fn page_song<'a>(page: &'a Page, id: &str) -> Option<&'a Track> {
+    page.sections.iter().find_map(|section| match section {
+        Section::Tracks { tracks, .. } => tracks.iter().find(|t| t.id == id),
+        Section::Cards { cards, .. } => cards
+            .iter()
+            .find_map(|card| card.track.as_deref().filter(|t| t.id == id)),
+    })
+}
+
 /// A song by its ID: from the queue, the page's rows and cards, or the pins.
 pub(in crate::app) fn find_song<'a>(state: &'a State, id: &str) -> Option<&'a Track> {
-    let rows = || {
-        state.page.sections.iter().find_map(|s| match s {
-            Section::Tracks { tracks, .. } => tracks.iter().find(|t| t.id == id),
-            Section::Cards { .. } => None,
-        })
-    };
     let cards = || shown_cards(state).find_map(|c| c.track.as_deref().filter(|t| t.id == id));
     (state.queue.items().find(|t| t.id == id))
-        .or_else(rows)
+        .or_else(|| page_song(&state.page, id))
         .or_else(cards)
 }
 
@@ -650,6 +654,11 @@ impl App {
         enum SectionPlay {
             Section(Vec<Track>, Option<(Route, Continuation)>),
             Radio(Track),
+        }
+
+        let id = row_track(&self.state.borrow(), section, index).map(|t| t.id.clone());
+        if let Some(id) = id {
+            self.keep_search_play(&id);
         }
 
         // With "tap keeps queue", a tapped song plays next in the queue there is.
@@ -1449,6 +1458,7 @@ impl App {
 
     pub(in crate::app) fn play_song_card(self: &Rc<Self>, id: &str) {
         if let Some(track) = self.song_card(id) {
+            self.keep_search_play(id);
             self.play_with_radio(track);
         }
     }

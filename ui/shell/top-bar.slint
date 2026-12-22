@@ -2,6 +2,7 @@ import { Icons, Theme } from "../theme.slint";
 import { Api } from "../types.slint";
 import { AccountAvatar } from "../widgets/art.slint";
 import { Icon, IconButton } from "../widgets/buttons.slint";
+import { PanelRowBody } from "../panel/queue.slint";
 
 /// The app icon, drawn from `icons/icon.svg`.
 export component Logo {
@@ -37,11 +38,23 @@ export component Logo {
     }
 }
 
+/// Names one of the lists the search box opens on.
+component ChoicesHeading inherits Text {
+    x: 12px;
+    height: Theme.queue-header;
+    vertical-alignment: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: Theme.text-secondary;
+}
+
 export component SearchBox inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <[string]> suggestions;
     /// Recent searches, offered until the user types.
     in property <[string]> recent;
+    /// How tall the dropdown may be before it scrolls.
+    in property <length> dropdown-room;
     out property <bool> focused: input.has-focus;
     callback accepted(string);
     callback edited(string);
@@ -114,12 +127,17 @@ export component SearchBox inherits Rectangle {
             }
             if root.open && (ev.text == Key.DownArrow || ev.text == Key.UpArrow) {
                 root.highlighted = ev.text == Key.DownArrow
-                    ? min(root.highlighted + 1, root.choices.length - 1)
+                    ? min(root.highlighted + 1, root.choices.length + root.song-count - 1)
                     : max(root.highlighted - 1, -1);
+                root.reveal-highlighted();
                 return accept;
             }
-            if root.open && ev.text == Key.Return && root.highlighted >= 0 && root.highlighted < root.choices.length {
-                root.pick(root.choices[root.highlighted]);
+            if root.open && ev.text == Key.Return && root.highlighted >= 0 && root.highlighted < root.choices.length + root.song-count {
+                if root.highlighted < root.choices.length {
+                    root.pick(root.choices[root.highlighted]);
+                } else {
+                    root.play(Api.search-played[root.highlighted - root.choices.length].id);
+                }
                 return accept;
             }
             reject
@@ -151,21 +169,54 @@ export component SearchBox inherits Rectangle {
     property <bool> typed;
     property <bool> show-recent: input.text == "" || !root.typed;
     property <[string]> choices: root.show-recent ? root.recent : root.suggestions;
-    property <bool> open: input.has-focus && root.choices.length > 0;
-    // The choice the arrow keys are on, or -1.
+    // The songs played from their results follow the recent searches.
+    property <int> song-count: root.show-recent ? Api.search-played.length : 0;
+    property <bool> open: input.has-focus && root.choices.length + root.song-count > 0;
+    // The choice the arrow keys are on, songs after searches, or -1.
     property <int> highlighted: -1;
     changed choices => { root.highlighted = -1; }
+    property <length> scroll;
+    changed open => { root.scroll = 0px; }
+    property <bool> songs-shown: root.open && root.song-count > 0;
+    changed songs-shown => {
+        if self.songs-shown {
+            Api.search-played-art();
+        }
+    }
 
     function pick(choice: string) {
         input.text = choice;
         root.accepted(choice);
         root.close();
     }
+
+    function play(song: string) {
+        Api.play-search-played(song);
+        root.close();
+    }
+
+    /// Scrolls the arrow keys' choice into view.
+    function reveal-highlighted() {
+        if root.highlighted <= 0 {
+            root.scroll = 0px;
+        } else if root.highlighted < root.choices.length {
+            root.reveal(root.choices-top + root.highlighted * root.choice-height, root.choice-height);
+        } else {
+            root.reveal(root.songs-top + Theme.queue-header + (root.highlighted - root.choices.length) * Theme.queue-row, Theme.queue-row);
+        }
+    }
+
+    function reveal(y: length, height: length) {
+        root.scroll = clamp(root.scroll, root.dropdown-height - 2 * root.dropdown-padding - y - height, -y);
+    }
     // Named once, as `contains` must match what is drawn.
     property <length> dropdown-gap: 8px;
     property <length> dropdown-padding: 8px;
     property <length> choice-height: 44px;
-    property <length> dropdown-height: root.choices.length * root.choice-height + 2 * root.dropdown-padding;
+    property <length> choices-top: root.show-recent && root.choices.length > 0 ? Theme.queue-header : 0px;
+    property <length> songs-top: root.choices-top + root.choices.length * root.choice-height;
+    property <length> list-height: root.songs-top + (root.song-count > 0 ? Theme.queue-header + root.song-count * Theme.queue-row : 0px);
+    property <length> dropdown-height: min(root.list-height + 2 * root.dropdown-padding, root.dropdown-room);
 
     if root.open: Rectangle {
         y: root.height + root.dropdown-gap;
@@ -175,44 +226,88 @@ export component SearchBox inherits Rectangle {
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
         drop-shadow-color: Theme.shadow;
-        for choice[i] in root.choices: Rectangle {
+        // Between the choices, a click goes no further than the dropdown.
+        TouchArea { }
+
+        Flickable {
             x: root.dropdown-padding;
-            y: root.dropdown-padding + i * root.choice-height;
+            y: root.dropdown-padding;
             width: parent.width - 2 * root.dropdown-padding;
-            height: root.choice-height;
-            border-radius: 6px;
-            background: s-touch.has-hover || forget-button.has-hover || i == root.highlighted ? Theme.hover : transparent;
-            Icon {
-                x: 12px;
-                path: root.show-recent ? Icons.history : Icons.search;
-                size: 18px;
-                color: Theme.text-secondary;
+            height: parent.height - 2 * root.dropdown-padding;
+            content-width: self.width;
+            content-height: root.list-height;
+            content-y <=> root.scroll;
+
+            if root.choices-top > 0px: ChoicesHeading {
+                y: 0px;
+                text: @tr("Recent searches");
             }
 
-            Text {
-                x: 44px;
-                width: parent.width - 56px - (root.show-recent ? 32px : 0px);
-                height: 100%;
-                vertical-alignment: center;
-                text: choice;
-                font-size: 14px;
-                color: Theme.text;
-                overflow: elide;
+            for choice[i] in root.choices: Rectangle {
+                x: 0px;
+                y: root.choices-top + i * root.choice-height;
+                width: root.width - 2 * root.dropdown-padding;
+                height: root.choice-height;
+                border-radius: 6px;
+                background: s-touch.has-hover || forget-button.has-hover || i == root.highlighted ? Theme.hover : transparent;
+                Icon {
+                    x: 12px;
+                    path: root.show-recent ? Icons.history : Icons.search;
+                    size: 18px;
+                    color: Theme.text-secondary;
+                }
+
+                Text {
+                    x: 44px;
+                    width: parent.width - 56px - (root.show-recent ? 32px : 0px);
+                    height: 100%;
+                    vertical-alignment: center;
+                    text: choice;
+                    font-size: 14px;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+
+                s-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.pick(choice); }
+                }
+
+                forget-button := IconButton {
+                    x: parent.width - self.width - 6px;
+                    visible: root.show-recent;
+                    enabled: root.show-recent;
+                    icon: Icons.close;
+                    icon-size: 16px;
+                    accessible-label: @tr("Remove");
+                    clicked => { root.forget(choice); }
+                }
             }
 
-            s-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.pick(choice); }
+            if root.song-count > 0: ChoicesHeading {
+                y: root.songs-top;
+                text: @tr("Played from search");
             }
 
-            forget-button := IconButton {
-                x: parent.width - self.width - 6px;
-                visible: root.show-recent;
-                enabled: root.show-recent;
-                icon: Icons.close;
-                icon-size: 16px;
-                accessible-label: @tr("Remove");
-                clicked => { root.forget(choice); }
+            if root.song-count > 0: Rectangle {
+                x: 0px;
+                y: root.songs-top + Theme.queue-header;
+                width: root.width - 2 * root.dropdown-padding;
+                height: root.song-count * Theme.queue-row;
+                for song[i] in Api.search-played: PanelRowBody {
+                    y: i * Theme.queue-row;
+                    background: song-touch.has-hover || root.choices.length + i == root.highlighted ? Theme.hover : transparent;
+                    art: song.art;
+                    title: song.title;
+                    subtitle: song.subtitle;
+                    accessible-role: button;
+                    accessible-label: song.title;
+                    accessible-action-default => { root.play(song.id); }
+                    song-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.play(song.id); }
+                    }
+                }
             }
         }
     }
@@ -225,6 +320,7 @@ export component TopBar inherits Rectangle {
     in-out property <string> search-text;
     in property <[string]> suggestions;
     in property <[string]> recent-searches;
+    in property <length> window-height;
     in property <image> account-photo;
     in property <string> update-version;
     in-out property <bool> settings-open;
@@ -299,6 +395,8 @@ export component TopBar inherits Rectangle {
             text <=> root.search-text;
             suggestions: root.suggestions;
             recent: root.recent-searches;
+            // The dropdown starts where the bar ends, and keeps off the window's edge.
+            dropdown-room: root.window-height - root.height - 16px;
             accepted(q) => { root.search(q); }
             forget(q) => { root.forget-search(q); }
             edited(q) => { root.search-edited(q); }

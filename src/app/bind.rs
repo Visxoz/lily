@@ -587,6 +587,9 @@ impl App {
         on!(api.on_spare_label, |app, id| app.song_spare_label(&id));
         on!(api.on_song_listened_label, |app, id| app
             .song_listened_label(&id));
+        on!(api.on_search_played_art, |app| app.load_search_played_art());
+        on!(api.on_play_search_played, |app, id| app
+            .play_search_played(&id));
         on!(api.on_song_links, |app, id| app.song_links(&id));
         on!(api.on_song_action, |app, action, id| app
             .song_action(&action, &id));
