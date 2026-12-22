@@ -28,7 +28,7 @@ impl ResolvedStream {
 /// Blocking, using `googlevideo_client` so the connection stays pooled for download.
 pub fn warm(stream: &ResolvedStream) {
     if !stream.needs_head()
-        || !crate::http::allowed(&stream.url)
+        || !super::is_stream_url(&stream.url)
         || Arc::strong_count(&stream.head) <= 1
     {
         return;
@@ -63,7 +63,7 @@ pub(crate) fn query_ranged_url(url: &str, offset: u64, last: u64) -> Option<Stri
         return None;
     }
     let parsed = Url::parse(url).ok()?;
-    if !crate::http::within(&parsed, &["googlevideo.com"]) {
+    if !crate::http::is_stream(&parsed) {
         return None;
     }
     Some(crate::http::set_raw_query_param(
@@ -77,7 +77,7 @@ pub(crate) fn query_ranged_url(url: &str, offset: u64, last: u64) -> Option<Stri
 pub(crate) fn googlevideo_hop(current: &str, location: &str) -> Result<Url, String> {
     let base = Url::parse(current).map_err(|e| e.to_string())?;
     let next = base.join(location).map_err(|e| e.to_string())?;
-    if !crate::http::within(&next, &["googlevideo.com"]) {
+    if !crate::http::is_stream(&next) {
         let origin = next.origin().ascii_serialization();
         return Err(format!("blocked a redirect to {origin}"));
     }

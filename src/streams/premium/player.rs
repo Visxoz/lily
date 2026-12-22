@@ -155,25 +155,20 @@ fn signature_timestamp(player: &str) -> Option<u32> {
 }
 
 async fn text(url: &str) -> Result<String, FetchError> {
-    let response = crate::http::client()
+    let fail = |e: FetchError| FetchError {
+        message: format!("could not fetch the player: {e}"),
+        ..e
+    };
+    let request = crate::http::client()
         .get(url)
-        .header(reqwest::header::USER_AGENT, WEB_USER_AGENT)
-        .send()
+        .header(reqwest::header::USER_AGENT, WEB_USER_AGENT);
+    let response = crate::http::send_to_host(request)
         .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| {
-            let e = e.without_url();
-            FetchError {
-                message: format!("could not fetch the player: {e}"),
-                ..FetchError::from(e)
-            }
-        })?;
+        .and_then(|response| response.error_for_status().map_err(FetchError::from))
+        .map_err(fail)?;
     crate::http::read_text(response, PLAYER_SCRIPT_LIMIT)
         .await
-        .map_err(|e| FetchError {
-            message: format!("could not fetch the player: {e}"),
-            ..e
-        })
+        .map_err(fail)
 }
 
 enum IframeVersion {

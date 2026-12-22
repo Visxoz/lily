@@ -254,7 +254,7 @@ struct PreparedUrl<'a> {
 
 impl<'a> PreparedUrl<'a> {
     fn parse(address: &'a str) -> Result<Self, String> {
-        if !crate::http::allowed(address) {
+        if !streams::is_stream_url(address) {
             return Err("unexpected stream host".into());
         }
         let (without_frag, frag) = match address.split_once('#') {

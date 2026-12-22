@@ -89,13 +89,20 @@ pub fn within(url: &Url, domains: &[&str]) -> bool {
     plain_https_host(url).is_some_and(|host| host_within(host, domains))
 }
 
+/// Never a host with an empty first label, which no server has.
 fn host_within(host: &str, domains: &[&str]) -> bool {
-    domains.iter().any(|domain| {
-        host == *domain
-            || host
-                .strip_suffix(domain)
-                .is_some_and(|sub| sub.ends_with('.'))
-    })
+    !host.starts_with('.')
+        && domains.iter().any(|domain| {
+            host == *domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|sub| sub.ends_with('.'))
+        })
+}
+
+/// A stream's own URL, which only Google's video hosts serve.
+pub fn is_stream(url: &Url) -> bool {
+    within(url, &["googlevideo.com"])
 }
 
 /// Follows redirects only within `domains`; any other fails the request.
@@ -1047,6 +1054,21 @@ pub enum ConditionalReply {
     },
 }
 
+/// Sends `request`, refusing an answer from any host but the one asked, as
+/// scripts Lily runs come this way.
+pub async fn send_to_host(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, FetchError> {
+    let (client, request) = request.build_split();
+    let request = request?;
+    let host = request.url().host_str().map(str::to_owned);
+    let response = client.execute(request).await?;
+    if response.url().host_str() != host.as_deref() {
+        return Err(FetchError::from("blocked a redirect to another host"));
+    }
+    Ok(response)
+}
+
 /// Sends `request` with `If-None-Match` when `etag` is valid, handling 304 and capping the body.
 pub async fn conditional_get(
     mut request: reqwest::RequestBuilder,
@@ -1056,7 +1078,7 @@ pub async fn conditional_get(
     if let Some(tag) = etag.filter(|e| crate::settings::etag_is_valid(e)) {
         request = request.header(reqwest::header::IF_NONE_MATCH, tag);
     }
-    let response = request.send().await.map_err(FetchError::from)?;
+    let response = send_to_host(request).await?;
     let reply_etag = response
         .headers()
         .get(reqwest::header::ETAG)
@@ -1623,6 +1645,8 @@ mod tests {
         assert!(!allowed("https://user@music.youtube.com/"));
         assert!(!allowed("https://user:pass@music.youtube.com/"));
         assert!(!allowed("https://music.youtube.com:8443/"));
+        assert!(!allowed("https://.youtube.com/"), "an empty label");
+        assert!(!allowed("https://..youtube.com/"));
         assert!(allowed("https://youtube.com"));
         assert!(!on_host(
             &Url::parse("https://user@lrclib.net/api/get").unwrap(),
@@ -1632,6 +1656,46 @@ mod tests {
             &Url::parse("https://lrclib.net:8443/api/get").unwrap(),
             LYRICS_HOSTS
         ));
+    }
+
+    #[test]
+    fn streams_come_from_googles_video_hosts_only() {
+        let stream = |url: &str| Url::parse(url).is_ok_and(|url| is_stream(&url));
+        assert!(stream("https://rr3---sn-abc.googlevideo.com/videoplayback?x=1"));
+        assert!(!stream("https://music.youtube.com/videoplayback"));
+        assert!(!stream("https://lh3.googleusercontent.com/videoplayback"));
+        assert!(!stream("http://rr3---sn-abc.googlevideo.com/videoplayback"));
+        assert!(!stream("https://rr3.googlevideo.com:8443/videoplayback"));
+        assert!(!stream("https://user@rr3.googlevideo.com/videoplayback"));
+        assert!(!stream("https://.googlevideo.com/videoplayback"));
+        assert!(!stream("https://evilgooglevideo.com/videoplayback"));
+    }
+
+    #[tokio::test]
+    async fn refuses_an_answer_redirected_to_another_host() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for location in ["http://127.0.0.1", "http://localhost"] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                read_http_head(&mut sock).await;
+                let hop = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}:{port}/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                sock.write_all(hop.as_bytes()).await.unwrap();
+                let (mut sock, _) = listener.accept().await.unwrap();
+                read_http_head(&mut sock).await;
+                sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/a");
+        assert!(send_to_host(client.get(&url)).await.is_ok());
+        assert!(send_to_host(client.get(&url)).await.is_err());
+        server.await.unwrap();
     }
 
     #[test]

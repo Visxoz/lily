@@ -17,6 +17,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task::JoinSet;
+use url::Url;
 
 pub use head::warm;
 #[cfg(test)]
@@ -764,10 +765,15 @@ async fn resolve_token_inner(
 fn add_po_token(url: &str, token: &str) -> Result<String, FetchError> {
     let encoded = crate::http::percent_encode(token);
     let out = crate::http::set_raw_query_param(url, "pot", &encoded);
-    if !crate::http::allowed(&out) {
+    if !is_stream_url(&out) {
         return Err("no playable audio stream".into());
     }
     Ok(out)
+}
+
+/// Every stream URL from a response is checked with this before it is used.
+pub(crate) fn is_stream_url(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| crate::http::is_stream(&url))
 }
 
 fn player_body(client: &Client, video_id: &str, visitor_data: &str) -> serde_json::Value {
@@ -887,12 +893,14 @@ pub(crate) async fn resolve_with(
 ) -> Result<Result<ResolvedStream, FetchError>, FetchError> {
     let req = plain_player_request(client, video_id, visitor_data, response::PLAIN_FIELD_MASK);
     let text = crate::http::text(req, "player request failed").await?;
-    Ok(
-        parse(&text, client.user_agent, max_kbps, itag).map(|stream| ResolvedStream {
+    Ok(match parse(&text, client.user_agent, max_kbps, itag) {
+        Ok(stream) if !is_stream_url(&stream.url) => Err("unexpected stream host".into()),
+        Ok(stream) => Ok(ResolvedStream {
             client: Some(client.name),
             ..stream
         }),
-    )
+        refused => refused,
+    })
 }
 
 /// A player request from `origin` as the client numbered and versioned by
@@ -1375,6 +1383,7 @@ mod tests {
             "https://rr1.googlevideo.com/videoplayback?sparams=a%2Cb&sig=x%2By%3D&pot=ab%2Bcd%2Fef%3D%3D"
         );
         assert!(add_po_token("https://evil.example/v?a=1", "tok").is_err());
+        assert!(add_po_token("https://music.youtube.com/v?a=1", "tok").is_err());
     }
 
     #[test]

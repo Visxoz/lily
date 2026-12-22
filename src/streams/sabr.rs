@@ -1620,7 +1620,7 @@ impl SabrSession {
                             let redirect = url_bytes
                                 .and_then(|b| std::str::from_utf8(b).ok())
                                 .and_then(|s| Url::parse(s).ok())
-                                .filter(|u| crate::http::within(u, &["googlevideo.com"]))
+                                .filter(crate::http::is_stream)
                                 .ok_or(SabrError::Malformed)?;
                             self.lock().url = redirect.into();
                         }
@@ -1722,7 +1722,7 @@ fn live_transport(
     if cancel.is_cancelled() {
         return Err(SabrError::Cancelled);
     }
-    if !Url::parse(url).is_ok_and(|url| crate::http::within(&url, &["googlevideo.com"])) {
+    if !super::is_stream_url(url) {
         return Err(SabrError::Malformed);
     }
     let body = bytes::Bytes::from(body);
