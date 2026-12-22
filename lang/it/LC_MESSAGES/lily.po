@@ -3715,7 +3715,7 @@ msgid "A Cloudflare check"
 msgstr "Un controllo Cloudflare"
 
 msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
-msgstr "La pagina di verifica di Monochrome viene eseguita nascosta dentro Lily in WebView2, limitata a Monochrome e Cloudflare, e compare in una piccola scheda se serve un clic, al massimo ogni mezz’ora mentre Lily è aperto. Entrambi vedono il tuo indirizzo IP e i dettagli del browser, e possono riconoscere questo PC finché «Senza perdita» è attivo."
+msgstr "La pagina di controllo di Monochrome viene eseguita nascosta dentro Lily in WebView2, limitata a Monochrome e Cloudflare, e compare in una piccola scheda se serve un clic, al massimo ogni mezz’ora mentre Lily è aperto. Entrambi vedono il tuo indirizzo IP e i dettagli del browser, e possono riconoscere questo PC finché «Senza perdita» è attivo."
 
 msgid "Never on metered connections"
 msgstr "Mai su connessioni a consumo"
@@ -3736,7 +3736,7 @@ msgid "The song switches to YouTube, even part way through."
 msgstr "Il brano passa a YouTube, anche a metà."
 
 msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
-msgstr "Disattivando «Senza perdita» vengono eliminati la sessione di Monochrome, i dati della verifica e le copie senza perdita conservate su questo PC."
+msgstr "Disattivando «Senza perdita» vengono eliminati la sessione di Monochrome, i dati del controllo e le copie senza perdita conservate su questo PC."
 
 msgid "Not now"
 msgstr "Non ora"
@@ -3748,7 +3748,7 @@ msgid "One quick check"
 msgstr "Un rapido controllo"
 
 msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
-msgstr "Cloudflare vuole confermare che sei una persona prima che Monochrome invii l'audio lossless."
+msgstr "Cloudflare vuole confermare che sei una persona prima che Monochrome invii l’audio senza perdita."
 
 msgid "YouTube has no album for this song."
 msgstr "YouTube non ha album per questo brano."
@@ -3766,25 +3766,25 @@ msgid "Waiting for Cloudflare's check"
 msgstr "In attesa del controllo Cloudflare"
 
 msgid "Cloudflare's check didn't pass: no box appeared"
-msgstr "La verifica di Cloudflare non è riuscita: non è comparsa nessuna casella"
+msgstr "Il controllo di Cloudflare non è riuscito: non è comparsa nessuna casella"
 
 msgid "Cloudflare's check didn't pass: the box was an unexpected size"
-msgstr "La verifica di Cloudflare non è riuscita: la casella aveva una dimensione inattesa"
+msgstr "Il controllo di Cloudflare non è riuscito: la casella aveva una dimensione inattesa"
 
 msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
-msgstr "La verifica di Cloudflare non è riuscita: la casella non ha superato i controlli di Lily"
+msgstr "Il controllo di Cloudflare non è riuscito: la casella non ha superato i controlli di Lily"
 
 msgid "Cloudflare's check didn't pass: the page failed to load"
-msgstr "La verifica di Cloudflare non è riuscita: la pagina non si è caricata"
+msgstr "Il controllo di Cloudflare non è riuscito: la pagina non si è caricata"
 
 msgid "Cloudflare's check didn't pass: it timed out"
-msgstr "La verifica di Cloudflare non è riuscita: tempo scaduto"
+msgstr "Il controllo di Cloudflare non è riuscito: tempo scaduto"
 
 msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
-msgstr "La verifica di Cloudflare chiede un clic; Lily lo richiederà più tardi, oppure disattiva e riattiva «Senza perdita»"
+msgstr "Il controllo di Cloudflare chiede un clic; Lily lo richiederà più tardi, oppure disattiva e riattiva «Senza perdita»"
 
 msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
-msgstr "La verifica di Cloudflare è stata rimandata; disattiva e riattiva «Senza perdita» per riprovare"
+msgstr "Il controllo di Cloudflare è stato rimandato; disattiva e riattiva «Senza perdita» per riprovare"
 
 msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
 msgstr "Monochrome ha rifiutato la sessione; Lily riproverà più tardi, oppure disattiva e riattiva «Senza perdita»"

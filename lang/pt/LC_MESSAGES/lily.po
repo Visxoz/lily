@@ -3703,7 +3703,7 @@ msgid "Audio from servers it chooses"
 msgstr "Áudio de servidores que ele escolhe"
 
 msgid "Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."
-msgstr "o Lily baixa de qualquer servidor público que o Monochrome indicar, atualmente o armazenamento do Cloudflare. Eles veem seu endereço IP, e o Lily não os verifica."
+msgstr "O Lily baixa de qualquer servidor público que o Monochrome indicar, atualmente o armazenamento do Cloudflare. Eles veem seu endereço IP, e o Lily não os verifica."
 
 msgid "Lily can't check what's in the audio"
 msgstr "O Lily não pode verificar o conteúdo do áudio"

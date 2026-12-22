@@ -3715,7 +3715,7 @@ msgid "A Cloudflare check"
 msgstr "Una comprobación de Cloudflare"
 
 msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
-msgstr "La página de verificación de Monochrome se ejecuta oculta dentro de Lily en WebView2, limitada a Monochrome y Cloudflare, y aparece en una pequeña tarjeta si necesita un clic, como mucho cada media hora mientras Lily está abierto. Ambos ven tu dirección IP y los datos del navegador, y pueden reconocer este equipo mientras «Sin pérdida» esté activado."
+msgstr "La página de comprobación de Monochrome se ejecuta oculta dentro de Lily en WebView2, limitada a Monochrome y Cloudflare, y aparece en una pequeña tarjeta si necesita un clic, como mucho cada media hora mientras Lily está abierto. Ambos ven tu dirección IP y los datos del navegador, y pueden reconocer este equipo mientras «Sin pérdida» esté activado."
 
 msgid "Never on metered connections"
 msgstr "Nunca con conexiones de uso medido"
@@ -3736,7 +3736,7 @@ msgid "The song switches to YouTube, even part way through."
 msgstr "La canción pasa a YouTube, incluso a mitad."
 
 msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
-msgstr "Al desactivar «Sin pérdida» se eliminan la sesión de Monochrome, los datos de la verificación y las copias sin pérdida guardadas en este equipo."
+msgstr "Al desactivar «Sin pérdida» se eliminan la sesión de Monochrome, los datos de la comprobación y las copias sin pérdida guardadas en este equipo."
 
 msgid "Not now"
 msgstr "Ahora no"
@@ -3766,25 +3766,25 @@ msgid "Waiting for Cloudflare's check"
 msgstr "Esperando la comprobación de Cloudflare"
 
 msgid "Cloudflare's check didn't pass: no box appeared"
-msgstr "La verificación de Cloudflare no se superó: no apareció ninguna casilla"
+msgstr "La comprobación de Cloudflare no se superó: no apareció ninguna casilla"
 
 msgid "Cloudflare's check didn't pass: the box was an unexpected size"
-msgstr "La verificación de Cloudflare no se superó: la casilla tenía un tamaño inesperado"
+msgstr "La comprobación de Cloudflare no se superó: la casilla tenía un tamaño inesperado"
 
 msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
-msgstr "La verificación de Cloudflare no se superó: la casilla no pasó las comprobaciones de Lily"
+msgstr "La comprobación de Cloudflare no se superó: la casilla no pasó las comprobaciones de Lily"
 
 msgid "Cloudflare's check didn't pass: the page failed to load"
-msgstr "La verificación de Cloudflare no se superó: la página no se pudo cargar"
+msgstr "La comprobación de Cloudflare no se superó: la página no se pudo cargar"
 
 msgid "Cloudflare's check didn't pass: it timed out"
-msgstr "La verificación de Cloudflare no se superó: se agotó el tiempo"
+msgstr "La comprobación de Cloudflare no se superó: se agotó el tiempo"
 
 msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
-msgstr "La verificación de Cloudflare pide un clic; Lily volverá a preguntar más tarde, o desactiva y activa «Sin pérdida»"
+msgstr "La comprobación de Cloudflare pide un clic; Lily volverá a preguntar más tarde, o desactiva y activa «Sin pérdida»"
 
 msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
-msgstr "Se pospuso la verificación de Cloudflare; desactiva y activa «Sin pérdida» para volver a intentarlo"
+msgstr "Se pospuso la comprobación de Cloudflare; desactiva y activa «Sin pérdida» para volver a intentarlo"
 
 msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
 msgstr "Monochrome rechazó la sesión; Lily lo intentará más tarde, o desactiva y activa «Sin pérdida»"

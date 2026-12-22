@@ -3704,7 +3704,7 @@ msgid "One quick check"
 msgstr "간단한 확인"
 
 msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
-msgstr "Monochrome이 무손실 오디오를 보내기 전에 Cloudflare가 사람인지 확인하려고 해요."
+msgstr "Monochrome이 무손실 오디오를 보내기 전에 Cloudflare가 사람인지 확인하려고 합니다."
 
 msgid "YouTube has no album for this song."
 msgstr "YouTube에 이 노래의 앨범이 없습니다."

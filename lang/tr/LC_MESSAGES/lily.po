@@ -3715,7 +3715,7 @@ msgid "A Cloudflare check"
 msgstr "Bir Cloudflare denetimi"
 
 msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
-msgstr "Monochrome'un doğrulama sayfası Lily'nin içinde WebView2'de gizli çalışır, yalnızca Monochrome ve Cloudflare ile sınırlıdır ve tıklama gerekirse Lily açıkken en fazla yarım saatte bir küçük bir kartta görünür. İkisi de IP adresinizi ve tarayıcı bilgilerinizi görür, Kayıpsız açıkken bu bilgisayarı tanıyabilir."
+msgstr "Monochrome'un denetim sayfası Lily'nin içinde WebView2'de gizli çalışır, yalnızca Monochrome ve Cloudflare ile sınırlıdır ve tıklama gerekirse Lily açıkken en fazla yarım saatte bir küçük bir kartta görünür. İkisi de IP adresinizi ve tarayıcı bilgilerinizi görür, Kayıpsız açıkken bu bilgisayarı tanıyabilir."
 
 msgid "Never on metered connections"
 msgstr "Ölçülü bağlantılarda asla"
@@ -3736,7 +3736,7 @@ msgid "The song switches to YouTube, even part way through."
 msgstr "Şarkı, yarısında bile olsa YouTube'a geçer."
 
 msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
-msgstr "Kayıpsız'ı kapatmak, Monochrome oturumunu, doğrulamanın verilerini ve bu bilgisayarda saklanan kayıpsız kopyaları siler."
+msgstr "Kayıpsız'ı kapatmak, Monochrome oturumunu, denetimin verilerini ve bu bilgisayarda saklanan kayıpsız kopyaları siler."
 
 msgid "Not now"
 msgstr "Şimdi değil"
@@ -3748,7 +3748,7 @@ msgid "One quick check"
 msgstr "Kısa bir doğrulama"
 
 msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
-msgstr "Cloudflare, Monochrome kayıpsız ses göndermeden önce insan olduğunu doğrulamak istiyor."
+msgstr "Cloudflare, Monochrome kayıpsız ses göndermeden önce insan olduğunuzu doğrulamak istiyor."
 
 msgid "YouTube has no album for this song."
 msgstr "YouTube'da bu parça için albüm yok."
@@ -3766,25 +3766,25 @@ msgid "Waiting for Cloudflare's check"
 msgstr "Cloudflare denetimi bekleniyor"
 
 msgid "Cloudflare's check didn't pass: no box appeared"
-msgstr "Cloudflare doğrulaması geçmedi: kutu görünmedi"
+msgstr "Cloudflare denetimi geçmedi: kutu görünmedi"
 
 msgid "Cloudflare's check didn't pass: the box was an unexpected size"
-msgstr "Cloudflare doğrulaması geçmedi: kutu beklenmedik boyuttaydı"
+msgstr "Cloudflare denetimi geçmedi: kutu beklenmedik boyuttaydı"
 
 msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
-msgstr "Cloudflare doğrulaması geçmedi: kutu Lily'nin denetimlerinden geçemedi"
+msgstr "Cloudflare denetimi geçmedi: kutu Lily'nin denetimlerinden geçemedi"
 
 msgid "Cloudflare's check didn't pass: the page failed to load"
-msgstr "Cloudflare doğrulaması geçmedi: sayfa yüklenemedi"
+msgstr "Cloudflare denetimi geçmedi: sayfa yüklenemedi"
 
 msgid "Cloudflare's check didn't pass: it timed out"
-msgstr "Cloudflare doğrulaması geçmedi: zaman aşımına uğradı"
+msgstr "Cloudflare denetimi geçmedi: zaman aşımına uğradı"
 
 msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
-msgstr "Cloudflare doğrulaması tıklamanızı istiyor; Lily daha sonra yeniden sorar ya da Kayıpsız'ı kapatıp açın"
+msgstr "Cloudflare denetimi tıklamanızı istiyor; Lily daha sonra yeniden sorar ya da Kayıpsız'ı kapatıp açın"
 
 msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
-msgstr "Cloudflare doğrulaması ertelendi; yeniden denemek için Kayıpsız'ı kapatıp açın"
+msgstr "Cloudflare denetimi ertelendi; yeniden denemek için Kayıpsız'ı kapatıp açın"
 
 msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
 msgstr "Monochrome oturumu reddetti; Lily daha sonra yeniden dener ya da Kayıpsız'ı kapatıp açın"
