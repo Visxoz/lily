@@ -101,12 +101,14 @@ const FIELD_READER: &str = "if (window === top) {
 }";
 /// Where the box sits, in the page's pixels, and how many of the screen's each
 /// is; `null` if something else covers it. Where the page can see Cloudflare's
-/// frame it must be Cloudflare's; in a closed shadow root only its host shows.
+/// frame it must be Cloudflare's; in a closed shadow root only its host shows,
+/// drawn in to the box's own size.
 const FIND_BOX: &str = "(() => {
   const box = document.querySelector('#w, .cf-turnstile');
   const frame = box?.querySelector('iframe');
   const target = frame ?? box;
   if (!target) return null;
+  Object.assign(box.style, { display: 'inline-block', lineHeight: 0 });
   if (frame) { try { if (new URL(frame.src).host !== 'challenges.cloudflare.com') return null } catch { return null } }
   const rect = target.getBoundingClientRect();
   const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -620,10 +622,15 @@ fn is_frame(url: &str) -> bool {
             .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some(WIDGET_HOST))
 }
 
-/// Anything not fetched from the web is the page's own, such as a blob.
+/// Anything not fetched from the web is the page's own, such as a blob. The
+/// widget also fetches from hosts under its own.
 fn may_load(site: &str, url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| match url.scheme() {
-        "https" => [Some(site), Some(WIDGET_HOST)].contains(&url.host_str()),
+        "https" => url.host_str().is_some_and(|host| {
+            host == site
+                || (host.strip_suffix(WIDGET_HOST))
+                    .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+        }),
         "http" | "ws" | "wss" | "ftp" | "file" => false,
         _ => true,
     })
@@ -710,9 +717,14 @@ mod tests {
                 site.host,
                 "blob:https://challenges.cloudflare.com/1"
             ));
+            assert!(may_load(
+                site.host,
+                "https://sub.challenges.cloudflare.com/a"
+            ));
             for refused in [
                 "https://evil.com/a.js",
-                "https://sub.challenges.cloudflare.com/a.js",
+                "https://evilchallenges.cloudflare.com/a.js",
+                "https://challenges.cloudflare.com.evil.com/a.js",
                 "http://challenges.cloudflare.com/a.js",
                 "file:///C:/a",
                 "",
@@ -726,6 +738,7 @@ mod tests {
         assert!(!is_frame("about:settings"));
         assert!(!is_frame("https://monochrome.st/"));
         assert!(!is_frame("http://challenges.cloudflare.com/"));
+        assert!(!is_frame("https://sub.challenges.cloudflare.com/"));
         assert!(!is_frame("data:text/html,x"));
     }
 
