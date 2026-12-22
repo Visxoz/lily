@@ -696,6 +696,85 @@ mod tests {
         assert_eq!(heard, [&before[..FLAC_BLOCK], after].concat());
     }
 
+    /// SplitMix64, so every run damages the same bytes.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn below(&mut self, limit: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % limit as u64) as usize
+        }
+    }
+
+    /// A file that arrives a few bytes at a time.
+    struct Crumbs {
+        file: std::io::Cursor<Vec<u8>>,
+        sizes: Seeded,
+    }
+
+    impl Read for Crumbs {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let most = buf.len().min(1 + self.sizes.below(4096));
+            self.file.read(&mut buf[..most])
+        }
+    }
+
+    impl Seek for Crumbs {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.file.seek(to)
+        }
+    }
+
+    impl MediaSource for Crumbs {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.file.get_ref().len() as u64)
+        }
+    }
+
+    #[test]
+    fn damaged_flac_files_never_panic_or_hang() {
+        use crate::local::tests::{FLAC_BLOCK, flac};
+        let samples: Vec<i16> = (0..4 * FLAC_BLOCK).map(|i| (i % 200) as i16).collect();
+        let whole = flac(&samples, &["TITLE=Song"]);
+        let mut random = Seeded(1);
+        for round in 0..300 {
+            let mut bytes = whole.clone();
+            for _ in 0..=random.below(6) {
+                // Half in the headers, where lengths and counts are.
+                let within = [160, bytes.len()][random.below(2)];
+                let at = random.below(within);
+                bytes[at] = [0xFF, 0xF8, 0, random.below(256) as u8][random.below(4)];
+            }
+            let most = bytes.len();
+            let file = Crumbs {
+                file: std::io::Cursor::new(bytes),
+                sizes: Seeded(round),
+            };
+            let Ok(mut decoder) = Decoder::open(file, "audio/flac") else {
+                continue;
+            };
+            let mut out = Vec::new();
+            for from in [None, Some(0.2), Some(0.0), Some(1e6)] {
+                if from.is_some_and(|secs| decoder.seek(secs).is_err()) {
+                    continue;
+                }
+                // Every packet takes some bytes, so no file has more of them.
+                let ends = (0..=most).any(|_| {
+                    out.clear();
+                    !matches!(decoder.decode_next(&mut out), Ok(Decoded::Samples))
+                });
+                assert!(ends, "round {round} never ends");
+            }
+        }
+    }
+
     /// An EBML element, its size always 8 bytes long.
     fn ebml(id: u32, body: &[u8]) -> Vec<u8> {
         let id = id.to_be_bytes();
