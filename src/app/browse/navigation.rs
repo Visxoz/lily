@@ -2050,6 +2050,8 @@ impl App {
             return;
         }
         self.recent_searches_changed();
+        // The box stays open, its songs' rows made anew.
+        self.load_search_played_art();
         let Some(account) = account else {
             return;
         };
@@ -2127,19 +2129,18 @@ impl App {
 
     /// Keeps a song started from search results for the search box to offer again.
     pub(super) fn keep_search_play(&self, id: &str) {
-        let kept = {
-            let mut state = self.state.borrow_mut();
-            let State {
-                route,
-                page,
-                searches,
-                ..
-            } = &mut *state;
-            matches!(route, Route::Search(..))
-                && page_song(page, id).is_some_and(|track| searches.record_play(track))
-        };
+        let kept = record_search_play(&mut self.state.borrow_mut(), id);
         if kept {
             self.recent_searches_changed();
+        }
+    }
+
+    /// Drops a song from those played from search, which only this PC keeps.
+    pub(in crate::app) fn forget_search_play(self: &Rc<Self>, id: &str) {
+        let removed = self.state.borrow_mut().searches.remove_play(id);
+        if removed {
+            self.recent_searches_changed();
+            self.load_search_played_art();
         }
     }
 
@@ -2237,9 +2238,45 @@ fn chip_route(shown: &Route, chips: &[HomeChip], index: i32) -> Option<Route> {
     }
 }
 
+/// Records a song started from search results, unless history is paused, which keeps no plays.
+fn record_search_play(state: &mut State, id: &str) -> bool {
+    !state.settings.history_paused
+        && matches!(state.route, Route::Search(..))
+        && page_song(&state.page, id).is_some_and(|track| state.searches.record_play(track))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_history_keeps_no_songs_played_from_search() {
+        let mut state = State::new(
+            Default::default(),
+            crate::queue::Queue::with_seed(1),
+            Default::default(),
+        );
+        state.page = Rc::new(Page {
+            sections: vec![Section::Tracks {
+                title: String::new(),
+                tracks: vec![Track {
+                    id: "song".into(),
+                    ..Track::default()
+                }],
+                mode: QueueMode::Radio,
+                numbered: false,
+            }],
+            ..Page::default()
+        });
+        state.route = Route::Home;
+        assert!(!record_search_play(&mut state, "song"), "not from search");
+        state.route = Route::Search("q".into(), None);
+        state.settings.history_paused = true;
+        assert!(!record_search_play(&mut state, "song"));
+        assert_eq!(state.searches.played().count(), 0);
+        state.settings.history_paused = false;
+        assert!(record_search_play(&mut state, "song"));
+    }
 
     #[test]
     fn library_lists_drop_library_searches() {

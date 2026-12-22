@@ -95,6 +95,15 @@ impl Searches {
         true
     }
 
+    /// Drops a song played from search, returning whether it was there.
+    pub fn remove_play(&mut self, id: &str) -> bool {
+        let before = self.played.len();
+        self.played.retain(|t| t.id != id);
+        let removed = self.played.len() != before;
+        self.changed |= removed;
+        removed
+    }
+
     pub fn save(&mut self) {
         if self.changed && save_json(&searches_path(), self, "the recent searches") {
             self.changed = false;
@@ -163,10 +172,12 @@ mod tests {
             ..song("show")
         };
         assert!(!searches.record_play(&episode), "left to its show");
+        assert!(searches.remove_play("e"));
+        assert!(!searches.remove_play("e"), "already gone");
 
         let json = serde_json::to_vec(&searches).unwrap();
         let back: Searches = serde_json::from_slice(&json).unwrap();
-        assert_eq!(ids(&back.cleaned()), "d i h g f e c b");
+        assert_eq!(ids(&back.cleaned()), "d i h g f c b");
         let old: Searches = serde_json::from_str(r#"{"queries":["x"]}"#).unwrap();
         assert_eq!(old.played().count(), 0, "saved before songs were kept");
     }

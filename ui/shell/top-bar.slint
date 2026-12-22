@@ -175,6 +175,7 @@ export component SearchBox inherits Rectangle {
     // The choice the arrow keys are on, songs after searches, or -1.
     property <int> highlighted: -1;
     changed choices => { root.highlighted = -1; }
+    changed song-count => { root.highlighted = -1; }
     property <length> scroll;
     changed open => { root.scroll = 0px; }
     property <bool> songs-shown: root.open && root.song-count > 0;
@@ -217,6 +218,10 @@ export component SearchBox inherits Rectangle {
     property <length> songs-top: root.choices-top + root.choices.length * root.choice-height;
     property <length> list-height: root.songs-top + (root.song-count > 0 ? Theme.queue-header + root.song-count * Theme.queue-row : 0px);
     property <length> dropdown-height: min(root.list-height + 2 * root.dropdown-padding, root.dropdown-room);
+    // A removed row can leave the list scrolled past its new end.
+    changed list-height => {
+        root.scroll = min(0px, max(root.scroll, root.dropdown-height - 2 * root.dropdown-padding - root.list-height));
+    }
 
     if root.open: Rectangle {
         y: root.height + root.dropdown-gap;
@@ -296,7 +301,8 @@ export component SearchBox inherits Rectangle {
                 height: root.song-count * Theme.queue-row;
                 for song[i] in Api.search-played: PanelRowBody {
                     y: i * Theme.queue-row;
-                    background: song-touch.has-hover || root.choices.length + i == root.highlighted ? Theme.hover : transparent;
+                    background: song-touch.has-hover || forget-song.has-hover || root.choices.length + i == root.highlighted ? Theme.hover : transparent;
+                    end-room: 44px;
                     art: song.art;
                     title: song.title;
                     subtitle: song.subtitle;
@@ -306,6 +312,14 @@ export component SearchBox inherits Rectangle {
                     song-touch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.play(song.id); }
+                    }
+
+                    forget-song := IconButton {
+                        x: parent.width - self.width - 6px;
+                        icon: Icons.close;
+                        icon-size: 16px;
+                        accessible-label: @tr("Remove");
+                        clicked => { Api.forget-search-played(song.id); }
                     }
                 }
             }

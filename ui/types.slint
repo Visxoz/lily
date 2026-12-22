@@ -261,6 +261,7 @@ export global Api {
     in property <[CardItem]> search-played;
     callback search-played-art();
     callback play-search-played(id: string);
+    callback forget-search-played(id: string);
 
     callback track-select(section: int, index: int, shift: bool);
     callback section-sort(target: string, index: int);
