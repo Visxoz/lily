@@ -1511,7 +1511,7 @@ fn file_connection_delay(drops: u32, offline: bool) -> Option<Duration> {
 }
 
 fn check_host(url: &str) -> Result<(), String> {
-    if crate::http::allowed(url) {
+    if crate::streams::is_stream_url(url) {
         return Ok(());
     }
     log::warn!("refused a stream from a host YouTube does not use");
@@ -1937,7 +1937,7 @@ mod tests {
             moved,
             "https://rr4---sn-bb2.googlevideo.com/videoplayback?itag=251&mn=sn-aa1%2Csn-bb2&fvip=4"
         );
-        assert!(crate::http::allowed(&moved));
+        assert!(crate::streams::is_stream_url(&moved));
         assert_eq!(second_host(&moved), None, "already there, so no bounce");
         assert_eq!(
             second_host(&url.replace("%2C", ",")).as_deref(),

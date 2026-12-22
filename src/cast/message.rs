@@ -7,7 +7,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::api::{Track, resize_thumb};
 use crate::http;
 use crate::proto::{self, Value as PbValue};
-use crate::streams::ResolvedStream;
+use crate::streams::{ResolvedStream, is_stream_url};
 
 pub(super) const SENDER: &str = "sender-0";
 pub(super) const RECEIVER: &str = "receiver-0";
@@ -167,7 +167,7 @@ pub struct CastItem {
 impl CastItem {
     /// None for SABR, local files, off-allowlist URLs, or codecs receivers won't play.
     pub fn new(track: &Track, stream: &ResolvedStream) -> Option<Self> {
-        if stream.sabr.is_some() || stream.file.is_some() || !http::allowed(&stream.url) {
+        if stream.sabr.is_some() || stream.file.is_some() || !is_stream_url(&stream.url) {
             return None;
         }
         let content_type = if stream.codec.eq_ignore_ascii_case("opus") {

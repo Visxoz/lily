@@ -340,7 +340,7 @@ fn network_proxy_tag(has_proxy: bool, direct: bool) -> &'static str {
 
 /// Fetches a 16 KB byte range from `start`, expecting HTTP 206.
 pub async fn fetch_range(stream: &ResolvedStream, start: u64) -> Result<usize, String> {
-    if !crate::http::allowed(&stream.url) {
+    if !crate::streams::is_stream_url(&stream.url) {
         return Err("blocked stream host".to_owned());
     }
     let end = start.saturating_add(PROBE_LENGTH);
