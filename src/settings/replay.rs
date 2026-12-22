@@ -2865,6 +2865,31 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_backups_counts_never_overflow() {
+        let most = Tally {
+            plays: u32::MAX,
+            ms: u64::MAX,
+        };
+        let mut replay = Replay::default();
+        for id in ["a", "b"] {
+            let track = song(id, &[(Some("UC1"), "Band")], Some("Record"));
+            for at in [month(2026, 2), month(2026, 3)] {
+                assert!(replay.add(id, Some(&track), at, most, Some(4), Some(12)));
+            }
+        }
+        let json = serde_json::to_string(&replay).unwrap();
+        let restored: Replay = serde_json::from_str(&json).unwrap();
+        let now = moment(2026, 3, 5, 12);
+        let summary = restored.summary(ReplayPeriod::AllTime, 5);
+        assert!(summary.plays >= u64::from(u32::MAX));
+        assert_eq!(restored.minutes_by_month(2026)[2], minutes(u64::MAX));
+        let times = restored.period_times(ReplayPeriod::Year(2026), now);
+        assert_eq!(times.hours[12], minutes(u64::MAX));
+        restored.milestones(now.date(), 5);
+        assert!(restored.year_story(2026, now, None).is_some());
+    }
+
+    #[test]
     fn minutes_by_month_keep_to_the_year_and_dropped_songs_time() {
         let mut replay = Replay::default();
         play(&mut replay, &song("a", &[], None), 1, 600, month(2026, 3));
