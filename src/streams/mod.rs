@@ -346,9 +346,38 @@ pub struct ResolvedStream {
     /// SABR format metadata when YouTube offered no direct URL; never persisted.
     #[serde(skip)]
     pub sabr: Option<Box<sabr::SabrDetails>>,
+    /// The Lossless file it downloads, held to its length and first bytes.
+    #[serde(skip)]
+    pub lossless: Option<Arc<monochrome::Found>>,
+    /// Lossless was on but Monochrome wasn't asked, so it is once the song is wanted.
+    #[serde(skip)]
+    pub unasked: bool,
 }
 
 impl ResolvedStream {
+    /// `found` in place of `youtube`'s stream, whose length and loudness it keeps.
+    pub fn lossless(found: monochrome::Found, youtube: &Self, duration: f64) -> Self {
+        Self {
+            url: found.url.clone(),
+            size: found.content_length,
+            mime: "audio/flac".into(),
+            headers: vec![("User-Agent".into(), "Lily".into())],
+            codec: "flac".into(),
+            bitrate_kbps: found.content_length as f64 * 8.0 / duration / 1000.0,
+            duration: Some(duration),
+            loudness_db: youtube.levelled_loudness_db(),
+            levelled: Some(true),
+            itag: monochrome::ITAG,
+            lossless: Some(Arc::new(found)),
+            ..Default::default()
+        }
+    }
+
+    /// A Lossless file, downloading or a copy kept.
+    pub fn is_lossless(&self) -> bool {
+        self.itag == monochrome::ITAG
+    }
+
     /// Loudness against `-14 LKFS`, shifting legacy Premium sidecars up by `+7 dB`.
     pub fn levelled_loudness_db(&self) -> Option<f32> {
         let legacy_web =

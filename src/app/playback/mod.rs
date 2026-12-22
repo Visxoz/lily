@@ -4,6 +4,7 @@
 pub(super) mod ahead;
 pub(super) mod cast;
 pub(super) mod gapless;
+pub(super) mod lossless;
 pub(super) mod premium_state;
 pub(super) mod resolve;
 pub(super) mod sleep;
@@ -35,7 +36,7 @@ use crate::{
     images,
     platform::network::Online,
     queue::Repeat,
-    streams::{ResolvedStream, premium},
+    streams::{ResolvedStream, monochrome::Outcome, premium},
 };
 use premium_state::{PREMIUM_NO, PREMIUM_YES, premium_dry_run};
 
@@ -132,6 +133,8 @@ pub(in crate::app) struct PlayingDetails {
     pub format: Option<crate::audio::PlayingFormat>,
     pub source: Option<AudioSource>,
     pub serving_client: Option<&'static str>,
+    /// Whether it plays Lossless, or why not, while that's on.
+    pub lossless: Option<&'static str>,
 }
 
 /// A file is checked against its owners before the copy flags count.
@@ -373,9 +376,11 @@ impl App {
         let replay = held.is_some();
         let prefetched =
             held.or_else(|| self.state.borrow_mut().playback.take_prefetched(&track.id));
+        // Monochrome is still to be asked about one hovered.
+        let at_hand = prefetched.as_ref().is_some_and(|(s, _)| !s.unasked);
         if replay {
             self.player.halt();
-        } else if fades && prefetched.is_some() {
+        } else if fades && at_hand {
             // Only with its stream at hand, as one still resolving would
             // leave the fade to silence.
             self.player.skip();
@@ -390,7 +395,7 @@ impl App {
         // at the new speed.
         self.apply_speed();
 
-        let fast = prefetched.is_some()
+        let fast = at_hand
             || track.is_local()
             || self.state.borrow().downloads.contains(&track.id)
             || self.has_own_flac(&track);
@@ -426,6 +431,8 @@ impl App {
             }
             let reopening = app.state.borrow().playback.reopening(&track.id);
             match result {
+                // Lossless went off, or its file failed, meanwhile.
+                Ok(stream) if !lossless::usable(&track.id, &stream) => app.start_current(),
                 Ok(stream) => {
                     app.load_stream(&track.id, stream, resolved_at, replay);
                     if !fast {
@@ -597,6 +604,10 @@ impl App {
             self.set_loop(ui.get_loop_start(), ui.get_loop_end());
         }
         self.show_stream(&stream);
+        if stream.is_lossless() {
+            // Its watch runs on the tick, before the first sound too.
+            self.wake_tick();
+        }
         (self.state.borrow_mut().playback).set_playing(id.to_owned(), stream, resolved_at);
         self.refresh_stats();
     }
@@ -627,7 +638,7 @@ impl App {
                 playback.playing_from_memory_copy,
                 crate::local::owns,
                 crate::downloads::owns,
-                |p| AudioCache::default().owns(p),
+                |p| AudioCache::of(stream).owns(p),
             )
         });
         Some(PlayingDetails {
@@ -640,6 +651,7 @@ impl App {
             format,
             source,
             serving_client: resolve_serving_client(stream, refreshed),
+            lossless: lossless::status(playing_id, stream),
         })
     }
 
@@ -886,6 +898,10 @@ impl App {
         if local_only && self.is_casting() {
             return;
         }
+        // Before the queue moves on, as it asks about the song that sounded.
+        if matches!(kind, "advanced" | "ended") {
+            self.lossless_played_through();
+        }
         match kind {
             "started" => {
                 // One paused while loading starts with its bar to fill.
@@ -953,6 +969,8 @@ impl App {
             "advanced" => self.advance_gapless(),
             "next-dropped" => self.state.borrow_mut().playback.unqueue(),
             "loop-dropped" => self.set_loop(-1.0, -1.0),
+            // One not Lossless falls through to the arms below.
+            "next-failed" if self.queued_lossless_failed(message == "dropped") => {}
             // A stream that dropped is kept, so its track rides out the
             // drop as it plays rather than failing to resolve offline.
             "next-failed" if message != "dropped" => {
@@ -979,7 +997,12 @@ impl App {
                     self.next(false);
                 }
             }
-            "dropped" => self.connection_lost(message),
+            "dropped" => {
+                // Online, a Lossless file gives way at once.
+                if crate::platform::network::offline() || !self.lossless_broke_off() {
+                    self.connection_lost(message);
+                }
+            }
             // The player paused itself; the rest follows as for the user's pause.
             "unplugged" if !self.is_casting() => {
                 self.set_paused(true);
@@ -997,6 +1020,7 @@ impl App {
                 }
                 self.output_changed();
             }
+            "error" if self.lossless_failed(Outcome::FailedToPlay, true) => {}
             "error" => {
                 let title = self
                     .state
@@ -1010,6 +1034,7 @@ impl App {
             "check-lyrics-pass" => self.check_pass(PassSite::Lyrics),
             "check-lossless-pass" => self.check_pass(PassSite::Lossless),
             "end-lossless-pass" => self.stop_pass_check(PassSite::Lossless),
+            "streams-stale" => self.lossless_streams_stale(message == "lossless"),
             _ => {}
         }
     }
@@ -1297,7 +1322,8 @@ impl App {
         let should_resolve = {
             let state = self.state.borrow();
             !state.queue.current().is_some_and(|t| t.id == next.id)
-                && !state.playback.has_prefetched(&next.id)
+                && (!state.playback.has_prefetched(&next.id)
+                    || state.playback.unasked(&next.id).is_some())
                 && !state.playback.prefetching.contains(&next.id)
                 && !self.has_own_flac(&next)
                 && !state.downloads.contains(&next.id)
@@ -1311,8 +1337,14 @@ impl App {
     /// Resolves `track`'s stream and warms its first bytes ahead of gapless hand-off.
     fn resolve_ahead(self: &Rc<Self>, track: &Track) {
         let id = track.id.clone();
-        (self.state.borrow_mut().playback.prefetching).insert(id.clone());
-        let resolve = self.resolve_future(track, None, false);
+        // One hovered went without asking Monochrome, so only that is left to do.
+        let kept = {
+            let playback = &mut self.state.borrow_mut().playback;
+            playback.prefetching.insert(id.clone());
+            playback.unasked(&id)
+        };
+        let kept_at = kept.as_ref().map(|(_, at)| *at);
+        let resolve = self.resolve_future(track, kept.map(|(stream, _)| stream), false);
         let task_id = Rc::new(Cell::new(None));
         let my_id = Rc::clone(&task_id);
         let key = id.clone();
@@ -1327,7 +1359,9 @@ impl App {
             match result {
                 Ok(stream) => {
                     app.warm_stream(&stream);
-                    state.playback.store_prefetched(id, stream, None);
+                    let at = kept_at.filter(|_| !stream.is_lossless());
+                    let at = at.unwrap_or_else(Instant::now);
+                    (state.playback).store_prefetched_at(id, stream, at, None, true);
                 }
                 Err(e) => log::debug!("prefetch failed: {e}"),
             }
@@ -1691,6 +1725,7 @@ impl App {
                 self.maybe_extend_autoplay(position, duration);
             }
         }
+        let awaiting_lossless = !casting && self.watch_lossless();
         self.maybe_schedule_automix_save();
         if let Some(position) = tick_position {
             self.sync_mini_progress(position, duration);
@@ -1700,7 +1735,7 @@ impl App {
             casting,
             cast_playing: casting && self.is_casting_playing(),
             local_active,
-            filling,
+            filling: filling || awaiting_lossless,
             mini_open: self.mini.borrow().is_some(),
             playing_now: self.is_playing_now(),
             settings_visible: ui_visible && settings_open,

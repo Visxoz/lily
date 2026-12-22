@@ -554,6 +554,8 @@ impl PlayerResponse {
             redirected_url: Arc::default(),
             asked: None,
             sabr: None,
+            lossless: None,
+            unasked: false,
         }
     }
 }

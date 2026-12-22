@@ -15,7 +15,7 @@ use slint::{
 
 use super::{App, SPEEDS, browse::row_search::next_gen, opaque, s, updates::up_to_date_status};
 use crate::{
-    Api as ApiGlobal, AppWindow, CacheItem, LocaleOption, LocalePicker, LyricsExtras,
+    Api as ApiGlobal, AppWindow, CacheItem, LocaleOption, LocalePicker, LosslessState, LyricsExtras,
     SettingsExtras, Theme,
     api::{ContentLocale, Route, SearchKind},
     audio_cache::AudioCache,
@@ -73,6 +73,7 @@ impl App {
         ui.set_quality(settings.quality.index());
         // 0 for the same, then each quality.
         ui.set_metered_quality(settings.metered_quality.map_or(0, |q| q.index() + 1));
+        ui.global::<LosslessState>().set_on(settings.lossless);
         ui.set_crossfade(settings.crossfade);
         ui.set_crossfade_secs(
             CROSSFADE_SECS
@@ -453,7 +454,7 @@ impl App {
             *run += 1;
             (
                 *run,
-                AudioCache::default().size(),
+                AudioCache::both().iter().map(AudioCache::size).sum::<u64>(),
                 Cache::ALL.map(Cache::size),
             )
         });
@@ -496,7 +497,7 @@ impl App {
         }
         if index == -1 {
             self.show_storage(|| {
-                AudioCache::default().clear();
+                AudioCache::both().iter().for_each(AudioCache::clear);
                 Cache::ALL.into_iter().for_each(Cache::clear);
             });
         } else if let Some(&cache) = cache {
@@ -515,7 +516,7 @@ impl App {
 
     fn audio_cache_changed(self: &Rc<Self>, mb: u32) {
         crate::audio_cache::set_budget(settings::mb_bytes(mb));
-        self.show_storage(|| AudioCache::default().prune());
+        self.show_storage(|| AudioCache::both().iter().for_each(AudioCache::prune));
     }
 
     pub(super) fn set_discord_display(&self, index: i32) {

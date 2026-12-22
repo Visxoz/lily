@@ -465,6 +465,7 @@ impl App {
         }
         if !stopped {
             self.player.seek(secs);
+            self.lossless_sought();
         }
         if self.player.is_paused() {
             self.sought_while_paused(secs);

@@ -135,6 +135,8 @@ pub(super) struct Playback {
     /// When the current track was asked for, to time the first sound.
     pub(super) requested_at: Option<Instant>,
     pub(super) current_premium: bool,
+    /// The Lossless file the current track plays, if it does.
+    pub(super) lossless: Option<playback::lossless::Playing>,
     /// The current track's stream and when it was resolved, for a replay to
     /// take from the player's memory (`App::held_stream`).
     pub(super) playing: Option<(String, ResolvedStream, Instant)>,
@@ -237,13 +239,21 @@ impl Playback {
     pub(super) fn has_prefetched(&self, id: &str) -> bool {
         self.prefetched
             .get(id)
-            .is_some_and(|(_, at)| at.elapsed() < playback::PREFETCH_FRESH)
+            .is_some_and(|(stream, at)| is_fresh(stream, *at))
+    }
+
+    /// The stream kept for `id`, should Monochrome have yet to be asked for a better.
+    pub(super) fn unasked(&self, id: &str) -> Option<(ResolvedStream, Instant)> {
+        self.prefetched
+            .get(id)
+            .filter(|(stream, at)| stream.unasked && is_fresh(stream, *at))
+            .cloned()
     }
 
     pub(super) fn take_prefetched(&mut self, id: &str) -> Option<(ResolvedStream, Instant)> {
         self.prefetched
             .remove(id)
-            .filter(|(_, at)| at.elapsed() < playback::PREFETCH_FRESH)
+            .filter(|(stream, at)| is_fresh(stream, *at))
     }
 
     /// Counts a try at opening `id` again after its connection dropped,
@@ -330,8 +340,8 @@ impl Playback {
             stream.head = Default::default();
         }
         let prefetched = &mut self.prefetched;
-        prefetched.retain(|_, (_, saved_at)| saved_at.elapsed() < playback::PREFETCH_FRESH);
-        if at.elapsed() >= playback::PREFETCH_FRESH {
+        prefetched.retain(|_, (saved, saved_at)| is_fresh(saved, *saved_at));
+        if !is_fresh(&stream, at) {
             return;
         }
         while prefetched.len() >= PREFETCH_LIMIT && !prefetched.contains_key(&id) {
@@ -349,6 +359,14 @@ impl Playback {
             }
         }
         prefetched.insert(id, (stream, at));
+    }
+}
+
+/// Whether a stream resolved `at` may still be opened: a Lossless one lasts as its link does.
+fn is_fresh(stream: &ResolvedStream, at: Instant) -> bool {
+    match &stream.lossless {
+        Some(found) => playback::lossless::is_fresh(found.expiry, SystemTime::now(), at.elapsed()),
+        None => at.elapsed() < playback::PREFETCH_FRESH,
     }
 }
 
@@ -762,7 +780,7 @@ impl State {
         if !playing {
             self.playback
                 .prefetched
-                .retain(|_, (_, at)| at.elapsed() < playback::PREFETCH_FRESH);
+                .retain(|_, (stream, at)| is_fresh(stream, *at));
             self.playback.prefetched.shrink_to_fit();
         }
         self.playback.prune_refreshed_clients();

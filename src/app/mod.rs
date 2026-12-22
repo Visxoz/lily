@@ -56,6 +56,7 @@ use crate::{
         RADIO_MINUTES, Settings,
     },
     sponsorblock::SegmentMemory,
+    streams::monochrome,
     update,
 };
 use artwork::RowArt;
@@ -728,7 +729,15 @@ impl App {
             }
         };
         api::lyrics::hub::pass().set_checker(ask("check-lyrics-pass"));
-        crate::streams::monochrome::use_check(ask("check-lossless-pass"), ask("end-lossless-pass"));
+        monochrome::use_check(ask("check-lossless-pass"), ask("end-lossless-pass"));
+        monochrome::allow(app.state.borrow().settings.lossless);
+        let stale_ui = ui.as_weak();
+        monochrome::when_streams_stale(move |only_lossless| {
+            let which = if only_lossless { "lossless" } else { "" };
+            let _ = stale_ui.upgrade_in_event_loop(move |ui| {
+                ui.invoke_player_event("streams-stale".into(), which.into())
+            });
+        });
         app.attach_tray();
         app.apply_hotkeys();
         let languages: Vec<SharedString> = i18n::choices().into_iter().map(s).collect();

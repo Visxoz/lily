@@ -1,6 +1,7 @@
 //! Songs played lately, each stream's file as YouTube served it, in
 //! `audio\` beside a sidecar naming it, so they play again without the
 //! network; those played longest ago go first past the size Settings sets.
+//! Lossless files are kept apart, in `audio\lossless`, within half of it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -179,10 +180,14 @@ impl CacheIndex {
 
 type IndexSlot = Arc<Mutex<CacheIndex>>;
 
-/// Cached video IDs present in the default audio cache folder, populated by `sweep()`.
-fn default_index() -> IndexSlot {
-    static INDEX: OnceLock<IndexSlot> = OnceLock::new();
-    Arc::clone(INDEX.get_or_init(|| Arc::new(Mutex::new(CacheIndex::pending()))))
+/// Cached video IDs present in a cache's own folder, populated by `sweep()`.
+fn shared_index(slot: &OnceLock<IndexSlot>) -> IndexSlot {
+    Arc::clone(slot.get_or_init(|| Arc::new(Mutex::new(CacheIndex::pending()))))
+}
+
+/// The most Lossless files take between them, so they never crowd out the rest.
+fn lossless_budget() -> u64 {
+    budget() / 2
 }
 
 #[derive(Clone)]
@@ -191,15 +196,19 @@ pub struct AudioCache {
     /// Whether a song is downloaded to keep, which is then never kept here.
     downloaded: fn(&str) -> bool,
     index: Option<IndexSlot>,
+    /// The size it is pruned to, which may measure a folder.
+    share: fn() -> u64,
 }
 
 /// In the data folder, kept through signing in or out.
 impl Default for AudioCache {
     fn default() -> Self {
+        static INDEX: OnceLock<IndexSlot> = OnceLock::new();
         Self {
             dir: settings::data_dir().join("audio"),
             downloaded: crate::downloads::holds,
-            index: Some(default_index()),
+            index: Some(shared_index(&INDEX)),
+            share: || budget().saturating_sub(Self::lossless().size()),
         }
     }
 }
@@ -219,6 +228,32 @@ fn effective_quality(quality: Quality, premium_path: bool) -> Quality {
 }
 
 impl AudioCache {
+    /// Lossless files, apart so a song keeps YouTube's copy beside its own and
+    /// Downloads never takes one.
+    pub fn lossless() -> Self {
+        static INDEX: OnceLock<IndexSlot> = OnceLock::new();
+        Self {
+            dir: settings::data_dir().join("audio").join("lossless"),
+            index: Some(shared_index(&INDEX)),
+            share: lossless_budget,
+            ..Self::default()
+        }
+    }
+
+    /// Lossless first, whose size the other's share depends on.
+    pub fn both() -> [Self; 2] {
+        [Self::lossless(), Self::default()]
+    }
+
+    /// The one `stream` is kept in.
+    pub fn of(stream: &ResolvedStream) -> Self {
+        if stream.is_lossless() {
+            Self::lossless()
+        } else {
+            Self::default()
+        }
+    }
+
     /// A song's file and sidecar. IDs are checked to be YouTube's before
     /// any path is made of one.
     fn paths(&self, id: &str) -> Option<(PathBuf, PathBuf)> {
@@ -430,10 +465,15 @@ impl AudioCache {
     /// Where `id`'s stream is kept once played, unless of no known length,
     /// past the budget or not resolved to play. Touches no disk (UI thread).
     pub fn keep(&self, id: &str, stream: &ResolvedStream) -> Option<Keep> {
-        let (raw_quality, premium_path) = stream.asked?;
+        let (raw_quality, premium_path, most) = if stream.is_lossless() {
+            (Quality::High, true, lossless_budget())
+        } else {
+            let (quality, premium_path) = stream.asked?;
+            (quality, premium_path, budget())
+        };
         let quality = effective_quality(raw_quality, premium_path);
         let (path, sidecar) = self.paths(id)?;
-        if stream.size == 0 || stream.size > budget() {
+        if stream.size == 0 || stream.size > most {
             return None;
         }
         let entry = Entry {
@@ -483,6 +523,10 @@ impl AudioCache {
                 }
             }
             cache.prune();
+            if entry.stream.is_lossless() {
+                // What it took comes out of the others' share.
+                Self::default().prune();
+            }
             Ok(())
         };
         Some(Keep {
@@ -491,10 +535,10 @@ impl AudioCache {
         })
     }
 
-    /// Deletes the songs played longest ago until the rest fit the budget,
+    /// Deletes the songs played longest ago until the rest fit its share,
     /// never one playing or queued. Blocking.
     pub fn prune(&self) {
-        let target = budget();
+        let target = (self.share)();
         if let Some(index) = &self.index {
             let guard = index.lock().unwrap_or_else(PoisonError::into_inner);
             if let CacheIndex::Ready { total_bytes, .. } = &*guard
@@ -793,6 +837,7 @@ mod tests {
             dir,
             downloaded: |_| false,
             index: None,
+            share: budget,
         }
     }
 
@@ -946,6 +991,23 @@ mod tests {
         assert!(
             !cache.dir.exists(),
             "nothing written until handed the stream"
+        );
+    }
+
+    #[test]
+    fn a_lossless_file_may_take_half_the_budget_at_most() {
+        let cache = cache("lossless");
+        let lossless = |size| ResolvedStream {
+            itag: crate::streams::monochrome::ITAG,
+            asked: None,
+            ..stream(size, FREE)
+        };
+        assert!(cache.keep(ID, &lossless(budget() / 2)).is_some());
+        assert!(cache.keep(ID, &lossless(budget() / 2 + 1)).is_none());
+        assert_eq!(AudioCache::of(&lossless(1)).dir, AudioCache::lossless().dir);
+        assert_eq!(
+            AudioCache::of(&stream(1, FREE)).dir,
+            AudioCache::default().dir
         );
     }
 

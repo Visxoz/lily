@@ -73,6 +73,13 @@ const SPECS: &[SettingSpec] = &[
         visible: always,
     },
     SettingSpec {
+        id: "lossless",
+        tab: 0,
+        title: tr_noop!("Lossless"),
+        keywords: "flac monochrome hifi audio quality cloudflare",
+        visible: always,
+    },
+    SettingSpec {
         id: "speed",
         tab: 0,
         title: tr_noop!("Speed"),
@@ -911,6 +918,7 @@ mod tests {
         let eq = hit_ids("EQ", &env);
         assert!(eq.contains(&"equaliser".to_owned()));
         assert!(eq.contains(&"headphone-correction".to_owned()));
+        assert!(hit_ids("flac", &env).contains(&"lossless".to_owned()));
         assert!(hit_ids("VPN", &env).contains(&"proxy".to_owned()));
         let scrobble = hit_ids("scrobble", &env);
         assert!(scrobble.contains(&"lastfm".to_owned()));

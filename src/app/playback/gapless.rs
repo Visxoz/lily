@@ -4,7 +4,7 @@ use super::take_matching;
 use crate::app::{
     App, State,
     now_playing::lyrics::{FoundSung, merge_embedded_lyrics, shifted, sung_detail_as_picked},
-    playback::{resolve::automix_key, sleep::Sleep},
+    playback::{lossless, resolve::automix_key, sleep::Sleep},
 };
 use crate::{
     api::{self, Track, lyrics::Source},
@@ -505,6 +505,10 @@ impl App {
                 (current, next)
             };
             match result {
+                // Lossless went off, or its file failed, meanwhile, so it's asked again.
+                Ok(stream) if current && !lossless::usable(&next_id, &stream) => {
+                    app.state.borrow_mut().playback.queue_tried = None;
+                }
                 Ok(mut stream) if still_next && !episode => {
                     let (transition, sung, item_id) = {
                         let mut state = app.state.borrow_mut();

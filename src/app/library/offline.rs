@@ -869,7 +869,9 @@ impl App {
                 let src = stream.file.take()?;
                 match Saved::adopt(probe_track, stream, src) {
                     Ok(saved) => {
-                        cache.remove(&saved.track.id);
+                        for cache in AudioCache::both() {
+                            cache.remove(&saved.track.id);
+                        }
                         Some(saved)
                     }
                     Err(e) => {

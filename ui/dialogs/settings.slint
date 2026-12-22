@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { LyricsExtras } from "../panel/lyrics.slint";
 import { Icons, Theme } from "../theme.slint";
-import { AccentChoice, Api } from "../types.slint";
+import { AccentChoice, Api, LosslessState } from "../types.slint";
 import { AccountAvatar } from "../widgets/art.slint";
 import { Icon, IconButton, PillButton, PillGroup } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
@@ -1028,6 +1028,30 @@ export component SettingsDialog inherits Dialog {
                 current: root.metered-quality;
                 menu-width: 160px;
                 picked(i) => { root.set-metered-quality(i); }
+            }
+        }
+
+        SettingRow {
+            setting-id: "lossless";
+            label: @tr("Lossless");
+            detail: @tr("Lossless FLAC from Monochrome, a third-party service, off metered connections.");
+            if LosslessState.on && !(LosslessState.open && LosslessState.asking): PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Details");
+                small: true;
+                clicked => { LosslessState.show(false); }
+            }
+            Toggle {
+                y: (parent.height - self.height) / 2;
+                // Two-way, so a cancelled dialog can put it back off.
+                checked <=> LosslessState.on;
+                toggled(v) => {
+                    if v {
+                        LosslessState.show(true);
+                    } else {
+                        LosslessState.switched(false);
+                    }
+                }
             }
         }
 

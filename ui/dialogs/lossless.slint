@@ -1,0 +1,111 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { LosslessState } from "../types.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { Dialog } from "dialog.slint";
+
+/// Every warning about Lossless, before it turns on and again from Details.
+export component LosslessDialog inherits Dialog {
+    title: @tr("Lossless");
+    dialog-width: 540px;
+    open: LosslessState.open;
+    close => { LosslessState.close(); }
+
+    Text {
+        text: @tr("Plays a lossless FLAC copy of a song when Monochrome has one.");
+        wrap: word-wrap;
+        font-size: 14px;
+        color: Theme.text-secondary;
+    }
+
+    box := Rectangle {
+        height: min(440px, max(120px, root.height - 280px), warnings.preferred-height);
+        ScrollView {
+            width: box.width + 14px;
+            height: box.height;
+            content-width: self.visible-width;
+            content-height: warnings.preferred-height;
+            warnings := VerticalLayout {
+                width: box.width;
+                spacing: 14px;
+                alignment: start;
+                for warning in [
+                    {
+                        title: @tr("A third-party service"),
+                        line: @tr("Monochrome isn't run, controlled or vetted by Lily."),
+                    },
+                    {
+                        title: @tr("Not every song"),
+                        line: @tr("Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."),
+                    },
+                    {
+                        title: @tr("It sees what you play"),
+                        line: @tr("Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."),
+                    },
+                    {
+                        title: @tr("Audio from servers it chooses"),
+                        line: @tr("Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."),
+                    },
+                    {
+                        title: @tr("Lily can't check what's in the audio"),
+                        line: @tr("Before a song plays, Lily reads only the file's header, to check it's FLAC of the right length. Lily's own decoder plays the rest."),
+                    },
+                    {
+                        title: @tr("A Cloudflare check"),
+                        line: @tr("Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card, at most every half hour, if it needs a click. Both see your IP address and browser details, and can recognise this PC while Lossless is on."),
+                    },
+                    {
+                        title: @tr("Never on metered connections"),
+                        line: @tr("Lossless isn't used while Windows says the connection is metered. It uses much more data and storage: each song downloads whole as it starts."),
+                    },
+                    {
+                        title: @tr("Slower to start"),
+                        line: @tr("Lily asks Monochrome before each song plays, so songs usually take up to two seconds longer to start, more if its server is slow."),
+                    },
+                    {
+                        title: @tr("If anything goes wrong"),
+                        line: @tr("The song switches to YouTube, even part way through."),
+                    },
+                ]: VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: warning.title;
+                        wrap: word-wrap;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+
+                    Text {
+                        text: warning.line;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                        color: Theme.text-secondary;
+                    }
+                }
+
+                Text {
+                    text: @tr("Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC.");
+                    wrap: word-wrap;
+                    font-size: 13px;
+                    color: Theme.text-dim;
+                }
+            }
+        }
+    }
+
+    if LosslessState.asking: HorizontalLayout {
+        alignment: end;
+        spacing: 12px;
+        PillButton {
+            text: @tr("Not now");
+            clicked => { LosslessState.close(); }
+        }
+
+        PillButton {
+            text: @tr("Turn on Lossless");
+            primary: true;
+            clicked => { LosslessState.accept(); }
+        }
+    }
+}

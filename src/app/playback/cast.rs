@@ -598,6 +598,7 @@ impl App {
             playback.reopen = None;
             playback.resume = None;
             playback.current_premium = false;
+            playback.lossless = None;
             playback.playing = None;
             playback.playing_item_id = 0;
             playback.playing_from_memory_copy = false;
@@ -736,6 +737,7 @@ impl App {
                 let playback = &mut self.state.borrow_mut().playback;
                 playback.playing = None;
                 playback.current_premium = false;
+                playback.lossless = None;
             }
             let ui = self.ui();
             ui.set_np_quality(SharedString::new());

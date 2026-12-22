@@ -787,6 +787,9 @@ pub struct Settings {
     /// In place of `quality` while Windows says the connection is metered;
     /// none for the same.
     pub metered_quality: Option<Quality>,
+    /// Monochrome's FLAC of a song plays in place of YouTube's stream; turned
+    /// on only past the warnings on this PC, so never by a backup.
+    pub lossless: bool,
     /// The signed-in account has been served Premium formats, so songs
     /// without them, such as music videos, never mark it as not Premium.
     pub premium_account: bool,
@@ -1281,6 +1284,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             quality: Quality::High,
             metered_quality: None,
+            lossless: false,
             premium_account: false,
             no_premium: false,
             crossfade: false,
@@ -1458,6 +1462,7 @@ impl Settings {
         backup.smart_shuffle = self.smart_shuffle;
         backup.repeat = self.repeat;
         backup.sidebar_collapsed = self.sidebar_collapsed;
+        backup.lossless = self.lossless;
         backup.premium_account = self.premium_account;
         backup.no_premium = self.no_premium;
         backup.window = self.window;
@@ -2237,6 +2242,7 @@ mod tests {
                 name: "Speakers".into(),
             }),
             headphones: vec![buds("buds-id")],
+            lossless: true,
             premium_account: true,
             volume: 0.3,
             ..Default::default()
@@ -2261,7 +2267,10 @@ mod tests {
         assert_eq!(restored.local_folders, here.local_folders);
         assert_eq!(restored.headphones, here.headphones);
         assert_eq!(restored.account_photo, here.account_photo);
-        assert!(restored.premium_account);
+        assert!(restored.lossless && restored.premium_account);
+        let theirs = br#"{"app": "Lily", "version": 1, "settings": {"lossless": true}}"#;
+        let theirs = Settings::from_backup(theirs).unwrap().settings;
+        assert!(!Settings::default().with_backup(theirs).lossless);
         assert!(
             restored.blocked_artists.ai_list().is_some(),
             "the run's AI list stays"

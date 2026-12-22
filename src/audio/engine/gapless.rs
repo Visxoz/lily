@@ -5163,6 +5163,7 @@ mod tests {
                 headers: Vec::new(),
                 head: wav[..1024 * 1024].to_vec(),
                 sabr: None,
+                pinned: None,
             };
             let download = Download::start_upcoming(
                 source,
@@ -5498,6 +5499,7 @@ mod tests {
                 headers: Vec::new(),
                 head: wav.clone(),
                 sabr: None,
+                pinned: None,
             },
             Box::new(|_| Err("no network in unit test".into())),
             None,
@@ -5533,6 +5535,7 @@ mod tests {
                 headers: Vec::new(),
                 head: wav.clone(),
                 sabr: None,
+                pinned: None,
             },
             Box::new(|_| Err("no network in unit test".into())),
             None,
@@ -5557,6 +5560,7 @@ mod tests {
                         headers: Vec::new(),
                         head: Vec::new(),
                         sabr: None,
+                        pinned: None,
                     },
                     refresh: Box::new(|_| Err("no network in unit test".into())),
                     keep: None,

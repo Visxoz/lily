@@ -483,6 +483,38 @@ export struct StatRow {
     value: string,
 }
 
+/// Lossless, its dialog, and whether the song playing is one.
+export global LosslessState {
+    /// The setting, on while the dialog asks too.
+    in-out property <bool> on;
+    in-out property <bool> open;
+    /// The dialog asks to turn it on, rather than only listing the warnings again.
+    in-out property <bool> asking;
+    in property <bool> playing;
+    callback switched(on: bool);
+
+    public function show(asking: bool) {
+        root.asking = asking;
+        root.open = true;
+    }
+
+    public function accept() {
+        if root.open && root.asking {
+            root.open = false;
+            root.switched(true);
+        }
+    }
+
+    public function close() {
+        if root.open {
+            root.open = false;
+            if root.asking {
+                root.on = false;
+            }
+        }
+    }
+}
+
 export global StatsDialogState {
     in-out property <bool> open;
     in property <[StatRow]> rows;

@@ -6,6 +6,7 @@ import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { HistoryImport, HistoryImportDialog } from "dialogs/history-import.slint";
 import { LocalMatchDialog } from "dialogs/local-match.slint";
 import { LocaleOption, LocalePicker, LocalePickerDialog } from "dialogs/locale-picker.slint";
+import { LosslessDialog } from "dialogs/lossless.slint";
 import { LyricCardWindow, LyricShare, ShareLyricsDialog } from "dialogs/lyric-card.slint";
 import { LyricsSearchDialog } from "dialogs/lyrics-search.slint";
 import { CommandPalette, PaletteDialog, PaletteItem } from "dialogs/palette.slint";
@@ -41,9 +42,10 @@ import { Icons, Theme } from "theme.slint";
 import {
     AboutTextState, AccentChoice, Api, CardItem, CastDeviceItem, CastState, ChapterItem,
     CheckCard, ConfirmDedupState, CreditEntry, CreditsDialogState, FolderChoice, FolderDialogState,
-    LocalMatchChoice, LocalMatchState, LyricsSearchChoice, LyricsSearchState, PageFind, PageJump,
-    PageSelection, PlaylistChoice, PlaylistPickerExtras, QueueItem, RowItem, RowKind, SeekBand,
-    StatRow, StatsDialogState, TrackItem, UploadBanner, VersionChoice, VersionsDialogState,
+    LocalMatchChoice, LocalMatchState, LosslessState, LyricsSearchChoice, LyricsSearchState,
+    PageFind, PageJump, PageSelection, PlaylistChoice, PlaylistPickerExtras, QueueItem, RowItem,
+    RowKind, SeekBand, StatRow, StatsDialogState, TrackItem, UploadBanner, VersionChoice,
+    VersionsDialogState,
 } from "types.slint";
 import { Palette } from "std-widgets.slint";
 
@@ -102,6 +104,7 @@ export {
     ReplayExtras,
     ReplayRange,
     ReplayStory,
+    LosslessState,
     SelfTest,
     SelfTestRow,
     SettingSearchResult,
@@ -559,7 +562,7 @@ export component AppWindow inherits Window {
         }
     }
     // take focus off Settings' search box when a dialog without a text field opens over it
-    property <bool> keyless-over-settings: root.block-ai-open || root.animated-art-open || root.remove-automix-models-open || SettingsExtras.restore-backup-open || SelfTest.open || WhatsNew.open;
+    property <bool> keyless-over-settings: root.block-ai-open || root.animated-art-open || root.remove-automix-models-open || SettingsExtras.restore-backup-open || LosslessState.open || SelfTest.open || WhatsNew.open;
     changed keyless-over-settings => {
         if root.keyless-over-settings {
             keys.focus();
@@ -609,7 +612,7 @@ export component AppWindow inherits Window {
 
     property <bool> dialog-open: root.settings-open || root.other-dialog-open;
     /// Any dialog but Settings, so Settings is on top when this is off.
-    property <bool> other-dialog-open: root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.remove-downloads-open || root.block-ai-open || root.animated-art-open || root.remove-automix-models-open || SettingsExtras.restore-backup-open || root.sleep-timer-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || ReplayRange.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open || WhatsNew.open || StatsDialogState.open || LyricsSearchState.open || CommandPalette.open || CastState.open;
+    property <bool> other-dialog-open: root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.remove-downloads-open || root.block-ai-open || root.animated-art-open || root.remove-automix-models-open || SettingsExtras.restore-backup-open || LosslessState.open || root.sleep-timer-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || ReplayRange.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open || WhatsNew.open || StatsDialogState.open || LyricsSearchState.open || CommandPalette.open || CastState.open;
     /// Typing and dialogs keep their keys.
     property <bool> keys-free: !TextInputInterface.text-input-focused && !root.dialog-open;
 
@@ -762,6 +765,9 @@ export component AppWindow inherits Window {
         open: SettingsExtras.restore-backup-open;
         closed => { SettingsExtras.restore-backup-message = ""; }
     }
+    lossless-linger := Linger {
+        open: LosslessState.open;
+    }
     sleep-timer-linger := Linger {
         open: root.sleep-timer-open;
     }
@@ -883,6 +889,10 @@ export component AppWindow inherits Window {
             if ev.text == Key.Escape && root.animated-art-open {
                 root.animated-art-open = false;
                 root.animated-art = false;
+                return accept;
+            }
+            if ev.text == Key.Escape && LosslessState.open {
+                LosslessState.close();
                 return accept;
             }
             if ev.text == Key.Escape && SettingsExtras.restore-backup-open {
@@ -1451,6 +1461,8 @@ export component AppWindow inherits Window {
             confirm => { SettingsExtras.confirm-restore-backup(); }
             cancelled => { SettingsExtras.cancel-restore-backup(); }
         }
+
+        if lossless-linger.shown: LosslessDialog { }
 
         if locale-picker-linger.shown: LocalePickerDialog { }
 

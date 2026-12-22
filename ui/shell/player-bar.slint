@@ -1,5 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, CastState } from "../types.slint";
+import { Api, CastState, LosslessState } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { IconButton, PlayButton } from "../widgets/buttons.slint";
 import { LibraryEntry, MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
@@ -23,6 +23,7 @@ export component PlayerBar inherits Rectangle {
     in property <bool> np-loading;
     in property <bool> np-premium;
     in property <string> np-quality;
+    property <bool> np-best: root.np-premium || LosslessState.playing;
     in property <bool> np-has-artist;
     in property <bool> np-has-album;
     in property <bool> np-podcast;
@@ -555,20 +556,21 @@ export component PlayerBar inherits Rectangle {
             height: 20px;
             border-radius: 4px;
             border-width: 1px;
-            border-color: root.np-premium ? Theme.accent : Theme.ink.with-alpha(0.19);
+            border-color: root.np-best ? Theme.accent : Theme.ink.with-alpha(0.19);
             background: badge-ta.has-hover ? Theme.ink.with-alpha(0.06) : transparent;
             animate background { duration: Theme.fast; }
             clip: true;
             accessible-role: button;
-            accessible-label: root.np-premium ? @tr("Premium, {}", root.np-quality) : root.np-quality;
+            accessible-label: LosslessState.playing ? @tr("Lossless, {}", root.np-quality)
+                : root.np-premium ? @tr("Premium, {}", root.np-quality) : root.np-quality;
             accessible-description: @tr("Shows stats for nerds");
             accessible-action-default => { root.open-stats(); }
             badge := HorizontalLayout {
-                if root.np-premium: Rectangle {
+                if root.np-best: Rectangle {
                     width: tag.preferred-width + 12px;
-                    background: Theme.accent;
+                    background: LosslessState.playing ? Theme.accent-gradient : Theme.accent;
                     tag := Text {
-                        text: @tr("PREMIUM");
+                        text: LosslessState.playing ? @tr("LOSSLESS") : @tr("PREMIUM");
                         font-size: 10px;
                         font-weight: 800;
                         letter-spacing: 0.5px;
@@ -583,7 +585,7 @@ export component PlayerBar inherits Rectangle {
                         font-size: 10px;
                         font-weight: 700;
                         letter-spacing: 0.5px;
-                        color: root.np-premium ? Theme.text : Theme.text-secondary;
+                        color: root.np-best ? Theme.text : Theme.text-secondary;
                         accessible-role: none;
                     }
                 }

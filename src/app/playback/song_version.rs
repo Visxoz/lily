@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use super::{parse_prefetch_key, swap_prefetch_key, take_matching_handle};
+use super::{lossless, parse_prefetch_key, swap_prefetch_key, take_matching_handle};
 use crate::{
     api::Track,
     app::{App, State},
@@ -96,11 +96,12 @@ impl App {
     }
 
     /// Whether `track` plays with no network: a local file, a download, the
-    /// user's own FLAC or a whole copy in the audio cache. In-memory checks only.
+    /// user's own FLAC or a whole copy in either audio cache. In-memory checks only.
     pub(in crate::app) fn plays_offline(&self, track: &Track, cache: &AudioCache) -> bool {
         track.is_local()
             || self.state.borrow().downloads.contains(&track.id)
             || cache.is_ready_complete(&track.id)
+            || lossless::has_copy(&track.id)
             || self.has_own_flac(track)
     }
 

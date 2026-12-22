@@ -21,10 +21,14 @@ use std::{
 
 use slint::{ComponentHandle, Image, Timer, TimerMode};
 
-use super::{App, playback::DeferredStart, s};
+use super::{
+    App,
+    playback::{DeferredStart, lossless::Playing},
+    s,
+};
 use crate::{
-    Api as ApiGlobal, AppWindow, api::Track, images, platform::media_controls::Controls, presence,
-    streams::ResolvedStream,
+    Api as ApiGlobal, AppWindow, LosslessState, api::Track, images,
+    platform::media_controls::Controls, presence, streams::ResolvedStream,
 };
 
 /// The player-bar badge text. Premium formats show YouTube's nominal 256
@@ -590,6 +594,8 @@ impl App {
         // A cached or downloaded copy drops `premium` but keeps its itag.
         ui.set_np_premium(stream.premium || crate::streams::premium::is_premium_itag(stream.itag));
         ui.set_np_quality(quality_label(stream).into());
+        ui.global::<LosslessState>()
+            .set_playing(stream.is_lossless());
         if let Some(duration) = stream.duration.filter(|&d| d.is_finite() && d > 0.0) {
             let mut state = self.state.borrow_mut();
             if state.playback.duration <= 0.0 {
@@ -605,7 +611,9 @@ impl App {
                 self.update_presence();
             }
         }
-        self.state.borrow_mut().playback.current_premium = stream.premium;
+        let playback = &mut self.state.borrow_mut().playback;
+        playback.current_premium = stream.premium;
+        playback.lossless = Playing::of(stream, playback.generation);
     }
 
     pub(super) fn update_media_state(&self) {

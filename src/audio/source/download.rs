@@ -42,6 +42,10 @@ const MAX_RETRIES: u32 = 4;
 const RIDE_OUT: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
+/// The most one request for a pinned file covers, as its server isn't one that throttles.
+const PINNED_RANGE: u64 = 8 * CHUNK;
+/// Enough for `PINNED_RANGE` on any connection that could play it.
+const PINNED_TIMEOUT: Duration = Duration::from_secs(120);
 /// Fresh URLs asked for in a row without a whole range arriving: each plain
 /// client plus the token path.
 const MAX_REFRESHES: u32 = crate::streams::CLIENT_COUNT as u32 + 1;
@@ -319,7 +323,8 @@ impl<'a> Sink<'a> {
         }
     }
 
-    fn sabr_end(&self, offset: u64) -> u64 {
+    /// Where a request may run to past one range: the next bytes held, or the pacing's end.
+    fn long_end(&self, offset: u64) -> u64 {
         match self {
             Sink::Memory(dl) => {
                 let state = dl.lock();
@@ -526,6 +531,73 @@ fn open_http_range(
     Ok((response, query_ranged))
 }
 
+/// Asks a pinned file's server for exactly `offset..end`.
+fn open_pinned(
+    source: &Source,
+    offset: u64,
+    end: u64,
+    total: u64,
+    cancel: &Arc<crate::streams::sabr::Cancel>,
+) -> Result<crate::http::SyncResponse, Box<dyn std::error::Error>> {
+    if crate::platform::network::metered() {
+        return Err(Box::new(io::Error::other("the connection is metered")));
+    }
+    let mut request = crate::http::lossless_client()
+        .get(&source.url)
+        .timeout(PINNED_TIMEOUT)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(
+            reqwest::header::RANGE,
+            format!("bytes={offset}-{}", end - 1),
+        );
+    for (name, value) in &source.headers {
+        request = request.header(name, value);
+    }
+    let mut response = crate::http::send_sync_cancel(request, Arc::clone(cancel))
+        .map_err(reqwest::Error::without_url)?;
+    // Worth another try, unlike a refusal.
+    if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS {
+        response = response
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)?;
+    }
+    if !pinned_response_ok(response.status(), response.headers(), offset, end, total) {
+        return Err(Box::new(WholeFile));
+    }
+    Ok(response)
+}
+
+/// Only the very bytes asked for, of a file as long as the one checked, sent as they are.
+fn pinned_response_ok(
+    status: StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    offset: u64,
+    end: u64,
+    total: u64,
+) -> bool {
+    use reqwest::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE};
+    let says = |name, value: &str| {
+        headers
+            .get(name)
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(value.as_bytes()))
+    };
+    status == StatusCode::PARTIAL_CONTENT
+        && says(
+            CONTENT_RANGE,
+            &format!("bytes {offset}-{}/{total}", end - 1),
+        )
+        && says(CONTENT_LENGTH, &(end - offset).to_string())
+        && (!headers.contains_key(CONTENT_ENCODING) || says(CONTENT_ENCODING, "identity"))
+}
+
+/// Whether `bytes` at `at` agree with the file's first bytes, where they overlap.
+fn matches_head(head: &[u8], at: u64, bytes: &[u8]) -> bool {
+    usize::try_from(at)
+        .ok()
+        .and_then(|at| head.get(at..))
+        .is_none_or(|rest| rest.iter().zip(bytes).all(|(a, b)| a == b))
+}
+
 fn spawn_ahead(
     source: &Source,
     redirected_url: Option<&str>,
@@ -624,7 +696,12 @@ fn drive_download(
     shared: Option<&LiveTransfer>,
     initial_redirect: Option<String>,
 ) -> Result<(), FetchFileError> {
-    check_host(&source.url).map_err(FetchFileError::Other)?;
+    if source.pinned.is_some() {
+        check_pinned_host(&source.url)
+    } else {
+        check_host(&source.url)
+    }
+    .map_err(FetchFileError::Other)?;
     let owner = next_transfer_owner();
     let (mut retries, mut drops, mut refreshes) = (0, 0, 0);
     let mut failing_since = None;
@@ -761,6 +838,7 @@ fn drive_download(
             failing_since = None;
         }
         let refused = is_refused(&*error);
+        let pinned = source.pinned.is_some();
         if refused && refreshes < MAX_REFRESHES {
             refreshes += 1;
             match refreshed(&mut refresh, &source, refreshes > 1) {
@@ -792,7 +870,10 @@ fn drive_download(
                 ahead = None;
                 continue;
             }
-            let delay = if file_sink {
+            let delay = if pinned && !crate::platform::network::offline() {
+                // The app plays YouTube's stream on from here at once.
+                None
+            } else if file_sink {
                 file_connection_delay(drops, file_offline)
             } else {
                 retry_delay(drops, failing.elapsed())
@@ -809,6 +890,9 @@ fn drive_download(
             log::debug!("download chunk failed, retrying ({retries}): {error}");
             sink.wait(RETRY_DELAY * retries);
             continue;
+        }
+        if pinned {
+            sink.mark_dropped();
         }
         log::warn!("download failed: {error}");
         return Err(classify_error(&*error));
@@ -836,7 +920,10 @@ fn fetch_into(
         return fetch_sabr_into(sink, sabr, offset, total, buf);
     }
     let cancel = sink.cancel_token();
-    let mut end = if total > 0 {
+    let mut end = if source.pinned.is_some() {
+        sink.long_end(offset)
+            .min(offset.saturating_add(PINNED_RANGE))
+    } else if total > 0 {
         if sink.memory_download().is_none() {
             file_range_end(offset, total)
         } else {
@@ -864,6 +951,10 @@ fn fetch_into(
             };
             (opened, Some(job))
         }
+        None if source.pinned.is_some() => (
+            (open_pinned(source, offset, end, total, &cancel)?, false),
+            None,
+        ),
         None => {
             let active_url = redirected_url.as_deref().unwrap_or(&source.url);
             (
@@ -902,7 +993,7 @@ fn fetch_into(
         None
     };
 
-    let can_pipeline = total > 0 && end < total && end < allowed;
+    let can_pipeline = source.pinned.is_none() && total > 0 && end < total && end < allowed;
     let mut defer_ahead = can_pipeline && (*cold || (paced && offset < INITIAL_RANGE_LEN));
     if can_pipeline && !defer_ahead {
         let base = next_redirect.as_deref().or(redirected_url.as_deref());
@@ -921,6 +1012,11 @@ fn fetch_into(
         let mut n = response.read(buf)?.min(room);
         if n == 0 {
             break;
+        }
+        if let Some(head) = &source.pinned
+            && !matches_head(head, at, &buf[..n])
+        {
+            return Err(Box::new(WholeFile));
         }
         if sink.should_trim_initial(at, end, n, paced) {
             end = INITIAL_RANGE_LEN;
@@ -983,7 +1079,7 @@ fn fetch_sabr_into(
     total: u64,
     buf: &mut [u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let end = sink.sabr_end(offset);
+    let end = sink.long_end(offset);
     let cancel = sink.cancel_token();
     let dl_wait = sink.memory_download();
     let mut wrote = 0u64;
@@ -1057,7 +1153,7 @@ impl Download {
                         Ok(file) => Arc::new(file),
                         Err(e) => {
                             log::debug!("could not create stream spill file: {e}");
-                            self.lock().can_spill = false;
+                            self.lock().stop_spilling();
                             return;
                         }
                     };
@@ -1097,7 +1193,7 @@ impl Download {
                 }
                 Err(e) => {
                     log::debug!("stream spill write failed, staying in RAM: {e}");
-                    state.can_spill = false;
+                    state.stop_spilling();
                     let leftover = if !state.cancelled {
                         state.blocks.insert(b, data);
                         None
@@ -1219,7 +1315,8 @@ impl Download {
     }
 }
 
-/// Breaks an in-flight range early once a seek leaves `offset..end` unwanted.
+/// Breaks an in-flight range early once a seek leaves `offset..end` unwanted, and a pinned
+/// file's long one also on a pause or a seek well ahead within it.
 fn should_abandon_range(
     state: &DownloadState,
     offset: u64,
@@ -1227,11 +1324,22 @@ fn should_abandon_range(
     next_at: u64,
     total: u64,
 ) -> bool {
-    total > 0
-        && next_at < end
-        && state
-            .next_range()
-            .is_none_or(|wanted| !(offset..end).contains(&wanted))
+    if total == 0 || next_at >= end {
+        return false;
+    }
+    let near = if state.pacing.eager {
+        // At least one plain range, so reads held back by the pacing aren't fed in crumbs.
+        let floor = range_end(offset, total, state.pacing.paced, state.allowed_end());
+        if next_at >= floor && state.should_wait(next_at) {
+            return true;
+        }
+        next_at..next_at.saturating_add(CHUNK).min(end)
+    } else {
+        offset..end
+    };
+    state
+        .next_range()
+        .is_none_or(|wanted| !near.contains(&wanted))
 }
 
 /// Where the contiguous gap from `offset` ends: next held block, window end, or file end.
@@ -1408,6 +1516,13 @@ fn check_host(url: &str) -> Result<(), String> {
     }
     log::warn!("refused a stream from a host YouTube does not use");
     Err("unexpected stream host".into())
+}
+
+fn check_pinned_host(url: &str) -> Result<(), String> {
+    if reqwest::Url::parse(url).is_ok_and(|url| crate::http::is_lossless_stream(&url)) {
+        return Ok(());
+    }
+    Err("unexpected Lossless host".into())
 }
 
 /// Whether the connection failed, rather than googlevideo answering with
@@ -1616,6 +1731,7 @@ mod tests {
             headers: Vec::new(),
             head: Vec::new(),
             sabr: None,
+            pinned: None,
         }
     }
 
@@ -2162,6 +2278,82 @@ mod tests {
         state.window = true;
         assert_eq!(state.next_range(), None);
         assert!(should_abandon_range(&state, 0, MB, 64 * 1024, 16 * MB));
+    }
+
+    #[test]
+    fn a_long_pinned_range_stops_on_a_pause_or_a_seek_well_ahead() {
+        let mut state = DownloadState {
+            inner: State {
+                total: 16 * MB,
+                ..State::default()
+            },
+            pacing: Pacing {
+                paced: true,
+                eager: true,
+                ..Pacing::default()
+            },
+            can_spill: false,
+            spill: None,
+        };
+        fill(&mut state, 0);
+        fill(&mut state, 1);
+        let abandons = |state: &DownloadState| {
+            should_abandon_range(state, 0, PINNED_RANGE, 2 * MB, 16 * MB)
+        };
+        assert!(!abandons(&state));
+        state.pos = 5 * MB;
+        assert!(abandons(&state), "3 MB off, asked for at once");
+        state.pos = 2 * MB;
+        assert!(!abandons(&state), "about to arrive");
+        state.pos = 0;
+        state.pacing.paused = true;
+        assert!(abandons(&state), "paused");
+        state.pacing.needed_byte = 2 * MB + 1;
+        assert!(!abandons(&state), "a read waits for it");
+    }
+
+    #[test]
+    fn takes_only_the_pinned_bytes_of_the_pinned_file() {
+        let ok = |status: u16, headers: &[(&'static str, &str)]| {
+            let headers = headers
+                .iter()
+                .map(|&(name, value)| {
+                    let name = reqwest::header::HeaderName::from_static(name);
+                    (name, reqwest::header::HeaderValue::from_str(value).unwrap())
+                })
+                .collect();
+            pinned_response_ok(
+                StatusCode::from_u16(status).unwrap(),
+                &headers,
+                100,
+                200,
+                1_000,
+            )
+        };
+        let range = ("content-range", "bytes 100-199/1000");
+        let length = ("content-length", "100");
+        assert!(ok(206, &[range, length]));
+        assert!(ok(206, &[range, length, ("content-encoding", "identity")]));
+        assert!(!ok(200, &[range, length]), "the whole file");
+        assert!(!ok(206, &[length]), "of no stated place");
+        assert!(!ok(206, &[range]), "of no stated length");
+        assert!(!ok(206, &[range, ("content-length", "99")]));
+        assert!(!ok(206, &[range, length, ("content-encoding", "gzip")]));
+        for other in [
+            "bytes 100-199/1001",
+            "bytes 100-199/*",
+            "bytes 99-199/1000",
+            "bytes 100-198/1000",
+        ] {
+            assert!(!ok(206, &[("content-range", other), length]), "{other}");
+        }
+
+        let head = b"fLaC-and-more";
+        assert!(matches_head(head, 0, b"fLaC-and-more-still"));
+        assert!(matches_head(head, 4, b"-and"));
+        assert!(!matches_head(head, 4, b"+and"));
+        assert!(matches_head(head, 13, b"anything"), "past what was checked");
+        assert!(matches_head(head, 500, b"anything"));
     }
 
     #[test]

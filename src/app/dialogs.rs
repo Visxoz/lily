@@ -27,6 +27,7 @@ use crate::{
         self, Settings,
         local_matches::{ManualMatch, MatchOverride},
     },
+    streams::monochrome::ITAG,
 };
 
 /// Cap on search candidates shown in the local-match dialog.
@@ -289,7 +290,7 @@ fn build_stats_rows(
     output: Option<&str>,
     casting: bool,
 ) -> Vec<StatRow> {
-    let mut rows = Vec::with_capacity(19);
+    let mut rows = Vec::with_capacity(20);
     let mut push = |name: &str, value: &str| {
         if !value.trim().is_empty() {
             rows.push(StatRow {
@@ -328,7 +329,7 @@ fn build_stats_rows(
     }
     if let Some(details) = details {
         // keep YouTube's format identifier untranslated
-        if details.itag > 0 {
+        if details.itag > 0 && details.itag != ITAG {
             push("itag", &details.itag.to_string());
         }
         let size = if details.size > 0 {
@@ -350,6 +351,9 @@ fn build_stats_rows(
                 tr!("No")
             },
         );
+        if let Some(lossless) = details.lossless {
+            push(tr!("Lossless"), lossless);
+        }
     }
     if let Some(source) = details.and_then(|d| d.source) {
         let label = match source {
@@ -1794,6 +1798,7 @@ mod tests {
             }),
             source: Some(AudioSource::Streaming),
             serving_client: Some("WEB_REMIX"),
+            lossless: Some("No exact match on Monochrome"),
         };
         let settings = Settings {
             equaliser: true,
@@ -1829,6 +1834,7 @@ mod tests {
                 ("File size", "24.5 MB"),
                 ("Client", "WEB_REMIX"),
                 ("Premium", "Yes"),
+                ("Lossless", "No exact match on Monochrome"),
                 ("Source", "Streaming"),
                 ("Loudness", "-3.4 dB"),
                 ("Normalisation", "-1.2 dB"),
@@ -1845,6 +1851,13 @@ mod tests {
         let copied = format_stats_text(rows);
         assert!(copied.starts_with("Codec: FLAC\nBitrate: 913 kbps\n"));
         assert!(copied.ends_with("\nOutput sample rate: 48 kHz"));
+
+        let lossless = PlayingDetails {
+            itag: ITAG,
+            ..details
+        };
+        let rows = build_stats_rows(Some(&lossless), 1.0, &settings, "Off", None, false);
+        assert!(rows.iter().all(|r| r.name != "itag"), "not YouTube's");
     }
 
     #[test]
@@ -2013,6 +2026,7 @@ mod tests {
             }),
             source: Some(AudioSource::Streaming),
             serving_client: Some("ANDROID"),
+            lossless: None,
         };
         let cast_with_details = build_stats_rows(
             Some(&details),

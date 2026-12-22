@@ -60,6 +60,8 @@ struct Pacing {
     paced: bool,
     paused: bool,
     upcoming_cap: Option<u64>,
+    /// Fetches the whole file as it plays, for a link that can't be renewed.
+    eager: bool,
     /// Demand floor raised before blocking reads so probes and seeks never stall.
     needed_byte: u64,
 }
@@ -68,7 +70,8 @@ struct Pacing {
 struct DownloadState {
     inner: State,
     pacing: Pacing,
-    /// Long kept streams (> `WINDOW_FROM`) spill completed blocks behind `pos` to a temp file.
+    /// Long kept streams (> `WINDOW_FROM`) spill completed blocks behind `pos` to a temp file,
+    /// and eager ones those far ahead too.
     can_spill: bool,
     /// Delete-on-close temporary file backing spilled blocks until final cache handoff or cancel.
     spill: Option<Arc<File>>,
@@ -101,6 +104,9 @@ impl DownloadState {
             };
             return base.max(self.pacing.needed_byte);
         }
+        if self.pacing.eager && !self.pacing.paused {
+            return u64::MAX;
+        }
         let base = self.inner.pos;
         let allowed = if self.pacing.paused {
             if base < INITIAL_RANGE_LEN {
@@ -116,7 +122,8 @@ impl DownloadState {
         allowed.max(self.pacing.needed_byte)
     }
 
-    /// Next complete block behind `pos` ready to spill to the temporary file and leave RAM.
+    /// Next complete block behind `pos`, or far ahead of it when eager, ready to spill to the
+    /// temporary file and leave RAM.
     pub(super) fn next_spillable(&self) -> Option<u64> {
         if !self.can_spill
             || self.inner.window
@@ -128,15 +135,27 @@ impl DownloadState {
             return None;
         }
         let from = self.inner.pos / CHUNK;
+        let far = if self.pacing.eager {
+            from.saturating_add(KEEP_AHEAD as u64)
+        } else {
+            u64::MAX
+        };
         self.inner
             .blocks
             .range(..from)
+            .chain(self.inner.blocks.range(far..))
             .find(|&(&b, bytes)| {
                 !self.inner.is_spilled(b)
                     && !bytes.is_empty()
                     && bytes.len() == self.inner.block_size(b)
             })
             .map(|(&b, _)| b)
+    }
+
+    /// Stays in RAM from here on; an eager stream, which may be huge, as a window.
+    pub(super) fn stop_spilling(&mut self) {
+        self.can_spill = false;
+        self.inner.window |= self.pacing.eager;
     }
 
     pub(super) fn should_wait(&self, start: u64) -> bool {
@@ -465,6 +484,9 @@ pub struct Source {
     pub head: Vec<u8>,
     /// SABR byte-range session when YouTube offered no direct URL.
     pub sabr: Option<Arc<crate::streams::sabr::SabrSession>>,
+    /// A Lossless file's first bytes as checked before it plays: its server must send
+    /// exactly that file, and is never asked for a fresh URL.
+    pub pinned: Option<Arc<[u8]>>,
 }
 
 /// Asks YouTube again for the stream, as googlevideo sometimes serves a URL's
@@ -533,17 +555,18 @@ impl Download {
         mut source: Source,
         refresh: Refresh,
         keep: Option<Keep>,
-        pacing: Pacing,
+        mut pacing: Pacing,
         transfer: Option<TransferGuard>,
         redirected_url: Option<String>,
     ) -> Arc<Self> {
+        pacing.eager = source.pinned.is_some();
         // Kept streams up to 64 MiB stay whole to be written out; others window past 4 MiB.
         let limit = if keep.is_some() {
             KEPT_WINDOW_FROM
         } else {
             WINDOW_FROM
         };
-        let window = source.size > limit;
+        let window = !pacing.eager && source.size > limit;
         let keep = keep.filter(|_| !window);
         let mut download = Self {
             url: source.url.clone(),
@@ -555,7 +578,7 @@ impl Download {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
         state.window = window;
-        state.can_spill = keep.is_some() && source.size > WINDOW_FROM;
+        state.can_spill = (pacing.eager || keep.is_some()) && source.size > WINDOW_FROM;
         state.pacing = pacing;
         // `run` carries on after the bytes held. Taken, as the source is kept
         // for refreshes all song long.
@@ -769,7 +792,7 @@ impl Download {
     }
 
     /// Whether it gave up on a connection that stopped answering, rather
-    /// than on a refusal or a bad file.
+    /// than on a refusal or a bad file; a pinned one, on anything.
     pub fn dropped(&self) -> bool {
         self.lock().dropped
     }
@@ -1267,6 +1290,28 @@ mod tests {
     }
 
     #[test]
+    fn an_eager_stream_runs_ahead_on_disk_and_windows_without_one() {
+        let mut state = paced_state(64 * MB, false, Some(UPCOMING_LIMIT));
+        state.pacing.eager = true;
+        state.can_spill = true;
+        assert_eq!(state.allowed_end(), UPCOMING_LIMIT, "queued, it waits");
+        state.pacing.upcoming_cap = None;
+        assert_eq!(state.allowed_end(), u64::MAX, "then all of it");
+        for block in 0..6 {
+            fill(&mut state, block);
+        }
+        assert_eq!(state.next_spillable(), Some(3), "what's soon played stays");
+        state.pacing.paused = true;
+        assert_eq!(state.allowed_end(), PAUSE_CUSHION);
+
+        state.stop_spilling();
+        assert_eq!(state.next_spillable(), None);
+        assert_eq!(state.next_range(), None, "no more than a window in RAM");
+        state.pos = 4 * MB;
+        assert_eq!(state.next_range(), Some(6 * MB));
+    }
+
+    #[test]
     fn windowed_reader_evicts_old_blocks_even_during_final_tail() {
         let download = Arc::new(Download::sized(6 * MB));
         {
@@ -1450,6 +1495,7 @@ mod tests {
             headers: Vec::new(),
             head: vec![0; PAUSE_CUSHION as usize],
             sabr: None,
+            pinned: None,
         };
         let download = Download::start_shared(
             source,

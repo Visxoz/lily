@@ -369,15 +369,20 @@ fn main() {
     http::set_runtime(runtime.handle().clone());
     audio_cache::set_budget(settings::mb_bytes(settings.audio_cache_mb));
     // Run every startup cache sweep sequentially on one blocking thread.
-    runtime.spawn_blocking(|| {
+    let lossless = settings.lossless;
+    runtime.spawn_blocking(move || {
         update::clean_up();
         images::prune_disk();
         settings::sweep_pages();
         lyrics_cache::sweep();
         local::cache::LocalCache::default().prune();
-        let cache = audio_cache::AudioCache::default();
-        cache.sweep();
-        cache.prune();
+        let caches = audio_cache::AudioCache::both();
+        caches.iter().for_each(audio_cache::AudioCache::sweep);
+        if !lossless {
+            // Left by a file still open as Lossless went off.
+            audio_cache::AudioCache::lossless().clear();
+        }
+        caches.iter().for_each(audio_cache::AudioCache::prune);
     });
 
     let api = api::Api::new();

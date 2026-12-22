@@ -11,8 +11,9 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::premium_state::{
-    PREMIUM_NO, PREMIUM_YES, PremiumShared, premium_dry_run, premium_player,
+use super::{
+    lossless,
+    premium_state::{PREMIUM_NO, PREMIUM_YES, PremiumShared, premium_dry_run, premium_player},
 };
 use crate::app::App;
 use crate::{
@@ -26,7 +27,7 @@ use crate::{
     http::FetchError,
     platform::network,
     settings::{AutomixMemory, Quality},
-    streams::{self, ResolvedStream, premium},
+    streams::{self, ResolvedStream, monochrome, premium},
 };
 
 /// Resuming past this skips caching the whole file so podcast resumes don't pull megabytes of already-heard audio.
@@ -249,6 +250,7 @@ fn source(stream: ResolvedStream, rt: &tokio::runtime::Handle, api: &Api) -> Sou
             .into_inner()
             .unwrap_or_default(),
         sabr,
+        pinned: stream.lossless.map(|found| Arc::clone(&found.head)),
     }
 }
 
@@ -861,6 +863,20 @@ fn asked_at(stream: &ResolvedStream, quality: Quality) -> bool {
     stream.asked.is_none_or(|(asked, _)| asked == quality)
 }
 
+/// `find`'s copy of `id` in `cache`, read off Tokio's workers, as a sleeping
+/// disk can take a while.
+async fn kept_copy(
+    cache: AudioCache,
+    id: &str,
+    find: impl FnOnce(&AudioCache, &str) -> Option<ResolvedStream> + Send + 'static,
+) -> Option<ResolvedStream> {
+    if !cache.may_hold(id) {
+        return None;
+    }
+    let id = id.to_owned();
+    (tokio::task::spawn_blocking(move || find(&cache, &id)).await).unwrap_or_default()
+}
+
 // stash the serving client returned on a mid-stream URL refresh for stats for nerds
 fn record_refreshed_client(
     clients: &Mutex<HashMap<u64, Option<&'static str>>>,
@@ -923,13 +939,15 @@ impl App {
     pub(in crate::app) fn held_stream(&self, video_id: &str) -> Option<(ResolvedStream, Instant)> {
         let state = self.state.borrow();
         let (id, stream, at) = state.playback.playing.as_ref()?;
-        (id == video_id && self.player.holds(&stream.url)).then(|| (stream.clone(), *at))
+        (id == video_id && self.player.holds(&stream.url) && lossless::usable(id, stream))
+            .then(|| (stream.clone(), *at))
     }
 
     /// The user's own FLAC of the song, a download or local file first, then
     /// a stream held whole or kept, as any other prefetched (for Previous,
     /// say) would download again. A `guess` is a song the pointer rests on
-    /// (`Resolver::guess`).
+    /// (`Resolver::guess`). With Lossless on, Monochrome's file goes before
+    /// any but the user's own.
     pub(in crate::app) fn resolve_future(
         self: &Rc<Self>,
         track: &Track,
@@ -940,7 +958,7 @@ impl App {
         // Only `own_flac`, `offline_stream` and `find` vouch for a file, which
         // may since have gone.
         let offline = self.offline_stream(&track.id);
-        let prefetched = prefetched.filter(|s| s.file.is_none());
+        let prefetched = prefetched.filter(|s| s.file.is_none() && lossless::usable(&track.id, s));
         let held = prefetched
             .as_ref()
             .is_some_and(|s| self.player.holds(&s.url));
@@ -958,6 +976,9 @@ impl App {
         let want_premium = resolver.want_premium;
         let premium_copy = wants_premium_copy(want_premium, resolver.upload, self.premium.status());
         let use_cache = may_use_audio_cache(resolver.upload, signed_in);
+        // The free retry has the last word.
+        let forced_free = self.state.borrow().playback.force_free.as_ref() == Some(&track.id);
+        let lossless = (monochrome::allowed() && !forced_free).then(|| track.clone());
         async move {
             if let Some(own) = own
                 && let Some(stream) = own.await
@@ -968,41 +989,56 @@ impl App {
                 return Ok(stream);
             }
             let prefetched = match prefetched {
-                Some(stream) if held => return Ok(stream),
-                prefetched => prefetched.filter(|s| asked_at(s, quality)),
-            };
-            let cache = AudioCache::default();
-            if use_cache && cache.may_hold(&resolver.video_id) {
-                let id = resolver.video_id.clone();
-                // Off Tokio's workers, as a sleeping disk can take a while.
-                let kept =
-                    tokio::task::spawn_blocking(move || cache.find(&id, quality, premium_copy));
-                if let Ok(Some(stream)) = kept.await {
+                Some(stream) if held || stream.is_lossless() && !network::metered() => {
                     return Ok(stream);
                 }
+                prefetched => prefetched.filter(|s| !s.is_lossless() && asked_at(s, quality)),
+            };
+            // One kept costs no data, so it plays on any connection.
+            if let Some(track) = &lossless
+                && lossless::plays(&track.id)
+                && let Some(stream) =
+                    kept_copy(AudioCache::lossless(), &track.id, AudioCache::find_any).await
+            {
+                return Ok(stream);
             }
-            match prefetched {
-                Some(stream) => Ok(stream),
-                None => match resolver.resolve().await {
+            // Any other stream resolved ahead has Monochrome's answer already.
+            let lossless = lossless.filter(|_| prefetched.as_ref().is_none_or(|s| s.unasked));
+            let youtube = async move {
+                let id = resolver.video_id.as_str();
+                if use_cache {
+                    let find = move |cache: &AudioCache, id: &str| {
+                        cache.find(id, quality, premium_copy)
+                    };
+                    if let Some(stream) = kept_copy(AudioCache::default(), id, find).await {
+                        return Ok(stream);
+                    }
+                }
+                if let Some(stream) = prefetched {
+                    return Ok(stream);
+                }
+                match resolver.resolve().await {
                     Ok((stream, settled)) => Ok(ResolvedStream {
                         asked: (!stream.is_lesser()).then_some((quality, want_premium && settled)),
                         ..stream
                     }),
                     // Offline, any whole cached copy plays rather than failing.
-                    Err(e) if e.offline => {
-                        let cache = AudioCache::default();
-                        if !use_cache || !cache.may_hold(&resolver.video_id) {
-                            return Err(e.into());
-                        }
-                        let id = resolver.video_id;
-                        let any = tokio::task::spawn_blocking(move || cache.find_any(&id));
-                        match any.await {
-                            Ok(Some(stream)) => Ok(stream),
-                            _ => Err(e.into()),
-                        }
+                    Err(e) if e.offline && use_cache => {
+                        (kept_copy(AudioCache::default(), id, AudioCache::find_any).await)
+                            .ok_or_else(|| e.into())
                     }
                     Err(e) => Err(e.into()),
-                },
+                }
+            };
+            match lossless {
+                Some(track) if lossless::may_ask(&track.id, guess) => {
+                    let ask = |track: Track| async move { monochrome::stream(&track).await };
+                    lossless::better(track, youtube, ask, lossless::GRACE).await
+                }
+                asked_later => youtube.await.map(|stream| ResolvedStream {
+                    unasked: asked_later.is_some(),
+                    ..stream
+                }),
             }
         }
     }
@@ -1055,7 +1091,12 @@ impl App {
         stream: &ResolvedStream,
         quality: Quality,
     ) -> Option<TransferGuard> {
-        if stream.file.is_some() || stream.sabr.is_some() || stream.itag == 0 || stream.size == 0 {
+        if stream.file.is_some()
+            || stream.sabr.is_some()
+            || stream.is_lossless()
+            || stream.itag == 0
+            || stream.size == 0
+        {
             return None;
         }
         self.audio_transfers.join(
@@ -1082,7 +1123,7 @@ impl App {
         let file = stream.file.take();
         // Before the opening takes the mime, which the copy kept is filed with.
         let keep = should_keep_stream(file.is_some(), start_at)
-            .then(|| AudioCache::default().keep(video_id, &stream))
+            .then(|| AudioCache::of(&stream).keep(video_id, &stream))
             .flatten();
         let quality = (stream.asked).map_or(self.state.borrow().settings.quality, |(q, _)| q);
         let transfer = file
@@ -1135,16 +1176,21 @@ impl App {
         let resolver = Arc::new(self.resolver_for_id(video_id.to_owned(), quality));
         let refreshed_clients =
             (item_id != 0).then(|| Arc::clone(&self.state.borrow().playback.refreshed_clients));
-        let (rt, api, was_premium, itag, client_name) = (
+        let (rt, api, was_premium, itag, client_name, is_lossless) = (
             self.rt.clone(),
             self.api.clone(),
             stream.premium,
             stream.itag,
             stream.client,
+            stream.is_lossless(),
         );
         let initial = source(stream, &rt, &api);
         let mut client = client_name;
         let refresh = Box::new(move |again: bool| {
+            // Its song starts again on YouTube's stream instead.
+            if is_lossless {
+                return Err("a Lossless link is never renewed".to_owned());
+            }
             let (resolver, rt_bg, api_bg) = (Arc::clone(&resolver), rt.clone(), api.clone());
             let cut = again.then_some(client).flatten();
             // Spawned rather than driven here: a runtime shutting down on
@@ -1194,6 +1240,26 @@ mod tests {
                 assert_eq!(ptr, opened.head.as_ptr());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_lossless_download_is_pinned_to_the_bytes_checked() {
+        let api = signed_out_resolver("test", false).api;
+        let rt = tokio::runtime::Handle::current();
+        let head: Arc<[u8]> = Arc::from([7; monochrome::HEAD_LENGTH]);
+        let found = monochrome::Found {
+            url: "https://audio.example/a".into(),
+            content_length: 1_000_000,
+            head: Arc::clone(&head),
+            expiry: None,
+        };
+        let mut stream = ResolvedStream::lossless(found, &ResolvedStream::default(), 10.0);
+        assert!(!stream.needs_head(), "never fetched as YouTube's is");
+        let opened = source(opening_stream(&mut stream), &rt, &api);
+        assert_eq!((opened.size, opened.pinned), (1_000_000, Some(head)));
+        assert!(opened.head.is_empty() && opened.sabr.is_none());
+        let youtube = source(ResolvedStream::default(), &rt, &api);
+        assert!(youtube.pinned.is_none());
     }
 
     #[test]

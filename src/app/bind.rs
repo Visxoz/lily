@@ -6,9 +6,9 @@ use super::{App, library::replay::this_month};
 use crate::{
     AboutTextState, Api as ApiGlobal, AppWindow, CastState, CommandPalette, ConfirmDedupState,
     CreditsDialogState, FolderDialogState, HistoryImport, LocalMatchState, LocalePicker,
-    LyricShare, LyricsExtras, LyricsSearchState, PageFind, PageSelection, PlaylistImport,
-    PlaylistPickerExtras, ReplayExtras, ReplayRange, ReplayStory, SelfTest, SettingsExtras,
-    StatsDialogState, UploadBanner, VersionsDialogState, WhatsNew,
+    LosslessState, LyricShare, LyricsExtras, LyricsSearchState, PageFind, PageSelection,
+    PlaylistImport, PlaylistPickerExtras, ReplayExtras, ReplayRange, ReplayStory, SelfTest,
+    SettingsExtras, StatsDialogState, UploadBanner, VersionsDialogState, WhatsNew,
     api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -165,6 +165,8 @@ impl App {
                 app.quality_changed();
             }
         });
+        let lossless = ui.global::<LosslessState>();
+        on!(lossless.on_switched, |app, on| app.set_lossless(on));
         on!(on_set_crossfade, |app, value| app
             .change_transition(|s| s.crossfade = value));
         on!(on_set_crossfade_secs, |app, index| {
@@ -498,7 +500,7 @@ impl App {
         on!(on_set_audio_cache, |app, index| app
             .set_audio_cache(index as usize));
         on!(on_clear_audio_cache, |app| app
-            .show_storage(|| AudioCache::default().clear()));
+            .show_storage(|| AudioCache::both().iter().for_each(AudioCache::clear)));
         on!(on_set_output_device, |app, index| app
             .choose_output_device(index as usize));
         on!(on_remove_folder, |app, index| app

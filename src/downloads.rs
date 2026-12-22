@@ -444,7 +444,9 @@ impl Saved {
         // Without its cover it still plays, with the cover online.
         let cover = commit_cover_in(&base, &track.id, cover_url.as_deref(), cover);
         // Not on disk twice.
-        cache.remove(&track.id);
+        for cache in AudioCache::both() {
+            cache.remove(&track.id);
+        }
         Ok(Self {
             track,
             stream,
@@ -1284,6 +1286,7 @@ mod tests {
             headers: Vec::new(),
             head: b"0123456789abcdef".to_vec(),
             sabr: None,
+            pinned: None,
         };
         fetch_resumable_in(
             &root,
@@ -1316,6 +1319,7 @@ mod tests {
                 headers: Vec::new(),
                 head: Vec::new(),
                 sabr: None,
+                pinned: None,
             },
             Box::new(|_| Err("no refresh".into())),
             cancel,

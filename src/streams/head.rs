@@ -20,7 +20,11 @@ impl ResolvedStream {
     /// A stream of unknown length always starts at zero. Its first range would
     /// be discarded by `head_fits`, only to be fetched again on play.
     pub(crate) fn needs_head(&self) -> bool {
-        self.size > 0 && self.file.is_none() && self.sabr.is_none() && self.head.get().is_none()
+        self.size > 0
+            && self.file.is_none()
+            && self.sabr.is_none()
+            && self.lossless.is_none()
+            && self.head.get().is_none()
     }
 }
 
