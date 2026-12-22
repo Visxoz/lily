@@ -45,7 +45,7 @@ pub(in crate::app) fn track_item_with(
         art: Image::default(),
         number: s(number.to_string()),
         has_artist: track.artist_page().is_some(),
-        has_album: track.album_id().is_some(),
+        has_album: track.may_have_album(),
         downloaded: downloads.contains(&track.id),
         download_failed: false,
         download_error: SharedString::new(),

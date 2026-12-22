@@ -184,6 +184,13 @@ impl Track {
             .map(|(id, _)| id.as_str())
     }
 
+    /// Whether Go to album can lead anywhere: a song's album can be looked up
+    /// when its row left it out.
+    pub fn may_have_album(&self) -> bool {
+        self.album_id().is_some()
+            || !(self.video || self.upload || self.is_episode() || self.is_local())
+    }
+
     /// What deleting the uploaded song takes, as its uploads row carries it.
     pub fn upload_entity(&self) -> Option<&str> {
         (self.set_video_id.as_deref()).filter(|e| self.upload && e.starts_with(UPLOADED_SONG))
@@ -1015,6 +1022,29 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_song_may_have_an_unnamed_album() {
+        let song = Track {
+            id: "s".into(),
+            ..Default::default()
+        };
+        assert!(song.may_have_album());
+        let (mut video, mut upload, mut episode) = (song.clone(), song.clone(), song.clone());
+        video.video = true;
+        upload.upload = true;
+        episode.episode = Some(Box::default());
+        for other in [&video, &upload, &episode] {
+            assert!(!other.may_have_album());
+        }
+        let local = Track {
+            id: r"C:\Music\a.flac".into(),
+            ..Default::default()
+        };
+        assert!(!local.may_have_album());
+        video.album = Some(("MPREb_w".into(), "W".into()));
+        assert!(video.may_have_album());
+    }
 
     #[test]
     fn links_name_each_kind_and_skip_pages_without_one() {

@@ -109,27 +109,15 @@ impl App {
             }
         });
         on!(on_np_go_artist, |app| {
-            let route = app
-                .state
-                .borrow()
-                .queue
-                .current()
-                .and_then(Track::artist_route);
-            if let Some(route) = route {
-                app.ui().set_full_player(false);
-                app.navigate(route, true);
+            let track = app.state.borrow().queue.current().cloned();
+            if let Some(track) = track {
+                app.open_artist(&track);
             }
         });
         on!(on_np_go_album, |app| {
-            let id = app
-                .state
-                .borrow()
-                .queue
-                .current()
-                .and_then(|t| t.album_id().map(str::to_owned));
-            if let Some(id) = id {
-                app.ui().set_full_player(false);
-                app.navigate(Route::Album(id), true);
+            let track = app.state.borrow().queue.current().cloned();
+            if let Some(track) = track {
+                app.open_album(&track);
             }
         });
         on!(on_open_stats, |app| app.open_stats());
@@ -599,6 +587,7 @@ impl App {
         on!(api.on_spare_label, |app, id| app.song_spare_label(&id));
         on!(api.on_song_listened_label, |app, id| app
             .song_listened_label(&id));
+        on!(api.on_song_links, |app, id| app.song_links(&id));
         on!(api.on_song_action, |app, action, id| app
             .song_action(&action, &id));
         on!(api.on_folder_label, |app, kind, id| app

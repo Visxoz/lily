@@ -662,6 +662,11 @@ impl Api {
             .await
     }
 
+    /// The page of the album a song is on, for a row that didn't name it.
+    pub async fn album_of(&self, video_id: &str) -> Result<String> {
+        next::album_of(&self.query(), video_id).await
+    }
+
     /// A music video's song, by title and artists; uploads (slowed edits and
     /// the like) have none.
     pub async fn song_version(&self, video: &Track) -> Result<Option<Track>> {

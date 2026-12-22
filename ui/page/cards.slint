@@ -1,5 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, CardItem } from "../types.slint";
+import { Api, CardItem, SongLinks } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { Icon, PlayButton } from "../widgets/buttons.slint";
 import { MenuEntry, PopupMenu } from "../widgets/menu.slint";
@@ -51,6 +51,7 @@ component CardMenuEntries inherits VerticalLayout {
     in property <string> spare-label;
     in property <string> song-block-label;
     in property <string> song-listened-label;
+    in property <SongLinks> song-links;
     in property <string> pin-label;
     in property <string> folder-label;
     // shows the Listen again remove action when true
@@ -144,6 +145,20 @@ component CardMenuEntries inherits VerticalLayout {
         activated => { Api.card-action("pin", root.card.kind, root.card.id); }
     }
 
+    if root.card.kind == "song": MenuEntry {
+        text: root.song-listened-label != "" ? @tr("Go to podcast") : @tr("Go to artist");
+        icon: Icons.account;
+        enabled: root.song-links.artist;
+        activated => { Api.card-action("artist", root.card.kind, root.card.id); }
+    }
+
+    if root.card.kind == "song" && root.song-listened-label == "": MenuEntry {
+        text: @tr("Go to album");
+        icon: Icons.album;
+        enabled: root.song-links.album;
+        activated => { Api.card-action("album", root.card.kind, root.card.id); }
+    }
+
     if root.card.kind == "song" && root.song-listened-label == "": MenuEntry {
         text: @tr("View song credits");
         icon: Icons.info;
@@ -207,6 +222,7 @@ export component Card {
     property <string> spare-label;
     property <string> song-block-label;
     property <string> song-listened-label;
+    property <SongLinks> song-links;
     property <string> pin-label;
     property <string> folder-label;
 
@@ -219,6 +235,7 @@ export component Card {
             spare-label: root.spare-label;
             song-block-label: root.song-block-label;
             song-listened-label: root.song-listened-label;
+            song-links: root.song-links;
             pin-label: root.pin-label;
             folder-label: root.folder-label;
             can-hide: root.can-hide;
@@ -247,6 +264,9 @@ export component Card {
                 root.spare-label = root.card.kind == "song" ? Api.spare-label(root.card.id) : "";
                 root.song-block-label = root.card.kind == "song" ? Api.song-block-label(root.card.id) : "";
                 root.song-listened-label = root.card.kind == "song" ? Api.song-listened-label(root.card.id) : "";
+                if root.card.kind == "song" {
+                    root.song-links = Api.song-links(root.card.id);
+                }
                 root.pin-label = Api.pin-label(root.card.kind, root.card.id);
                 root.folder-label = Api.folder-label(root.card.kind, root.card.id);
                 menu.show();
@@ -351,6 +371,7 @@ export component CardListRow inherits Rectangle {
     property <string> spare-label;
     property <string> song-block-label;
     property <string> song-listened-label;
+    property <SongLinks> song-links;
     property <string> pin-label;
     property <string> folder-label;
 
@@ -360,6 +381,9 @@ export component CardListRow inherits Rectangle {
         root.spare-label = root.card.kind == "song" ? Api.spare-label(root.card.id) : "";
         root.song-block-label = root.card.kind == "song" ? Api.song-block-label(root.card.id) : "";
         root.song-listened-label = root.card.kind == "song" ? Api.song-listened-label(root.card.id) : "";
+        if root.card.kind == "song" {
+            root.song-links = Api.song-links(root.card.id);
+        }
         root.pin-label = Api.pin-label(root.card.kind, root.card.id);
         root.folder-label = Api.folder-label(root.card.kind, root.card.id);
         menu.show();
@@ -374,6 +398,7 @@ export component CardListRow inherits Rectangle {
             spare-label: root.spare-label;
             song-block-label: root.song-block-label;
             song-listened-label: root.song-listened-label;
+            song-links: root.song-links;
             pin-label: root.pin-label;
             folder-label: root.folder-label;
         }

@@ -694,6 +694,9 @@ macro_rules! mask {
     (panel_length) => {
         concat!("playlistPanelVideoRenderer(videoId,lengthText", mask!(text_plain), ")")
     };
+    (panel_byline) => {
+        concat!("playlistPanelVideoRenderer.longBylineText", mask!(text_browse))
+    };
     (library_toggle) => {
         "playlistPanelVideoRenderer.menu.menuRenderer.items.toggleMenuServiceItemRenderer(defaultIcon.iconType,isToggled,defaultServiceEndpoint.feedbackEndpoint.feedbackToken,toggledServiceEndpoint.feedbackEndpoint.feedbackToken)"
     };
@@ -1757,6 +1760,15 @@ pub const SONG_LIBRARY: &str = concat!(
     ")"
 );
 
+/// The byline naming a song's album, from `music/get_queue`.
+pub const SONG_ALBUM: &str = concat!(
+    "queueDatas.content(",
+    mask!(panel_byline),
+    ",playlistPanelVideoWrapperRenderer.primaryRenderer.",
+    mask!(panel_byline),
+    ")"
+);
+
 // Account, Replays & Player
 
 /// Current profile picture from `WEB /guide`.
@@ -1890,6 +1902,7 @@ mod tests {
             ("EDIT_PLAYLIST_RESPONSE", EDIT_PLAYLIST_RESPONSE),
             ("FEEDBACK_RESPONSE", FEEDBACK_RESPONSE),
             ("SONG_LIBRARY", SONG_LIBRARY),
+            ("SONG_ALBUM", SONG_ALBUM),
             ("GUIDE_PHOTO", GUIDE_PHOTO),
             ("ACCOUNT_MENU", ACCOUNT_MENU),
             ("SESSION_CHECK", SESSION_CHECK),

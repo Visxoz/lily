@@ -4,6 +4,7 @@ use slint::{Model, SharedString};
 
 use super::items::track_select_key;
 use crate::RowKind;
+use crate::SongLinks;
 use crate::api::{self, ArtistRef, Card, CardKind, More, Page, QueueMode, Route, Section, Track};
 use crate::app::{
     App, State,
@@ -15,7 +16,7 @@ use crate::app::{
     playback::DeferredRadio,
     state::{PageStamp, Played, Ratings, leaves_out},
 };
-use crate::i18n::{tr, trn};
+use crate::i18n::{self, tr, trn};
 use crate::settings::{self, Episodes, Settings};
 
 // Extracts tracks from a completed page's first section without cloning when uniquely owned.
@@ -1176,7 +1177,7 @@ impl App {
             "rename" if kind == "local-playlist" => self.ask_edit_local_playlist(id, true),
             "delete" if kind == "local-playlist" => self.ask_edit_local_playlist(id, false),
             "hide-listen-again" => self.hide_from_listen_again(kind, id),
-            "credits" | "versions" | "block-song" | "listened" | "spare" => {
+            "artist" | "album" | "credits" | "versions" | "block-song" | "listened" | "spare" => {
                 self.song_action(action, id);
             }
             _ => {}
@@ -1357,7 +1358,65 @@ impl App {
         find_song(&self.state.borrow(), id).cloned()
     }
 
-    /// Runs a song menu action (`credits`, `versions`, `block-song`, `spare`, `listened`) by ID.
+    /// Which of a song's pages its menu can open.
+    pub(in crate::app) fn song_links(&self, id: &str) -> SongLinks {
+        let state = self.state.borrow();
+        find_song(&state, id).map_or_else(SongLinks::default, |track| SongLinks {
+            artist: track.artist_page().is_some(),
+            album: track.may_have_album(),
+        })
+    }
+
+    /// Opens an episode's show, or else the song's artist.
+    pub(in crate::app) fn open_artist(self: &Rc<Self>, track: &Track) {
+        if let Some(route) = track.artist_route() {
+            self.ui().set_full_player(false);
+            self.navigate(route, true);
+        }
+    }
+
+    /// Opens the song's album. Cards and some rows don't name it, so then it's
+    /// looked up on the click.
+    pub(in crate::app) fn open_album(self: &Rc<Self>, track: &Track) {
+        if let Some(id) = track.album_id() {
+            self.ui().set_full_player(false);
+            self.navigate(Route::Album(id.to_owned()), true);
+            return;
+        }
+        if !track.may_have_album() {
+            return;
+        }
+        // The page generation won't do, as it moves when a page redraws in place.
+        let place = |app: &Self| {
+            let state = app.state.borrow();
+            (
+                state.route.clone(),
+                state.back.len(),
+                state.account,
+                app.ui().get_full_player(),
+            )
+        };
+        let start = place(self);
+        let (api, id) = (self.api.clone(), track.id.clone());
+        self.spawn(
+            async move { api.album_of(&id).await },
+            move |app, result| {
+                // Not over wherever they've gone since.
+                if place(app) != start {
+                    return;
+                }
+                match result {
+                    Ok(id) => {
+                        app.ui().set_full_player(false);
+                        app.navigate(Route::Album(id), true);
+                    }
+                    Err(e) => app.toast(i18n::text(&e)),
+                }
+            },
+        );
+    }
+
+    /// Runs a song menu action by ID, as `apply_song_action` lists them.
     pub(in crate::app) fn song_action(self: &Rc<Self>, action: &str, id: &str) {
         if id.is_empty() {
             return;
@@ -1369,6 +1428,8 @@ impl App {
 
     fn apply_song_action(self: &Rc<Self>, action: &str, track: Track) {
         match action {
+            "artist" => self.open_artist(&track),
+            "album" => self.open_album(&track),
             "credits" if !track.is_local() && !track.is_episode() && !track.upload => {
                 self.open_credits(track);
             }
@@ -1788,17 +1849,6 @@ impl App {
             "remove-failed-download" => self.remove_failed_download(&track.id),
             "clear-download-failure" => self.clear_download_failure(&track.id),
             "remove-saved" => self.remove_saved(track.id),
-            // An episode's show, in place of an artist.
-            "artist" => {
-                if let Some(route) = track.artist_route() {
-                    self.navigate(route, true);
-                }
-            }
-            "album" => {
-                if let Some(id) = track.album_id() {
-                    self.navigate(Route::Album(id.to_owned()), true);
-                }
-            }
             "copy-link" if !track.is_local() => self.copy_link(api::link("song", &track.id)),
             "remove-from-playlist" => {
                 let local_id = match &self.state.borrow().route {
@@ -1815,7 +1865,7 @@ impl App {
             "delete-upload" if section == 0 => self.ask_delete_upload(Some(track)),
             "block" => self.toggle_block(track.artists.into_iter().next()),
             "select" => self.track_select(section, index, false),
-            "block-song" | "credits" | "versions" | "listened" | "spare" => {
+            "artist" | "album" | "block-song" | "credits" | "versions" | "listened" | "spare" => {
                 self.apply_song_action(action, track);
             }
             "match-local" => self.open_local_match(track),

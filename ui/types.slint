@@ -101,6 +101,12 @@ export struct QueueItem {
     rating: int,
 }
 
+/// Whether Go to artist and Go to album lead anywhere for a song.
+export struct SongLinks {
+    artist: bool,
+    album: bool,
+}
+
 /// A song, playlist or artist on the side panel's Related tab; a shelf's first
 /// row carries the shelf's title.
 export struct RelatedItem {
@@ -263,6 +269,8 @@ export global Api {
     callback track-spare-label(section: int, index: int) -> string;
     callback spare-label(id: string) -> string;
     callback song-listened-label(id: string) -> string;
+    /// Which of a song's pages its menu can open, for songs not on a track row.
+    callback song-links(id: string) -> SongLinks;
     callback song-action(action: string, id: string);
     callback folder-label(kind: string, id: string) -> string;
     callback scroll-letter(fraction: float) -> string;

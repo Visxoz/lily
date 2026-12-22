@@ -15,6 +15,7 @@ use crate::api::{
     },
     video_id,
 };
+use crate::i18n::tr_noop;
 
 /// The player's params for a radio.
 const RADIO: &str = "wAEB8gECeAE%3D";
@@ -76,6 +77,20 @@ pub(super) async fn lyrics_and_length(q: &Query, id: &str) -> Result<Details> {
     let id = video_id(id)?;
     let q = q.clone().field_mask(masks::LYRICS_NEXT_WITH_LENGTH);
     ask(&q, json!({ "videoId": id })).await?.details(id)
+}
+
+/// The page of the album a song is on, off the byline YouTube's queue gives it.
+pub(super) async fn album_of(q: &Query, id: &str) -> Result<String> {
+    let body = json!({ "videoIds": [video_id(id)?] });
+    let q = q.clone().without_visitor().field_mask(masks::SONG_ALBUM);
+    let json = q.post("music/get_queue", body).await.map_err(err)?;
+    queued_album(&json).ok_or_else(|| tr_noop!("YouTube has no album for this song.").into())
+}
+
+fn queued_album(json: &str) -> Option<String> {
+    let queued: Queued = serde_json::from_str(json).ok()?;
+    let song = queued.queue_datas.into_iter().next()?.content.song()?;
+    song.long_byline_text.album().map(|(id, _)| id)
 }
 
 /// The Lyrics and Related tabs' browse IDs, each `None` when greyed out or missing.
@@ -184,6 +199,19 @@ struct Queue {
 #[serde(default, rename_all = "camelCase")]
 struct QueueContent {
     playlist_panel_renderer: Sections,
+}
+
+/// `music/get_queue`'s answer.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Queued {
+    queue_datas: Vec<QueuedSong>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct QueuedSong {
+    content: PanelItem,
 }
 
 #[derive(Deserialize, Default)]
@@ -490,6 +518,19 @@ mod tests {
         assert!(episode.is_episode() && !episode.video);
         assert_eq!(episode.show(), Some("PLquiet"));
         assert_eq!(episode.artist_names(), "Quiet Hours");
+    }
+
+    #[test]
+    fn finds_the_album_a_row_left_out() {
+        let queued = |content: &str| format!(r#"{{"queueDatas":[{{"content":{content}}}]}}"#);
+        let song = item("yjDMUQPpJk4", SONG, SONG_BYLINE);
+        assert_eq!(queued_album(&queued(&song)).as_deref(), Some("MPREb_1"));
+        let wrapped =
+            format!(r#"{{"playlistPanelVideoWrapperRenderer":{{"primaryRenderer":{song}}}}}"#);
+        assert_eq!(queued_album(&queued(&wrapped)).as_deref(), Some("MPREb_1"));
+        let video = item("y6120QOlsfU", VIDEO, VIDEO_BYLINE);
+        assert_eq!(queued_album(&queued(&video)), None);
+        assert_eq!(queued_album(r#"{"queueDatas":[]}"#), None);
     }
 
     #[test]

@@ -470,7 +470,8 @@ export component TrackRow inherits Rectangle {
                 max-width: self.preferred-width;
                 text: root.track.album;
                 font-size: 14px;
-                enabled: !PageSelection.active && root.track.has-album;
+                // Without a name there's nothing to click; the menu looks the album up.
+                enabled: !PageSelection.active && root.track.has-album && root.track.album != "";
                 clicked => { Api.track-action("album", root.section, root.index); }
                 right-clicked(x, y) => { root.open-menu(x, y); }
             }
