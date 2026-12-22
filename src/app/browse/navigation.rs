@@ -1114,6 +1114,8 @@ impl App {
         match (rows_shown, result) {
             (true, Ok(page)) => {
                 self.ui().global::<ApiGlobal>().set_history_shown(true);
+                // Saved rows are picked by song, these by play.
+                self.clear_page_selection();
                 self.prepare_reshow();
                 self.show_loaded(page);
             }
