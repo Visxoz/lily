@@ -3,12 +3,13 @@
 
 use std::{
     io::{self, Read},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::{Buf, Bytes};
-use reqwest::{Url, redirect};
+use reqwest::{Url, dns, redirect};
 
 use crate::i18n::{tr, tr_noop};
 
@@ -496,6 +497,183 @@ pub fn beat_model_client() -> &'static reqwest::Client {
             .build()
             .expect("beat model HTTP client builds")
     })
+}
+
+/// Names only private networks or nothing resolve under.
+const PRIVATE_SUFFIXES: &[&str] = &[
+    "local",
+    "localhost",
+    "internal",
+    "lan",
+    "home",
+    "home.arpa",
+    "intranet",
+    "corp",
+    "test",
+    "invalid",
+    "example",
+    "onion",
+];
+/// Hosts of Lily's own and Google's that no lossless stream comes from,
+/// besides the lists above.
+const NEVER_LOSSLESS: &[&str] = &[
+    "google.com",
+    "googleapis.com",
+    "github.com",
+    "githubusercontent.com",
+    "audioscrobbler.com",
+    "last.fm",
+    "listenbrainz.org",
+];
+
+/// Two or more labels of a-z, 0-9 and inner hyphens under a letters-only TLD,
+/// which rules out an IP address in any form and a trailing dot.
+fn is_public_name(host: &str) -> bool {
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    host.len() <= 253
+        && host.rsplit_once('.').is_some_and(|(_, tld)| {
+            tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase())
+        })
+        && host.split('.').all(label)
+        && !host_within(host, PRIVATE_SUFFIXES)
+}
+
+/// A lossless stream's URL, on whatever storage Monochrome uses: a public name
+/// only, none of Lily's own hosts or Google's. `lossless_client` checks where
+/// it leads.
+pub fn is_lossless_stream(url: &Url) -> bool {
+    plain_https_host(url).is_some_and(is_public_name)
+        && !within(url, ALLOWED_DOMAINS)
+        && !within(url, NEVER_LOSSLESS)
+        && ![
+            MOTION_HOSTS,
+            LYRICS_HOSTS,
+            TRANSLATE_HOSTS,
+            SPONSORBLOCK_HOSTS,
+        ]
+        .iter()
+        .any(|hosts| on_host(url, hosts))
+}
+
+/// Reachable on the internet at large: not loopback, private, shared,
+/// link-local, multicast, reserved or for documentation, nor IPv6 that carries
+/// such an IPv4 address.
+fn is_public(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V4(ip) => ip.octets(),
+        IpAddr::V6(ip) => {
+            let bytes = ip.octets();
+            let embedded = [bytes[12], bytes[13], bytes[14], bytes[15]];
+            match ip.segments() {
+                // Compatible and mapped forms, `::` and `::1` among them, and
+                // well-known NAT64, which an IPv6-only network makes.
+                [0, 0, 0, 0, 0, 0 | 0xffff, ..] | [0x64, 0xff9b, 0, 0, 0, 0, ..] => embedded,
+                // 6to4 carries its IPv4 address straight after the prefix.
+                [0x2002, ..] => [bytes[2], bytes[3], bytes[4], bytes[5]],
+                // Teredo hides its IPv4 address; the other is for documentation.
+                [0x2001, 0 | 0xdb8, ..] => return false,
+                // Only global unicast.
+                [first, ..] => return first & 0xe000 == 0x2000,
+            }
+        }
+    };
+    !matches!(
+        ip,
+        [0 | 10 | 127 | 224..=255, ..]
+            | [100, 64..=127, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [192, 168, ..]
+            | [192, 0, 0 | 2, _]
+            | [198, 18..=19, ..]
+            | [198, 51, 100, _]
+            | [203, 0, 113, _]
+    )
+}
+
+/// A name that resolved off the public internet.
+#[derive(Debug)]
+struct NotPublic;
+
+impl std::fmt::Display for NotPublic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the address is not on the public internet")
+    }
+}
+
+impl std::error::Error for NotPublic {}
+
+/// Gives a connection public addresses only, so a name a third party hands out
+/// can't aim Lily at the user's own network, however it resolves the next time.
+/// The user's own proxy may be anywhere, and is asked for names through
+/// `socks5://` only once they're resolved here.
+struct PublicOnly;
+
+impl dns::Resolve for PublicOnly {
+    fn resolve(&self, name: dns::Name) -> dns::Resolving {
+        Box::pin(public_addresses(name))
+    }
+}
+
+async fn public_addresses(
+    name: dns::Name,
+) -> Result<dns::Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    let lookup = tokio::net::lookup_host((name.as_str(), 0_u16));
+    let found = tokio::time::timeout(Duration::from_secs(2), lookup).await??;
+    let addresses: Vec<SocketAddr> = found.collect();
+    let proxy = PROXY.get().and_then(Option::as_ref);
+    let is_proxy = proxy.is_some_and(|(url, _)| url.host_str() == Some(name.as_str()));
+    if !is_proxy && !addresses.iter().all(|address| is_public(address.ip())) {
+        return Err(NotPublic.into());
+    }
+    Ok(Box::new(addresses.into_iter()))
+}
+
+/// For Monochrome and the audio it points at. Redirects are off, and it
+/// connects only to public addresses.
+pub fn lossless_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        site_builder(
+            concat!("Lily/", env!("CARGO_PKG_VERSION")),
+            Duration::from_secs(10),
+            Duration::from_secs(15),
+        )
+        // The audio's ranges are the file's own bytes.
+        .no_gzip()
+        .redirect(redirect::Policy::none())
+        .dns_resolver(Arc::new(PublicOnly))
+        .build()
+        .expect("HTTP client builds")
+    })
+}
+
+/// Whether `error` is `lossless_client` refusing where a name leads.
+pub fn is_not_public(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(error) = source {
+        if error.is::<NotPublic>() {
+            return true;
+        }
+        source = error.source();
+    }
+    false
+}
+
+/// Whether `response` came from a public address, which Windows' own proxy
+/// setting can hide; the user's proxy in Lily is the only address seen.
+pub fn came_from_public(response: &reqwest::Response) -> bool {
+    proxy_in_use().is_some()
+        || response
+            .remote_addr()
+            .is_some_and(|address| is_public(address.ip()))
 }
 
 /// A busy answer without `Retry-After` seconds holds its host this long.
@@ -1696,6 +1874,145 @@ mod tests {
         assert!(send_to_host(client.get(&url)).await.is_ok());
         assert!(send_to_host(client.get(&url)).await.is_err());
         server.await.unwrap();
+    }
+
+    #[test]
+    fn takes_lossless_audio_only_from_a_public_name() {
+        let lossless = |url: &str| Url::parse(url).is_ok_and(|url| is_lossless_stream(&url));
+        for url in [
+            "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/a.flac?X-Amz-Signature=abc",
+            "https://tracks.monochrome.st/a.flac",
+            "https://monochrome.st/a.flac",
+            "https://CDN.Example-Host.com/a.flac",
+            "https://a.b.c.d.example.org:443/a.flac",
+            // Where it leads is for the client's resolver to refuse.
+            "https://127.0.0.1.nip.io/",
+        ] {
+            assert!(lossless(url), "{url}");
+        }
+        let long = format!("https://{}com/", "a.".repeat(126));
+        for url in [
+            "https://2130706433/",
+            "https://0x7f.1/",
+            "https://0177.0.0.1/",
+            "https://127.1/",
+            "https://[::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://127.0.0.1/",
+            "https://192.168.1.1/a.flac",
+            "https://router.local/",
+            "https://localhost/",
+            "https://LOCALHOST./",
+            "https://a.localhost/",
+            "https://foo/",
+            "https://nas.home.arpa/",
+            "https://printer.lan/",
+            "https://db.internal/",
+            "https://x.corp/",
+            "https://x.home/",
+            "https://x.intranet/",
+            "https://x.test/",
+            "https://x.invalid/",
+            "https://x.example/",
+            "https://abc.onion/",
+            "https://cdn.example.com./a.flac",
+            "https://a..com/",
+            "https://-a.com/",
+            "https://a-.com/",
+            "https://a_b.com/",
+            "https://xn--e1afmkfd.xn--p1ai/",
+            "https://user@cdn.example.com/",
+            "https://user:pass@cdn.example.com/",
+            "https://cdn.example.com:8443/",
+            "http://cdn.example.com/a.flac",
+            "ftp://cdn.example.com/a.flac",
+            "wss://cdn.example.com/",
+            "https://rr1---sn-abc.googlevideo.com/videoplayback",
+            "https://music.youtube.com/",
+            "https://youtube.com/",
+            "https://i.ytimg.com/a.jpg",
+            "https://accounts.google.com/",
+            "https://lrclib.net/a",
+            "https://api.github.com/a",
+            "https://%6c%6f%63%61%6c%68%6f%73%74/",
+            "https://127\u{3002}0\u{3002}0\u{3002}1/",
+            long.as_str(),
+        ] {
+            assert!(!lossless(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn refuses_addresses_off_the_internet_at_large() {
+        for ip in [
+            "104.16.123.96",
+            "8.8.8.8",
+            "1.1.1.1",
+            "172.15.255.255",
+            "172.32.0.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "192.169.0.1",
+            "2606:4700::6810:7b60",
+            "2001:4860:4860::8888",
+            "64:ff9b::808:808",
+            "::ffff:8.8.8.8",
+            "2002:808:808::1",
+        ] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "127.0.0.1",
+            "127.255.255.254",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "224.0.0.251",
+            "239.255.255.250",
+            "255.255.255.255",
+            "240.0.0.1",
+            "198.18.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "192.0.0.1",
+            "::",
+            "::1",
+            "fe80::1",
+            "fec0::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "ff02::fb",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.0.1",
+            "::127.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::a00:1",
+            "2002:c0a8:101::1",
+            "2001:0:4136:e378::1",
+            "2001:db8::1",
+            "100::1",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn never_connects_where_a_name_leads_home() {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(Arc::new(PublicOnly))
+            .build()
+            .unwrap();
+        let refused = client.get("https://localhost/").send().await.unwrap_err();
+        assert!(is_not_public(&refused), "{refused:?}");
     }
 
     #[test]
