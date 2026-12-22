@@ -1,6 +1,5 @@
-//! A site's Cloudflare check, which passes only a real browser: run in a
-//! WebView2 a pixel in size on the main window. It passes by itself or fails,
-//! unless its site lets one wanting a click show on a card.
+//! A site's Cloudflare check, which passes only a real browser: run in a WebView2
+//! a pixel in size, unless its site lets one wanting a click show on a card.
 
 use std::{
     cell::Cell,
@@ -99,10 +98,8 @@ const FIELD_READER: &str = "if (window === top) {
     window.ipc.postMessage(JSON.stringify({ type: 'turnstile-token', token }));
   }, 400);
 }";
-/// Where the box sits, in the page's pixels, and how many of the screen's each
-/// is; `null` if something else covers it. Where the page can see Cloudflare's
-/// frame it must be Cloudflare's; in a closed shadow root only its host shows,
-/// drawn in to the box's own size.
+/// Where the box sits, in the page's pixels, or `null` if it's covered. In a
+/// closed shadow root only its host shows, so that's drawn in to the box's size.
 const FIND_BOX: &str = "(() => {
   const box = document.querySelector('#w, .cf-turnstile');
   const frame = box?.querySelector('iframe');
@@ -183,9 +180,8 @@ struct Message<'a> {
 }
 
 impl Check {
-    /// `done` gets the answer after the event that brought it, so it may drop
-    /// the check. `None` while the site's old web data is still being deleted,
-    /// or once `may_run` says no, as making a WebView2 lets other events in.
+    /// `None` while the site's old web data is being deleted, or once `may_run`
+    /// says no, as making a WebView2 lets other events in.
     pub fn start(
         ui: &AppWindow,
         site: &'static Site,

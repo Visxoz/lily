@@ -397,9 +397,8 @@ impl App {
         self.lossless_failed(outcome, true)
     }
 
-    /// Notes the failure, so the song isn't asked for again for a while, and
-    /// carries on from YouTube's stream. False when it isn't playing a Lossless
-    /// file; `counts` is false for a wait the user's own seek began.
+    /// Notes the failure and carries on from YouTube's stream. False when no Lossless
+    /// file plays; `counts` is false for a wait the user's own seek began.
     pub(super) fn lossless_failed(self: &Rc<Self>, outcome: Outcome, counts: bool) -> bool {
         let id = {
             let mut state = self.state.borrow_mut();
@@ -458,8 +457,7 @@ impl App {
     /// counted twice; paused, it waits for Play.
     pub(super) fn restart_current(self: &Rc<Self>) {
         let position = self.position();
-        let paused = self.player.is_paused();
-        let (generation, carries) = {
+        {
             let mut state = self.state.borrow_mut();
             let Some(id) = state.queue.current().map(|t| t.id.clone()) else {
                 return;
@@ -473,22 +471,13 @@ impl App {
             } else {
                 position
             };
-            let generation = playback.generation;
-            let carries = playback.started || playback.play_recorded == Some(generation);
-            if paused {
-                playback.reopen_try(&id, position);
-            } else if playback.started {
-                playback.resume = Some((id, position));
-            }
-            (generation, carries)
-        };
-        if paused {
-            self.stop();
-            return;
+            // As after a drop, so with the internet gone too the song waits for it.
+            playback.reopen_try(&id, position);
         }
-        self.start_current();
-        if carries {
-            self.carry_play(generation);
+        if self.player.is_paused() {
+            self.stop();
+        } else {
+            self.start_current();
         }
     }
 

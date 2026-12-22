@@ -545,9 +545,8 @@ fn is_public_name(host: &str) -> bool {
         && !host_within(host, PRIVATE_SUFFIXES)
 }
 
-/// A lossless stream's URL, on whatever storage Monochrome uses: a public name
-/// only, none of Lily's own hosts or Google's. `lossless_client` checks where
-/// it leads.
+/// A lossless stream's URL, on whatever storage Monochrome uses: a public name,
+/// none of Lily's own hosts or Google's. `lossless_client` checks where it leads.
 pub fn is_lossless_stream(url: &Url) -> bool {
     plain_https_host(url).is_some_and(is_public_name)
         && !within(url, ALLOWED_DOMAINS)
@@ -562,9 +561,8 @@ pub fn is_lossless_stream(url: &Url) -> bool {
         .any(|hosts| on_host(url, hosts))
 }
 
-/// Reachable on the internet at large: not loopback, private, shared,
-/// link-local, multicast, reserved or for documentation, nor IPv6 that carries
-/// such an IPv4 address.
+/// Reachable on the internet at large, so nothing private or reserved, nor IPv6
+/// that carries such an IPv4 address.
 fn is_public(ip: IpAddr) -> bool {
     let ip = match ip {
         IpAddr::V4(ip) => ip.octets(),
@@ -610,10 +608,8 @@ impl std::fmt::Display for NotPublic {
 
 impl std::error::Error for NotPublic {}
 
-/// Gives a connection public addresses only, so a name a third party hands out
-/// can't aim Lily at the user's own network, however it resolves the next time.
-/// The user's own proxy may be anywhere, and is asked for names through
-/// `socks5://` only once they're resolved here.
+/// Public addresses only, so a name a third party hands out can't aim Lily at
+/// the user's own network. The user's own proxy may be anywhere.
 struct PublicOnly;
 
 impl dns::Resolve for PublicOnly {

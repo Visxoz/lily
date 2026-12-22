@@ -1,5 +1,4 @@
-//! Monochrome's lossless copies, asked only with Lossless on. It's sent a
-//! song's title and first artist, its own catalogue ID and its session, never
+//! Monochrome's lossless copies, asked only with Lossless on and never sent
 //! anything of YouTube's or the account's. Any doubt leaves YouTube's stream.
 
 use std::{
@@ -119,9 +118,8 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// How long the song isn't asked again: a while for one Monochrome lacks,
-    /// the run for a file not to trust, minutes for one that broke off, so it
-    /// isn't retried in a loop.
+    /// How long the song isn't asked again: the run for a file not to trust,
+    /// minutes for one that broke off, so it isn't retried in a loop.
     fn miss_lasts(self) -> Option<Duration> {
         let minutes = match self {
             Self::NoMatch | Self::Unavailable => 30,
@@ -165,7 +163,8 @@ impl Outcome {
     }
 }
 
-/// What stops a lookup: the outcome to show, or none once Lossless is off.
+/// What stops a lookup: the outcome to note, or none for a miss already noted
+/// or once Lossless is off.
 struct Stop(Option<Outcome>);
 
 impl From<Outcome> for Stop {
@@ -249,9 +248,8 @@ fn call<T>(hook: &Hook<T>, with: T) {
     }
 }
 
-/// Set from the setting, so nothing here reaches Monochrome while it's off;
-/// off also ends a check under way and drops the session and the check's web
-/// data, at launch too, should the last run have ended part way.
+/// Off, nothing here reaches Monochrome, and the session and web data go, at
+/// launch too, should the last run have ended part way.
 pub fn allow(on: bool) {
     let was = ALLOWED.swap(on, Ordering::Relaxed);
     if on {
@@ -291,9 +289,8 @@ pub fn pass() -> &'static SitePass {
     &PASS
 }
 
-/// Told when streams kept ahead are stale: `false` as a session lands, so
-/// songs readied without one can be asked again, `true` as a rest begins, so
-/// only lossless ones, from a host in trouble, are let go.
+/// Told when streams kept ahead are stale: `true` as a rest begins, for only the
+/// lossless ones, or `false` as a session lands, so songs can be asked again.
 pub fn when_streams_stale(action: impl Fn(bool) + Send + Sync + 'static) {
     *lock(&STREAMS_STALE) = Some(Arc::new(action));
 }
@@ -321,9 +318,8 @@ fn reset() {
     *lock(&RESTING_UNTIL) = None;
 }
 
-/// Why a song plays from YouTube, resting Monochrome if it says to; `true`
-/// when a live miss was kept over it. `counts` is `false` for a failure the
-/// user's own seek brought on, so it never adds to the streak.
+/// Why a song plays from YouTube; `true` when a live miss was kept over it.
+/// `counts` is `false` for a failure the user's own seek brought on.
 pub fn note(outcome: Outcome, id: &str, counts: bool) -> bool {
     let now = Instant::now();
     let lasts = outcome.miss_lasts();
@@ -414,8 +410,7 @@ fn resting() -> Option<Duration> {
 }
 
 /// Times a lookup from its first request, so a check under way isn't
-/// Monochrome being slow. Dropped part way, it says only that it was slow, if
-/// it was.
+/// Monochrome being slow.
 struct Asked {
     at: Instant,
     answered: bool,
@@ -448,7 +443,7 @@ pub async fn stream(track: &Track) -> Option<Found> {
     }
     let (found, outcome) = match tokio::time::timeout(DEADLINE, look_up(track)).await {
         Ok(Ok(found)) => (Some(found), Outcome::Lossless),
-        // Turned off part way, which says nothing of Monochrome.
+        // Says nothing new of Monochrome.
         Ok(Err(Stop(None))) => return None,
         Ok(Err(Stop(Some(outcome)))) => (None, outcome),
         Err(_) => (None, Outcome::TimedOut),
@@ -476,7 +471,8 @@ async fn look_up(track: &Track) -> Result<Found, Stop> {
     };
     let known = lock(&LOOKUPS).peek(&track.id).cloned().unwrap_or_default();
     if known.misses(Instant::now()) {
-        return Err(Stop(known.outcome));
+        // Noted when it failed; again would rest Monochrome for nothing new.
+        return Err(Stop(None));
     }
     // Before searching, so no title goes out while no session can be had.
     let mut held = session().await?;
@@ -765,9 +761,8 @@ fn plain_id(value: &Value) -> Option<String> {
     ((1..=64).contains(&id.len()) && id.bytes().all(plain)).then_some(id)
 }
 
-/// The same recording or none: the same title to its last bracket and dash, a
-/// shared artist, within 3 s and marked as explicit as the song is; the
-/// nearest length of those.
+/// The same recording or none, so the title matches to its last bracket and
+/// dash; of those, the nearest length.
 fn pick<'a>(track: &Track, rows: &'a [Candidate]) -> Option<&'a str> {
     let length = f64::from(track.duration?);
     let same: Vec<&Candidate> = rows
@@ -789,9 +784,8 @@ fn pick<'a>(track: &Track, rows: &'a [Candidate]) -> Option<&'a str> {
         .map(|(row, _)| row.id.as_str())
 }
 
-/// The stream's address, resolved against the API and held to the public-host
-/// rule, and when its link runs out, trusted no further than a YouTube stream
-/// is kept; one ending within minutes is no use.
+/// The stream's address, held to the public-host rule, and when it runs out,
+/// trusted no further than a YouTube stream is kept.
 fn link(answer: &[u8], now: SystemTime) -> Result<(Url, Option<SystemTime>), Outcome> {
     const SOON: Duration = Duration::from_secs(3 * 60);
     const LONGEST: Duration = Duration::from_secs(3 * 60 * 60);
@@ -886,9 +880,8 @@ fn whole_length(content_range: Option<&str>) -> Option<u64> {
         .then_some(total)
 }
 
-/// The engine reads by range, so only a 206 with its length will play; a miss
-/// for a file that isn't FLAC, one the engine couldn't play, one of another
-/// recording's length or whose size doesn't fit it.
+/// Reads the file's header, as the engine would. It reads by range, so only a
+/// 206 with its length will play.
 async fn probe(url: Url, expiry: Option<SystemTime>, duration: f64) -> Result<Found, Stop> {
     if !allowed() {
         return Err(Stop(None));
