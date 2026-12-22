@@ -33,7 +33,7 @@ pub use innertube::{ContentLocale, prune_cookies};
 pub use library::{PlaylistOption, Rating, SongLibrary};
 pub use lyrics::{Lyrics, with_known_duration};
 pub use model::*;
-pub use pages::{Chapter, Credit, Markers, Replays, chapter_at, no_results};
+pub use pages::{Chapter, Credit, Markers, NO_PLAYS, Replays, chapter_at, no_results};
 pub use parse::locale::AlbumType;
 pub(crate) use upload_file::{check_upload_size, check_upload_type};
 

@@ -981,12 +981,15 @@ impl Api {
     }
 }
 
+/// What an empty history says.
+pub const NO_PLAYS: &str = tr_noop!("Songs you play will show up here.");
+
 /// The account's history, newest first, so other devices' plays show too.
 // shortcut: the first page only; follow its continuation if people scroll past it.
 async fn history(q: &Query) -> Result<Page> {
     let tracks = library::history(q).await?;
     let Some(section) = track_section("", tracks, QueueMode::Section) else {
-        return Err(tr_noop!("Songs you play will show up here.").into());
+        return Err(NO_PLAYS.into());
     };
     Ok(Page {
         header: Some(Header {

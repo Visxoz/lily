@@ -351,6 +351,7 @@ fn key(route: &Route) -> Option<(&str, &str)> {
         Route::LibraryArtists => Some(("library_artists", "")),
         Route::LibrarySongs => Some(("library_songs", "")),
         Route::LibraryPodcasts => Some(("library_podcasts", "")),
+        Route::History => Some(("history", "")),
         _ => None,
     }
 }
@@ -1061,13 +1062,13 @@ mod tests {
             Route::LibraryArtists,
             Route::LibrarySongs,
             Route::LibraryPodcasts,
+            Route::History,
         ] {
             assert!(keeps_page(&kept), "{kept:?} should be kept on disk");
         }
         for skipped in [
             Route::Home,
             Route::Library,
-            Route::History,
             Route::Downloads,
             Route::Uploads(UploadList::Songs),
             Route::Album(format!("{UPLOADED_ALBUM}x")),

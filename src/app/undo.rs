@@ -352,7 +352,9 @@ impl App {
     /// What follows once YouTube took the edit, or will never hear of it again.
     fn edit_settled(&self, edit: &Edit) {
         match edit {
-            Edit::History(_) | Edit::Queue(_) | Edit::HideListenAgain(_) => {}
+            Edit::Queue(_) | Edit::HideListenAgain(_) => {}
+            // Or a copy fetched before would bring the play back.
+            Edit::History(_) => self.forget_page(&Route::History),
             Edit::Songs(_) => {
                 self.forget_page(&Route::Library);
                 self.forget_page(&Route::LibraryPlaylists);

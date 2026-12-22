@@ -1326,6 +1326,7 @@ impl App {
             if let Some(app) = weak.upgrade() {
                 app.check_for_update();
                 app.renew_sign_in_when_due();
+                app.warm_history();
             }
         });
         let weak = Rc::downgrade(self);

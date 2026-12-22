@@ -126,6 +126,15 @@ fn history_cache_valid(
         && now.saturating_duration_since(cached.fetched_at) < HISTORY_CACHE_TTL
 }
 
+/// Whether the disk already has `latest`'s plays, saved with `kept` and not dropped by an edit.
+fn history_saved(kept: &HistoryCache, latest: &HistoryCache) -> bool {
+    kept.edits == latest.edits
+        && settings::kept_alike(
+            (&kept.page.header, &kept.page.sections),
+            (&latest.page.header, &latest.page.sections),
+        )
+}
+
 /// Whether a background refresh drains every batch instead of stopping at the first screenful;
 /// `wanted` is `wants_local_order`'s answer for `route`.
 fn should_complete_refresh(route: &Route, page: &Page, was_whole: bool, wanted: bool) -> bool {
@@ -588,7 +597,9 @@ impl App {
             if app.state.borrow().page_generation != generation {
                 return;
             }
-            if settings::keeps_page(&route) {
+            if route == Route::History && !reload {
+                app.load_kept_history(generation);
+            } else if settings::keeps_page(&route) {
                 app.load_kept_page(route, signed_in, generation);
             } else {
                 app.fetch_page(route, signed_in, generation, reload);
@@ -1048,6 +1059,82 @@ impl App {
         self.spawn(load, move |app, kept| shown(app, kept.ok().flatten()));
     }
 
+    /// Shows last visit's plays at once, and YouTube's list in their place once it answers.
+    fn load_kept_history(self: &Rc<Self>, generation: u64) {
+        let (account, (hl, gl)) = {
+            let state = self.state.borrow();
+            (state.account, state.settings.effective_locale())
+        };
+        let load = self.rt.spawn_blocking(move || {
+            settings::load_page_with_age(&Route::History, &hl, gl.as_deref())
+        });
+        self.spawn(load, move |app, kept| {
+            let ours = {
+                let state = app.state.borrow();
+                if state.page_generation != generation {
+                    return;
+                }
+                state.account == account
+            };
+            let last = (kept.ok().flatten())
+                .filter(|_| ours)
+                .map(|(page, _)| Rc::new(page));
+            if let Some(page) = &last {
+                // Saved rows lack the tokens that removing a play takes.
+                app.ui().global::<ApiGlobal>().set_history_shown(false);
+                app.show_loaded(Rc::clone(page));
+            }
+            app.fetch_page_shared(Route::History, true, false, move |app, result| {
+                app.history_answered(generation, last, result);
+            });
+        });
+    }
+
+    /// YouTube's History for the visit `opened`, which may be showing its `last` plays meanwhile.
+    fn history_answered(
+        self: &Rc<Self>,
+        opened: u64,
+        last: Option<Rc<Page>>,
+        result: api::Result<Rc<Page>>,
+    ) {
+        let generation = {
+            let state = self.state.borrow();
+            // Not the page generation, which moves when the plays redraw in place.
+            if state.history_shown != Some((opened, true)) {
+                return;
+            }
+            state.page_generation
+        };
+        match (last, result) {
+            (Some(last), Ok(page)) => {
+                self.ui().global::<ApiGlobal>().set_history_shown(true);
+                let alike = settings::kept_alike(
+                    (&last.header, &last.sections),
+                    (&page.header, &page.sections),
+                );
+                if alike {
+                    self.state.borrow_mut().page = page;
+                } else {
+                    self.prepare_reshow();
+                    self.show_loaded(page);
+                }
+            }
+            (Some(_), Err(e)) if e != api::NO_PLAYS => log::warn!("could not refresh History: {e}"),
+            (_, result) => self.page_loaded_rc(generation, result),
+        }
+    }
+
+    /// Fetched behind Home after launch, so History's first visit opens on YouTube's list.
+    pub(in crate::app) fn warm_history(self: &Rc<Self>) {
+        let wanted = {
+            let state = self.state.borrow();
+            state.account_history() && state.history_cache.is_none()
+        };
+        if wanted && !self.skips_prefetch() {
+            self.fetch_page_shared(Route::History, true, false, |_, _| {});
+        }
+    }
+
     /// Short-lived cached History page when unedited and within its 60 s window.
     fn cached_history(&self) -> Option<Rc<Page>> {
         let pending_undo = self.undo_touches(&Route::History);
@@ -1170,15 +1257,12 @@ impl App {
                         } else {
                             if same_account && unedited {
                                 if route == Route::History {
-                                    let mut state = app.state.borrow_mut();
-                                    if state.history_plays == plays {
-                                        state.history_cache = Some(HistoryCache {
-                                            page: Rc::clone(&rc),
-                                            plays,
-                                            edits: edits.unwrap_or(0),
-                                            fetched_at: Instant::now(),
-                                        });
-                                    }
+                                    app.keep_history(HistoryCache {
+                                        page: Rc::clone(&rc),
+                                        plays,
+                                        edits: edits.unwrap_or(0),
+                                        fetched_at: Instant::now(),
+                                    });
                                 } else {
                                     app.cache_page(route.clone(), Rc::clone(&rc));
                                     if route == Route::Home && !signed_in && rc.more.is_none() {
@@ -1189,7 +1273,16 @@ impl App {
                             Ok(rc)
                         }
                     }
-                    Err(e) => Err(e),
+                    Err(e) => {
+                        // Emptied, so its copies would bring the old plays back.
+                        if route == Route::History
+                            && e == api::NO_PLAYS
+                            && app.state.borrow().account == account
+                        {
+                            app.forget_page(&route);
+                        }
+                        Err(e)
+                    }
                 };
                 for waiter in waiters {
                     waiter(app, outcome.clone());
@@ -1243,10 +1336,11 @@ impl App {
         match result {
             Ok(page) => self.show_loaded(page),
             Err(e) => {
-                let empty = matches!(
-                    &self.state.borrow().route,
-                    Route::Search(query, _) if e == api::no_results(query)
-                );
+                let empty = match &self.state.borrow().route {
+                    Route::Search(query, _) => e == api::no_results(query),
+                    Route::History => e == api::NO_PLAYS,
+                    _ => false,
+                };
                 if !empty {
                     log::warn!("page failed: {e}");
                     self.reload_when_online(generation);
@@ -1649,16 +1743,30 @@ impl App {
         if !settings::keeps_page(route) {
             return;
         }
-        let (page, fetched_at, (hl, gl)) = {
-            let state = self.state.borrow();
-            let (page, fetched_at) = disk_entry_for(&state.page_cache, route);
-            (page, fetched_at, state.settings.effective_locale())
-        };
+        let (page, fetched_at) = disk_entry_for(&self.state.borrow().page_cache, route);
+        self.save_copy(route, page, fetched_at);
+    }
+
+    /// Saves `page` as `route`'s disk copy, or with none removes it.
+    fn save_copy(&self, route: &Route, page: Option<Page>, fetched_at: u64) {
+        let (hl, gl) = self.state.borrow().settings.effective_locale();
         let ticket = settings::page_ticket(route);
         let route = route.clone();
         self.rt.spawn_blocking(move || {
             settings::save_page(&route, page, ticket, fetched_at, &hl, gl.as_deref());
         });
+    }
+
+    /// Keeps History for a quick return and, unless the same plays already are, on disk for
+    /// the next run.
+    fn keep_history(&self, latest: HistoryCache) {
+        let saved = (self.state.borrow().history_cache.as_ref())
+            .is_some_and(|kept| history_saved(kept, &latest));
+        if !saved && settings::worth_saving(&latest.page) {
+            let page = Page::clone(&latest.page);
+            self.save_copy(&Route::History, Some(page), PageStamp::unix_now());
+        }
+        self.state.borrow_mut().history_cache = Some(latest);
     }
 
     /// Out of the cache and off the disk, so it next loads afresh.
@@ -2489,6 +2597,35 @@ mod tests {
             true,
             start + Duration::from_secs(1)
         ));
+    }
+
+    #[test]
+    fn history_saves_again_only_when_its_plays_changed() {
+        let history = |id: &str, token: &str, edits| HistoryCache {
+            page: Rc::new(Page {
+                sections: vec![Section::Tracks {
+                    title: String::new(),
+                    tracks: vec![api::Track {
+                        id: id.into(),
+                        set_video_id: Some(token.into()),
+                        ..api::Track::default()
+                    }],
+                    mode: QueueMode::Section,
+                    numbered: false,
+                }],
+                ..Page::default()
+            }),
+            plays: 0,
+            edits,
+            fetched_at: Instant::now(),
+        };
+        let kept = history("a", "token", 1);
+        assert!(history_saved(&kept, &history("a", "renewed", 1)));
+        assert!(!history_saved(&kept, &history("b", "token", 1)));
+        assert!(
+            !history_saved(&kept, &history("a", "token", 2)),
+            "an edit took it off the disk"
+        );
     }
 
     #[test]
