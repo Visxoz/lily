@@ -299,7 +299,9 @@ struct Found {
 impl Found {
     fn read(json: &str) -> Option<Self> {
         let numbers: [f64; 5] = serde_json::from_str(json).ok()?;
-        let sane = numbers.iter().all(|n| n.is_finite() && n.abs() <= 100_000.0);
+        let sane = numbers
+            .iter()
+            .all(|n| n.is_finite() && n.abs() <= 100_000.0);
         let [x, y, width, height, scale] = numbers;
         (sane && width > 0.0 && height > 0.0 && (0.1..=20.0).contains(&scale)).then_some(Self {
             x,
@@ -386,8 +388,11 @@ impl Running {
                 running.place();
             }
         });
-        self.looks
-            .start(TimerMode::Repeated, LOOK_EVERY, on(|running| running.look()));
+        self.looks.start(
+            TimerMode::Repeated,
+            LOOK_EVERY,
+            on(|running| running.look()),
+        );
         Ok(())
     }
 
@@ -592,8 +597,9 @@ fn keep_to(
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                 COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             )?,
-            Err(_) => view
-                .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
+            Err(_) => {
+                view.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?
+            }
         }
         view.add_WebResourceRequested(&requests, &mut token)?;
         view.add_FrameNavigationStarting(&frames, &mut token)?;
@@ -696,8 +702,14 @@ mod tests {
             assert!(!is_page(site.host, Some("https"), Some(WIDGET_HOST)));
             assert!(!is_page(site.host, Some("https"), None));
             assert!(may_load(site.host, site.page));
-            assert!(may_load(site.host, "https://challenges.cloudflare.com/a.js"));
-            assert!(may_load(site.host, "blob:https://challenges.cloudflare.com/1"));
+            assert!(may_load(
+                site.host,
+                "https://challenges.cloudflare.com/a.js"
+            ));
+            assert!(may_load(
+                site.host,
+                "blob:https://challenges.cloudflare.com/1"
+            ));
             for refused in [
                 "https://evil.com/a.js",
                 "https://sub.challenges.cloudflare.com/a.js",

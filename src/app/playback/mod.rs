@@ -376,8 +376,7 @@ impl App {
         let replay = held.is_some();
         let prefetched =
             held.or_else(|| self.state.borrow_mut().playback.take_prefetched(&track.id));
-        // Monochrome is still to be asked about one hovered.
-        let at_hand = prefetched.as_ref().is_some_and(|(s, _)| !s.unasked);
+        let at_hand = (prefetched.as_ref()).is_some_and(|(s, _)| !lossless::will_ask(s));
         if replay {
             self.player.halt();
         } else if fades && at_hand {
@@ -432,7 +431,7 @@ impl App {
             let reopening = app.state.borrow().playback.reopening(&track.id);
             match result {
                 // Lossless went off, or its file failed, meanwhile.
-                Ok(stream) if !lossless::usable(&track.id, &stream) => app.start_current(),
+                Ok(stream) if !lossless::usable(&track.id, &stream) => app.restart_current(),
                 Ok(stream) => {
                     app.load_stream(&track.id, stream, resolved_at, replay);
                     if !fast {

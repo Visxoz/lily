@@ -939,8 +939,11 @@ impl App {
     pub(in crate::app) fn held_stream(&self, video_id: &str) -> Option<(ResolvedStream, Instant)> {
         let state = self.state.borrow();
         let (id, stream, at) = state.playback.playing.as_ref()?;
-        (id == video_id && self.player.holds(&stream.url) && lossless::usable(id, stream))
-            .then(|| (stream.clone(), *at))
+        (id == video_id
+            && self.player.holds(&stream.url)
+            && lossless::usable(id, stream)
+            && !lossless::will_ask(stream))
+        .then(|| (stream.clone(), *at))
     }
 
     /// The user's own FLAC of the song, a download or local file first, then
@@ -988,12 +991,9 @@ impl App {
             if let Some(stream) = offline {
                 return Ok(stream);
             }
-            let prefetched = match prefetched {
-                Some(stream) if held || stream.is_lossless() && !network::metered() => {
-                    return Ok(stream);
-                }
-                prefetched => prefetched.filter(|s| !s.is_lossless() && asked_at(s, quality)),
-            };
+            if held && let Some(stream) = prefetched {
+                return Ok(stream);
+            }
             // One kept costs no data, so it plays on any connection.
             if let Some(track) = &lossless
                 && lossless::plays(&track.id)
@@ -1002,14 +1002,19 @@ impl App {
             {
                 return Ok(stream);
             }
+            let prefetched = match prefetched {
+                Some(stream) if stream.is_lossless() && !network::metered() => {
+                    return Ok(stream);
+                }
+                prefetched => prefetched.filter(|s| !s.is_lossless() && asked_at(s, quality)),
+            };
             // Any other stream resolved ahead has Monochrome's answer already.
             let lossless = lossless.filter(|_| prefetched.as_ref().is_none_or(|s| s.unasked));
             let youtube = async move {
                 let id = resolver.video_id.as_str();
                 if use_cache {
-                    let find = move |cache: &AudioCache, id: &str| {
-                        cache.find(id, quality, premium_copy)
-                    };
+                    let find =
+                        move |cache: &AudioCache, id: &str| cache.find(id, quality, premium_copy);
                     if let Some(stream) = kept_copy(AudioCache::default(), id, find).await {
                         return Ok(stream);
                     }

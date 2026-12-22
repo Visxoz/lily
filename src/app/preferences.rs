@@ -15,8 +15,8 @@ use slint::{
 
 use super::{App, SPEEDS, browse::row_search::next_gen, opaque, s, updates::up_to_date_status};
 use crate::{
-    Api as ApiGlobal, AppWindow, CacheItem, LocaleOption, LocalePicker, LosslessState, LyricsExtras,
-    SettingsExtras, Theme,
+    Api as ApiGlobal, AppWindow, CacheItem, LocaleOption, LocalePicker, LosslessState,
+    LyricsExtras, SettingsExtras, Theme,
     api::{ContentLocale, Route, SearchKind},
     audio_cache::AudioCache,
     http::ProxyChoice,
@@ -562,17 +562,24 @@ impl App {
 
     /// Drops streams resolved at the old quality; the playing song carries on.
     pub(super) fn quality_changed(self: &Rc<Self>) {
+        self.forget_readied();
         let high = {
             let mut state = self.state.borrow_mut();
-            let playback = &mut state.playback;
-            playback.prefetched.clear();
-            playback.playing = None;
-            playback.forget_queued();
+            state.playback.playing = None;
             state.settings.quality_now(network::metered) == Quality::High
         };
         if high {
             // Switching back to High lets a backed-off account recheck Premium at once.
             self.premium.clear_recheck();
+        }
+    }
+
+    /// Drops the streams resolved ahead, so each is resolved again.
+    pub(super) fn forget_readied(&self) {
+        {
+            let playback = &mut self.state.borrow_mut().playback;
+            playback.prefetched.clear();
+            playback.forget_queued();
         }
         self.player.clear_next();
     }

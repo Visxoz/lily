@@ -369,8 +369,7 @@ impl SitePass {
             let epoch = now();
             let mono = Instant::now();
             let token = state.usable_token(epoch, mono);
-            let due =
-                token.is_none() || state.renews_early(epoch, mono, self.rules.renew_within);
+            let due = token.is_none() || state.renews_early(epoch, mono, self.rules.renew_within);
             let trigger = (renew && due)
                 .then(|| self.start_renewal(&mut state, mono))
                 .flatten();
@@ -707,9 +706,7 @@ mod tests {
         });
         assert!(!hub.wants_check());
         assert_eq!(
-            hub.within(Duration::from_secs(5), true)
-                .await
-                .as_deref(),
+            hub.within(Duration::from_secs(5), true).await.as_deref(),
             Some("fresh.jwt.sig")
         );
         assert_eq!(calls.load(Ordering::Relaxed), 0);

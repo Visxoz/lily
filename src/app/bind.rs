@@ -499,8 +499,9 @@ impl App {
         });
         on!(on_set_audio_cache, |app, index| app
             .set_audio_cache(index as usize));
-        on!(on_clear_audio_cache, |app| app
-            .show_storage(|| AudioCache::both().iter().for_each(AudioCache::clear)));
+        on!(on_clear_audio_cache, |app| app.show_storage(|| {
+            AudioCache::both().iter().for_each(AudioCache::clear)
+        }));
         on!(on_set_output_device, |app, index| app
             .choose_output_device(index as usize));
         on!(on_remove_folder, |app, index| app

@@ -2464,6 +2464,7 @@ impl App {
                     description: s(header.description.as_deref().unwrap_or("")),
                     art: images::cached_or_empty(header.thumb.as_deref(), header_edge),
                     backdrop: Image::default(),
+                    top_backdrop: Image::default(),
                     round: header.round,
                     banner: header.banner,
                     icon: s(match route {
@@ -3215,14 +3216,18 @@ impl App {
     fn load_top_backdrop(self: &Rc<Self>, generation: u64) {
         let thumb = {
             let state = self.state.borrow();
-            state.page.sections.iter().find_map(|section| match section {
-                Section::Cards {
-                    cards,
-                    layout: CardLayout::Top,
-                    ..
-                } => cards.first()?.thumb.clone(),
-                _ => None,
-            })
+            state
+                .page
+                .sections
+                .iter()
+                .find_map(|section| match section {
+                    Section::Cards {
+                        cards,
+                        layout: CardLayout::Top,
+                        ..
+                    } => cards.first()?.thumb.clone(),
+                    _ => None,
+                })
         };
         let Some(url) = thumb else {
             return;

@@ -2297,9 +2297,8 @@ mod tests {
         };
         fill(&mut state, 0);
         fill(&mut state, 1);
-        let abandons = |state: &DownloadState| {
-            should_abandon_range(state, 0, PINNED_RANGE, 2 * MB, 16 * MB)
-        };
+        let abandons =
+            |state: &DownloadState| should_abandon_range(state, 0, PINNED_RANGE, 2 * MB, 16 * MB);
         assert!(!abandons(&state));
         state.pos = 5 * MB;
         assert!(abandons(&state), "3 MB off, asked for at once");

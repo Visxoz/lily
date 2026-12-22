@@ -12,14 +12,14 @@ use slint::ComponentHandle;
 
 use crate::{
     LosslessState,
-    api::{Track, lyrics::hub::CheckFailure},
+    api::Track,
     app::{App, state::Playback},
     audio_cache::AudioCache,
     i18n::tr,
     platform::network,
     streams::{
         ResolvedStream,
-        monochrome::{self, Found, Outcome},
+        monochrome::{self, CheckFailure, Found, Outcome},
     },
 };
 
@@ -61,6 +61,13 @@ impl Playing {
 fn playing(playback: &mut Playback) -> Option<&mut Playing> {
     let generation = playback.generation;
     (playback.lossless.as_mut()).filter(|playing| playing.generation == generation)
+}
+
+/// The song playing from YouTube is asked for again, should it be started again.
+fn ask_again(playback: &mut Playback) {
+    if let Some((_, stream, _)) = &mut playback.playing {
+        stream.unasked = !stream.is_lossless();
+    }
 }
 
 /// How long a song has kept the user waiting, and played without.
@@ -134,11 +141,7 @@ impl Patience {
 }
 
 /// Whether a link given `age` ago, which runs out at `expiry` if it says, may still be opened.
-pub(in crate::app) fn is_fresh(
-    expiry: Option<SystemTime>,
-    now: SystemTime,
-    age: Duration,
-) -> bool {
+pub(in crate::app) fn is_fresh(expiry: Option<SystemTime>, now: SystemTime, age: Duration) -> bool {
     match expiry {
         Some(end) => (end.duration_since(now)).is_ok_and(|left| left > LINK_MARGIN),
         None => age < LINK_FRESH,
@@ -153,6 +156,11 @@ pub(super) fn usable(id: &str, stream: &ResolvedStream) -> bool {
 /// Whether a Lossless file of `id`, should there be one, may play.
 pub(super) fn plays(id: &str) -> bool {
     monochrome::allowed() && !monochrome::misses(id)
+}
+
+/// Whether Monochrome is still to be asked, and may be, for better than `stream`.
+pub(super) fn will_ask(stream: &ResolvedStream) -> bool {
+    stream.unasked && monochrome::allowed() && !network::metered() && !network::offline()
 }
 
 /// Whether `id` plays from a Lossless copy kept.
@@ -334,8 +342,9 @@ impl App {
         self.update_settings(|s| s.lossless = on);
         monochrome::allow(on);
         // Songs readied the other way are resolved again.
-        self.quality_changed();
+        self.forget_readied();
         if on {
+            ask_again(&mut self.state.borrow_mut().playback);
             self.refresh_stats();
             return;
         }
@@ -343,23 +352,32 @@ impl App {
         if plays_one && !self.stopped() {
             self.restart_current();
         }
-        self.show_storage(|| AudioCache::lossless().clear());
+        self.show_storage(|| {
+            AudioCache::lossless().clear();
+            // The copy playing is let go a moment later.
+            std::thread::sleep(Duration::from_secs(1));
+            if !monochrome::allowed() {
+                AudioCache::lossless().clear();
+            }
+        });
         self.refresh_stats();
     }
 
     /// Streams kept ahead went stale: Lossless ones as Monochrome begins a
     /// rest, or all as it can first be asked.
     pub(super) fn lossless_streams_stale(self: &Rc<Self>, only_lossless: bool) {
-        if !only_lossless {
-            if monochrome::allowed() && !network::metered() && !network::offline() {
-                self.quality_changed();
-            }
+        if !only_lossless && (!monochrome::allowed() || network::metered() || network::offline()) {
             return;
         }
+        let stale = |stream: &ResolvedStream| !only_lossless || stream.is_lossless();
         let queued = {
             let playback = &mut self.state.borrow_mut().playback;
-            (playback.prefetched).retain(|_, (stream, _)| !stream.is_lossless());
-            let queued = (playback.queued.as_ref()).is_some_and(|(_, s, _)| s.is_lossless());
+            if !only_lossless {
+                ask_again(playback);
+            }
+            playback.prefetched.retain(|_, (stream, _)| !stale(stream));
+            // One still resolving is left to, as it's asking already.
+            let queued = (playback.queued.as_ref()).is_some_and(|(_, s, _)| stale(s));
             if queued {
                 playback.forget_queued();
             }
@@ -438,7 +456,7 @@ impl App {
 
     /// Starts the current song again from where it got to, its play not
     /// counted twice; paused, it waits for Play.
-    fn restart_current(self: &Rc<Self>) {
+    pub(super) fn restart_current(self: &Rc<Self>) {
         let position = self.position();
         let paused = self.player.is_paused();
         let (generation, carries) = {
@@ -659,6 +677,7 @@ mod tests {
 
     #[tokio::test]
     async fn youtubes_stream_plays_when_monochrome_has_none_or_is_late() {
+        let _notes = monochrome::NOTES_IN_TEST.lock().await;
         let id = "lossless-late";
         let none = better(
             track(id, Some(200)),

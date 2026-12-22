@@ -39,6 +39,8 @@ pub const HEAD_LENGTH: usize = 42;
 const DEADLINE: Duration = Duration::from_secs(6);
 /// How long a song waits on a check under way, which then carries on for the next.
 const PASS_WAIT: Duration = Duration::from_secs(3);
+/// How long the token's trade for a session may take.
+const VERIFY_WAIT: Duration = Duration::from_secs(15);
 const REST: Duration = Duration::from_secs(2 * 60);
 /// A host failing streak after streak rests longer each time, never for good.
 const FAILED_RESTS: [Duration; 3] = [
@@ -279,10 +281,7 @@ pub fn allowed() -> bool {
 
 /// `check` asks the UI thread to run Cloudflare's check, and `end` to drop one
 /// under way at once.
-pub fn use_check(
-    check: impl Fn() + Send + Sync + 'static,
-    end: impl Fn() + Send + Sync + 'static,
-) {
+pub fn use_check(check: impl Fn() + Send + Sync + 'static, end: impl Fn() + Send + Sync + 'static) {
     *lock(&END_CHECK) = Some(Arc::new(move |()| end()));
     PASS.set_checker(check);
 }
@@ -311,6 +310,10 @@ pub fn misses(id: &str) -> bool {
         .is_some_and(|lookup| lookup.misses(Instant::now()))
 }
 
+/// Held by tests that read or clear the notes, which the whole run shares.
+#[cfg(test)]
+pub static NOTES_IN_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// As at launch, bar the session.
 fn reset() {
     lock(&LOOKUPS).clear();
@@ -335,7 +338,9 @@ pub fn note(outcome: Outcome, id: &str, counts: bool) -> bool {
         });
         if !kept {
             let next = Lookup {
-                id: old.filter(|_| lasts.is_none()).and_then(|old| old.id.clone()),
+                id: old
+                    .filter(|_| lasts.is_none())
+                    .and_then(|old| old.id.clone()),
                 outcome: Some(outcome),
                 until: lasts.map(|lasts| now + lasts),
             };
@@ -514,13 +519,16 @@ async fn ask_for(
 }
 
 async fn session() -> Result<String, Stop> {
+    // Before the wait, as a song past its grace drops this part way.
+    if !PASS.has_pass() {
+        WENT_WITHOUT.store(true, Ordering::Relaxed);
+    }
     if let Some(session) = PASS.within(PASS_WAIT, true).await {
         return Ok(session);
     }
     if !allowed() {
         return Err(Stop(None));
     }
-    WENT_WITHOUT.store(true, Ordering::Relaxed);
     if http::held(HOST) {
         return Err(Outcome::RateLimited.into());
     }
@@ -616,6 +624,7 @@ pub async fn verify(token: String) {
     let epoch = PASS.epoch();
     let request = http::lossless_client()
         .post(format!("https://{HOST}/session"))
+        .timeout(VERIFY_WAIT)
         .header(CONTENT_TYPE, "application/json")
         .body(serde_json::json!({ "token": token }).to_string());
     let answer = send(request).await;
@@ -705,7 +714,11 @@ fn candidates(answer: Option<&[u8]>) -> Result<Vec<Candidate>, Outcome> {
         .and_then(|answer| serde_json::from_slice(answer).ok())
         .ok_or(Outcome::Unreadable)?;
     let rows = json["tracks"].as_array().ok_or(Outcome::Unreadable)?;
-    Ok(rows.iter().take(SEARCH_LIMIT).filter_map(candidate).collect())
+    Ok(rows
+        .iter()
+        .take(SEARCH_LIMIT)
+        .filter_map(candidate)
+        .collect())
 }
 
 fn candidate(row: &Value) -> Option<Candidate> {
@@ -988,8 +1001,15 @@ mod tests {
         );
         assert_eq!(rows[0].artist, "benny blanco, Halsey, Khalid");
         assert_eq!(rows[0].duration, Some(173.0), "milliseconds");
-        assert_eq!(rows[2].duration, Some(190.0), "seconds from an older answer");
-        assert_eq!(rows[2].artist, "benny blanco, Halsey", "either artist shape");
+        assert_eq!(
+            rows[2].duration,
+            Some(190.0),
+            "seconds from an older answer"
+        );
+        assert_eq!(
+            rows[2].artist, "benny blanco, Halsey",
+            "either artist shape"
+        );
         assert!(candidates(Some(br#"{"tracks":[]}"#)).unwrap().is_empty());
         for odd in [None, Some("<html>"), Some(r#"{"error":"busy"}"#)] {
             let answer = candidates(odd.map(str::as_bytes));
@@ -1011,7 +1031,11 @@ mod tests {
         assert_eq!(pick(&plain, &[unsaid()]), None);
         assert_eq!(pick(&explicit, &[unsaid()]), None);
         let marked = [row("e", "Eastside", 173.0, Some(true))];
-        assert_eq!(pick(&plain, &marked), None, "never explicit for an unmarked song");
+        assert_eq!(
+            pick(&plain, &marked),
+            None,
+            "never explicit for an unmarked song"
+        );
         let live = track("Eastside (Live)", Some(190), true);
         assert_eq!(pick(&live, &rows), None, "unsaid isn't taken as explicit");
         let row_live = [row("live", "Eastside (Live)", 190.0, Some(true))];
@@ -1100,18 +1124,49 @@ mod tests {
         });
         assert_eq!(mono.unwrap().bits, 20);
         for (info, why) in [
-            (Info { rate: 192_001, ..CD }, "above 192 kHz"),
+            (
+                Info {
+                    rate: 192_001,
+                    ..CD
+                },
+                "above 192 kHz",
+            ),
             (Info { rate: 7_999, ..CD }, "below 8 kHz"),
             (Info { rate: 0, ..CD }, "no rate"),
             (Info { samples: 0, ..CD }, "length unknown"),
             (Info { channels: 6, ..CD }, "surround"),
             (Info { bits: 8, ..CD }, "8-bit"),
             (Info { bits: 32, ..CD }, "32-bit"),
-            (Info { max_block: 65_535, ..CD }, "a block too long"),
-            (Info { min_block: 8, max_block: 8, ..CD }, "blocks too short"),
-            (Info { min_block: 4_608, ..CD }, "shortest over longest"),
+            (
+                Info {
+                    max_block: 65_535,
+                    ..CD
+                },
+                "a block too long",
+            ),
+            (
+                Info {
+                    min_block: 8,
+                    max_block: 8,
+                    ..CD
+                },
+                "blocks too short",
+            ),
+            (
+                Info {
+                    min_block: 4_608,
+                    ..CD
+                },
+                "shortest over longest",
+            ),
             (Info { min_block: 8, ..CD }, "a block too short"),
-            (Info { max_frame: 70_000, ..CD }, "a frame too long"),
+            (
+                Info {
+                    max_frame: 70_000,
+                    ..CD
+                },
+                "a frame too long",
+            ),
         ] {
             assert_eq!(read(info), Err(Outcome::Unsupported), "{why}");
         }
@@ -1123,7 +1178,10 @@ mod tests {
 
         // 174 s of CD audio is 30_693_600 bytes as PCM.
         assert!(cd.fits(18_000_000) && cd.fits(30_693_600 + (8 << 20)));
-        assert!(cd.fits(3_069_360) && !cd.fits(3_069_359), "a tenth at least");
+        assert!(
+            cd.fits(3_069_360) && !cd.fits(3_069_359),
+            "a tenth at least"
+        );
         assert!(!cd.fits(30_693_600 + 613_872 + (8 << 20) + 1));
         assert!(!cd.fits(4_000_000_000));
     }
@@ -1165,16 +1223,24 @@ mod tests {
     /// One test, as notes, misses and rests are shared by the whole run.
     #[test]
     fn tells_what_went_wrong() {
+        let _notes = NOTES_IN_TEST.blocking_lock();
         let long_rest = || resting().is_some_and(|left| left > Duration::from_secs(29 * 60));
         reset();
         note(Outcome::OtherLength, "miss", true);
         note(Outcome::Resting, "miss", true);
         note(Outcome::Guess, "miss", true);
-        assert_eq!(outcome("miss"), Some(Outcome::OtherLength), "outlasts notes");
+        assert_eq!(
+            outcome("miss"),
+            Some(Outcome::OtherLength),
+            "outlasts notes"
+        );
         note(Outcome::WrongSize, "miss", true);
         assert_eq!(outcome("miss"), Some(Outcome::WrongSize));
         assert!(note(Outcome::Lossless, "miss", true), "a copy isn't played");
-        assert!(note(Outcome::Expired, "miss", true), "nor a month cut short");
+        assert!(
+            note(Outcome::Expired, "miss", true),
+            "nor a month cut short"
+        );
         assert!(misses("miss"));
         assert_eq!(outcome("miss"), Some(Outcome::WrongSize));
         assert!(!note(Outcome::Expired, "short", true));
@@ -1187,7 +1253,10 @@ mod tests {
         }
         assert_eq!(resting(), None, "a miss kept isn't counted again");
         note(Outcome::CutOff, "cut-3", true);
-        assert!(resting().is_some() && !long_rest(), "three in a row rest it");
+        assert!(
+            resting().is_some() && !long_rest(),
+            "three in a row rest it"
+        );
         for id in ["cut-4", "cut-5", "cut-6"] {
             note(Outcome::CutOff, id, true);
         }
@@ -1196,7 +1265,10 @@ mod tests {
         assert!(long_rest(), "a short rest never cuts a long one");
 
         reset();
-        assert!(!misses("miss") && resting().is_none(), "nothing from before");
+        assert!(
+            !misses("miss") && resting().is_none(),
+            "nothing from before"
+        );
         note(Outcome::WrongSize, "kept", true);
         assert!(note(Outcome::AudioUnreachable, "kept", true));
         assert!(resting().is_some(), "a kept miss still rests the host");

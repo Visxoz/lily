@@ -1139,6 +1139,7 @@ mod tests {
             dir: unindexed.dir.clone(),
             downloaded: |_| false,
             index: Some(Arc::new(Mutex::new(CacheIndex::pending()))),
+            share: budget,
         };
         kept_as(&indexed, "fffffffffff", &[4; 8], FREE);
         std::fs::write(indexed.dir.join("ggggggggggg.json"), "{}").unwrap();

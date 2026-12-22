@@ -538,9 +538,9 @@ fn is_public_name(host: &str) -> bool {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     };
     host.len() <= 253
-        && host.rsplit_once('.').is_some_and(|(_, tld)| {
-            tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase())
-        })
+        && host
+            .rsplit_once('.')
+            .is_some_and(|(_, tld)| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
         && host.split('.').all(label)
         && !host_within(host, PRIVATE_SUFFIXES)
 }
@@ -1839,7 +1839,9 @@ mod tests {
     #[test]
     fn streams_come_from_googles_video_hosts_only() {
         let stream = |url: &str| Url::parse(url).is_ok_and(|url| is_stream(&url));
-        assert!(stream("https://rr3---sn-abc.googlevideo.com/videoplayback?x=1"));
+        assert!(stream(
+            "https://rr3---sn-abc.googlevideo.com/videoplayback?x=1"
+        ));
         assert!(!stream("https://music.youtube.com/videoplayback"));
         assert!(!stream("https://lh3.googleusercontent.com/videoplayback"));
         assert!(!stream("http://rr3---sn-abc.googlevideo.com/videoplayback"));
@@ -1864,9 +1866,11 @@ mod tests {
                 sock.write_all(hop.as_bytes()).await.unwrap();
                 let (mut sock, _) = listener.accept().await.unwrap();
                 read_http_head(&mut sock).await;
-                sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
             }
         });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();

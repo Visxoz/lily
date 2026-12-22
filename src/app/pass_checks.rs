@@ -7,7 +7,7 @@ use super::{App, window};
 use crate::{
     api::lyrics::hub,
     pass_check::{self, Check},
-    site_pass::{Miss, SitePass},
+    site_pass::{CheckFailure, Miss, SitePass},
     streams::monochrome,
 };
 
@@ -103,7 +103,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!("could not run the {site:?} check: {e}");
-                site.failed(Miss::Failed(pass_check::CheckFailure::PageFailed));
+                site.failed(Miss::Failed(CheckFailure::PageFailed));
                 None
             }
         };
@@ -143,7 +143,10 @@ impl App {
                 });
             }
             PassSite::Lossless => {
-                let work = async move { Some(monochrome::verify(token).await) };
+                let work = async move {
+                    monochrome::verify(token).await;
+                    Some(())
+                };
                 self.spawn(work, move |app, verified| {
                     if verified.is_none() {
                         site.failed(Miss::Refused);

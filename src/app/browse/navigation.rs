@@ -1083,8 +1083,7 @@ impl App {
                 }
                 state.account == account
             };
-            let last = (kept.ok().flatten())
-                .filter(|_| ours);
+            let last = (kept.ok().flatten()).filter(|_| ours);
             let rows_shown = last.is_some();
             if let Some((page, _)) = last {
                 // Saved rows lack the tokens that removing a play takes.
