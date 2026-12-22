@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to name it after, when the next one is not the next patch
+        description: Version to name it after, when it is not the one after the last release
         required: false
 
 permissions:
@@ -59,7 +59,8 @@ jobs:
           # An untagged version is mid release: its nightly would never be offered that release.
           git rev-parse -q --verify "refs/tags/v$version" > /dev/null || skip "$version is being released."
           if [[ -z $NEXT ]]; then
-            version=$(awk -F. -v OFS=. '{ $NF++; print }' <<< "$version")
+            # A part at 9 rolls over into the one before it, so 1.0.9 is followed by 1.1.0.
+            version=$(awk -F. -v OFS=. '{ while (NF < 3) $(NF + 1) = 0; for (i = NF; i > 1 && $i >= 9; i--) $i = 0; $i++; print }' <<< "$version")
           elif [[ $NEXT =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             version=$NEXT
           else
