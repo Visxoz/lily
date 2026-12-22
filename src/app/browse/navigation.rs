@@ -429,7 +429,11 @@ impl App {
         }
         self.update_nav(&ui);
         ui.invoke_close_search();
-        let signed_in = self.state.borrow().signed_in;
+        let (signed_in, awaits_chips) = {
+            let state = self.state.borrow();
+            let awaits = state.settings.shows_home_chips && state.home_chips.is_empty();
+            (state.signed_in, awaits)
+        };
         ui.set_page_shape(
             match route {
                 Route::Album(_) => "album",
@@ -446,6 +450,7 @@ impl App {
                 Route::Artist(ref id) if api::is_upload_page(id) => "playlist",
                 Route::Artist(_) => "artist",
                 Route::Genre(_) => "genre",
+                Route::Home if signed_in && awaits_chips => "home-chips",
                 Route::Home if signed_in => "home",
                 Route::Home => "trending",
                 Route::HomeMood(_) => "home",

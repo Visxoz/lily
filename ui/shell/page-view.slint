@@ -7,7 +7,7 @@ import { PageDrag } from "../page/track-row.slint";
 import { Icon, IconButton, PillButton, PillGroup, PlayButton } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
 import { MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
-import { PagePlaceholder } from "../widgets/skeleton.slint";
+import { PagePlaceholder, PillsPlaceholder } from "../widgets/skeleton.slint";
 
 /// Compact icon-and-label button inside the floating page selection bar.
 component SelectionAction inherits Rectangle {
@@ -145,9 +145,17 @@ export component PageView inherits Rectangle {
     }
 
     // Beneath the page, and kept while the page fades in over it.
-    if (root.page-loading || content.opacity < 1) && root.page-error == "": PagePlaceholder {
-        y: root.banner-height + root.filters-height;
-        height: root.height - root.banner-height - root.filters-height;
+    property <bool> placeheld: (root.page-loading || content.opacity < 1) && root.page-error == "";
+    // Signed in, Home before its chips are known: room is kept for them, so nothing moves as they land.
+    property <bool> awaits-pills: root.page-shape == "home-chips";
+    property <length> placeholder-top: root.banner-height + (root.awaits-pills ? 32px + 24px : root.filters-height);
+    if root.placeheld && root.awaits-pills: PillsPlaceholder {
+        y: root.banner-height + 16px;
+        loading: root.page-loading;
+    }
+    if root.placeheld: PagePlaceholder {
+        y: root.placeholder-top;
+        height: root.height - root.placeholder-top;
         shape: root.page-shape;
         loading: root.page-loading;
     }
@@ -171,10 +179,10 @@ export component PageView inherits Rectangle {
         content := Rectangle {
             property <bool> hidden: root.page-loading || root.page-error != "";
             opacity: self.hidden ? 0 : 1;
-            // Rises as it fades in; error states cut straight through so a cleared header never flashes blank.
-            y: self.hidden ? 16px : 0;
             visible: root.page-error == "" && self.opacity > 0;
-            animate opacity, y {
+            // Fades in place, over a skeleton laid out as it lands; error states cut straight
+            // through so a cleared header never flashes blank.
+            animate opacity {
                 duration: root.page-error != "" ? 0ms : self.hidden ? 160ms : 450ms;
                 easing: ease-out;
             }

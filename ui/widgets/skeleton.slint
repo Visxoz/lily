@@ -66,11 +66,27 @@ component Shelf inherits Rectangle {
     }
 }
 
+/// Home's mood chips, before they are known.
+export component PillsPlaceholder inherits Placeholder {
+    height: 32px;
+    HorizontalLayout {
+        x: Theme.page-padding;
+        alignment: start;
+        spacing: 6px;
+        for pill in [44px, 84px, 64px, 72px, 88px]: Block {
+            width: pill;
+            border-radius: 16px;
+            pulse: root.pulse;
+            alpha: root.alpha;
+        }
+    }
+}
+
 /// A page's shape, placed as `PageRow` places what replaces it.
 export component PagePlaceholder inherits Placeholder {
-    /// "album", "playlist", "artist", "genre", "home", "trending", "chips",
-    /// "grid", "search", or one kind of search result alone: "songs" or
-    /// "cards".
+    /// "album", "playlist", "artist", "genre", "home", "home-chips" (Home
+    /// under `PillsPlaceholder`), "trending", "chips", "grid", "search", or
+    /// one kind of search result alone: "songs" or "cards".
     in property <string> shape;
     property <length> pad: Theme.page-padding;
     property <length> inner: root.width - 2 * root.pad;
@@ -79,7 +95,7 @@ export component PagePlaceholder inherits Placeholder {
     property <bool> played: root.listed || root.shape == "artist";
     property <bool> genre: root.shape == "genre";
     // Signed in, Listen again above Song mixes' songs.
-    property <bool> home: root.shape == "home";
+    property <bool> home: root.shape == "home" || root.shape == "home-chips";
     // Signed out, 20 trending songs (`public_home`), then New releases and
     // Top artists.
     property <bool> charts: root.shape == "trending";
