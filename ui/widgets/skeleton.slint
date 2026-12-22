@@ -192,16 +192,18 @@ export component PagePlaceholder inherits Placeholder {
         y: 68px + 12px;
         width: min(root.inner, 520px);
         height: Layout.top-height - 36px;
-        border-radius: 8px;
+        border-radius: 14px;
         pulse: root.pulse;
         alpha: root.alpha;
     }
     if root.top-result: Block {
-        x: root.pad + 20px;
-        y: 68px + 12px + 20px;
-        width: 96px;
-        height: 96px;
-        border-radius: 6px;
+        x: root.pad;
+        y: 68px + 12px;
+        width: self.height;
+        height: Layout.top-height - 36px;
+        border-radius: 0px;
+        border-top-left-radius: 14px;
+        border-bottom-left-radius: 14px;
         pulse: root.pulse;
         alpha: root.alpha;
     }

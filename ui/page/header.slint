@@ -8,64 +8,85 @@ import { Layout, PageHeaderState } from "layout.slint";
 export component TopResult inherits Rectangle {
     in property <CardItem> card;
     property <bool> hot: touch.has-hover || top-play.has-hover;
+    // A cover runs to the card's edge; an artist's face stays whole in a circle.
+    property <length> inset: root.card.round ? 12px : 0px;
+    property <length> text-x: root.height + 16px;
     height: Layout.top-height - 36px;
-    border-radius: 8px;
-    background: root.hot ? Theme.highlight : Theme.elevated;
-    animate background { duration: Theme.normal; }
+    border-radius: 14px;
+    clip: true;
+    background: Theme.elevated;
+    accessible-role: button;
+    accessible-label: root.card.title;
+    accessible-action-default => { Api.navigate(root.card.kind, root.card.id); }
+
+    // The artwork frosted behind, washed towards the page so text reads in every look.
+    Rectangle {
+        opacity: PageHeaderState.top-backdrop.width > 0 ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: 400ms; }
+        Image {
+            width: 100%;
+            height: 100%;
+            source: PageHeaderState.top-backdrop;
+            image-fit: cover;
+        }
+
+        Rectangle {
+            background: Theme.panel.with-alpha(Theme.light ? 0.7 : 0.65);
+        }
+    }
+
+    Rectangle {
+        background: root.hot ? Theme.hover : transparent;
+        animate background { duration: Theme.normal; }
+    }
+
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { Api.navigate(root.card.kind, root.card.id); }
     }
 
     Art {
-        x: 20px;
-        y: 20px;
-        width: 96px;
-        height: 96px;
+        x: root.inset;
+        y: root.inset;
+        width: root.height - 2 * root.inset;
+        height: self.width;
         source: root.card.art;
         round: root.card.round;
-        radius: 6px;
-        drop-shadow-blur: 16px;
-        drop-shadow-color: #00000080;
+        radius: 0px;
     }
 
     Text {
-        x: 20px;
-        y: 132px;
-        width: parent.width - 120px;
+        x: root.text-x;
+        y: 14px;
+        width: root.width - self.x - 14px;
+        // Two lines.
+        height: 58px;
         text: root.card.title;
+        wrap: word-wrap;
         overflow: elide;
-        font-size: 30px;
+        vertical-alignment: top;
+        font-size: 20px;
         font-weight: 700;
         font-family: Theme.display-font;
         color: Theme.text;
     }
 
     Text {
-        x: 20px;
-        y: 172px;
-        width: parent.width - 120px;
+        x: root.text-x;
+        y: root.height - self.height - 18px;
+        width: top-play.x - self.x - 8px;
         text: root.card.subtitle;
         overflow: elide;
         font-size: 14px;
-        color: Theme.text-secondary;
+        color: Theme.text.with-alpha(0.8);
     }
 
-    Rectangle {
-        x: parent.width - self.width - 20px;
-        y: parent.height - self.height - (root.hot ? 20px : 12px);
-        width: 52px;
-        height: 52px;
-        opacity: root.hot ? 1 : 0;
-        visible: self.opacity > 0;
-        animate y, opacity {
-            duration: Theme.normal;
-            easing: ease-out;
-        }
-        top-play := PlayButton {
-            size: 52px;
-            clicked => { Api.play-card(root.card.kind, root.card.id); }
-        }
+    top-play := PlayButton {
+        x: root.width - self.width - 12px;
+        y: root.height - self.height - 12px;
+        size: 46px;
+        clicked => { Api.play-card(root.card.kind, root.card.id); }
     }
 }
 

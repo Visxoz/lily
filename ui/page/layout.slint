@@ -9,6 +9,8 @@ export global PageHeaderState {
     in property <string> meta;
     in property <image> art;
     in property <image> backdrop;
+    /// Search's top result's artwork blurred, for behind its card.
+    in property <image> top-backdrop;
     in property <bool> round;
     in property <bool> banner;
     in property <bool> opens-artist;
@@ -74,7 +76,8 @@ export global Layout {
     out property <length> actions-height: 80px;
     /// The least width that fits the buttons beside the artwork.
     out property <length> inline-actions-from: 720px;
-    out property <length> top-height: 236px;
+    /// Search's top result and the space around it.
+    out property <length> top-height: 164px;
     /// Home's date and greeting.
     out property <length> greeting-height: 108px;
     /// A song shelf's columns: songs in each, and the least width of one.

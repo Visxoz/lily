@@ -1268,6 +1268,7 @@ struct HeaderData {
     meta: SharedString,
     art: Image,
     backdrop: Image,
+    top_backdrop: Image,
     round: bool,
     banner: bool,
     opens_artist: bool,
@@ -1311,6 +1312,7 @@ fn apply_header_data(ui: &AppWindow, data: HeaderData) {
     hdr.set_meta(data.meta);
     hdr.set_art(data.art);
     hdr.set_backdrop(data.backdrop);
+    hdr.set_top_backdrop(data.top_backdrop);
     hdr.set_round(data.round);
     hdr.set_banner(data.banner);
     hdr.set_opens_artist(data.opens_artist);
@@ -2657,6 +2659,7 @@ impl App {
 
         self.load_header_art(header_thumb, header_edge, generation);
         self.load_art(card_art, generation);
+        self.load_top_backdrop(generation);
         let is_home = route.is_home();
         self.follow_more(route, generation, more, true);
         if let Some((artist_route, artist_id, artist_name)) = need_artist_replay {
@@ -3106,6 +3109,7 @@ impl App {
             self.load_header_art(thumb, edge, generation);
         }
         self.load_art(card_art, generation);
+        self.load_top_backdrop(generation);
         self.load_grids();
     }
 
@@ -3205,6 +3209,42 @@ impl App {
                 });
             }
         }
+    }
+
+    /// The top result's artwork blurred behind its card, worked out along with its cover.
+    fn load_top_backdrop(self: &Rc<Self>, generation: u64) {
+        let thumb = {
+            let state = self.state.borrow();
+            state.page.sections.iter().find_map(|section| match section {
+                Section::Cards {
+                    cards,
+                    layout: CardLayout::Top,
+                    ..
+                } => cards.first()?.thumb.clone(),
+                _ => None,
+            })
+        };
+        let Some(url) = thumb else {
+            return;
+        };
+        let shown = self.ui().global::<PageHeaderState>().get_top_backdrop();
+        // Kept while the window was hidden.
+        if shown.size().width > 0 {
+            return;
+        }
+        self.load_image_while(
+            Some(url.clone()),
+            images::TOP,
+            on_page(generation),
+            move |app, _| {
+                if on_page(generation)(app) {
+                    let backdrop = images::backdrop(&url, images::TOP).unwrap_or_default();
+                    app.ui()
+                        .global::<PageHeaderState>()
+                        .set_top_backdrop(backdrop);
+                }
+            },
+        );
     }
 
     /// Before the rows shown are swapped, so no bitmap stays tracked for a row that went.

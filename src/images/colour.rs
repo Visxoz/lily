@@ -6,7 +6,7 @@ use std::{io::Cursor, sync::OnceLock};
 use image::GenericImageView;
 use slint::{Color, Rgba8Pixel, SharedPixelBuffer};
 
-use super::{BANNER, HEADER, PLAYER};
+use super::{BANNER, HEADER, PLAYER, TOP};
 
 pub(super) type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 type RgbaView<'a> = image::ImageBuffer<image::Rgba<u8>, &'a [u8]>;
@@ -244,7 +244,7 @@ fn look_for_image(source: Source<'_>, edge: u32) -> (Option<Color>, Option<Pixel
     let accent = small.as_ref().map(accent_of);
     let backdrop = match edge {
         PLAYER => small.as_ref().map(backdrop_of),
-        HEADER => Some(blurred(source)),
+        HEADER | TOP => Some(blurred(source)),
         _ => None,
     };
     (accent, backdrop)
@@ -807,7 +807,8 @@ fn frost(source: Source<'_>) -> (Pixels, f32) {
     (pixels, lum)
 }
 
-/// A half-res wide strip, about a page header's shape; GPU bilinear stretches it smoothly.
+/// A half-res wide strip, about the shape of a page header or top result; GPU bilinear
+/// stretches it smoothly.
 const BLURRED: (u32, u32) = (96, 32);
 /// σ≈2.94 at 96×32: σ 6 at 192×64 (~40 logical px across a page) less what the coarser
 /// resample and stretch already add.

@@ -34,7 +34,7 @@ use disk::{disk_name, has_in_index, is_index_ready, read as read_disk, save, sav
 // Logical sizes artwork is drawn at.
 pub const ROW: u32 = 48;
 pub const PLAYER: u32 = 64;
-pub const TOP: u32 = 96;
+pub const TOP: u32 = 128;
 pub const COMPACT_CARD: u32 = 120;
 pub const CARD: u32 = 164;
 pub const HEADER: u32 = 232;
@@ -133,6 +133,7 @@ fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
 #[derive(Default)]
 struct Backdrops {
     player: Option<Image>,
+    /// Behind a page's header, or search's top result.
     header: Option<Image>,
 }
 
@@ -140,7 +141,7 @@ impl Backdrops {
     fn get(&self, edge: u32) -> Option<&Image> {
         match edge {
             PLAYER => self.player.as_ref(),
-            HEADER => self.header.as_ref(),
+            HEADER | TOP => self.header.as_ref(),
             _ => None,
         }
     }
@@ -148,7 +149,7 @@ impl Backdrops {
     fn set(&mut self, edge: u32, image: Image) -> Option<Image> {
         match edge {
             PLAYER => self.player.replace(image),
-            HEADER => self.header.replace(image),
+            HEADER | TOP => self.header.replace(image),
             _ => None,
         }
     }
@@ -218,7 +219,7 @@ impl Cache {
     }
 
     fn set_backdrop(&mut self, key: String, edge: u32, image: Image) {
-        if !matches!(edge, PLAYER | HEADER) {
+        if !matches!(edge, PLAYER | HEADER | TOP) {
             return;
         }
         let added = image_bytes(&image);
@@ -229,11 +230,11 @@ impl Cache {
             .saturating_sub(old.as_ref().map_or(0, image_bytes));
     }
 
-    // True when a plain edge decoded this tier first, so `PLAYER` or `HEADER` lacks its look.
+    // True when a plain edge decoded this tier first, so an edge with a backdrop lacks its look.
     fn needs_look(&self, key: &str, edge: u32) -> bool {
         let need_accent =
             matches!(edge, PLAYER | HEADER | BANNER) && !self.accents.contains_key(key);
-        let need_backdrop = matches!(edge, PLAYER | HEADER)
+        let need_backdrop = matches!(edge, PLAYER | HEADER | TOP)
             && self.backdrops.get(key).and_then(|b| b.get(edge)).is_none();
         (need_accent || need_backdrop) && self.images.contains_key(key)
     }
@@ -1013,7 +1014,7 @@ pub fn accent(url: &str, edge: u32) -> Option<Color> {
 }
 
 /// What is drawn behind artwork at `edge`, once loaded: the player's colours
-/// where they sit, or a page header's blurred copy.
+/// where they sit, or a page header's or top result's blurred copy.
 pub fn backdrop(url: &str, edge: u32) -> Option<Image> {
     let pixels = physical(edge);
     let canon = cache_canonical_key(url);
@@ -2416,7 +2417,7 @@ mod tests {
         .await
         .expect("no second transfer even after the card's writer has gone");
         assert_eq!((pixels.width(), pixels.height()), (16, 16));
-        assert_eq!(flight(ROW), flight(TOP));
+        assert_eq!(flight(ROW), flight(96));
         assert!(flight(ROW).1 < cover_tier, "mqdefault cannot serve covers");
         let fife = "https://lh3.googleusercontent.com/sized=w120-h120-l80-rj";
         let sized = |edge| flight_key_and_tier(fife, &cache_canonical_key(fife), edge, edge);
