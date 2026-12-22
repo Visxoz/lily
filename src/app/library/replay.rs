@@ -1114,25 +1114,6 @@ fn slide_artwork_urls(slide: ReplayStorySlide, story: &ReplayYearStory) -> Vec<S
     urls
 }
 
-/// Checks whether month `month` (0..12) overlaps the longest streak week span.
-fn month_overlaps_streak(
-    month: usize,
-    week_count: usize,
-    streak_range: Option<(usize, usize)>,
-) -> bool {
-    let Some((lo, hi)) = streak_range else {
-        return false;
-    };
-    if week_count == 0 {
-        return false;
-    }
-    let start_week = ((month * week_count) as f64 / 12.0).floor() as usize;
-    let end_week = ((((month + 1) * week_count) as f64 / 12.0).ceil() as usize)
-        .saturating_sub(1)
-        .max(start_week);
-    lo <= end_week && hi >= start_week
-}
-
 /// Scans in-memory cached pages in priority order for validated artist portraits.
 fn cached_artist_thumbnails_in(
     page_cache: &HashMap<Route, (Rc<Page>, crate::app::state::PageStamp)>,
@@ -2341,7 +2322,7 @@ impl App {
         if let Some(c) = story.consistency.as_ref() {
             let weekday_name = i18n::weekday(time::Weekday::Monday.nth_next(c.best_weekday));
             let has_streak = c.longest_streak >= 2;
-            let streak_range = c.streak_week_range.as_ref().map(|r| (*r.start(), *r.end()));
+            let streak_months = c.streak_month_range.as_ref();
             ui_story.set_active_days_text(format_grouped(u64::from(c.active_days)).into());
             ui_story.set_active_days_unit(
                 trn!("active day", "active days", u64::from(c.active_days)).into(),
@@ -2362,7 +2343,7 @@ impl App {
             ui_story.set_consistency_footer(footer.into());
             ui_story.set_streak_months(ModelRc::new(VecModel::from(
                 (0..12)
-                    .map(|m| month_overlaps_streak(m, c.weekly_intensity.len(), streak_range))
+                    .map(|m| streak_months.is_some_and(|months| months.contains(&m)))
                     .collect::<Vec<_>>(),
             )));
         } else {
@@ -4202,16 +4183,13 @@ mod tests {
     }
 
     #[test]
-    fn formats_story_helpers_and_streak_month_overlap() {
+    fn formats_story_helpers() {
         assert_eq!(format_grouped(950), "950");
         assert_eq!(format_grouped(12_345), "12,345");
         assert_eq!(fallback_initial("  “Alpha”"), "A");
         assert_eq!(fallback_initial("!!!"), "");
         assert_eq!(era_span(3, 3), "MAR");
         assert_eq!(era_span(3, 5), "MAR–MAY");
-        assert!(month_overlaps_streak(0, 52, Some((0, 3))));
-        assert!(!month_overlaps_streak(6, 52, Some((0, 3))));
-        assert!(!month_overlaps_streak(0, 52, None));
         assert_eq!(totals_commentary(35_000), "Barely a quiet moment all year.");
         assert_eq!(
             totals_commentary(12_000),

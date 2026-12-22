@@ -206,6 +206,8 @@ pub struct ConsistencyStats {
     pub weekly_intensity: Vec<f64>,
     /// Inclusive week range covered by the longest streak; `None` when under 2 days.
     pub streak_week_range: Option<RangeInclusive<usize>>,
+    /// Inclusive months (0..12) its real dates fall in; `None` alongside the weeks.
+    pub streak_month_range: Option<RangeInclusive<usize>>,
 }
 
 /// Ordered in strict tie-break priority.
@@ -696,16 +698,21 @@ fn build_consistency(
         })
         .collect();
 
-    let streak_week_range = if scan.longest_streak >= 2
+    let (streak_week_range, streak_month_range) = if scan.longest_streak >= 2
         && let Some(start_day) = scan.longest_streak_start_day
         && grid.week_count > 0
     {
         let start_week = ((grid.jan1_weekday_offset + start_day) / 7).min(grid.week_count - 1);
         let end_day = start_day + scan.longest_streak as usize - 1;
         let end_week = ((grid.jan1_weekday_offset + end_day) / 7).min(grid.week_count - 1);
-        Some(start_week..=start_week.max(end_week))
+        // The first month starts on day 0, so there is always one before.
+        let month_of = |day: usize| grid.month_offsets.partition_point(|&at| at <= day) - 1;
+        (
+            Some(start_week..=start_week.max(end_week)),
+            Some(month_of(start_day)..=month_of(end_day)),
+        )
     } else {
-        None
+        (None, None)
     };
 
     Some(ConsistencyStats {
@@ -716,6 +723,7 @@ fn build_consistency(
         best_weekday,
         weekly_intensity,
         streak_week_range,
+        streak_month_range,
     })
 }
 
@@ -2268,6 +2276,34 @@ mod tests {
             .unwrap();
         assert_eq!(c_mid.active_days, 3);
         assert_eq!(c_mid.elapsed_days, 3);
+    }
+
+    #[test]
+    fn streak_months_follow_the_real_dates() {
+        let song = make_track("months", Some("Months"), &[], None, None);
+        let months = |year, days: &[(u8, u8)]| {
+            let mut replay = Replay::default();
+            for &(month, day) in days {
+                record_n(&mut replay, &song, 1, 180, moment(year, month, day, 12));
+            }
+            replay
+                .year_story(year, moment(year, 12, 31, 20), None)
+                .unwrap()
+                .consistency
+                .unwrap()
+                .streak_month_range
+        };
+        // An even split of the year's weeks would light March too.
+        assert_eq!(months(2026, &[(2, 27), (2, 28)]), Some(1..=1));
+        assert_eq!(months(2026, &[(2, 28), (3, 1)]), Some(1..=2));
+        assert_eq!(months(2024, &[(2, 28), (2, 29)]), Some(1..=1), "leap");
+        assert_eq!(months(2024, &[(3, 1), (3, 2)]), Some(2..=2), "leap");
+        assert_eq!(months(2024, &[(12, 30), (12, 31)]), Some(11..=11), "leap");
+        assert_eq!(
+            months(2026, &[(1, 30), (1, 31), (2, 1), (2, 2)]),
+            Some(0..=1)
+        );
+        assert_eq!(months(2026, &[(5, 1)]), None, "no streak");
     }
 
     #[test]
