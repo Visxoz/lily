@@ -11,6 +11,7 @@ mod hotkeys;
 mod library;
 mod now_playing;
 mod palette;
+mod pass_checks;
 mod playback;
 mod preferences;
 mod self_test;
@@ -232,7 +233,8 @@ pub struct App {
     suggest_timer: Timer,
     sign_in_window: RefCell<Option<SignIn>>,
     sign_in_timer: Timer,
-    lyrics_pass: RefCell<Option<now_playing::lyrics::PassCheck>>,
+    /// By `PassSite`.
+    pass_checks: [RefCell<Option<pass_checks::PassCheck>>; 2],
     motion: Arc<crate::motion::Motion>,
     /// The full player's animated artwork, while one plays.
     motion_playing: RefCell<Option<now_playing::motion::Playing>>,
@@ -598,7 +600,7 @@ impl App {
             suggest_timer: Timer::default(),
             sign_in_window: RefCell::new(None),
             sign_in_timer: Timer::default(),
-            lyrics_pass: RefCell::new(None),
+            pass_checks: Default::default(),
             motion: Arc::new(crate::motion::Motion::new()),
             motion_playing: RefCell::new(None),
             motion_timer: Timer::default(),
@@ -716,13 +718,17 @@ impl App {
             downloads_saved_ticket: Arc::new(AtomicU64::new(0)),
         });
         app.bind(ui);
-        // let the lyrics hub ask the UI thread to run a Turnstile pass check
-        let pass_ui = ui.as_weak();
-        api::lyrics::hub::set_checker(move || {
-            let _ = pass_ui.upgrade_in_event_loop(|ui| {
-                ui.invoke_player_event("check-lyrics-pass".into(), SharedString::new())
-            });
-        });
+        // let songs' fetches ask the UI thread to run or end a Turnstile pass check
+        let ask = |event: &'static str| {
+            let ui = ui.as_weak();
+            move || {
+                let _ = ui.upgrade_in_event_loop(move |ui| {
+                    ui.invoke_player_event(event.into(), SharedString::new())
+                });
+            }
+        };
+        api::lyrics::hub::pass().set_checker(ask("check-lyrics-pass"));
+        crate::streams::monochrome::use_check(ask("check-lossless-pass"), ask("end-lossless-pass"));
         app.attach_tray();
         app.apply_hotkeys();
         let languages: Vec<SharedString> = i18n::choices().into_iter().map(s).collect();

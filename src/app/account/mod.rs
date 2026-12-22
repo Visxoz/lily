@@ -13,9 +13,7 @@ use std::{
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
-use super::{
-    App, artwork, browse::items::bare_card, now_playing::lyrics::PassCheck, session::Flush,
-};
+use super::{App, artwork, browse::items::bare_card, session::Flush};
 use crate::{
     Api as ApiGlobal, CardItem, OtherAccountItem, SettingsExtras,
     api::{Account, AccountChannel, Api, Card, Route, SignedInAccount},
@@ -871,7 +869,7 @@ impl App {
             return;
         }
         self.close_sign_in();
-        self.stop_lyrics_pass();
+        self.stop_pass_checks();
         // Each step is deferred: WebView2 calls back from inside its own
         // events, and the window must not be dropped from its own handler.
         let weak = Rc::downgrade(self);
@@ -922,8 +920,8 @@ impl App {
         self.sign_in_timer
             .start(TimerMode::Repeated, Duration::from_millis(50), move || {
                 let Some(app) = weak.upgrade() else { return };
-                // The lyrics check's WebView2 shares the folder.
-                if matches!(*app.lyrics_pass.borrow(), Some(PassCheck::Starting)) {
+                // Two WebView2s made at once would pump each other's messages.
+                if app.is_pass_check_starting() {
                     return;
                 }
                 let Some(mut open) = app.sign_in_window.borrow_mut().take() else {

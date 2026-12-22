@@ -1,5 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api } from "../types.slint";
+import { Api, CheckCard } from "../types.slint";
 import { Icon } from "buttons.slint";
 
 /// Lily's own context menu, drawn like the search dropdown rather than as the
@@ -14,6 +14,16 @@ export component PopupMenu inherits PopupWindow {
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
         drop-shadow-color: Theme.shadow;
+
+        // Hides Cloudflare's box, which would paint over the menu.
+        Timer {
+            interval: 50ms;
+            running: CheckCard.open;
+            triggered => {
+                CheckCard.menu-beat = true;
+                CheckCard.menu-open = true;
+            }
+        }
     }
 
     VerticalLayout {

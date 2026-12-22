@@ -26,7 +26,7 @@ use std::{
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use tokio::task::AbortHandle;
 
-use super::{App, State};
+use super::{App, State, pass_checks::PassSite};
 use crate::{
     Api as ApiGlobal,
     api::Track,
@@ -1007,7 +1007,9 @@ impl App {
                     .unwrap_or_default();
                 self.playback_failed(&title, message);
             }
-            "check-lyrics-pass" => self.check_lyrics_pass(),
+            "check-lyrics-pass" => self.check_pass(PassSite::Lyrics),
+            "check-lossless-pass" => self.check_pass(PassSite::Lossless),
+            "end-lossless-pass" => self.stop_pass_check(PassSite::Lossless),
             _ => {}
         }
     }

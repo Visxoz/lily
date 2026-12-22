@@ -14,7 +14,7 @@ use std::{
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::task::AbortHandle;
 
-use super::super::{App, TICK, window};
+use super::super::{App, TICK, pass_checks::PassSite, window};
 use crate::{
     AppWindow, LyricLine, LyricShare, LyricWord, LyricsClock, LyricsExtras,
     api::{
@@ -25,7 +25,7 @@ use crate::{
     i18n::tr,
     local::cache::LocalCache,
     lru::LruCache,
-    lyrics_cache, lyrics_pass,
+    lyrics_cache,
     platform::romanise,
     settings::{self, Pick},
 };
@@ -710,16 +710,6 @@ fn known_duration(state: &crate::app::State, track: &Track) -> Option<f64> {
         .or_else(|| state.downloads.duration(&track.id))
 }
 
-/// The lyrics hub's pass being checked for, one check at a time.
-pub(in crate::app) enum PassCheck {
-    /// Held for its WebView2, which dropping closes.
-    Running { _check: lyrics_pass::Check },
-    /// Its WebView2 being made, which sign-in waits out.
-    Starting,
-    /// Its WebView2 closing, or its pass verified.
-    Verifying { recheck: bool },
-}
-
 impl App {
     /// The playing song, if its lyrics may be searched for by hand.
     pub(in crate::app) fn searchable_current_track(&self) -> Option<Track> {
@@ -1064,7 +1054,7 @@ impl App {
 
     /// Looks up the next waiting download's lyrics, unless one is under way
     /// or the hub can't be asked, as none would be whole without it.
-    fn keep_next_lyrics(self: &Rc<Self>) {
+    pub(in crate::app) fn keep_next_lyrics(self: &Rc<Self>) {
         let hub = hub::has_pass() && !crate::http::held(hub::HOST);
         let track = {
             let mut guard = self.state.borrow_mut();
@@ -1246,7 +1236,8 @@ impl App {
             Err(err) => (true, false, Err(err)),
         };
         let wants_pass = result.as_ref().is_ok_and(|(found, whole, _)| {
-            should_check_lyrics_pass(hub_eligible, from_cache, *whole, found, hub::wants_check())
+            let renew = hub::pass().wants_check();
+            should_check_lyrics_pass(hub_eligible, from_cache, *whole, found, renew)
         });
         // Not while it is already showing, as after the hub's pass.
         let loading = self.ui().get_lyrics_loading();
@@ -1298,7 +1289,7 @@ impl App {
         // `prefetch_sung` waited for these, or asks itself after a failure.
         self.prefetch_sung();
         if wants_pass {
-            self.check_lyrics_pass();
+            self.check_pass(PassSite::Lyrics);
         }
         // A download waiting on a hold of the hub, which this may outlast.
         self.keep_next_lyrics();
@@ -1740,108 +1731,9 @@ impl App {
         }
     }
 
-    /// Runs Cloudflare's check for the hub's pass when it's due, while the
-    /// window is on screen, as it passes only there.
-    pub(in crate::app) fn check_lyrics_pass(self: &Rc<Self>) {
-        let ui = self.ui();
-        // stay out of the way while a sign-in window is open
-        let signing_in = || {
-            self.sign_in_window.borrow().is_some()
-                || ui.get_signing_in_browser()
-                || ui.get_spotify_signing_in()
-        };
-        if let Some(pass) = self.lyrics_pass.borrow_mut().as_mut() {
-            if let PassCheck::Verifying { recheck } = pass {
-                *recheck = true;
-            }
-            return;
-        }
-        if signing_in() || !window::is_shown(&ui) || !hub::wants_check() {
-            hub::check_skipped();
-            return;
-        }
-        hub::begin_renewal();
-        // hold while WebView2 starts since message pumping can re-enter here
-        *self.lyrics_pass.borrow_mut() = Some(PassCheck::Starting);
-        let weak = Rc::downgrade(self);
-        let done = move |token| {
-            if let Some(app) = weak.upgrade() {
-                app.lyrics_pass_checked(token);
-            }
-        };
-        let started = lyrics_pass::Check::start(&ui, done);
-        let (pass, skipped) = match started {
-            Ok(check) if !signing_in() && window::is_shown(&ui) => {
-                (Some(PassCheck::Running { _check: check }), false)
-            }
-            // sign-in opened or the window hid meanwhile, so drop the check and wake waiters
-            Ok(_) => (None, true),
-            Err(e) => {
-                log::warn!("could not run the lyrics check: {e}");
-                hub::check_failed();
-                (None, false)
-            }
-        };
-        *self.lyrics_pass.borrow_mut() = pass;
-        if skipped {
-            hub::check_skipped();
-        }
-    }
-
-    fn lyrics_pass_checked(self: &Rc<Self>, token: Option<String>) {
-        // The first answer ends the check; any after it are dropped.
-        let Some(check) = self.take_running_lyrics_pass() else {
-            return;
-        };
-        // Held while its WebView2 closes, so no check starts meanwhile.
-        *self.lyrics_pass.borrow_mut() = Some(PassCheck::Verifying { recheck: false });
-        drop(check);
-        let Some(token) = token else {
-            log::info!("the lyrics check didn't pass");
-            hub::check_failed();
-            let recheck = matches!(
-                self.lyrics_pass.borrow_mut().take(),
-                Some(PassCheck::Verifying { recheck: true })
-            );
-            if recheck {
-                self.check_lyrics_pass();
-            }
-            return;
-        };
-        self.spawn(hub::verify(token), |app, verified| {
-            let recheck = matches!(
-                app.lyrics_pass.borrow_mut().take(),
-                Some(PassCheck::Verifying { recheck: true })
-            );
-            match verified {
-                Some(true) => {
-                    if recheck {
-                        app.check_lyrics_pass();
-                    }
-                    if hub::has_pass() {
-                        app.refetch_lyrics();
-                        app.keep_next_lyrics();
-                    }
-                }
-                Some(false) => {
-                    if recheck {
-                        app.check_lyrics_pass();
-                    }
-                }
-                None => {
-                    log::info!("the lyrics hub gave no pass");
-                    hub::check_failed();
-                    if recheck {
-                        app.check_lyrics_pass();
-                    }
-                }
-            }
-        });
-    }
-
     /// Asks again, now the hub can be asked, for the song shown if its lyrics
     /// were found without it; they stay until the new ones arrive.
-    fn refetch_lyrics(self: &Rc<Self>) {
+    pub(in crate::app) fn refetch_lyrics(self: &Rc<Self>) {
         let ui = self.ui();
         let visible = self.lyrics_visible(&ui);
         let loading = ui.get_lyrics_loading();
@@ -1858,22 +1750,6 @@ impl App {
         if let Some(track) = track {
             self.fetch_lyrics(track);
         }
-    }
-
-    fn take_running_lyrics_pass(&self) -> Option<PassCheck> {
-        self.lyrics_pass
-            .borrow_mut()
-            .take_if(|pass| matches!(pass, PassCheck::Running { .. }))
-    }
-
-    /// Takes out a running check, as sign-in's WebView2 would share its folder;
-    /// it closes as the caller drops it, and fetches waiting on it go on.
-    pub(in crate::app) fn stop_lyrics_pass(&self) -> Option<PassCheck> {
-        let check = self.take_running_lyrics_pass();
-        if check.is_some() {
-            hub::check_skipped();
-        }
-        check
     }
 }
 

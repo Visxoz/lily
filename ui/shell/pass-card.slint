@@ -1,0 +1,81 @@
+import { Theme } from "../theme.slint";
+import { CheckCard } from "../types.slint";
+import { PillButton } from "../widgets/buttons.slint";
+import { FloatingCard } from "../widgets/floating-card.slint";
+
+/// Cloudflare's check when it wants a click. Its page is a window of its own,
+/// which Rust puts over `slot` and which always paints above this one.
+export component PassCard inherits FloatingCard {
+    /// Something of the app's own may be over the card.
+    in property <bool> covered;
+    property <length> slot-x: slot.absolute-position.x;
+    property <length> slot-y: slot.absolute-position.y;
+    property <bool> clear: self.opacity == 1 && !root.covered && !CheckCard.menu-open;
+    height: body.preferred-height;
+
+    function report() {
+        CheckCard.placed(root.slot-x, root.slot-y, root.clear);
+    }
+    changed slot-x => { root.report(); }
+    changed slot-y => { root.report(); }
+    changed clear => { root.report(); }
+
+    // An open menu keeps saying so, as nothing says it closed.
+    Timer {
+        interval: 250ms;
+        running: CheckCard.menu-open;
+        triggered => {
+            if !CheckCard.menu-beat { CheckCard.menu-open = false; }
+            CheckCard.menu-beat = false;
+        }
+    }
+
+    // Keeps clicks off the page beneath.
+    TouchArea { }
+
+    body := VerticalLayout {
+        padding: 20px;
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: @tr("One quick check");
+                horizontal-alignment: center;
+                font-size: 18px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+
+            Text {
+                text: @tr("Cloudflare wants to confirm you're human before Monochrome sends lossless audio.");
+                horizontal-alignment: center;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        // A soft well, so a light widget on a dark card still looks set in place.
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: CheckCard.widget-width + 16px;
+                height: CheckCard.widget-height + 16px;
+                border-radius: 12px;
+                background: Theme.hover;
+                slot := Rectangle {
+                    width: CheckCard.widget-width;
+                    height: CheckCard.widget-height;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            PillButton {
+                text: @tr("Not now");
+                clicked => { CheckCard.not-now(); }
+            }
+        }
+    }
+}

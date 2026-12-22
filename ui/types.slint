@@ -450,6 +450,20 @@ export global AboutTextState {
     callback close();
 }
 
+/// Cloudflare's check wanting a click, on `PassCard`.
+export global CheckCard {
+    in property <bool> open;
+    /// The size Cloudflare's box is shown at.
+    in property <length> widget-width;
+    in property <length> widget-height;
+    /// A menu is open, which the box would paint over; `menu-beat` keeps it so.
+    in-out property <bool> menu-open;
+    in-out property <bool> menu-beat;
+    /// Where the box goes in the window, and whether nothing is over it.
+    callback placed(x: length, y: length, clear: bool);
+    callback not-now();
+}
+
 export global ConfirmDedupState {
     in-out property <bool> open;
     in property <string> message;

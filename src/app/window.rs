@@ -551,14 +551,14 @@ impl App {
         }
     }
 
-    /// Stops hidden timers, animated art, transient pickers, the wake lock and lyrics checks.
+    /// Stops hidden timers, animated art, transient pickers, the wake lock and pass checks.
     fn pause_hidden_work(self: &Rc<Self>) {
         self.hidden_paused.set(true);
         self.sync_tick_interval();
         self.lyric_timer.stop();
         self.pause_related_hidden();
         self.pause_motion_hidden();
-        self.stop_lyrics_pass();
+        self.stop_pass_checks();
         self.stop_lyric_preview();
         self.pause_story_hidden(true);
         self.set_story_soundtrack_backgrounded(true);

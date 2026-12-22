@@ -4,7 +4,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -183,13 +186,8 @@ fn open_in_browser(url: &str) {
     }
 }
 
-fn build_web_view<'a>(
-    context: &'a mut WebContext,
-    url: &str,
-    incognito: bool,
-) -> WebViewBuilder<'a> {
+fn build_web_view(context: &mut WebContext, incognito: bool) -> WebViewBuilder<'_> {
     WebViewBuilder::new_with_web_context(context)
-        .with_url(url)
         .with_incognito(incognito)
         .with_additional_browser_args(browser_args())
         .with_download_started_handler(|_, _| false)
@@ -203,7 +201,7 @@ pub fn web_context() -> WebContext {
 
 /// Sign-in WebView2: private, without downloads, and with consistent Chromium flags.
 pub fn web_view<'a>(context: &'a mut WebContext, url: &str) -> WebViewBuilder<'a> {
-    build_web_view(context, url, true)
+    build_web_view(context, true).with_url(url)
 }
 
 const LYRICS_PASS_STORAGE: &[&str] = &[
@@ -212,17 +210,129 @@ const LYRICS_PASS_STORAGE: &[&str] = &[
     "IndexedDB",
     "Service Worker",
 ];
-/// Bumped on every Turnstile launch so a prior drop's background sweep stops early.
-static LYRICS_PASS_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// Dedicated profile folder for Cloudflare Turnstile so HTTP assets stay cached on disk.
-fn lyrics_pass_dir() -> PathBuf {
-    crate::settings::data_dir().join("webview-lyrics-pass")
+/// A Cloudflare check's own profile folder, apart from sign-in's and any other
+/// check's, so HTTP assets stay cached on disk.
+pub struct PassStore {
+    folder: &'static str,
+    /// Keeps cookies and storage between checks until forgotten, so Cloudflare
+    /// knows the PC again and may skip the click; else each check sweeps them.
+    remembers: bool,
+    /// Bumped on every check so a prior one's background sweep stops early.
+    generation: AtomicU64,
+    /// Waiting to be deleted whole.
+    forgotten: AtomicBool,
+}
+
+pub static LYRICS_PASS: PassStore = PassStore::new("webview-lyrics-pass", false);
+pub static LOSSLESS_PASS: PassStore = PassStore::new("webview-lossless-pass", true);
+
+impl PassStore {
+    const fn new(folder: &'static str, remembers: bool) -> Self {
+        Self {
+            folder,
+            remembers,
+            generation: AtomicU64::new(0),
+            forgotten: AtomicBool::new(false),
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        crate::settings::data_dir().join(self.folder)
+    }
+
+    pub fn is_forgotten(&self) -> bool {
+        self.forgotten.load(Ordering::Acquire)
+    }
+
+    /// Non-incognito, so assets are cached. `None` while forgotten data is
+    /// still on disk, which no check may start on.
+    pub fn context(&'static self) -> Option<WebContext> {
+        if self.is_forgotten() {
+            self.sweep();
+            return None;
+        }
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        let dir = self.dir();
+        if !self.remembers {
+            clear_lyrics_pass_site_data(&dir);
+        }
+        Some(WebContext::new(Some(dir)))
+    }
+
+    /// A check's WebView2 closed.
+    pub fn closed(&'static self) {
+        if !self.remembers || self.is_forgotten() {
+            self.sweep();
+        }
+    }
+
+    /// Deletes everything the check kept, as when its feature goes off.
+    pub fn forget(&'static self) {
+        self.forgotten.store(true, Ordering::Release);
+        self.sweep();
+    }
+
+    /// Whether nothing to be removed is left.
+    fn clear(&self) -> bool {
+        let dir = self.dir();
+        if !self.remembers {
+            return clear_lyrics_pass_site_data(&dir);
+        }
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another sweep got there first, and a new check may be using it.
+        if !self.is_forgotten() {
+            return true;
+        }
+        let gone = std::fs::remove_dir_all(&dir)
+            .err()
+            .is_none_or(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            self.forgotten.store(false, Ordering::Release);
+        }
+        gone
+    }
+
+    /// Sweeps off the UI thread once WebView2 releases its file locks.
+    fn sweep(&'static self) {
+        let generation = self.generation.load(Ordering::Acquire);
+        let rt = crate::http::runtime()
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok());
+        if let Some(rt) = rt {
+            rt.spawn(async move {
+                for delay in PASS_RETRY_DELAYS {
+                    tokio::time::sleep(delay).await;
+                    if self.generation.load(Ordering::Acquire) != generation {
+                        return;
+                    }
+                    let done = tokio::task::spawn_blocking(move || self.clear())
+                        .await
+                        .unwrap_or(true);
+                    if done {
+                        return;
+                    }
+                }
+            });
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("pass-clean".into())
+            .stack_size(PASS_CLEAN_STACK)
+            .spawn(move || {
+                clear_with_retries(
+                    &PASS_RETRY_DELAYS,
+                    || self.clear(),
+                    || self.generation.load(Ordering::Acquire) == generation,
+                );
+            });
+    }
 }
 
 /// Removes Turnstile cookies and DOM storage while keeping `Cache` and `Code Cache`;
 /// returns `true` when no target files or folders remain.
-pub fn clear_lyrics_pass_site_data(dir: &Path) -> bool {
+fn clear_lyrics_pass_site_data(dir: &Path) -> bool {
     let default = dir.join("EBWebView").join("Default");
     let mut clean = true;
     for cookie_dir in [default.join("Network"), default.clone()] {
@@ -253,74 +363,31 @@ pub fn clear_lyrics_pass_site_data(dir: &Path) -> bool {
     clean
 }
 
-/// Retries `clear_lyrics_pass_site_data` after brief settle delays while `still_current` holds.
-fn clear_lyrics_pass_with_retries(
-    dir: &Path,
+/// Runs `clear` after brief settle delays until it's done, while `still_current` holds.
+fn clear_with_retries(
     delays: &[Duration],
-    mut still_current: impl FnMut() -> bool,
+    clear: impl Fn() -> bool,
+    still_current: impl Fn() -> bool,
 ) {
     for &delay in delays {
         std::thread::sleep(delay);
-        if !still_current() || clear_lyrics_pass_site_data(dir) {
+        if !still_current() || clear() {
             return;
         }
     }
 }
 
-const LYRICS_PASS_RETRY_DELAYS: [Duration; 3] = [
+const PASS_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_millis(150),
     Duration::from_millis(500),
     Duration::from_millis(1000),
+    Duration::from_millis(3000),
 ];
-const LYRICS_PASS_CLEAN_STACK: usize = 256 * 1024;
+const PASS_CLEAN_STACK: usize = 256 * 1024;
 
-/// Sweeps Turnstile cookies and storage off the UI thread once WebView2 releases file locks.
-pub fn clear_lyrics_pass_site_data_async() {
-    let dir = lyrics_pass_dir();
-    let generation = LYRICS_PASS_GEN.load(Ordering::Acquire);
-    let rt = crate::http::runtime()
-        .cloned()
-        .or_else(|| tokio::runtime::Handle::try_current().ok());
-    if let Some(rt) = rt {
-        rt.spawn(async move {
-            for delay in LYRICS_PASS_RETRY_DELAYS {
-                tokio::time::sleep(delay).await;
-                if LYRICS_PASS_GEN.load(Ordering::Acquire) != generation {
-                    return;
-                }
-                let dir_clone = dir.clone();
-                let done =
-                    tokio::task::spawn_blocking(move || clear_lyrics_pass_site_data(&dir_clone))
-                        .await
-                        .unwrap_or(true);
-                if done {
-                    return;
-                }
-            }
-        });
-        return;
-    }
-    let _ = std::thread::Builder::new()
-        .name("lyrics-pass-clean".into())
-        .stack_size(LYRICS_PASS_CLEAN_STACK)
-        .spawn(move || {
-            clear_lyrics_pass_with_retries(&dir, &LYRICS_PASS_RETRY_DELAYS, || {
-                LYRICS_PASS_GEN.load(Ordering::Acquire) == generation
-            });
-        });
-}
-
-/// Dedicated non-incognito context for Turnstile, cleared of cookies/storage before launch.
-pub fn lyrics_pass_context() -> WebContext {
-    LYRICS_PASS_GEN.fetch_add(1, Ordering::AcqRel);
-    let dir = lyrics_pass_dir();
-    clear_lyrics_pass_site_data(&dir);
-    WebContext::new(Some(dir))
-}
-
-/// Turnstile WebView2 sharing the persistent HTTP disk cache with downloads disabled.
-pub fn lyrics_pass_view<'a>(context: &'a mut WebContext, url: &str) -> WebViewBuilder<'a> {
-    build_web_view(context, url, false)
+/// A check's WebView2, its page not loaded yet, on a `PassStore`'s context.
+pub fn pass_view(context: &mut WebContext) -> WebViewBuilder<'_> {
+    build_web_view(context, false)
 }
 
 pub struct SignIn {
@@ -572,7 +639,8 @@ mod tests {
         // Superseded background sweep leaves a new Turnstile session untouched.
         let cookies = default.join("Network/Cookies");
         std::fs::write(&cookies, b"fresh").unwrap();
-        clear_lyrics_pass_with_retries(&dir, &[Duration::ZERO], || false);
+        let clear = || clear_lyrics_pass_site_data(&dir);
+        clear_with_retries(&[Duration::ZERO], clear, || false);
         assert!(cookies.exists());
 
         #[cfg(windows)]
@@ -590,7 +658,7 @@ mod tests {
                 "locked file reports incomplete"
             );
             drop(lock);
-            clear_lyrics_pass_with_retries(&dir, &[Duration::ZERO], || true);
+            clear_with_retries(&[Duration::ZERO], clear, || true);
             assert!(!cookies.exists(), "retry sweeps once lock releases");
         }
 

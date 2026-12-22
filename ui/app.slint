@@ -31,6 +31,7 @@ import { Volume } from "widgets/slider.slint";
 import { PageHeaderState, Rows } from "page/layout.slint";
 import { MilestoneTile, ReplayBar, ReplayDay, ReplayExtras } from "page/replay.slint";
 import { PageView } from "shell/page-view.slint";
+import { PassCard } from "shell/pass-card.slint";
 import { PlayerBar } from "shell/player-bar.slint";
 import { Sidebar } from "shell/sidebar.slint";
 import { TopBar } from "shell/top-bar.slint";
@@ -39,7 +40,7 @@ import { UpdateCard } from "shell/update-card.slint";
 import { Icons, Theme } from "theme.slint";
 import {
     AboutTextState, AccentChoice, Api, CardItem, CastDeviceItem, CastState, ChapterItem,
-    ConfirmDedupState, CreditEntry, CreditsDialogState, FolderChoice, FolderDialogState,
+    CheckCard, ConfirmDedupState, CreditEntry, CreditsDialogState, FolderChoice, FolderDialogState,
     LocalMatchChoice, LocalMatchState, LyricsSearchChoice, LyricsSearchState, PageFind, PageJump,
     PageSelection, PlaylistChoice, PlaylistPickerExtras, QueueItem, RowItem, RowKind, SeekBand,
     StatRow, StatsDialogState, TrackItem, UploadBanner, VersionChoice, VersionsDialogState,
@@ -55,6 +56,7 @@ export {
     CastDeviceItem,
     CastState,
     ChapterItem,
+    CheckCard,
     CommandPalette,
     ConfirmDedupState,
     CreditEntry,
@@ -744,6 +746,9 @@ export component AppWindow inherits Window {
     update-linger := Linger {
         open: root.update-prompt;
     }
+    pass-linger := Linger {
+        open: CheckCard.open;
+    }
     block-ai-linger := Linger {
         open: root.block-ai-open;
     }
@@ -1289,6 +1294,15 @@ export component AppWindow inherits Window {
             progress: root.update-progress;
             install => { root.install-update(); }
             later => { root.update-prompt = false; }
+        }
+
+        // Clear of the toast and the player bar's popups.
+        if pass-linger.shown: PassCard {
+            x: root.width - self.width - 2 * Theme.gap;
+            y: Theme.top-bar + 3 * Theme.gap - self.lift;
+            width: 360px;
+            shown: CheckCard.open;
+            covered: root.dialog-open || top-bar.search-focused;
         }
 
         if settings-linger.shown: SettingsDialog {

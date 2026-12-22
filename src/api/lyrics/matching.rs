@@ -76,7 +76,7 @@ const CREDIT_JOINS: [&str; 8] = [
 
 /// The title as a lyrics site files it: without credits or upload labels, but
 /// keeping a version such as "(Live)", lest another recording's lyrics be taken.
-pub(in crate::api) fn title(title: &str) -> String {
+pub(crate) fn title(title: &str) -> String {
     tidy(title, &cut(title).0)
 }
 
@@ -207,7 +207,7 @@ impl Recording {
 }
 
 /// The first artist's name left once YouTube's " - Topic" is cut.
-pub(super) fn artist(track: &Track) -> Option<String> {
+pub(crate) fn artist(track: &Track) -> Option<String> {
     track
         .artists
         .iter()
@@ -496,6 +496,12 @@ fn is_packaging(key: &str) -> bool {
 /// The name outside brackets and before any " - " suffix, and the version and
 /// edition words in the rest, as bits of `VERSION_WORDS` then `EDITION_WORDS`.
 pub(crate) fn parts(title: &str) -> (String, u32) {
+    let (name, rest) = name_and_rest(title);
+    (name, version_bits(&rest))
+}
+
+/// The name outside brackets and before any " - " suffix, and all the rest.
+fn name_and_rest(title: &str) -> (String, String) {
     let kept = self::title(title);
     let (mut outside, mut rest) = (String::new(), String::new());
     scan(&kept, |part, bracketed| {
@@ -520,7 +526,24 @@ pub(crate) fn parts(title: &str) -> (String, u32) {
     if name.is_empty() {
         name = key(&kept);
     }
-    (name, version_bits(&rest))
+    (name, rest)
+}
+
+/// The same title to its last bracket and dash, so "(Club Mix)" and "(Radio
+/// Edit)" stay apart though their version words agree, and a remaster too.
+pub(crate) fn same_whole_title(title: &str, other: &str) -> bool {
+    let whole = |title: &str| {
+        let (name, rest) = name_and_rest(title);
+        // What a bare credit cut counts too, as "Stripped" in "Song ft. X - Stripped".
+        let tail = key(&cut(title).1);
+        let tail = if is_packaging(&tail) {
+            String::new()
+        } else {
+            tail
+        };
+        (name, key(&rest), tail)
+    };
+    whole(title) == whole(other)
 }
 
 /// The version and edition words in `text`, as bits of `VERSION_WORDS` then `EDITION_WORDS`.
