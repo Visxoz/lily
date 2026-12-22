@@ -441,6 +441,8 @@ impl App {
                 state.local_library = local_library;
             }
         }
+        // Drops a copy the last account's fetch saved while it was signing out.
+        self.forget_page(&Route::History);
         // Its pings refuse to go under the new cookie.
         self.report_watchtime(Flush::Last);
         self.cancel_prefetches(None);

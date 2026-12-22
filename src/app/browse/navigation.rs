@@ -19,7 +19,7 @@ use crate::{
     Api as ApiGlobal, AppWindow, CardItem, PageFind,
     api::{
         self, Card, CardLayout, Header, HomeChip, LibraryList, LibrarySort, More, Page, QueueMode,
-        ReplayPeriod, Route, Section, Track, UploadList,
+        ReplayPeriod, Route, Section, UploadList,
     },
     i18n::{self, tr, trn},
     images,
@@ -1084,24 +1084,24 @@ impl App {
                 state.account == account
             };
             let last = (kept.ok().flatten())
-                .filter(|_| ours)
-                .map(|(page, _)| Rc::new(page));
-            if let Some(page) = &last {
+                .filter(|_| ours);
+            let rows_shown = last.is_some();
+            if let Some((page, _)) = last {
                 // Saved rows lack the tokens that removing a play takes.
                 app.ui().global::<ApiGlobal>().set_history_shown(false);
-                app.show_loaded(Rc::clone(page));
+                app.show_loaded(Rc::new(page));
             }
             app.fetch_page_shared(Route::History, true, false, move |app, result| {
-                app.history_answered(generation, last, result);
+                app.history_answered(generation, rows_shown, result);
             });
         });
     }
 
-    /// YouTube's History for the visit `opened`, which may be showing its `last` plays meanwhile.
+    /// YouTube's History for the visit `opened`, which may be showing last visit's rows meanwhile.
     fn history_answered(
         self: &Rc<Self>,
         opened: u64,
-        last: Option<Rc<Page>>,
+        rows_shown: bool,
         result: api::Result<Rc<Page>>,
     ) {
         let generation = {
@@ -1112,21 +1112,16 @@ impl App {
             }
             state.page_generation
         };
-        match (last, result) {
-            (Some(last), Ok(page)) => {
+        match (rows_shown, result) {
+            (true, Ok(page)) => {
                 self.ui().global::<ApiGlobal>().set_history_shown(true);
-                let alike = settings::kept_alike(
-                    (&last.header, &last.sections),
-                    (&page.header, &page.sections),
-                );
-                if alike {
-                    self.state.borrow_mut().page = page;
-                } else {
-                    self.prepare_reshow();
-                    self.show_loaded(page);
-                }
+                self.prepare_reshow();
+                self.show_loaded(page);
             }
-            (Some(_), Err(e)) if e != api::NO_PLAYS => log::warn!("could not refresh History: {e}"),
+            (true, Err(e)) if e != api::NO_PLAYS => {
+                log::warn!("could not refresh History: {e}");
+                self.reload_when_online(generation);
+            }
             (_, result) => self.page_loaded_rc(generation, result),
         }
     }
@@ -1387,7 +1382,10 @@ impl App {
                 return;
             }
             app.page_online_wait.take();
-            if !app.ui().get_page_error().is_empty() {
+            // History keeps last visit's rows on a failure, with no error to show.
+            let stale_history = app.state.borrow().route == Route::History
+                && !app.ui().global::<ApiGlobal>().get_history_shown();
+            if stale_history || !app.ui().get_page_error().is_empty() {
                 app.reload();
             }
         });
@@ -2253,6 +2251,7 @@ fn record_search_play(state: &mut State, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Track;
 
     #[test]
     fn paused_history_keeps_no_songs_played_from_search() {

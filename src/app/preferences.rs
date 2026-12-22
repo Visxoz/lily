@@ -490,6 +490,10 @@ impl App {
         if index == -1 || matches!(cache, Some(Cache::Lyrics)) {
             self.state.borrow_mut().lyrics.forget_cached();
         }
+        // Else the same plays would count as saved already.
+        if index == -1 || matches!(cache, Some(Cache::Pages)) {
+            self.state.borrow_mut().history_cache = None;
+        }
         if index == -1 {
             self.show_storage(|| {
                 AudioCache::default().clear();
@@ -723,6 +727,7 @@ impl App {
         let (language, region, hl, gl, generation) = {
             let mut state = self.state.borrow_mut();
             state.page_cache.clear();
+            state.history_cache = None;
             state.page_generation += 1;
             let (hl, gl) = state.settings.effective_locale();
             (
