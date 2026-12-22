@@ -890,6 +890,12 @@ msgstr "Muestra la duración"
 msgid "Shows the time left"
 msgstr "Muestra el tiempo restante"
 
+msgid "Lossless, {}"
+msgstr "Sin pérdida, {}"
+
+msgid "LOSSLESS"
+msgstr "SIN PÉRDIDA"
+
 msgid "Full player"
 msgstr "Reproductor completo"
 
@@ -933,6 +939,12 @@ msgstr "Inicia sesión para ver aquí tus playlists, álbumes e historial de rep
 
 msgid "What do you want to play?"
 msgstr "¿Qué quieres escuchar?"
+
+msgid "Recent searches"
+msgstr "Búsquedas recientes"
+
+msgid "Played from search"
+msgstr "Reproducido desde la búsqueda"
 
 msgid "Update available"
 msgstr "Actualización disponible"
@@ -3582,6 +3594,12 @@ msgstr "Fan incondicional"
 msgid "Update"
 msgstr "Actualizar"
 
+msgid "Lossless FLAC from Monochrome, a third-party service, off metered connections."
+msgstr "FLAC sin pérdida desde Monochrome, un servicio de terceros, salvo con conexiones de uso medido."
+
+msgid "Details"
+msgstr "Detalles"
+
 msgid "Update available ({}). Keeps your installed models."
 msgstr "Actualización disponible ({}). Se conservarán los modelos instalados."
 
@@ -3656,3 +3674,198 @@ msgstr "Edición {}"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
 msgstr "«{0}» lideró tu año con {1} reproducciones: el {2} % del total."
+
+msgid "Lossless"
+msgstr "Sin pérdida"
+
+msgid "Plays a lossless FLAC copy of a song when Monochrome has one."
+msgstr "Reproduce una copia FLAC sin pérdida de una canción cuando Monochrome la tiene."
+
+msgid "A third-party service"
+msgstr "Un servicio de terceros"
+
+msgid "Monochrome isn't run, controlled or vetted by Lily."
+msgstr "Lily no gestiona, controla ni revisa Monochrome."
+
+msgid "Not every song"
+msgstr "No todas las canciones"
+
+msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
+msgstr "Monochrome no tiene todas las canciones y puede ir lento o estar caído. Lily no puede arreglarlo, así que esas canciones se reproducen desde YouTube."
+
+msgid "It sees what you play"
+msgstr "Ve lo que reproduces"
+
+msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
+msgstr "El título y el artista de cada canción, incluidas las siguientes, y tu dirección IP. No se envía nada de tu cuenta de YouTube."
+
+msgid "Audio from servers it chooses"
+msgstr "Audio desde servidores que elige"
+
+msgid "Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."
+msgstr "Lily descarga desde cualquier servidor público que indique Monochrome, ahora el almacenamiento de Cloudflare. Ven tu dirección IP, y Lily no los revisa."
+
+msgid "Lily can't check what's in the audio"
+msgstr "Lily no puede comprobar el contenido del audio"
+
+msgid "Before choosing a file, Lily reads only its header, to check it's FLAC of the right length. Lily's own decoder plays the rest."
+msgstr "Antes de elegir un archivo, Lily solo lee su cabecera para comprobar que es FLAC y dura lo correcto. El decodificador propio de Lily reproduce el resto."
+
+msgid "A Cloudflare check"
+msgstr "Una comprobación de Cloudflare"
+
+msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
+msgstr "La página de verificación de Monochrome se ejecuta oculta dentro de Lily en WebView2, limitada a Monochrome y Cloudflare, y aparece en una pequeña tarjeta si necesita un clic, como mucho cada media hora mientras Lily está abierto. Ambos ven tu dirección IP y los datos del navegador, y pueden reconocer este equipo mientras «Sin pérdida» esté activado."
+
+msgid "Never on metered connections"
+msgstr "Nunca con conexiones de uso medido"
+
+msgid "Lossless isn't used while Windows says the connection is metered. It uses much more data and storage: each song downloads whole as it starts."
+msgstr "«Sin pérdida» no se usa mientras Windows indique que la conexión es de uso medido. Consume muchos más datos y almacenamiento: cada canción se descarga entera al empezar."
+
+msgid "Slower to start"
+msgstr "Tarda más en empezar"
+
+msgid "Lily asks Monochrome before each song plays, so songs usually take up to two seconds longer to start, more if its server is slow."
+msgstr "Lily consulta a Monochrome antes de reproducir cada canción, así que suelen tardar hasta dos segundos más en empezar, más si su servidor va lento."
+
+msgid "If anything goes wrong"
+msgstr "Si algo falla"
+
+msgid "The song switches to YouTube, even part way through."
+msgstr "La canción pasa a YouTube, incluso a mitad."
+
+msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
+msgstr "Al desactivar «Sin pérdida» se eliminan la sesión de Monochrome, los datos de la verificación y las copias sin pérdida guardadas en este equipo."
+
+msgid "Not now"
+msgstr "Ahora no"
+
+msgid "Turn on Lossless"
+msgstr "Activar Sin pérdida"
+
+msgid "One quick check"
+msgstr "Una comprobación rápida"
+
+msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
+msgstr "Cloudflare quiere confirmar que eres humano antes de que Monochrome envíe audio sin pérdida."
+
+msgid "YouTube has no album for this song."
+msgstr "YouTube no tiene ningún álbum para esta canción."
+
+msgid "Playing lossless"
+msgstr "Reproduciendo sin pérdida"
+
+msgid "Not asked yet"
+msgstr "Aún no se ha consultado"
+
+msgid "Found, but YouTube's playing"
+msgstr "Encontrado, pero suena YouTube"
+
+msgid "Waiting for Cloudflare's check"
+msgstr "Esperando la comprobación de Cloudflare"
+
+msgid "Cloudflare's check didn't pass: no box appeared"
+msgstr "La verificación de Cloudflare no se superó: no apareció ninguna casilla"
+
+msgid "Cloudflare's check didn't pass: the box was an unexpected size"
+msgstr "La verificación de Cloudflare no se superó: la casilla tenía un tamaño inesperado"
+
+msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
+msgstr "La verificación de Cloudflare no se superó: la casilla no pasó las comprobaciones de Lily"
+
+msgid "Cloudflare's check didn't pass: the page failed to load"
+msgstr "La verificación de Cloudflare no se superó: la página no se pudo cargar"
+
+msgid "Cloudflare's check didn't pass: it timed out"
+msgstr "La verificación de Cloudflare no se superó: se agotó el tiempo"
+
+msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
+msgstr "La verificación de Cloudflare pide un clic; Lily volverá a preguntar más tarde, o desactiva y activa «Sin pérdida»"
+
+msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
+msgstr "Se pospuso la verificación de Cloudflare; desactiva y activa «Sin pérdida» para volver a intentarlo"
+
+msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
+msgstr "Monochrome rechazó la sesión; Lily lo intentará más tarde, o desactiva y activa «Sin pérdida»"
+
+msgid "Monochrome asked Lily to slow down"
+msgstr "Monochrome pidió a Lily que fuera más despacio"
+
+msgid "Resting after a failure"
+msgstr "En pausa tras un fallo"
+
+msgid "Resting after repeated failures; Lily tries again within two hours, or turn Lossless off and on"
+msgstr "En pausa tras fallos repetidos; Lily lo intentará en menos de dos horas, o desactiva y activa «Sin pérdida»"
+
+msgid "No exact match on Monochrome"
+msgstr "No hay una coincidencia exacta en Monochrome"
+
+msgid "Monochrome doesn't have it"
+msgstr "Monochrome no la tiene"
+
+msgid "The file isn't FLAC"
+msgstr "El archivo no es FLAC"
+
+msgid "A FLAC Lily can't play"
+msgstr "Un FLAC que Lily no puede reproducir"
+
+msgid "The file's length doesn't match"
+msgstr "La duración del archivo no coincide"
+
+msgid "The file's size doesn't fit its length"
+msgstr "El tamaño del archivo no encaja con su duración"
+
+msgid "Monochrome's answer couldn't be read"
+msgstr "No se pudo leer la respuesta de Monochrome"
+
+msgid "Monochrome couldn't be reached"
+msgstr "No se pudo conectar con Monochrome"
+
+msgid "Audio from an address Lily won't open"
+msgstr "Audio de una dirección que Lily no abre"
+
+msgid "The audio's address isn't public; a VPN or proxy can cause this"
+msgstr "La dirección del audio no es pública; una VPN o un proxy pueden causarlo"
+
+msgid "The audio's server refused it"
+msgstr "El servidor del audio lo rechazó"
+
+msgid "The audio's server couldn't be reached"
+msgstr "No se pudo conectar con el servidor del audio"
+
+msgid "The file can't be streamed in parts"
+msgstr "El archivo no se puede transmitir por partes"
+
+msgid "Monochrome took too long"
+msgstr "Monochrome tardó demasiado"
+
+msgid "The file failed to play"
+msgstr "El archivo no se pudo reproducir"
+
+msgid "The file's link ran out"
+msgstr "El enlace del archivo caducó"
+
+msgid "The file's server stopped sending it"
+msgstr "El servidor del archivo dejó de enviarlo"
+
+msgid "The download broke off"
+msgstr "La descarga se interrumpió"
+
+msgid "Not asked for videos"
+msgstr "No se consulta para vídeos"
+
+msgid "Not asked for uploads"
+msgstr "No se consulta para subidas"
+
+msgid "Not asked without a length and artist"
+msgstr "No se consulta sin duración y artista"
+
+msgid "Not asked ahead of time"
+msgstr "No se consulta por adelantado"
+
+msgid "Not asked on metered connections"
+msgstr "No se consulta con conexiones de uso medido"
+
+msgid "Not asked offline"
+msgstr "No se consulta sin conexión"

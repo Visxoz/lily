@@ -1223,6 +1223,14 @@ msgstr ""
 msgid "What do you want to play?"
 msgstr ""
 
+#: ui/shell/top-bar.slint
+msgid "Recent searches"
+msgstr ""
+
+#: ui/shell/top-bar.slint
+msgid "Played from search"
+msgstr ""
+
 #: ui/shell/update-card.slint
 msgid "Update available"
 msgstr ""
@@ -4350,6 +4358,14 @@ msgstr ""
 msgid "Shows the time left"
 msgstr ""
 
+#: ui/shell/player-bar.slint
+msgid "Lossless, {}"
+msgstr ""
+
+#: ui/shell/player-bar.slint
+msgid "LOSSLESS"
+msgstr ""
+
 #: src/app/library/replay.rs ui/dialogs/sleep-timer.slint
 msgid "Hours"
 msgstr ""
@@ -4763,6 +4779,14 @@ msgstr ""
 msgid "Update"
 msgstr ""
 
+#: ui/dialogs/settings.slint
+msgid "Lossless FLAC from Monochrome, a third-party service, off metered connections."
+msgstr ""
+
+#: ui/dialogs/settings.slint
+msgid "Details"
+msgstr ""
+
 #: src/app/mod.rs
 msgid "Update available ({}). Keeps your installed models."
 msgstr ""
@@ -4859,4 +4883,264 @@ msgstr ""
 
 #: src/app/library/replay.rs
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
+msgstr ""
+
+#: ui/dialogs/lossless.slint ui/dialogs/settings.slint src/app/dialogs.rs src/app/settings_search.rs
+msgid "Lossless"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Plays a lossless FLAC copy of a song when Monochrome has one."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "A third-party service"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Monochrome isn't run, controlled or vetted by Lily."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Not every song"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "It sees what you play"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Audio from servers it chooses"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Lily can't check what's in the audio"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Before choosing a file, Lily reads only its header, to check it's FLAC of the right length. Lily's own decoder plays the rest."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "A Cloudflare check"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Never on metered connections"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Lossless isn't used while Windows says the connection is metered. It uses much more data and storage: each song downloads whole as it starts."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Slower to start"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Lily asks Monochrome before each song plays, so songs usually take up to two seconds longer to start, more if its server is slow."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "If anything goes wrong"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "The song switches to YouTube, even part way through."
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
+msgstr ""
+
+#: ui/dialogs/lossless.slint ui/shell/pass-card.slint
+msgid "Not now"
+msgstr ""
+
+#: ui/dialogs/lossless.slint
+msgid "Turn on Lossless"
+msgstr ""
+
+#: ui/shell/pass-card.slint
+msgid "One quick check"
+msgstr ""
+
+#: ui/shell/pass-card.slint
+msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
+msgstr ""
+
+#: src/api/pages/next.rs
+msgid "YouTube has no album for this song."
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Playing lossless"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Not asked yet"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Found, but YouTube's playing"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Waiting for Cloudflare's check"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Cloudflare's check didn't pass: no box appeared"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Cloudflare's check didn't pass: the box was an unexpected size"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Cloudflare's check didn't pass: the page failed to load"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Cloudflare's check didn't pass: it timed out"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Monochrome asked Lily to slow down"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Resting after a failure"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Resting after repeated failures; Lily tries again within two hours, or turn Lossless off and on"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "No exact match on Monochrome"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Monochrome doesn't have it"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The file isn't FLAC"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "A FLAC Lily can't play"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The file's length doesn't match"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The file's size doesn't fit its length"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Monochrome's answer couldn't be read"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Monochrome couldn't be reached"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Audio from an address Lily won't open"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The audio's address isn't public; a VPN or proxy can cause this"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The audio's server refused it"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The audio's server couldn't be reached"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The file can't be streamed in parts"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Monochrome took too long"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The file failed to play"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The file's link ran out"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The file's server stopped sending it"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "The download broke off"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Not asked for videos"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Not asked for uploads"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Not asked without a length and artist"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Not asked ahead of time"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Not asked on metered connections"
+msgstr ""
+
+#: src/app/playback/lossless.rs
+msgid "Not asked offline"
 msgstr ""

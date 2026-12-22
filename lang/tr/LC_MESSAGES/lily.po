@@ -886,6 +886,12 @@ msgstr "Süreyi gösterir"
 msgid "Shows the time left"
 msgstr "Kalan süreyi gösterir"
 
+msgid "Lossless, {}"
+msgstr "Kayıpsız, {}"
+
+msgid "LOSSLESS"
+msgstr "KAYIPSIZ"
+
 msgid "Full player"
 msgstr "Tam oynatıcı"
 
@@ -929,6 +935,12 @@ msgstr "Oynatma listelerinizi, albümlerinizi ve dinleme geçmişinizi görmek i
 
 msgid "What do you want to play?"
 msgstr "Ne dinlemek istersiniz?"
+
+msgid "Recent searches"
+msgstr "Son Aramalar"
+
+msgid "Played from search"
+msgstr "Aramadan Çalınanlar"
 
 msgid "Update available"
 msgstr "Güncelleme mevcut"
@@ -3582,6 +3594,12 @@ msgstr "Gerçek Hayran"
 msgid "Update"
 msgstr "Güncelle"
 
+msgid "Lossless FLAC from Monochrome, a third-party service, off metered connections."
+msgstr "Üçüncü taraf bir hizmet olan Monochrome'dan kayıpsız FLAC, ölçülü bağlantılar dışında."
+
+msgid "Details"
+msgstr "Ayrıntılar"
+
 msgid "Update available ({}). Keeps your installed models."
 msgstr "Güncelleme mevcut ({}). Yüklü modeller korunur."
 
@@ -3656,3 +3674,198 @@ msgstr "{} baskısı"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
 msgstr "“{0}” {1} dinlenme ile yılınızın zirvesindeydi — toplamın %{2} oranı."
+
+msgid "Lossless"
+msgstr "Kayıpsız"
+
+msgid "Plays a lossless FLAC copy of a song when Monochrome has one."
+msgstr "Monochrome'da varsa bir şarkının kayıpsız FLAC kopyasını çalar."
+
+msgid "A third-party service"
+msgstr "Üçüncü taraf bir hizmet"
+
+msgid "Monochrome isn't run, controlled or vetted by Lily."
+msgstr "Monochrome, Lily tarafından işletilmez, denetlenmez veya incelenmez."
+
+msgid "Not every song"
+msgstr "Her şarkı değil"
+
+msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
+msgstr "Monochrome'da her şarkı yoktur, yavaş olabilir ya da çökebilir. Lily bunu düzeltemez, bu yüzden o şarkılar YouTube'dan çalınır."
+
+msgid "It sees what you play"
+msgstr "Ne çaldığınızı görür"
+
+msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
+msgstr "Sıradakiler dahil her şarkının adı ve sanatçısı ile IP adresiniz. YouTube hesabınızdan hiçbir şey gönderilmez."
+
+msgid "Audio from servers it chooses"
+msgstr "Seçtiği sunuculardan ses"
+
+msgid "Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."
+msgstr "Lily, Monochrome'un gösterdiği herhangi bir herkese açık sunucudan indirir; şu anda Cloudflare'ın depolama alanı. Onlar IP adresinizi görür ve Lily onları incelemez."
+
+msgid "Lily can't check what's in the audio"
+msgstr "Lily sesin içeriğini denetleyemez"
+
+msgid "Before choosing a file, Lily reads only its header, to check it's FLAC of the right length. Lily's own decoder plays the rest."
+msgstr "Bir dosya seçmeden önce Lily yalnızca dosyanın başlığını okur ve doğru uzunlukta bir FLAC olduğunu denetler. Gerisini Lily'nin kendi kod çözücüsü çalar."
+
+msgid "A Cloudflare check"
+msgstr "Bir Cloudflare denetimi"
+
+msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
+msgstr "Monochrome'un doğrulama sayfası Lily'nin içinde WebView2'de gizli çalışır, yalnızca Monochrome ve Cloudflare ile sınırlıdır ve tıklama gerekirse Lily açıkken en fazla yarım saatte bir küçük bir kartta görünür. İkisi de IP adresinizi ve tarayıcı bilgilerinizi görür, Kayıpsız açıkken bu bilgisayarı tanıyabilir."
+
+msgid "Never on metered connections"
+msgstr "Ölçülü bağlantılarda asla"
+
+msgid "Lossless isn't used while Windows says the connection is metered. It uses much more data and storage: each song downloads whole as it starts."
+msgstr "Windows bağlantının ölçülü olduğunu bildirdiği sürece Kayıpsız kullanılmaz. Çok daha fazla veri ve depolama alanı kullanır: her şarkı başlarken tamamı indirilir."
+
+msgid "Slower to start"
+msgstr "Daha geç başlar"
+
+msgid "Lily asks Monochrome before each song plays, so songs usually take up to two seconds longer to start, more if its server is slow."
+msgstr "Lily her şarkıdan önce Monochrome'a sorar, bu yüzden şarkıların başlaması genellikle iki saniyeye kadar uzar, sunucusu yavaşsa daha fazla."
+
+msgid "If anything goes wrong"
+msgstr "Bir şey ters giderse"
+
+msgid "The song switches to YouTube, even part way through."
+msgstr "Şarkı, yarısında bile olsa YouTube'a geçer."
+
+msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
+msgstr "Kayıpsız'ı kapatmak, Monochrome oturumunu, doğrulamanın verilerini ve bu bilgisayarda saklanan kayıpsız kopyaları siler."
+
+msgid "Not now"
+msgstr "Şimdi değil"
+
+msgid "Turn on Lossless"
+msgstr "Kayıpsız'ı aç"
+
+msgid "One quick check"
+msgstr "Kısa bir doğrulama"
+
+msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
+msgstr "Cloudflare, Monochrome kayıpsız ses göndermeden önce insan olduğunu doğrulamak istiyor."
+
+msgid "YouTube has no album for this song."
+msgstr "YouTube'da bu parça için albüm yok."
+
+msgid "Playing lossless"
+msgstr "Kayıpsız çalınıyor"
+
+msgid "Not asked yet"
+msgstr "Henüz sorulmadı"
+
+msgid "Found, but YouTube's playing"
+msgstr "Bulundu ama YouTube çalıyor"
+
+msgid "Waiting for Cloudflare's check"
+msgstr "Cloudflare denetimi bekleniyor"
+
+msgid "Cloudflare's check didn't pass: no box appeared"
+msgstr "Cloudflare doğrulaması geçmedi: kutu görünmedi"
+
+msgid "Cloudflare's check didn't pass: the box was an unexpected size"
+msgstr "Cloudflare doğrulaması geçmedi: kutu beklenmedik boyuttaydı"
+
+msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
+msgstr "Cloudflare doğrulaması geçmedi: kutu Lily'nin denetimlerinden geçemedi"
+
+msgid "Cloudflare's check didn't pass: the page failed to load"
+msgstr "Cloudflare doğrulaması geçmedi: sayfa yüklenemedi"
+
+msgid "Cloudflare's check didn't pass: it timed out"
+msgstr "Cloudflare doğrulaması geçmedi: zaman aşımına uğradı"
+
+msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
+msgstr "Cloudflare doğrulaması tıklamanızı istiyor; Lily daha sonra yeniden sorar ya da Kayıpsız'ı kapatıp açın"
+
+msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
+msgstr "Cloudflare doğrulaması ertelendi; yeniden denemek için Kayıpsız'ı kapatıp açın"
+
+msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
+msgstr "Monochrome oturumu reddetti; Lily daha sonra yeniden dener ya da Kayıpsız'ı kapatıp açın"
+
+msgid "Monochrome asked Lily to slow down"
+msgstr "Monochrome, Lily'den yavaşlamasını istedi"
+
+msgid "Resting after a failure"
+msgstr "Bir hatadan sonra bekleniyor"
+
+msgid "Resting after repeated failures; Lily tries again within two hours, or turn Lossless off and on"
+msgstr "Tekrarlanan hatalardan sonra dinleniyor; Lily iki saat içinde yeniden dener ya da Kayıpsız'ı kapatıp açın"
+
+msgid "No exact match on Monochrome"
+msgstr "Monochrome'da tam eşleşme yok"
+
+msgid "Monochrome doesn't have it"
+msgstr "Monochrome'da yok"
+
+msgid "The file isn't FLAC"
+msgstr "Dosya FLAC değil"
+
+msgid "A FLAC Lily can't play"
+msgstr "Lily'nin çalamadığı bir FLAC"
+
+msgid "The file's length doesn't match"
+msgstr "Dosyanın süresi eşleşmiyor"
+
+msgid "The file's size doesn't fit its length"
+msgstr "Dosyanın boyutu süresine uymuyor"
+
+msgid "Monochrome's answer couldn't be read"
+msgstr "Monochrome'un yanıtı okunamadı"
+
+msgid "Monochrome couldn't be reached"
+msgstr "Monochrome'a ulaşılamadı"
+
+msgid "Audio from an address Lily won't open"
+msgstr "Lily'nin açmadığı bir adresten ses"
+
+msgid "The audio's address isn't public; a VPN or proxy can cause this"
+msgstr "Sesin adresi herkese açık değil; buna bir VPN veya proxy yol açabilir"
+
+msgid "The audio's server refused it"
+msgstr "Sesin sunucusu reddetti"
+
+msgid "The audio's server couldn't be reached"
+msgstr "Sesin sunucusuna ulaşılamadı"
+
+msgid "The file can't be streamed in parts"
+msgstr "Dosya parça parça akışla alınamıyor"
+
+msgid "Monochrome took too long"
+msgstr "Monochrome çok uzun sürdü"
+
+msgid "The file failed to play"
+msgstr "Dosya çalınamadı"
+
+msgid "The file's link ran out"
+msgstr "Dosyanın bağlantısının süresi doldu"
+
+msgid "The file's server stopped sending it"
+msgstr "Dosyanın sunucusu göndermeyi bıraktı"
+
+msgid "The download broke off"
+msgstr "İndirme yarıda kesildi"
+
+msgid "Not asked for videos"
+msgstr "Videolar için sorulmaz"
+
+msgid "Not asked for uploads"
+msgstr "Yüklemeler için sorulmaz"
+
+msgid "Not asked without a length and artist"
+msgstr "Süre ve sanatçı olmadan sorulmaz"
+
+msgid "Not asked ahead of time"
+msgstr "Önceden sorulmaz"
+
+msgid "Not asked on metered connections"
+msgstr "Ölçülü bağlantılarda sorulmaz"
+
+msgid "Not asked offline"
+msgstr "Çevrimdışıyken sorulmaz"

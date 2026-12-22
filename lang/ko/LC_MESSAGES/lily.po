@@ -875,6 +875,12 @@ msgstr "전체 길이 표시"
 msgid "Shows the time left"
 msgstr "남은 시간 표시"
 
+msgid "Lossless, {}"
+msgstr "무손실, {}"
+
+msgid "LOSSLESS"
+msgstr "무손실"
+
 msgid "Full player"
 msgstr "전체 플레이어"
 
@@ -920,6 +926,12 @@ msgstr "여기에서 플레이리스트, 앨범 및 감상 기록을 보려면 �
 
 msgid "What do you want to play?"
 msgstr "무엇을 듣고 싶으세요?"
+
+msgid "Recent searches"
+msgstr "최근 검색"
+
+msgid "Played from search"
+msgstr "검색에서 재생한 곡"
 
 msgid "Update available"
 msgstr "업데이트 사용 가능"
@@ -3541,6 +3553,12 @@ msgstr "진정한 팬"
 msgid "Update"
 msgstr "업데이트"
 
+msgid "Lossless FLAC from Monochrome, a third-party service, off metered connections."
+msgstr "타사 서비스 Monochrome의 무손실 FLAC, 데이터 통신 연결 제외."
+
+msgid "Details"
+msgstr "세부 정보"
+
 msgid "Update available ({}). Keeps your installed models."
 msgstr "업데이트가 있습니다({}). 설치된 모델은 유지됩니다."
 
@@ -3612,3 +3630,198 @@ msgstr "{} 에디션"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
 msgstr "“{0}” — {1}회 재생으로 올해 전체의 {2}%를 이끌었어요."
+
+msgid "Lossless"
+msgstr "무손실"
+
+msgid "Plays a lossless FLAC copy of a song when Monochrome has one."
+msgstr "Monochrome에 무손실 FLAC 사본이 있으면 그것으로 곡을 재생합니다."
+
+msgid "A third-party service"
+msgstr "타사 서비스"
+
+msgid "Monochrome isn't run, controlled or vetted by Lily."
+msgstr "Monochrome은 Lily가 운영하거나 관리하거나 검증하지 않습니다."
+
+msgid "Not every song"
+msgstr "일부 곡만"
+
+msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
+msgstr "Monochrome에 모든 곡이 있는 것은 아니며, 느리거나 중단될 수 있습니다. Lily가 해결할 수 없으므로 그런 곡은 YouTube에서 재생됩니다."
+
+msgid "It sees what you play"
+msgstr "재생하는 곡을 볼 수 있음"
+
+msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
+msgstr "다음 곡을 포함한 각 곡의 제목과 아티스트, 그리고 IP 주소. YouTube 계정 정보는 전송되지 않습니다."
+
+msgid "Audio from servers it chooses"
+msgstr "Monochrome이 고른 서버에서 오는 오디오"
+
+msgid "Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."
+msgstr "Lily는 Monochrome이 지정하는 모든 공개 서버(현재는 Cloudflare 스토리지)에서 다운로드합니다. 이 서버는 IP 주소를 볼 수 있으며, Lily는 서버를 검증하지 않습니다."
+
+msgid "Lily can't check what's in the audio"
+msgstr "Lily는 오디오 내용을 확인할 수 없음"
+
+msgid "Before choosing a file, Lily reads only its header, to check it's FLAC of the right length. Lily's own decoder plays the rest."
+msgstr "파일을 고르기 전에 Lily는 헤더만 읽어 올바른 길이의 FLAC인지 확인합니다. 나머지는 Lily 자체 디코더가 재생합니다."
+
+msgid "A Cloudflare check"
+msgstr "Cloudflare 확인"
+
+msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
+msgstr "Monochrome의 확인 페이지는 Lily 안의 WebView2에서 보이지 않게 실행되며 Monochrome과 Cloudflare에만 접속할 수 있고, 클릭이 필요하면 Lily가 열려 있는 동안 최대 30분에 한 번 작은 카드에 표시됩니다. 두 곳 모두 IP 주소와 브라우저 정보를 볼 수 있고, 무손실이 켜져 있는 동안 이 PC를 알아볼 수 있습니다."
+
+msgid "Never on metered connections"
+msgstr "데이터 통신 연결에서는 사용 안 함"
+
+msgid "Lossless isn't used while Windows says the connection is metered. It uses much more data and storage: each song downloads whole as it starts."
+msgstr "Windows가 데이터 통신 연결이라고 표시하는 동안에는 무손실을 사용하지 않습니다. 데이터와 저장 공간을 훨씬 많이 씁니다. 곡마다 시작할 때 전체를 다운로드합니다."
+
+msgid "Slower to start"
+msgstr "시작이 느려집니다"
+
+msgid "Lily asks Monochrome before each song plays, so songs usually take up to two seconds longer to start, more if its server is slow."
+msgstr "Lily는 곡을 재생하기 전에 Monochrome에 요청하므로, 보통 시작까지 최대 2초 더 걸리며 서버가 느리면 더 걸립니다."
+
+msgid "If anything goes wrong"
+msgstr "문제가 생기면"
+
+msgid "The song switches to YouTube, even part way through."
+msgstr "곡이 중간이라도 YouTube로 전환됩니다."
+
+msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
+msgstr "무손실을 끄면 Monochrome 세션, 확인 데이터, 이 PC에 보관된 무손실 사본이 삭제됩니다."
+
+msgid "Not now"
+msgstr "나중에"
+
+msgid "Turn on Lossless"
+msgstr "무손실 켜기"
+
+msgid "One quick check"
+msgstr "간단한 확인"
+
+msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
+msgstr "Monochrome이 무손실 오디오를 보내기 전에 Cloudflare가 사람인지 확인하려고 해요."
+
+msgid "YouTube has no album for this song."
+msgstr "YouTube에 이 노래의 앨범이 없습니다."
+
+msgid "Playing lossless"
+msgstr "무손실로 재생 중"
+
+msgid "Not asked yet"
+msgstr "아직 요청하지 않음"
+
+msgid "Found, but YouTube's playing"
+msgstr "찾았지만 YouTube로 재생 중"
+
+msgid "Waiting for Cloudflare's check"
+msgstr "Cloudflare 확인을 기다리는 중"
+
+msgid "Cloudflare's check didn't pass: no box appeared"
+msgstr "Cloudflare 확인을 통과하지 못했습니다: 상자가 나타나지 않았습니다"
+
+msgid "Cloudflare's check didn't pass: the box was an unexpected size"
+msgstr "Cloudflare 확인을 통과하지 못했습니다: 상자 크기가 예상과 달랐습니다"
+
+msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
+msgstr "Cloudflare 확인을 통과하지 못했습니다: 상자가 Lily의 검사를 통과하지 못했습니다"
+
+msgid "Cloudflare's check didn't pass: the page failed to load"
+msgstr "Cloudflare 확인을 통과하지 못했습니다: 페이지를 불러오지 못했습니다"
+
+msgid "Cloudflare's check didn't pass: it timed out"
+msgstr "Cloudflare 확인을 통과하지 못했습니다: 시간이 초과되었습니다"
+
+msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
+msgstr "Cloudflare 확인에서 클릭을 요청합니다. 나중에 다시 묻거나, 무손실을 껐다가 켜세요"
+
+msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
+msgstr "Cloudflare 확인을 미뤘습니다. 다시 시도하려면 무손실을 껐다가 켜세요"
+
+msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
+msgstr "Monochrome이 세션을 거부했습니다. 나중에 다시 시도하거나, 무손실을 껐다가 켜세요"
+
+msgid "Monochrome asked Lily to slow down"
+msgstr "Monochrome이 Lily에 요청을 줄이라고 함"
+
+msgid "Resting after a failure"
+msgstr "실패 후 잠시 쉬는 중"
+
+msgid "Resting after repeated failures; Lily tries again within two hours, or turn Lossless off and on"
+msgstr "실패가 반복되어 쉬는 중입니다. 2시간 안에 다시 시도하거나, 무손실을 껐다가 켜세요"
+
+msgid "No exact match on Monochrome"
+msgstr "Monochrome에 정확히 일치하는 곡 없음"
+
+msgid "Monochrome doesn't have it"
+msgstr "Monochrome에 없음"
+
+msgid "The file isn't FLAC"
+msgstr "파일이 FLAC이 아님"
+
+msgid "A FLAC Lily can't play"
+msgstr "Lily가 재생할 수 없는 FLAC"
+
+msgid "The file's length doesn't match"
+msgstr "파일 길이가 일치하지 않음"
+
+msgid "The file's size doesn't fit its length"
+msgstr "파일 크기가 길이와 맞지 않음"
+
+msgid "Monochrome's answer couldn't be read"
+msgstr "Monochrome의 응답을 읽을 수 없음"
+
+msgid "Monochrome couldn't be reached"
+msgstr "Monochrome에 연결할 수 없음"
+
+msgid "Audio from an address Lily won't open"
+msgstr "Lily가 열지 않는 주소의 오디오"
+
+msgid "The audio's address isn't public; a VPN or proxy can cause this"
+msgstr "오디오 주소가 공개 주소가 아닙니다. VPN이나 프록시 때문일 수 있습니다"
+
+msgid "The audio's server refused it"
+msgstr "오디오 서버가 거부했습니다"
+
+msgid "The audio's server couldn't be reached"
+msgstr "오디오 서버에 연결할 수 없습니다"
+
+msgid "The file can't be streamed in parts"
+msgstr "파일을 부분별로 스트리밍할 수 없음"
+
+msgid "Monochrome took too long"
+msgstr "Monochrome이 너무 오래 걸림"
+
+msgid "The file failed to play"
+msgstr "파일을 재생하지 못함"
+
+msgid "The file's link ran out"
+msgstr "파일 링크가 만료됨"
+
+msgid "The file's server stopped sending it"
+msgstr "파일 서버가 전송을 멈춤"
+
+msgid "The download broke off"
+msgstr "다운로드가 중간에 끊김"
+
+msgid "Not asked for videos"
+msgstr "동영상은 요청하지 않음"
+
+msgid "Not asked for uploads"
+msgstr "업로드는 요청하지 않음"
+
+msgid "Not asked without a length and artist"
+msgstr "길이와 아티스트가 없어 요청하지 않음"
+
+msgid "Not asked ahead of time"
+msgstr "미리 요청하지 않음"
+
+msgid "Not asked on metered connections"
+msgstr "데이터 통신 연결에서는 요청하지 않음"
+
+msgid "Not asked offline"
+msgstr "오프라인에서는 요청하지 않음"

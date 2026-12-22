@@ -872,6 +872,12 @@ msgstr "显示总时长"
 msgid "Shows the time left"
 msgstr "显示剩余时间"
 
+msgid "Lossless, {}"
+msgstr "无损，{}"
+
+msgid "LOSSLESS"
+msgstr "无损"
+
 msgid "Full player"
 msgstr "完整播放器"
 
@@ -917,6 +923,12 @@ msgstr "登录后即可在此查看你的播放列表、专辑和收听历史。
 
 msgid "What do you want to play?"
 msgstr "想听点什么？"
+
+msgid "Recent searches"
+msgstr "最近搜索"
+
+msgid "Played from search"
+msgstr "从搜索播放"
 
 msgid "Update available"
 msgstr "有可用更新"
@@ -3541,6 +3553,12 @@ msgstr "忠实乐迷"
 msgid "Update"
 msgstr "更新"
 
+msgid "Lossless FLAC from Monochrome, a third-party service, off metered connections."
+msgstr "从第三方服务 Monochrome 获取无损 FLAC，按流量计费的连接除外。"
+
+msgid "Details"
+msgstr "详细信息"
+
 msgid "Update available ({}). Keeps your installed models."
 msgstr "有可用更新（{}）。已安装的模型将会保留。"
 
@@ -3612,3 +3630,198 @@ msgstr "{} 版"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
 msgstr "《{0}》以 {1} 次播放领跑全年，占总播放量的 {2}%。"
+
+msgid "Lossless"
+msgstr "无损"
+
+msgid "Plays a lossless FLAC copy of a song when Monochrome has one."
+msgstr "当 Monochrome 有歌曲的无损 FLAC 副本时，播放该副本。"
+
+msgid "A third-party service"
+msgstr "第三方服务"
+
+msgid "Monochrome isn't run, controlled or vetted by Lily."
+msgstr "Monochrome 并非由 Lily 运营、控制或审核。"
+
+msgid "Not every song"
+msgstr "并非每首歌"
+
+msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
+msgstr "Monochrome 并没有每首歌，也可能变慢或无法使用。Lily 无法解决这些问题，因此这些歌曲会从 YouTube 播放。"
+
+msgid "It sees what you play"
+msgstr "它能看到你播放的内容"
+
+msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
+msgstr "每首歌（包括接下来播放的歌）的标题和艺人，以及你的 IP 地址。不会发送你 YouTube 账号的任何信息。"
+
+msgid "Audio from servers it chooses"
+msgstr "音频来自它选择的服务器"
+
+msgid "Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."
+msgstr "Lily 会从 Monochrome 指定的任何公网服务器下载，目前是 Cloudflare 的存储。它们能看到你的 IP 地址，Lily 不会审核这些服务器。"
+
+msgid "Lily can't check what's in the audio"
+msgstr "Lily 无法检查音频的内容"
+
+msgid "Before choosing a file, Lily reads only its header, to check it's FLAC of the right length. Lily's own decoder plays the rest."
+msgstr "选择文件前，Lily 只读取文件头，检查它是否为时长正确的 FLAC。其余部分由 Lily 自己的解码器播放。"
+
+msgid "A Cloudflare check"
+msgstr "Cloudflare 验证"
+
+msgid "Monochrome's check page runs hidden inside Lily in WebView2, limited to Monochrome and Cloudflare, and shows on a small card if it needs a click, at most every half hour while Lily is open. Both see your IP address and browser details, and can recognise this PC while Lossless is on."
+msgstr "Monochrome 的验证页面在 Lily 内部的 WebView2 中隐藏运行，仅限访问 Monochrome 和 Cloudflare，需要点击时会显示一张小卡片，在 Lily 打开期间最多每半小时一次。两者都能看到你的 IP 地址和浏览器信息，并能在无损开启期间识别此电脑。"
+
+msgid "Never on metered connections"
+msgstr "绝不使用按流量计费的连接"
+
+msgid "Lossless isn't used while Windows says the connection is metered. It uses much more data and storage: each song downloads whole as it starts."
+msgstr "当 Windows 显示连接按流量计费时，不会使用无损。它会占用多得多的流量和存储空间：每首歌曲开始播放时都会完整下载。"
+
+msgid "Slower to start"
+msgstr "开始播放更慢"
+
+msgid "Lily asks Monochrome before each song plays, so songs usually take up to two seconds longer to start, more if its server is slow."
+msgstr "Lily 会在每首歌播放前询问 Monochrome，因此开始播放通常最多慢两秒，服务器较慢时会更久。"
+
+msgid "If anything goes wrong"
+msgstr "如果出现问题"
+
+msgid "The song switches to YouTube, even part way through."
+msgstr "歌曲会切换到 YouTube，即使正在播放中途。"
+
+msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
+msgstr "关闭无损会删除 Monochrome 的会话、验证数据以及保存在此电脑上的无损副本。"
+
+msgid "Not now"
+msgstr "以后再说"
+
+msgid "Turn on Lossless"
+msgstr "开启无损"
+
+msgid "One quick check"
+msgstr "快速验证"
+
+msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
+msgstr "在 Monochrome 发送无损音频前，Cloudflare 需要确认你是真人。"
+
+msgid "YouTube has no album for this song."
+msgstr "YouTube 没有这首歌曲的专辑。"
+
+msgid "Playing lossless"
+msgstr "正在无损播放"
+
+msgid "Not asked yet"
+msgstr "尚未查询"
+
+msgid "Found, but YouTube's playing"
+msgstr "已找到，但正在播放 YouTube"
+
+msgid "Waiting for Cloudflare's check"
+msgstr "正在等待 Cloudflare 验证"
+
+msgid "Cloudflare's check didn't pass: no box appeared"
+msgstr "Cloudflare 验证未通过：未出现复选框"
+
+msgid "Cloudflare's check didn't pass: the box was an unexpected size"
+msgstr "Cloudflare 验证未通过：复选框尺寸异常"
+
+msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
+msgstr "Cloudflare 验证未通过：复选框未通过 Lily 的检查"
+
+msgid "Cloudflare's check didn't pass: the page failed to load"
+msgstr "Cloudflare 验证未通过：页面加载失败"
+
+msgid "Cloudflare's check didn't pass: it timed out"
+msgstr "Cloudflare 验证未通过：已超时"
+
+msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
+msgstr "Cloudflare 验证需要点击；Lily 稍后会再次询问，或关闭再打开无损"
+
+msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
+msgstr "已推迟 Cloudflare 验证；关闭再打开无损即可重试"
+
+msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
+msgstr "Monochrome 拒绝了会话；Lily 稍后会重试，或关闭再打开无损"
+
+msgid "Monochrome asked Lily to slow down"
+msgstr "Monochrome 要求 Lily 放慢请求"
+
+msgid "Resting after a failure"
+msgstr "失败后暂停中"
+
+msgid "Resting after repeated failures; Lily tries again within two hours, or turn Lossless off and on"
+msgstr "多次失败后暂停中；Lily 会在两小时内重试，或关闭再打开无损"
+
+msgid "No exact match on Monochrome"
+msgstr "Monochrome 上没有完全匹配"
+
+msgid "Monochrome doesn't have it"
+msgstr "Monochrome 没有这首"
+
+msgid "The file isn't FLAC"
+msgstr "文件不是 FLAC"
+
+msgid "A FLAC Lily can't play"
+msgstr "Lily 无法播放的 FLAC"
+
+msgid "The file's length doesn't match"
+msgstr "文件时长不匹配"
+
+msgid "The file's size doesn't fit its length"
+msgstr "文件大小与时长不符"
+
+msgid "Monochrome's answer couldn't be read"
+msgstr "无法读取 Monochrome 的回应"
+
+msgid "Monochrome couldn't be reached"
+msgstr "无法连接 Monochrome"
+
+msgid "Audio from an address Lily won't open"
+msgstr "音频来自 Lily 不会打开的地址"
+
+msgid "The audio's address isn't public; a VPN or proxy can cause this"
+msgstr "音频的地址不是公网地址；VPN 或代理可能导致这种情况"
+
+msgid "The audio's server refused it"
+msgstr "音频的服务器拒绝了请求"
+
+msgid "The audio's server couldn't be reached"
+msgstr "无法连接音频的服务器"
+
+msgid "The file can't be streamed in parts"
+msgstr "文件无法分段串流"
+
+msgid "Monochrome took too long"
+msgstr "Monochrome 响应太慢"
+
+msgid "The file failed to play"
+msgstr "文件播放失败"
+
+msgid "The file's link ran out"
+msgstr "文件链接已过期"
+
+msgid "The file's server stopped sending it"
+msgstr "文件的服务器停止了发送"
+
+msgid "The download broke off"
+msgstr "下载中断了"
+
+msgid "Not asked for videos"
+msgstr "视频不查询"
+
+msgid "Not asked for uploads"
+msgstr "上传内容不查询"
+
+msgid "Not asked without a length and artist"
+msgstr "缺少时长和艺人，不查询"
+
+msgid "Not asked ahead of time"
+msgstr "不提前查询"
+
+msgid "Not asked on metered connections"
+msgstr "按流量计费的连接下不查询"
+
+msgid "Not asked offline"
+msgstr "离线时不查询"
