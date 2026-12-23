@@ -428,7 +428,10 @@ impl Engine {
                     self.queue(opening, download, transition, sung, cache_key)
                 }
                 Some(Command::ClearNext) => self.drop_next(),
-                Some(Command::Seek(secs)) => self.seek(secs),
+                Some(Command::Seek(secs)) => {
+                    self.seek(secs);
+                    self.shared.seek_handled(secs);
+                }
                 Some(Command::Loop(span)) => self.set_loop(span),
                 Some(Command::Stop) => self.clear(),
                 Some(Command::Skip) => self.fade_out(),
@@ -1509,7 +1512,8 @@ impl Engine {
         let Some(track) = &self.track else {
             return;
         };
-        if self.next.is_some() {
+        // Paused right at the end, as by a seek there, it ends once played.
+        if self.next.is_some() || self.shared.paused.load(Ordering::Relaxed) {
             return;
         }
         if track.finished

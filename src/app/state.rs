@@ -259,16 +259,21 @@ impl Playback {
     /// Counts a try at opening `id` again after its connection dropped,
     /// where the sound got to should it have started, and returns the tries.
     pub(super) fn reopen_try(&mut self, id: &str, position: f64) -> u32 {
-        if self.started {
-            self.resume = Some((id.to_owned(), position));
-            self.play_recorded = Some(self.generation);
-        }
+        self.keep_play(id, position);
         let (_, tries, _) = match &mut self.reopen {
             Some(reopen) if reopen.0 == id => reopen,
             slot => slot.insert((id.to_owned(), 0, false)),
         };
         *tries += 1;
         *tries
+    }
+
+    /// Keeps where `id` got to should it have started, for its next start to carry on that play.
+    pub(super) fn keep_play(&mut self, id: &str, position: f64) {
+        if self.started {
+            self.resume = Some((id.to_owned(), position));
+            self.play_recorded = Some(self.generation);
+        }
     }
 
     pub(super) fn reopening(&self, id: &str) -> bool {

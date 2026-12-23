@@ -346,7 +346,12 @@ impl App {
                 }
             };
             if should_resume && self.is_paused() {
-                self.set_paused_internal(false, false);
+                // A track that failed while hidden left nothing loaded.
+                if self.stopped() {
+                    self.start_current();
+                } else {
+                    self.set_paused_internal(false, false);
+                }
                 self.sync_story_soundtrack_ui();
             }
         }
@@ -410,7 +415,7 @@ impl App {
         };
         if let Some(at) = next_index {
             self.state.borrow_mut().queue.jump(at);
-            self.start_current();
+            self.start_unless_paused();
         } else {
             self.stop();
         }

@@ -21,7 +21,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread,
@@ -433,6 +433,9 @@ struct FormatSlots {
     next: Option<TrackFormat>,
 }
 
+/// A NaN, so no seek's own bits.
+const NO_SEEK: u64 = u64::MAX;
+
 struct Shared {
     output: Mutex<Output>,
     /// The tracks' formats, apart from `output` so the UI never contends with the callback.
@@ -448,6 +451,8 @@ struct Shared {
     /// A `Normalise`, as its index.
     normalise: AtomicU8,
     loudness_gain: AtomicU32,
+    /// Where the last seek goes until the engine has handled it, as f64 bits, or `NO_SEEK`.
+    seeking: AtomicU64,
     /// The audible track's download.
     download: Mutex<Option<Arc<Download>>>,
     /// The queued track's download.
@@ -479,6 +484,7 @@ impl Default for Shared {
             volume: AtomicU32::new(1f32.to_bits()),
             normalise: AtomicU8::new(Normalise::Normal as u8),
             loudness_gain: AtomicU32::new(1f32.to_bits()),
+            seeking: AtomicU64::new(NO_SEEK),
             download: Mutex::new(None),
             next_download: Mutex::new(None),
             device: Mutex::new(None),
@@ -492,6 +498,16 @@ impl Default for Shared {
 impl Shared {
     fn set_loudness(&self, gain: f32) {
         self.loudness_gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The sound is where the seek to `secs` took it, unless a later one is still to come.
+    fn seek_handled(&self, secs: f64) {
+        let _ = self.seeking.compare_exchange(
+            secs.to_bits(),
+            NO_SEEK,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
     }
 
     fn cancel_current(&self) {
@@ -708,6 +724,7 @@ impl Player {
     }
 
     pub fn seek(&self, secs: f64) {
+        self.shared.seeking.store(secs.to_bits(), Ordering::Relaxed);
         let _ = self.tx.send(Command::Seek(secs));
     }
 
@@ -846,8 +863,12 @@ impl Player {
         }
     }
 
+    /// Where the sound is, or where a seek still under way will land.
     pub fn position(&self) -> f64 {
-        self.shared.output.lock().unwrap().position()
+        match self.shared.seeking.load(Ordering::Acquire) {
+            NO_SEEK => self.shared.output.lock().unwrap().position(),
+            secs => f64::from_bits(secs),
+        }
     }
 
     pub fn is_buffering(&self) -> bool {
@@ -916,6 +937,21 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!((decoder.rate, decoder.channels), (8000, 1));
         assert_eq!(samples.len(), 8000, "a second of it");
+    }
+
+    #[test]
+    fn a_seek_shows_where_it_lands_until_the_engine_has_handled_it() {
+        let (tx, _rx) = mpsc::channel();
+        let player = Player {
+            tx: Arc::new(tx),
+            shared: Arc::default(),
+        };
+        player.seek(10.0);
+        player.seek(30.0);
+        player.shared.seek_handled(10.0);
+        assert_eq!(player.position(), 30.0, "the later one is still to come");
+        player.shared.seek_handled(30.0);
+        assert_eq!(player.position(), 0.0, "the sound's own place");
     }
 
     #[test]

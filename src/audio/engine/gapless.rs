@@ -4480,6 +4480,24 @@ mod tests {
     }
 
     #[test]
+    fn a_song_paused_at_its_very_end_ends_once_played() {
+        let (a, _) = track("paused-end", 34, 1.0);
+        let mut run = Run::new(&a);
+        run.play(|engine, _| {
+            engine.track.as_ref().is_some_and(|t| t.finished)
+                && engine.held.is_empty()
+                && engine.shared.output.lock().unwrap().samples.is_empty()
+        });
+        let _ = std::fs::remove_file(a);
+        run.shared.paused.store(true, Ordering::Relaxed);
+        run.engine.check_finished();
+        assert_eq!(run.events(), ["Started"]);
+        run.shared.paused.store(false, Ordering::Relaxed);
+        run.engine.check_finished();
+        assert_eq!(run.events(), ["Started", "Ended"]);
+    }
+
+    #[test]
     fn skip_silence_caps_trailing_trim_at_limit() {
         let mut noise = super::super::automix::tests::white(24);
         let mut samples: Vec<f32> = (0..16_000).map(|_| noise() * 0.5 + 0.25).collect();

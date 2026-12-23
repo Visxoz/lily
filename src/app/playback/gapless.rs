@@ -562,7 +562,7 @@ impl App {
         }
         let Some(track) = current.filter(|t| t.id == id) else {
             // The queue changed under the player; play what it says now.
-            self.start_current();
+            self.start_unless_paused();
             return;
         };
         {

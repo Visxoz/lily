@@ -438,14 +438,37 @@ impl App {
                         app.tighten_deferred_fallback(generation);
                     }
                 }
-                // Still offline.
-                Err(e) if reopening => app.connection_lost(&e),
+                // Still offline, unless YouTube answered that it's gone for good.
+                Err(e) if reopening && crate::streams::refusal(&track.id).is_ok() => {
+                    app.connection_lost(&e)
+                }
                 Err(e) => app.resolve_refused(track, e),
             }
         });
         if let Some(old) = self.stream_resolve.replace(Some(handle)) {
             old.abort();
         }
+    }
+
+    /// Starts the current song, unless paused: then it is only shown, for Play to start.
+    pub(super) fn start_unless_paused(self: &Rc<Self>) {
+        if self.is_casting() || !self.player.is_paused() {
+            return self.start_current();
+        }
+        let Some(track) = self.state.borrow().queue.current().cloned() else {
+            return self.stop();
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            let playback = &mut state.playback;
+            // The last song's play and late answers aren't this one's.
+            playback.generation += 1;
+            playback.started = false;
+            playback.duration = track.seconds();
+            state.resume_place();
+        }
+        self.stop();
+        self.present_paused(&track, self.resume_position());
     }
 
     /// Counts a start made since `old_gen` as the play already recorded then.
@@ -768,6 +791,7 @@ impl App {
 
     fn playback_failed(self: &Rc<Self>, title: &str, error: &str) {
         log::warn!("playback failed: {error}");
+        let paused = !self.is_casting() && self.player.is_paused();
         // A kept copy that will not play gets one retry from the network, and
         // a Premium stream one on the free stream.
         let retry = {
@@ -826,6 +850,13 @@ impl App {
                     "{id}: Premium stream failed to play ({error}); retrying the free stream"
                 ));
             }
+            if paused {
+                // Play then opens the other copy.
+                if carry_play {
+                    self.state.borrow_mut().playback.play_recorded = Some(old_gen);
+                }
+                return self.stop();
+            }
             self.start_current();
             if carry_play {
                 self.carry_play(old_gen);
@@ -834,6 +865,19 @@ impl App {
         }
         if self.story_soundtrack_track_failed() {
             return;
+        }
+        if paused {
+            // Kept where it is, for Play to try again.
+            let position = self.player.position();
+            {
+                let State {
+                    queue, playback, ..
+                } = &mut *self.state.borrow_mut();
+                if let Some(track) = queue.current() {
+                    playback.keep_play(&track.id, position);
+                }
+            }
+            return self.stop();
         }
         let failures = {
             let mut state = self.state.borrow_mut();

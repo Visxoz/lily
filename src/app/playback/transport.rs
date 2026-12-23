@@ -112,6 +112,8 @@ impl App {
                 return;
             }
             if let Some(seed) = seed {
+                // Paused while the radio loads it stays paused, though Next while paused plays.
+                let was_paused = self.is_paused();
                 let api = self.api.clone();
                 let asked = seed.clone();
                 self.spawn(
@@ -143,7 +145,11 @@ impl App {
                             if count_sleep {
                                 app.sleep_song_finished();
                             }
-                            app.start_current();
+                            if was_paused {
+                                app.start_current();
+                            } else {
+                                app.start_unless_paused();
+                            }
                             return;
                         }
                         app.stop();
@@ -202,15 +208,15 @@ impl App {
         self.cancel_prefetches(None);
         self.cancel_stale_sponsorblock(false);
         let casting = self.is_casting();
-        let reopening = !casting && {
+        // One Play carries on, so its listen is paused rather than over.
+        let carries_on = !casting && {
             let state = self.state.borrow();
-            state
-                .queue
-                .current()
-                .is_some_and(|t| state.playback.reopening(&t.id))
+            let playback = &state.playback;
+            playback.play_recorded == Some(playback.generation)
+                || (state.queue.current()).is_some_and(|t| playback.reopening(&t.id))
         };
         if !story {
-            if reopening {
+            if carries_on {
                 self.pause_now_playing_scrobble();
             } else {
                 self.cancel_now_playing_scrobble();
@@ -253,7 +259,7 @@ impl App {
         self.show_loading(false);
         self.report_playback();
         if !story {
-            self.report_watchtime(if reopening { Flush::Now } else { Flush::Last });
+            self.report_watchtime(if carries_on { Flush::Now } else { Flush::Last });
             if !window::is_shown(&ui) {
                 self.save_replay_on_hide();
             }

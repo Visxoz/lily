@@ -431,7 +431,7 @@ impl App {
                         song.id.clone_into(&mut playback.picked);
                     }
                 }
-                self.start_current();
+                self.start_unless_paused();
             }
             Refused::LookUp => self.look_up_refused(video, error),
             Refused::Fail => self.playback_failed(&video.title, &error),

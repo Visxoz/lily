@@ -36,6 +36,10 @@ impl App {
             state.sleep = sleep;
             was_end
         };
+        // A looped song never ends, so it would never count.
+        if self.looping() && matches!(sleep, Some(Sleep::EndOfSong | Sleep::Songs(_))) {
+            self.set_loop(-1.0, -1.0);
+        }
         if !matches!(sleep, Some(Sleep::At(_))) {
             self.sleep_timer.stop();
         }

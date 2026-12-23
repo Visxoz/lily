@@ -226,6 +226,13 @@ pub(super) fn fill(shared: &Shared, data: &mut [f32], device_rate: u32) {
     // Blocks rather than try_lock: other holders take microseconds, and a skipped
     // callback would be an audible gap. A poisoned lock still plays.
     let mut output = shared.output.lock().unwrap_or_else(PoisonError::into_inner);
+    // Silent at once, as Windows moves the stream to the speakers before the engine can pause.
+    if shared.device_lost.load(Ordering::Relaxed) && shared.pause_on_unplug.load(Ordering::Relaxed)
+    {
+        output.gain = 0.0;
+        data.fill(0.0);
+        return;
+    }
     // Faded out, or cut by a seek, load or new stream, while paused: nothing
     // is drained, though a reverb rings out.
     let silenced = paused && (output.fade == 0.0 || output.gain == 0.0);
@@ -387,7 +394,7 @@ mod tests {
     fn shared(loudness: f32) -> Shared {
         use std::sync::{
             Mutex,
-            atomic::{AtomicBool, AtomicU8, AtomicU32},
+            atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64},
         };
         Shared {
             output: Mutex::new(Output {
@@ -403,6 +410,7 @@ mod tests {
             volume: AtomicU32::new(1f32.to_bits()),
             normalise: AtomicU8::new(crate::audio::Normalise::Normal as u8),
             loudness_gain: AtomicU32::new(loudness.to_bits()),
+            seeking: AtomicU64::new(crate::audio::NO_SEEK),
             download: Mutex::new(None),
             next_download: Mutex::new(None),
             device: Mutex::new(None),
@@ -426,6 +434,23 @@ mod tests {
         );
         fill(&shared, &mut data, 48_000);
         assert_eq!(data, [0.5; 12], "and on from there");
+    }
+
+    #[test]
+    fn a_lost_device_is_silent_at_once_unless_it_may_play_on() {
+        let shared = shared(1.0);
+        shared.device_lost.store(true, Ordering::Relaxed);
+        shared.pause_on_unplug.store(true, Ordering::Relaxed);
+        let mut data = [1.0; 12];
+        fill(&shared, &mut data, 48_000);
+        assert_eq!(data, [0.0; 12]);
+        {
+            let out = shared.output.lock().unwrap();
+            assert_eq!((out.samples.len(), out.frames_played), (48, 0), "kept");
+        }
+        shared.pause_on_unplug.store(false, Ordering::Relaxed);
+        fill(&shared, &mut data, 48_000);
+        assert!(data[11] > 0.0, "{}", data[11]);
     }
 
     #[test]
