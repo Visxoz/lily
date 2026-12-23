@@ -36,7 +36,7 @@ section() {
 }
 
 # From the release's own tag, so old notes keep the banner they shipped with.
-[ -n "$plain" ] || printf '<img src="https://raw.githubusercontent.com/%s/%s/docs/banner.svg" width="100%%" alt="Lily: a native YouTube Music client for Windows">\n\n' "$repo" "$tag"
+[ -n "$plain" ] || printf '<img src="https://raw.githubusercontent.com/%s/%s/docs/banner.svg" width="100%%" alt="Lily: a fully native YouTube Music client for Windows 10 and 11">\n\n' "$repo" "$tag"
 
 section 'Top Features' feat
 section Changelog 'fix|perf'

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="68" height="72" viewBox="0 0 68 72">
+  <title>Lily for iPhone and iPad</title>
+  <rect x="11" y="2" width="46" height="46" rx="11" fill="#38233f"/>
+  <rect x="25.5" y="11.5" width="17" height="27" rx="4" fill="none" stroke="#d65db1" stroke-width="3"/><path d="M31.5 16.5 H36.5" stroke="#d65db1" stroke-width="2"/>
+  <text x="34" y="65" text-anchor="middle" font-family="-apple-system, 'SF Pro Display', system-ui, 'Segoe UI Variable Display', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">iPhone</text>
+</svg>

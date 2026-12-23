@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="68" height="72" viewBox="0 0 68 72">
+  <title>Download Lily for Windows</title>
+  <rect x="11" y="2" width="46" height="46" rx="11" fill="#38233f"/>
+  <path d="M22 13 H33 V24 H22 Z M35 13 H46 V24 H35 Z M22 26 H33 V37 H22 Z M35 26 H46 V37 H35 Z" fill="#d65db1"/>
+  <text x="34" y="65" text-anchor="middle" font-family="-apple-system, 'SF Pro Display', system-ui, 'Segoe UI Variable Display', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">Windows</text>
+</svg>

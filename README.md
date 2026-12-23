@@ -1,17 +1,15 @@
 <div align="center">
 
-<img src="docs/banner.svg" width="100%" alt="Lily: a native YouTube Music client for Windows">
+<img src="docs/banner.svg" width="100%" alt="Lily: a fully native YouTube Music client for Windows 10 and 11">
 
 <br>
 
-[![Release](https://img.shields.io/github/v/release/Visxoz/lily?style=flat&labelColor=18181b&color=d65db1&label=release)](https://github.com/Visxoz/lily/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Visxoz/lily/total?style=flat&labelColor=18181b&color=d65db1&label=downloads)](https://github.com/Visxoz/lily/releases)
-[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat&labelColor=18181b&logo=windows11&logoColor=white)](#install)
-[![Licence](https://img.shields.io/github/license/Visxoz/lily?style=flat&labelColor=18181b&color=3f3f46&label=licence)](LICENSE)
-
 <br>
 
-<a href="https://github.com/Visxoz/lily/releases/latest"><img src="docs/download.svg" width="300" alt="Download for Windows"></a>&nbsp;&nbsp;<a href="https://github.com/Visxoz/Lily-ios"><img src="docs/iphone.svg" width="300" alt="Lily for iPhone"></a>
+<a href="https://github.com/Visxoz/lily/releases/latest"><picture><source media="(prefers-color-scheme: light)" srcset="docs/get-windows-light.svg"><img src="docs/get-windows.svg" width="68" alt="Download Lily for Windows"></picture></a>
+<a href="https://github.com/Visxoz/Lily-ios"><picture><source media="(prefers-color-scheme: light)" srcset="docs/get-iphone-light.svg"><img src="docs/get-iphone.svg" width="68" alt="Lily for iPhone and iPad"></picture></a>
+
+Blocked by SmartScreen? **[Get past it](#install)** · **[Lily&nbsp;for&nbsp;iPhone&nbsp;and&nbsp;iPad](https://github.com/Visxoz/Lily-ios)**
 
 <br>
 
@@ -21,80 +19,88 @@
 
 <br>
 
-**[Why Lily](#why-lily)** · **[And more](#and-more)** · **[Looks](#make-it-yours)** · **[Install](#install)** · **[Your account](#your-account)** · **[Under the hood](#under-the-hood)**
+**[Why Lily](#why-lily)** · **[Looks](#make-it-yours)** · **[Install](#install)** · **[Your account](#your-account)** · **[Under the hood](#under-the-hood)**
 
 </div>
 
 ## Why Lily
 
-<table>
-<tr>
-<td width="33%" valign="top">
+Free, native Rust, in eleven languages, and no account needed.
 
-### Moving covers
-Turn on **Animated artwork** in **Settings ▸ Appearance** and the full-screen player plays the song's Spotify Canvas once you sign in to Spotify there, or else the album's moving cover from Apple Music, or Tidal's where Apple Music has none.
+<details>
+<summary><b>Moving covers</b>: full screen, behind the player</summary>
+<br>
 
-</td>
-<td width="33%" valign="top">
+Turn on **Animated artwork** in **Settings ▸ Appearance** and the full-screen player plays the album's moving cover from Apple Music, or Tidal's where Apple Music has none. Sign in to Spotify there and songs show their Canvas.
 
-### Lyrics, word by word
-Synced lyrics beside the page or full screen, lit up word by word where Apple Music, QQ Music or KuGou time them so, with duets' second voice and backing vocals set apart. Click a line to jump to it, pick another source, search LRCLIB and NetEase by hand, or fall back to YouTube's captions, and nudge the timing. **Fill in censored words** restores asterisked words from agreeing sites; any lyrics can be translated, other scripts romanised, and a few lines shared as a picture.
+</details>
+<details>
+<summary><b>Lyrics</b>: word by word, as they're sung</summary>
+<br>
 
-</td>
-<td width="33%" valign="top">
+Synced lyrics sit beside the page or fill the screen, lit up word by word where Apple Music, QQ Music or KuGou time them so, with duets' second voice and backing vocals set apart. Click a line to jump to it, translate or romanise the lyrics, or share a few lines as a picture.
 
-### Automix
-Blends each song into the next like a DJ: over a fade-out or a quiet intro, on the beat and the bar when the tempos match, trading the bass so only one plays, and using singing detection and timed lyrics to keep two singers apart. Turn it on, or a plain crossfade, in **Settings ▸ Playback**. The optional **Automix models** download adds beat, bar and vocal detection locally on this PC; if you have beat detection already, click **Update** to add the vocal models. With Automix off, songs follow on gaplessly.
+Pick another source, search LRCLIB and NetEase by hand, fall back to YouTube's captions, or nudge the timing. **Fill in censored words** restores asterisked words from agreeing sites.
 
-</td>
-</tr>
-<tr>
-<td width="33%" valign="top">
+</details>
+<details>
+<summary><b>Automix</b>: songs mixed like a DJ</summary>
+<br>
 
-### Sound
-256 kbps Opus with Premium, a live codec and bitrate badge opening **Stats for nerds**, volume levelling, a ten-band equaliser with AutoEq's correction for your headphones, room, hall and cathedral reverb, crossfeed, mono and balance, and a speed control that keeps the pitch. **Lossless**, off until you turn it on, plays FLAC from Monochrome, a third-party service, where it has the song.
+Blends each song into the next on the beat and the bar when the tempos match, or over a fade-out or a quiet intro, trading the bass so only one plays and keeping two singers apart. Turn it on, or a plain crossfade, in **Settings ▸ Playback**. With both off, songs follow on gaplessly.
 
-</td>
-<td width="33%" valign="top">
+The optional **Automix models** download there adds beat, bar and vocal detection, all on this PC. If you have beat detection already, click **Update** to add the vocal models.
 
-### Keeps playing offline
-Download songs, albums and playlists, and play your own music folders beside them; failed downloads show why they stopped so you can retry one or all of them. With **Play your own audio files** on, matching FLAC and M4A files from your folders play in place of the stream. While a song plays, the next ones are read ahead in full, so a dropped connection needn't stop the music.
+</details>
+<details>
+<summary><b>Sound</b>: lossless FLAC and an equaliser</summary>
+<br>
 
-</td>
-<td width="33%" valign="top">
+**Lossless** plays FLAC from Monochrome, a third-party service, where it has the song. It's off until you turn it on. The rest is YouTube's own audio, 256 kbps Opus with Premium, and a live codec and bitrate badge opens **Stats for nerds**.
 
-### Smart Shuffle
+There's volume levelling, a ten-band equaliser with AutoEq's correction for your headphones, room, hall and cathedral reverb, crossfeed, mono and balance, and a speed control that keeps the pitch.
+
+</details>
+<details>
+<summary><b>Offline</b>: downloads and your own files</summary>
+<br>
+
+Download songs, albums and playlists, and play your own music folders beside them. Failed downloads show why they stopped, so you can retry one or all of them. With **Play your own audio files** on, matching FLAC and M4A files from your folders play in place of the stream.
+
+While a song plays, the next ones are read ahead in full, so a dropped connection needn't stop the music.
+
+</details>
+<details>
+<summary><b>Smart Shuffle</b>: new songs among yours</summary>
+<br>
+
 Click shuffle until it sparkles and Lily slips a recommended song, marked with a sparkle, in after every three or four of yours. Plain shuffle spreads each artist's songs apart, so the same voice rarely comes twice in a row.
 
-</td>
-</tr>
-<tr>
-<td width="33%" valign="top">
+</details>
+<details>
+<summary><b>Replay</b>: your top songs, any time of year</summary>
+<br>
 
-### Replay and Release Radar
-**Replay** counts what you play on your PC: your top songs, artists and albums for Today, Yesterday, This week, Last week, a month, a year, all time or custom dates, per-artist stats (**You and this artist**) on artist pages, and a year's story to flick through and share. **Release Radar** gathers the new releases of the artists you follow and play.
+See your top songs, artists and albums for any dates, your stats with each artist on their page, and your year as a story to share. It counts what you play on your PC. **Release Radar** gathers the new releases of the artists you follow and play.
 
-</td>
-<td width="33%" valign="top">
+</details>
+<details>
+<summary><b>Bring your playlists</b>: Spotify and files</summary>
+<br>
 
-### Bring your playlists
 Import a playlist straight from Spotify once you've signed in to it for moving covers, or from a CSV, M3U, M3U8 or text file (including Google Takeout and Exportify), and export any playlist to CSV, JSON or M3U8. Each imported song is matched to the same recording on YouTube Music, leaving out karaoke and sped-up versions.
 
-</td>
-<td width="33%" valign="top">
+</details>
+<details>
+<summary><b>Native</b>: one exe, drawn by the GPU</summary>
+<br>
 
-### Native
-A single exe in Rust, drawn by the GPU, with a mini player that stays on top. It reopens on the song you left, at the second you left it, and minimised gets by on about 34 MB of RAM. Its taskbar icon's jump list offers Search, Downloads and Play, as do `lily.exe --search <words>`, `--downloads` and `--play <song link>`.
+A single exe in Rust, with a mini player that stays on top. It reopens on the song you left, at the second you left it, and minimised gets by on about 34 MB of RAM. Its taskbar icon's jump list offers Search, Downloads and Play, as do `lily.exe --search <words>`, `--downloads` and `--play <song link>`.
 
-</td>
-</tr>
-</table>
-
-<img src="docs/fullscreen.png" width="100%" alt="The full-screen player on Kanye West's Flashing Lights: Graduation's moving cover fills the window behind the album cover, its title and the next song, beside large synced lyrics">
-
-<img src="docs/shots.svg" width="100%" alt="The queue beside Tame Impala's Currents, shuffled, with two Smart Shuffle picks marked with a sparkle among the album's songs, and the Downloads page, listing downloaded songs from several albums">
-
-## And more
+</details>
+<details>
+<summary><b>Everything else</b>: Cast, podcasts and SponsorBlock</summary>
+<br>
 
 - **Google Cast**: send playback to Cast speakers and TVs on your local network, with synced queue and volume.
 - **Podcasts**: search and save shows, each episode picks up where you left it, and any show can keep its own speed.
@@ -108,6 +114,12 @@ A single exe in Rust, drawn by the GPU, with a mini player that stays on top. It
 - **History**: remove a play, with Undo, or pause history altogether.
 - **Fade on skip**: turn it on in Settings and Next and Previous fade the song out rather than cut it.
 - **Backup**: save your settings (and, if you choose, local playlists, Replay stats, hand-picked lyrics and song versions, and episode positions) to a file and restore them on another PC.
+
+</details>
+
+<img src="docs/fullscreen.png" width="100%" alt="The full-screen player on Kanye West's Flashing Lights: Graduation's moving cover fills the window behind the album cover, its title and the next song, beside large synced lyrics">
+
+<img src="docs/shots.svg" width="100%" alt="The queue beside Tame Impala's Currents, shuffled, with two Smart Shuffle picks marked with a sparkle among the album's songs, and the Downloads page, listing downloaded songs from several albums">
 
 ## Make it yours
 
