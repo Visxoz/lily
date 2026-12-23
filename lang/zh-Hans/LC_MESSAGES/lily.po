@@ -4044,3 +4044,15 @@ msgstr "一次最多可向队列添加 5 首歌曲"
 
 msgid "Only songs can be added to a Jam"
 msgstr "只能向 Jam 添加歌曲"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "专辑和播放列表"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "要从此电脑移除“{}”吗？单独下载或随其他内容下载的歌曲会保留。"
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "这些歌曲属于已下载的专辑或播放列表。请改为移除该专辑或播放列表。"

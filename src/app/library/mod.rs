@@ -3,6 +3,7 @@
 //! playlists imported, blocked artists, pins, and music kept offline.
 
 mod blocked;
+pub(super) mod downloaded_lists;
 pub(super) mod import;
 pub(super) mod local_library;
 pub(super) mod offline;
@@ -669,6 +670,16 @@ impl App {
                     if app.state.borrow().account == account {
                         app.recount_in_sidebar("LM", liked, None);
                     }
+                    app.edit_downloaded("LM", account, |songs| {
+                        if rating != Rating::Like {
+                            songs.retain(|t| t.id != id);
+                        } else if liked > 0
+                            && let Some(track) = &track
+                        {
+                            songs.retain(|t| t.id != id);
+                            songs.insert(0, track.clone());
+                        }
+                    });
                     app.ratings_changed();
                     if let Some(track) = &track
                         && should_sync_lastfm_love(rating, before, known_before, unlike_held)
@@ -1548,6 +1559,16 @@ impl App {
                             if same_account {
                                 // Shown afresh with the new songs when next opened.
                                 app.forget_page(&Route::Playlist(playlist.id.clone()));
+                                app.edit_downloaded(&playlist.id, account, |songs| {
+                                    if added {
+                                        let held: HashSet<String> =
+                                            songs.iter().map(|t| t.id.clone()).collect();
+                                        let new = tracks.iter().filter(|t| !held.contains(&t.id));
+                                        songs.extend(new.cloned());
+                                    } else {
+                                        songs.retain(|t| tracks.iter().all(|gone| gone.id != t.id));
+                                    }
+                                });
                                 let (change, art) = if added {
                                     (changed as i64, art.clone().filter(|_| changed > 0))
                                 } else {

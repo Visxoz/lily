@@ -13,6 +13,16 @@ pub struct Account {
     pub photo: Option<String>,
 }
 
+impl Account {
+    /// By handle, as a name or picture can change; by name where neither has one.
+    pub fn is(&self, other: &Self) -> bool {
+        match (&self.handle, &other.handle) {
+            (None, None) => self.name == other.name,
+            (a, b) => a == b,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountChannel {
     pub account: Account,
@@ -389,6 +399,15 @@ impl Section {
             Self::Tracks { .. } => &[],
         }
     }
+}
+
+/// Enough of a playlist to tell whether it changed: the first batch's video IDs and
+/// how many songs YouTube counts, even ones it no longer lists.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlaylistStamp {
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
 }
 
 /// Who can see an own playlist.

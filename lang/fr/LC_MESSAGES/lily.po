@@ -4088,3 +4088,15 @@ msgstr "Vous pouvez ajouter jusqu’à 5 morceaux à la fois à la file d’atte
 
 msgid "Only songs can be added to a Jam"
 msgstr "Vous ne pouvez ajouter que des morceaux à une Jam"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "Albums et playlists"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "Supprimer « {} » de ce PC ? Les morceaux téléchargés seuls ou avec autre chose sont conservés."
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "Ces morceaux font partie d’un album ou d’une playlist téléchargés. Supprimez plutôt l’album ou la playlist."

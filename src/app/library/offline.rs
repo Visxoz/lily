@@ -14,12 +14,13 @@ use slint::{ComponentHandle, Model, SharedString, VecModel};
 use crate::app::{
     App, State,
     browse::{items::download_status, page::track_list_page},
+    library::downloaded_lists::is_list_downloaded,
     playback::premium_state::PREMIUM_NO,
     state::FailedDownload,
 };
 use crate::{
     Api as ApiGlobal, PageHeaderState, RowItem, RowKind, TrackItem,
-    api::{self, Header, Page, QueueMode, Route, Section, Track},
+    api::{self, Card, CardLayout, Header, Page, QueueMode, Route, Section, Track},
     audio::Normalise,
     audio_cache::AudioCache,
     downloads::{self, DownloadError, Downloads, Saved},
@@ -56,9 +57,10 @@ fn scan_library(library: &mut local::Library) -> (Vec<Track>, u64) {
     (tracks, library.revision())
 }
 
-/// Downloads: the songs downloaded, those that failed, then cached songs heard lately.
-/// `keep_header` keeps it with none, for a batch's progress or Remove all.
+/// Downloads: lists downloaded whole, every song, those that failed, then cached songs heard
+/// lately. `keep_header` keeps it with none, for a batch's progress or Remove all.
 pub(super) fn downloads_page<'a>(
+    lists: Vec<Card>,
     downloaded: Vec<Track>,
     failed: Vec<Track>,
     heard: impl IntoIterator<Item = &'a Track>,
@@ -84,10 +86,18 @@ pub(super) fn downloads_page<'a>(
     } else {
         api::songs(downloaded.len() as u64)
     };
-    let mut sections = Vec::with_capacity(3);
+    let mut sections = Vec::with_capacity(4);
+    let listed = !lists.is_empty();
+    if listed {
+        sections.push(Section::Cards {
+            title: tr!("Albums and playlists").to_owned(),
+            cards: lists,
+            layout: CardLayout::Carousel,
+        });
+    }
     if !downloaded.is_empty() {
         sections.push(Section::Tracks {
-            title: String::new(),
+            title: if listed { tr!("Songs") } else { "" }.to_owned(),
             tracks: downloaded,
             mode: QueueMode::Section,
             numbered: false,
@@ -609,11 +619,7 @@ impl App {
     /// downloaded or on their way.
     pub(in crate::app) fn download(self: &Rc<Self>, tracks: Vec<Track>) {
         self.enqueue_downloads(tracks, None, false);
-    }
-
-    /// An album's or playlist's songs, its page then showing how far they've got.
-    pub(in crate::app) fn download_page(self: &Rc<Self>, tracks: Vec<Track>, route: Route) {
-        self.enqueue_downloads(tracks, Some(route), false);
+        self.sync_downloads_if_due();
     }
 
     /// Every failed song again, cleared ones too, which also wakes a paused queue.
@@ -639,10 +645,16 @@ impl App {
     }
 
     pub(in crate::app) fn remove_failed_download(self: &Rc<Self>, id: &str) {
-        let removed = self.state.borrow_mut().download_failed.remove(id).is_some();
+        let removed = {
+            let state = &mut *self.state.borrow_mut();
+            state.downloads.give_up([id]);
+            self.unqueue_downloads(state, &HashSet::from([id]));
+            state.download_failed.remove(id).is_some()
+        };
         if removed {
-            self.show_downloaded();
-            self.refresh_downloads_page();
+            self.show_download_progress();
+            self.downloads_changed();
+            self.download_next();
         }
     }
 
@@ -675,9 +687,14 @@ impl App {
         next
     }
 
-    /// `quiet` is the network coming back rather than the user, so no toast
-    /// and the timed retries keep counting.
-    fn enqueue_downloads(self: &Rc<Self>, tracks: Vec<Track>, page: Option<Route>, quiet: bool) {
+    /// `quiet` is the network coming back or a playlist following YouTube's rather than
+    /// the user, so no toast and the timed retries keep counting.
+    pub(super) fn enqueue_downloads(
+        self: &Rc<Self>,
+        tracks: Vec<Track>,
+        page: Option<Route>,
+        quiet: bool,
+    ) {
         if downloads::held() {
             return self.reread_downloads(move |app| app.enqueue_downloads(tracks, page, quiet));
         }
@@ -688,6 +705,9 @@ impl App {
         let (added, waiting, failed_changed, resumed) = {
             let mut state_guard = self.state.borrow_mut();
             let state = &mut *state_guard;
+            if !quiet {
+                (state.downloads).ask_for(tracks.iter().map(|t| t.id.as_str()));
+            }
             let was_paused = state.download_paused_offline || state.download_out_of_room;
             state.download_out_of_room = false;
             state.download_paused_offline = false;
@@ -739,11 +759,13 @@ impl App {
 
     /// Stops the song downloading and drops those waiting; finished ones stay.
     pub(in crate::app) fn cancel_downloads(self: &Rc<Self>) {
-        self.drop_download_queue();
-        self.show_downloaded();
-        if self.show_download_progress() {
-            self.refresh_downloads_page();
+        {
+            let state = &mut *self.state.borrow_mut();
+            (state.downloads).give_up(state.download_queue.iter().map(|t| t.id.as_str()));
         }
+        self.drop_download_queue();
+        self.show_download_progress();
+        self.downloads_changed();
     }
 
     /// `cancel_downloads` without showing it, for a caller that shows more.
@@ -828,7 +850,7 @@ impl App {
 
     /// Shows the open page how far the downloads have got; true when the
     /// Downloads page must be shown again for it.
-    fn show_download_progress(&self) -> bool {
+    pub(super) fn show_download_progress(&self) -> bool {
         let progress = {
             let state = self.state.borrow();
             download_progress(&state, &state.route)
@@ -843,7 +865,7 @@ impl App {
 
     /// Starts the first queued download unless one is under way. Adopts a complete
     /// `AudioCache` copy before calling `/player` so played tracks download with zero wire cost.
-    fn download_next(self: &Rc<Self>) {
+    pub(super) fn download_next(self: &Rc<Self>) {
         let (track, quality, allow_premium, cancel) = {
             let mut state = self.state.borrow_mut();
             if state.downloading.is_some()
@@ -969,8 +991,16 @@ impl App {
             .downloading
             .take()
             .is_some_and(|(_, c)| c.is_cancelled());
+        let result = match result {
+            // Finished before the cancel reached it, though nothing wants it now.
+            Ok(saved) if cancelled && !self.state.borrow().downloads.wanted(&saved.track.id) => {
+                let track = saved.track.clone();
+                self.delete_downloaded(vec![saved]);
+                Err((track, DownloadError::Cancelled))
+            }
+            result => result,
+        };
         match result {
-            // Finished before the cancel reached it, so the file stays.
             Ok(saved) => {
                 self.download_online_tries.set(0);
                 let track = saved.track.clone();
@@ -1078,59 +1108,35 @@ impl App {
     }
 
     pub(in crate::app) fn remove_download(self: &Rc<Self>, id: &str) {
-        let removed = {
-            let mut state = self.state.borrow_mut();
-            // Its file is going, so it's prefetched afresh.
-            state.playback.prefetched.remove(id);
-            state.downloads.remove(id)
-        };
-        if removed {
-            self.drop_download_lyrics(id);
+        if self.forget_downloads(&[id.to_owned()]) > 0 {
             self.downloads_changed();
         }
     }
 
-    /// Removes multiple downloaded tracks in one save and UI refresh.
+    /// Removes multiple downloaded tracks in one save and UI refresh, but for those that
+    /// only go with their album or playlist.
     pub(in crate::app) fn remove_downloads_batch(self: &Rc<Self>, ids: &[String]) {
-        let mut removed = Vec::new();
-        let mut taken = Vec::new();
-        {
-            let mut state = self.state.borrow_mut();
-            for id in ids {
-                state.playback.prefetched.remove(id.as_str());
-                if let Some(saved) = state.downloads.take(id) {
-                    taken.push(saved);
-                    removed.push(id.clone());
-                }
-            }
-            if removed.is_empty() {
-                return;
-            }
-            state.removing_downloads += 1;
-        }
-        // A big batch deletes many files, so not on the UI thread. Files are
-        // named by id, so a re-download waits for the delete to finish.
-        let delete = self
-            .rt
-            .spawn_blocking(move || taken.iter().for_each(Saved::remove_files));
-        self.spawn(delete, |app, _| {
-            app.state.borrow_mut().removing_downloads -= 1;
-            app.download_next();
-        });
-        for id in &removed {
-            self.drop_download_lyrics(id);
+        let removed = self.forget_downloads(ids);
+        if removed == 0 {
+            return self.toast(tr!(
+                "These songs are in a downloaded album or playlist. Remove that instead."
+            ));
         }
         self.downloads_changed();
+        self.toast_removed(removed);
+    }
+
+    pub(super) fn toast_removed(self: &Rc<Self>, songs: usize) {
         self.toast(trn!(
             "Removed {n} download",
             "Removed {n} downloads",
-            removed.len() as u64
+            songs as u64
         ));
     }
 
     /// Reads a held index again, then runs `then` should it open now; a toast if not,
     /// as anything downloaded meanwhile could never be saved into it.
-    fn reread_downloads(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
+    pub(super) fn reread_downloads(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
         let read = self.rt.spawn_blocking(Downloads::reread);
         self.spawn(read, move |app, read| {
             // Another reread may have taken it meanwhile.
@@ -1148,7 +1154,7 @@ impl App {
     }
 
     /// Deletes every download, and the files a set-aside index left behind. The song
-    /// downloading is cancelled and spared, staying downloaded should it finish first.
+    /// downloading is cancelled, its files going once it stops.
     pub(in crate::app) fn remove_all_downloads(self: &Rc<Self>) {
         // Its songs are unknown till it reads, so every file would look orphaned.
         if downloads::held() {
@@ -1264,7 +1270,7 @@ impl App {
     }
 
     /// Saves the index off the UI thread (debounced mid-batch) and refreshes download badges.
-    fn downloads_changed(self: &Rc<Self>) {
+    pub(super) fn downloads_changed(self: &Rc<Self>) {
         self.downloads_changed_with(false);
     }
 
@@ -1302,6 +1308,8 @@ impl App {
             if hdr.get_download_incomplete() != incomplete {
                 hdr.set_download_incomplete(incomplete);
             }
+            let me = self.api.active_account();
+            hdr.set_can_remove_download(is_list_downloaded(&state, &state.route, me.as_ref()));
         }
         let base = self.rows();
         sync_rows_downloaded(&base, &state);
@@ -1339,7 +1347,12 @@ impl App {
             let state = self.state.borrow();
             let batching =
                 download_count(state.download_total, state.download_queue.len()).is_some();
+            let me = self.api.active_account();
+            let lists = (state.downloads.collections(me.as_ref()))
+                .map(|list| list.card.clone())
+                .collect();
             downloads_page(
+                lists,
                 state.downloads.tracks(),
                 visible_failed_downloads(&state),
                 state.history.heard(),
@@ -1629,7 +1642,15 @@ mod tests {
         ]);
 
         // only cached songs show under "Saved while playing" with blank download count
-        let page = downloads_page(Vec::new(), Vec::new(), history.heard(), &cached, false).unwrap();
+        let page = downloads_page(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            history.heard(),
+            &cached,
+            false,
+        )
+        .unwrap();
         assert_eq!(page.header.as_ref().unwrap().meta, "");
         assert_eq!(page.sections.len(), 1);
         assert_eq!(page.sections[0].title(), "Saved while playing");
@@ -1642,6 +1663,7 @@ mod tests {
 
         // once ddddddddddd is downloaded it leaves "Saved while playing" and leads Downloads
         let both = downloads_page(
+            Vec::new(),
             vec![song("ddddddddddd")],
             Vec::new(),
             history.heard(),
@@ -1664,6 +1686,7 @@ mod tests {
             downloads_page(
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 history.heard(),
                 &HashSet::new(),
                 false
@@ -1672,6 +1695,7 @@ mod tests {
         );
         // a batch under way keeps a header for its progress
         let batching = downloads_page(
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             history.heard(),
@@ -1690,6 +1714,7 @@ mod tests {
         let cached = HashSet::from(["ccccccccccc".to_owned()]);
 
         let page = downloads_page(
+            Vec::new(),
             vec![song("aaaaaaaaaaa")],
             vec![song("aaaaaaaaaaa"), song("bbbbbbbbbbb")],
             history.heard(),
@@ -1705,8 +1730,24 @@ mod tests {
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, "bbbbbbbbbbb");
 
+        // albums and playlists lead, and the header still plays the songs
+        let listed = downloads_page(
+            vec![Card::bare(api::CardKind::Playlist, "PL", "Mix")],
+            vec![song("aaaaaaaaaaa")],
+            Vec::new(),
+            std::iter::empty(),
+            &HashSet::new(),
+            false,
+        )
+        .unwrap();
+        let titles: Vec<&str> = listed.sections.iter().map(Section::title).collect();
+        assert_eq!(titles, ["Albums and playlists", "Songs"]);
+        let played = crate::app::browse::actions::header_tracks_for(&Route::Downloads, &listed);
+        assert_eq!(played.len(), 1);
+
         // failed-only still builds a page so "Couldn't download" is reachable
         let failed_only = downloads_page(
+            Vec::new(),
             Vec::new(),
             vec![song("bbbbbbbbbbb")],
             std::iter::empty(),

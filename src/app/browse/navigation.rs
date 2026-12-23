@@ -1122,7 +1122,7 @@ impl App {
             }
             (true, Err(e)) if e != api::NO_PLAYS => {
                 log::warn!("could not refresh History: {e}");
-                self.reload_when_online(generation);
+                self.reload_when_online(generation, false);
             }
             (_, result) => self.page_loaded_rc(generation, result),
         }
@@ -1345,11 +1345,16 @@ impl App {
                     Route::History => e == api::NO_PLAYS,
                     _ => false,
                 };
+                let route = self.state.borrow().route.clone();
+                let downloaded = self.downloaded_list_page(&route);
                 if !empty {
                     log::warn!("page failed: {e}");
-                    self.reload_when_online(generation);
+                    self.reload_when_online(generation, downloaded.is_some());
                 }
-                self.show_error(i18n::text(&e).into());
+                match downloaded {
+                    Some(page) => self.show_loaded(Rc::new(page)),
+                    None => self.show_error(i18n::text(&e).into()),
+                }
             }
         }
     }
@@ -1373,8 +1378,9 @@ impl App {
         self.page_loaded_rc(generation, result);
     }
 
-    /// Tries a failed page again once Windows says the internet is back.
-    fn reload_when_online(self: &Rc<Self>, generation: u64) {
+    /// Tries a failed page again once Windows says the internet is back, `downloaded` being
+    /// whether this PC's copy shows meanwhile.
+    fn reload_when_online(self: &Rc<Self>, generation: u64, downloaded: bool) {
         let Some(online) = Online::watch() else {
             return;
         };
@@ -1387,7 +1393,7 @@ impl App {
             // History keeps last visit's rows on a failure, with no error to show.
             let stale_history = app.state.borrow().route == Route::History
                 && !app.ui().global::<ApiGlobal>().get_history_shown();
-            if stale_history || !app.ui().get_page_error().is_empty() {
+            if downloaded || stale_history || !app.ui().get_page_error().is_empty() {
                 app.reload();
             }
         });

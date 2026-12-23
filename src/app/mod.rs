@@ -429,6 +429,9 @@ pub struct App {
     /// Debounces `downloads.json` writes during active batches and tracks off-thread flush state.
     downloads_save_timer: Timer,
     downloads_dirty: Cell<bool>,
+    /// Whether downloaded playlists are being checked, and when they last were.
+    downloads_syncing: Cell<bool>,
+    downloads_checked: Cell<Option<Instant>>,
     downloads_pending_ticket: Cell<u64>,
     downloads_saved_ticket: Arc<AtomicU64>,
 }
@@ -717,6 +720,8 @@ impl App {
             download_queued_ids: RefCell::default(),
             downloads_save_timer: Timer::default(),
             downloads_dirty: Cell::new(false),
+            downloads_syncing: Cell::new(false),
+            downloads_checked: Cell::new(None),
             downloads_pending_ticket: Cell::new(0),
             downloads_saved_ticket: Arc::new(AtomicU64::new(0)),
         });
@@ -1353,6 +1358,7 @@ impl App {
                 app.check_for_update();
                 app.renew_sign_in_when_due();
                 app.warm_history();
+                app.sync_downloads_if_due();
             }
         });
         let weak = Rc::downgrade(self);
@@ -1360,6 +1366,7 @@ impl App {
             .start(TimerMode::Repeated, UPDATE_CHECK_EVERY, move || {
                 if let Some(app) = weak.upgrade() {
                     app.check_for_update();
+                    app.sync_downloads();
                 }
             });
     }
@@ -1373,6 +1380,7 @@ impl App {
             app.online_watch.set(None);
             app.send_scrobbles();
             app.flush_deferred_rating();
+            app.sync_downloads_if_due();
             app.clear_skipped_artist_thumbnails();
             app.load_replays();
             app.watch_online();

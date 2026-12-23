@@ -33,7 +33,7 @@ const REMOVE_BATCH_LIMIT: usize = 100;
 /// The playlist an edit is made to.
 pub(in crate::app) struct Target {
     pub(in crate::app) id: String,
-    account: u64,
+    pub(in crate::app) account: u64,
 }
 
 /// Songs taken off one of the account's playlists, each with where it was.
@@ -47,6 +47,22 @@ impl Removed {
     /// Its playlist, should a refusal have let earlier batches through.
     pub(in crate::app) fn partly_sent(&self) -> Option<Route> {
         (self.taken.len() > REMOVE_BATCH_LIMIT).then(|| Route::Playlist(self.target.id.clone()))
+    }
+
+    /// Takes the same songs out of `held`, each where it was, or else its last copy, so one
+    /// listed twice loses only the copy removed.
+    pub(in crate::app) fn take_from(&self, held: &mut Vec<Track>) {
+        let mut taken: Vec<(usize, &str)> = (self.taken.iter())
+            .map(|(at, t)| (*at, t.id.as_str()))
+            .collect();
+        taken.sort_unstable();
+        for (at, id) in taken.into_iter().rev() {
+            let there = held.get(at).is_some_and(|t| t.id == id);
+            let at = there.then_some(at);
+            if let Some(at) = at.or_else(|| held.iter().rposition(|t| t.id == id)) {
+                held.remove(at);
+            }
+        }
     }
 }
 
@@ -982,6 +998,7 @@ impl App {
                     // The Library page and the sidebar show its name.
                     app.forget_page(&Route::Library);
                     app.forget_page(&Route::LibraryPlaylists);
+                    app.retitle_downloaded(&target.id, &name);
                     app.save_library_edit(|cards| {
                         if let Some(card) = cards.iter_mut().find(|c| c.id == target.id) {
                             card.title.clone_from(&name);
@@ -1203,11 +1220,18 @@ impl App {
         };
         self.move_row(from, to);
         let api = self.edit_api.borrow().pinned();
-        let (id, moving) = (target.id.clone(), entry.clone());
+        let (id, moving, song) = (target.id.clone(), entry.clone(), id.to_owned());
         self.spawn(
             async move { api.move_in_playlist(&id, &moving, before.as_deref()).await },
             move |app, result| {
-                let Err(e) = result else { return };
+                let Err(e) = result else {
+                    return app.edit_downloaded(&target.id, target.account, |songs| {
+                        if to < songs.len() && songs.get(from).is_some_and(|t| t.id == song) {
+                            let moved = songs.remove(from);
+                            songs.insert(to, moved);
+                        }
+                    });
+                };
                 // Back before the entry it followed.
                 let back =
                     app.edit_page(&target, |page| shift(page, &entry, after.as_deref(), from));
@@ -1249,6 +1273,32 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_removal_takes_the_right_copy_from_a_downloaded_list() {
+        let song = |id: &str| Track {
+            id: id.to_owned(),
+            ..Default::default()
+        };
+        let removed = |taken: &[(usize, &str)]| Removed {
+            target: Target {
+                id: "PL".into(),
+                account: 0,
+            },
+            taken: taken.iter().map(|(at, id)| (*at, song(id))).collect(),
+            dedup: false,
+        };
+        let held = || ["a", "b", "a", "c"].map(song).to_vec();
+        let left = |removed: Removed| {
+            let mut held = held();
+            removed.take_from(&mut held);
+            held.into_iter().map(|t| t.id).collect::<Vec<_>>()
+        };
+        assert_eq!(left(removed(&[(0, "a"), (3, "c")])), ["b", "a"]);
+        // moved since, so the last copy goes
+        assert_eq!(left(removed(&[(1, "a")])), ["a", "b", "c"]);
+        assert_eq!(left(removed(&[(9, "z")])), ["a", "b", "a", "c"]);
     }
 
     fn order(page: &Page) -> Vec<&str> {

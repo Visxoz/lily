@@ -168,7 +168,7 @@ export component PlayerBar inherits Rectangle {
     menu := PopupMenu {
         x: root.menu-at.x - root.absolute-position.x;
         y: root.menu-at.y - root.absolute-position.y;
-        if !Api.playing-local: MenuEntry {
+        if !Api.playing-local && !(Api.playing-downloaded && Api.is-download-listed(Api.playing-id, Api.downloads-revision)): MenuEntry {
             text: Api.playing-downloaded ? @tr("Remove download") : @tr("Download");
             icon: Api.playing-downloaded ? Icons.delete : Icons.download;
             activated => { Api.download(Api.playing-id, Api.playing-downloaded); }

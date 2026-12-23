@@ -4044,3 +4044,15 @@ msgstr "一度にキューに追加できるのは5曲までです"
 
 msgid "Only songs can be added to a Jam"
 msgstr "Jamに追加できるのは楽曲のみです"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "アルバムとプレイリスト"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "「{}」をこのPCから削除しますか？単独で、またはほかのアルバムやプレイリストと一緒にダウンロードした曲は残ります。"
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "これらの曲はダウンロード済みのアルバムまたはプレイリストに含まれています。アルバムまたはプレイリストのほうを削除してください。"

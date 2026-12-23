@@ -184,6 +184,10 @@ export global Api {
     callback download(id: string, remove: bool);
     /// Only the queue row's menu needs this, including while it stays open.
     pure callback is-downloaded(id: string, revision: int) -> bool;
+    /// Whether a downloaded album or playlist holds a song, which then only goes with it.
+    pure callback is-download-listed(id: string, revision: int) -> bool;
+    /// Whether a card's album or playlist is downloaded.
+    pure callback is-list-downloaded(kind: string, id: string, revision: int) -> bool;
     in property <int> downloads-revision;
     callback header-action(action: string);
     /// Shows the page through the filter at `index` in `page-filters`.

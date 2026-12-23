@@ -4088,3 +4088,15 @@ msgstr "Du kannst bis zu 5 Titel auf einmal zur Warteliste hinzufügen"
 
 msgid "Only songs can be added to a Jam"
 msgstr "Zu einem Jam lassen sich nur Titel hinzufügen"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "Alben und Playlists"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "„{}“ von diesem PC entfernen? Titel, die du einzeln oder mit etwas anderem heruntergeladen hast, bleiben erhalten."
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "Diese Titel gehören zu einem heruntergeladenen Album oder einer heruntergeladenen Playlist. Entferne stattdessen das Album oder die Playlist."

@@ -10,7 +10,6 @@ use crate::app::{
     App, State,
     library::{
         import::ExportFormat,
-        offline::page_download_incomplete,
         pins::{find_card, shown_cards},
     },
     playback::DeferredRadio,
@@ -178,7 +177,7 @@ fn export_format(action: &str) -> Option<ExportFormat> {
 }
 
 /// What Play and Shuffle take, which on Downloads is never the failed ones.
-pub(super) fn header_tracks_for<'a>(route: &Route, page: &'a Page) -> &'a [Track] {
+pub(in crate::app) fn header_tracks_for<'a>(route: &Route, page: &'a Page) -> &'a [Track] {
     if *route != Route::Downloads {
         return page.header_tracks();
     }
@@ -1093,6 +1092,9 @@ impl App {
         if action == "cancel-downloads" {
             return self.cancel_downloads();
         }
+        if action == "remove-download" {
+            return self.ask_remove_list("header", "");
+        }
         let (tracks, shuffle_playlist, unloaded, radio_id, led_by) = {
             let state = self.state.borrow();
             let Some(header) = &state.page.header else {
@@ -1144,19 +1146,16 @@ impl App {
             }),
             "download" if unloaded => self.download_open_playlist(),
             "download" => {
-                let (route, retry) = {
+                let (card, account) = {
                     let state = self.state.borrow();
-                    let retry =
-                        page_download_incomplete(&state, &state.route, &tracks).then(|| {
-                            tracks
-                                .iter()
-                                .filter(|t| state.download_failed_contains(&t.id))
-                                .cloned()
-                                .collect()
-                        });
-                    (state.route.clone(), retry)
+                    let header = state.page.header.as_ref();
+                    let card = header.and_then(|h| Card::pinning(&state.route, h));
+                    (card, state.account)
                 };
-                self.download_page(retry.unwrap_or(tracks), route);
+                match card {
+                    Some(card) => self.download_list(card, tracks, true, account),
+                    None => self.download(tracks),
+                }
             }
             "radio" => {
                 if let Some(radio) = radio_id {
@@ -1171,6 +1170,7 @@ impl App {
     pub(in crate::app) fn card_action(self: &Rc<Self>, action: &str, kind: &str, id: &str) {
         match action {
             "copy-link" => self.copy_link(api::link(kind, id)),
+            "remove-download" => self.ask_remove_list(kind, id),
             "pin" => self.toggle_pin(kind, id),
             "block" => self.toggle_block(self.artist_of(kind, id)),
             "folder" => {
@@ -1351,11 +1351,15 @@ impl App {
                     page,
                     whole,
                 );
+                let card = (page.header.as_ref()).and_then(|h| Card::pinning(&route, h));
                 let tracks = match Rc::try_unwrap(page) {
                     Ok(page) => page.into_header_tracks(),
                     Err(page) => page.header_tracks().to_vec(),
                 };
-                app.download_page(tracks, route);
+                match card {
+                    Some(card) => app.download_list(card, tracks, whole, account),
+                    None => app.download(tracks),
+                }
             },
         );
     }
@@ -1844,17 +1848,11 @@ impl App {
             }
             return;
         }
-        let Some(kind) = card_kind(kind) else {
+        let Some(kind @ (CardKind::Album | CardKind::Playlist)) = card_kind(kind) else {
             return;
         };
-        let api = self.api.clone();
-        self.spawn(
-            async move { api.card_tracks(kind, &id).await },
-            |app, result| match result {
-                Ok(tracks) => app.download(tracks),
-                Err(e) => app.toast(tr!("Couldn't load: {}", e)),
-            },
-        );
+        let card = find_card(&self.state.borrow(), kind, &id).cloned();
+        self.download_list_card(card.unwrap_or_else(|| Card::bare(kind, id, "")));
     }
 
     /// A song in the queue, from its row or the player bar.

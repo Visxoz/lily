@@ -24,6 +24,8 @@ export global PageHeaderState {
     /// Downloads with songs, or files a set-aside list left behind.
     in property <bool> can-remove-downloads;
     in property <bool> can-download;
+    /// A downloaded album or playlist, or one on its way.
+    in property <bool> can-remove-download;
     in property <bool> can-share;
     in property <bool> downloaded;
     // true when every missing song in this collection failed to download

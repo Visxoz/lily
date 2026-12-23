@@ -19,6 +19,7 @@ use crate::app::{
         track_item_for, track_row_for, track_select_key,
     },
     library::{
+        downloaded_lists::is_list_downloaded,
         local_library::local_library_page,
         offline::{download_progress, page_download_incomplete},
         pins::{PINNED, pinned_cards},
@@ -771,15 +772,17 @@ fn uses_default_label(route: &Route) -> bool {
     )
 }
 
-/// True when section 0 of a list-sorted route has items eligible for sorting.
-fn sortable_list_section(route: &Route, section: &Section) -> bool {
+/// Whether `section` is the list a list-sorted route sorts, and has items to sort. It leads
+/// its page, but on Downloads comes after any albums and playlists.
+fn sortable_list_section(route: &Route, index: usize, section: &Section) -> bool {
     if *route == Route::Downloads {
         return matches!(
             section,
-            Section::Tracks { title, tracks, .. } if title.is_empty() && tracks.len() > 1
+            Section::Tracks { title, tracks, .. }
+                if (title.is_empty() || title == tr!("Songs")) && tracks.len() > 1
         );
     }
-    section.item_count() > 1
+    index == 0 && section.item_count() > 1
 }
 
 /// The open list's clamped order, or `None` when in its default unreversed order.
@@ -1281,6 +1284,7 @@ struct HeaderData {
     can_clear: bool,
     can_remove_downloads: bool,
     can_download: bool,
+    can_remove_download: bool,
     can_share: bool,
     downloaded: bool,
     download_incomplete: bool,
@@ -1325,6 +1329,7 @@ fn apply_header_data(ui: &AppWindow, data: HeaderData) {
     hdr.set_can_clear(data.can_clear);
     hdr.set_can_remove_downloads(data.can_remove_downloads);
     hdr.set_can_download(data.can_download);
+    hdr.set_can_remove_download(data.can_remove_download);
     hdr.set_can_share(data.can_share);
     hdr.set_downloaded(data.downloaded);
     hdr.set_download_incomplete(data.download_incomplete);
@@ -1513,12 +1518,10 @@ fn prepare_page(state: &State, mut page: Rc<Page>) -> (Transformed, SortPlan) {
 
     if page.more.is_none()
         && let Some((sort, reversed)) = list_order(route, &state.settings)
-        && page
-            .sections
-            .first()
-            .is_some_and(|s| sortable_list_section(route, s))
+        && let Some(list) =
+            (page.sections.iter().enumerate()).position(|(i, s)| sortable_list_section(route, i, s))
     {
-        sort_plan = vec![(0, SectionSort::By(sort, reversed))];
+        sort_plan = vec![(list, SectionSort::By(sort, reversed))];
     }
 
     let mut podcasts_new_episodes = None;
@@ -1917,10 +1920,7 @@ fn title_meta_for(
             if matches!(route, Route::Folder(_)) {
                 meta.use_library_layout = true;
             }
-            if section_index == 0
-                && list_id(route).is_some()
-                && sortable_list_section(route, section)
-            {
+            if list_id(route).is_some() && sortable_list_section(route, section_index, section) {
                 let sorts = list_sorts_for(route);
                 let (by, reversed) = list_order(route, &state.settings).unwrap_or_default();
                 meta.sort_labels =
@@ -2484,6 +2484,11 @@ impl App {
                     // Never a whole show at a click; its episodes download one by one.
                     can_download: has_tracks
                         && matches!(route, Route::Album(_) | Route::Playlist(_)),
+                    can_remove_download: is_list_downloaded(
+                        &state,
+                        &route,
+                        self.api.active_account().as_ref(),
+                    ),
                     can_share: header.link(&route).is_some(),
                     opens_artist: led,
                     downloaded: has_tracks && tracks.iter().all(|t| downloads.contains(&t.id)),
@@ -4546,8 +4551,8 @@ mod tests {
             mode: QueueMode::Section,
             numbered: false,
         };
-        assert!(sortable_list_section(&Route::Downloads, &dl_primary));
-        assert!(!sortable_list_section(&Route::Downloads, &dl_failed));
+        assert!(sortable_list_section(&Route::Downloads, 1, &dl_primary));
+        assert!(!sortable_list_section(&Route::Downloads, 1, &dl_failed));
 
         // Sort menu appends Reverse order when allowed and labels reversed selection cleanly.
         let labels = sort_menu_labels(&CARD_SORTS, LibrarySort::Title, true, true, true);

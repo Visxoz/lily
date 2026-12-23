@@ -667,6 +667,12 @@ impl App {
             .state
             .try_borrow()
             .is_ok_and(|s| s.downloads.contains(&id)));
+        on!(api.on_is_list_downloaded, |app, kind, id, _revision| app
+            .is_card_downloaded(&kind, &id));
+        on!(api.on_is_download_listed, |app, id, _revision| app
+            .state
+            .try_borrow()
+            .is_ok_and(|s| s.downloads.listed(&id)));
         on!(api.on_download, |app, id, remove| app
             .download_queued(&id, remove));
         on!(api.on_header_action, |app, action| app
@@ -706,6 +712,7 @@ impl App {
             .delete_upload(entity.to_string()));
         on!(on_clear_replay, |app| app.clear_replay());
         on!(on_remove_all_downloads, |app| app.remove_all_downloads());
+        on!(on_remove_list, |app, id| app.remove_list(&id));
         on!(api.on_move_track, |app, from, to, id| app.move_in_playlist(
             from as usize,
             to as usize,

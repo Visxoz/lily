@@ -4132,3 +4132,15 @@ msgstr "В очередь можно добавить до 5 песен за р�
 
 msgid "Only songs can be added to a Jam"
 msgstr "В Jam можно добавлять только песни"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "Альбомы и плейлисты"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "Удалить «{}» с этого компьютера? Песни, загруженные отдельно или вместе с чем-то ещё, останутся."
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "Эти песни входят в загруженный альбом или плейлист. Удалите сам альбом или плейлист."

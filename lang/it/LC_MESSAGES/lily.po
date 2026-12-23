@@ -4088,3 +4088,15 @@ msgstr "Puoi aggiungere alla coda fino a 5 brani alla volta"
 
 msgid "Only songs can be added to a Jam"
 msgstr "Puoi aggiungere solo brani a una Jam"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "Album e playlist"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "Rimuovere “{}” da questo PC? I brani scaricati singolarmente o insieme ad altro restano."
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "Questi brani fanno parte di un album o di una playlist scaricati. Rimuovi l’album o la playlist."

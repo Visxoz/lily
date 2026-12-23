@@ -4088,3 +4088,15 @@ msgstr "Sıraya tek seferde en fazla 5 parça ekleyebilirsiniz"
 
 msgid "Only songs can be added to a Jam"
 msgstr "Jam’e yalnızca parça ekleyebilirsiniz"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "Albümler ve Listeler"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "“{}” bu bilgisayardan kaldırılsın mı? Tek başına veya başka bir şeyle birlikte indirdiğiniz şarkılar kalır."
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "Bu şarkılar indirilmiş bir albümde veya listede. Bunun yerine albümü ya da listeyi kaldırın."

@@ -4044,3 +4044,15 @@ msgstr "대기 목록에는 한 번에 최대 5곡까지 추가할 수 있습니
 
 msgid "Only songs can be added to a Jam"
 msgstr "Jam에는 곡만 추가할 수 있습니다"
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr "앨범 및 플레이리스트"
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr "이 PC에서 ‘{}’을(를) 제거하시겠습니까? 따로 다운로드했거나 다른 앨범 또는 플레이리스트와 함께 다운로드한 노래는 그대로 남습니다."
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr "다운로드한 앨범 또는 플레이리스트에 있는 노래입니다. 대신 해당 앨범이나 플레이리스트를 제거하세요."

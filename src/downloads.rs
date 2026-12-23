@@ -1,9 +1,11 @@
 //! Songs kept for playing offline: each stream's file as YouTube served it,
 //! its cover and its lyrics, in `downloads\`, indexed by `downloads.json`.
 
+mod collections;
+
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     fs::OpenOptions,
     io::{self, Seek, SeekFrom},
@@ -23,6 +25,8 @@ use crate::{
     settings,
     streams::{ResolvedStream, sabr::Cancel},
 };
+
+pub use collections::{Collection, ask_all};
 
 /// Why a download failed: offline and disk full pause the queue, the rest
 /// show a short reason on the Downloads page.
@@ -687,6 +691,15 @@ impl DownloadOrder {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Downloads {
     songs: HashMap<String, Saved>,
+    /// Songs chosen on their own, which stay whatever happens to the lists holding them.
+    #[serde(default)]
+    singles: HashSet<String>,
+    /// Missing songs the user cancelled, which no list fetches again by itself.
+    #[serde(default)]
+    skipped: HashSet<String>,
+    /// Albums and playlists downloaded whole, newest first.
+    #[serde(default, deserialize_with = "settings::deserialize_each_vec")]
+    collections: Vec<Collection>,
     /// Files no song names may be in the folder, from a set-aside index or a failed Remove all.
     #[serde(skip)]
     leftovers: bool,
@@ -733,6 +746,7 @@ impl Downloads {
     fn read(path: &Path) -> io::Result<Self> {
         let read = settings::read_or_set_aside(path, INDEX_MAX, "the downloads index")?;
         let mut downloads: Self = read.unwrap_or_default();
+        downloads.claim_strays();
         // The folder sits beside its index; files it doesn't name outlive a Remove all cut short.
         let orphans = sweep_targets(&path.with_extension(""), |id| {
             downloads.songs.contains_key(id)
@@ -768,7 +782,7 @@ impl Downloads {
 
     /// Whether Remove all has anything to free, leftovers included.
     pub fn removable(&self) -> bool {
-        self.leftovers || !self.songs.is_empty()
+        self.leftovers || !self.songs.is_empty() || !self.collections.is_empty()
     }
 
     /// After a Remove all, so a failed one is offered again to retry.
@@ -776,15 +790,14 @@ impl Downloads {
         self.leftovers = left;
     }
 
-    /// Forgets every song, for `sweep` to delete their files off the UI thread, with
+    /// Forgets every song and list, for `sweep` to delete the files off the UI thread, with
     /// Remove all offered till it's done. Hands back what it took, for `restore`.
     pub fn take_all(&mut self) -> Self {
         let taken = std::mem::replace(
             self,
             Self {
-                songs: HashMap::new(),
                 leftovers: true,
-                order: Mutex::default(),
+                ..Self::default()
             },
         );
         taken.songs.values().for_each(|s| s.show_cover(false));
@@ -892,6 +905,10 @@ impl Downloads {
             remember_saved_cover(url, cover_path(&saved.track.id));
         }
         let id = saved.track.id.clone();
+        self.skipped.remove(&id);
+        if !self.listed(&id) {
+            self.singles.insert(id.clone());
+        }
         let added = saved.added;
         let replaced = self.songs.insert(id.clone(), saved).is_some();
         let order = self.order.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -923,6 +940,7 @@ impl Downloads {
     /// Forgets `id` but leaves its files, for the caller to delete off the UI thread.
     pub fn take(&mut self, id: &str) -> Option<Saved> {
         let saved = self.songs.remove(id)?;
+        self.singles.remove(id);
         self.order
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)

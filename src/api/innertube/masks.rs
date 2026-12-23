@@ -781,6 +781,52 @@ macro_rules! mask {
             ")"
         )
     };
+    // YouTube refuses the whole request should the tab's contents name a bare `musicDetailHeaderRenderer`.
+    (playlist_stamp_with, $ctx:ident) => {
+        concat!(
+            mask!($ctx),
+            "header(",
+            mask!(stamp_responsive),
+            ",",
+            mask!(stamp_detail),
+            ",",
+            mask!(stamp_editable),
+            "),contents(twoColumnBrowseResultsRenderer(tabs.tabRenderer.content.sectionListRenderer.contents(",
+            mask!(stamp_responsive),
+            ",",
+            mask!(stamp_editable),
+            "),secondaryContents.sectionListRenderer.contents(musicPlaylistShelfRenderer",
+            mask!(video_id_playlist_shelf),
+            ",musicShelfRenderer",
+            mask!(video_id_music_shelf),
+            ")),singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents(musicPlaylistShelfRenderer",
+            mask!(video_id_playlist_shelf),
+            ",musicShelfRenderer",
+            mask!(video_id_music_shelf),
+            "))"
+        )
+    };
+    (stamp_responsive) => {
+        concat!(
+            "musicResponsiveHeaderRenderer.secondSubtitle",
+            mask!(text_plain)
+        )
+    };
+    (stamp_detail) => {
+        concat!(
+            "musicDetailHeaderRenderer.secondSubtitle",
+            mask!(text_plain)
+        )
+    };
+    (stamp_editable) => {
+        concat!(
+            "musicEditablePlaylistDetailHeaderRenderer.header(",
+            mask!(stamp_responsive),
+            ",",
+            mask!(stamp_detail),
+            ")"
+        )
+    };
     (playlist_page_with, $ctx:ident, $buttons:ident, $row:ident) => {
         concat!(
             mask!($ctx),
@@ -1315,6 +1361,18 @@ pub fn video_ids_cont(authenticated: bool) -> &'static str {
         VIDEO_IDS_CONT_AUTH
     } else {
         VIDEO_IDS_CONT_ANON
+    }
+}
+
+const PLAYLIST_STAMP_AUTH: &str = mask!(playlist_stamp_with, ctx_auth);
+const PLAYLIST_STAMP_ANON: &str = mask!(playlist_stamp_with, ctx_anon);
+
+/// A playlist's song count and first batch of video IDs, enough to tell whether it changed.
+pub fn playlist_stamp(authenticated: bool) -> &'static str {
+    if authenticated {
+        PLAYLIST_STAMP_AUTH
+    } else {
+        PLAYLIST_STAMP_ANON
     }
 }
 
@@ -1876,6 +1934,8 @@ mod tests {
                 "playlist_tracks_cont(anon,true)",
                 playlist_tracks_cont(false, true),
             ),
+            ("playlist_stamp(auth)", playlist_stamp(true)),
+            ("playlist_stamp(anon)", playlist_stamp(false)),
             ("video_ids_first(auth)", video_ids_first(true)),
             ("video_ids_first(anon)", video_ids_first(false)),
             ("video_ids_cont(auth)", video_ids_cont(true)),

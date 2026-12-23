@@ -8,7 +8,7 @@ use serde_json::value::RawValue;
 use super::library;
 use crate::api::{
     ArtistRef, Card, CardKind, CardLayout, Header, MoreTracks, PLAYLIST_LIMIT, PLAYLIST_STEP, Page,
-    PlaylistPrivacy, QueueMode, Result, Section, Track, UPLOADED_ALBUM,
+    PlaylistPrivacy, PlaylistStamp, QueueMode, Result, Section, Track, UPLOADED_ALBUM,
     convert::{CARD_THUMB, HEADER_THUMB, ROW_THUMB, card_section, join_artists, track_section},
     err,
     format::{self, playlist_meta, songs},
@@ -571,6 +571,32 @@ pub(super) async fn whole_playlist(q: &Query, id: &str) -> Result<Vec<Track>> {
     }
 }
 
+/// The playlist's count and first songs, in one small request; none when the answer
+/// lists no songs or isn't the account's, as that says nothing of what changed.
+pub(super) async fn playlist_stamp(q: &Query, id: &str) -> Result<Option<PlaylistStamp>> {
+    let q = q.clone().signed_in();
+    let signed_in = q.is_signed_in();
+    let body = q
+        .field_mask(masks::playlist_stamp(signed_in))
+        .browse(&format!("VL{id}"), None)
+        .await
+        .map_err(err)?;
+    if signed_in && answered_signed_out(&body) {
+        return Ok(None);
+    }
+    stamp_in(&body)
+}
+
+fn stamp_in(body: &str) -> Result<Option<PlaylistStamp>> {
+    let detail = Detail::read(body)?;
+    let (rows, _) = (detail.shelf.as_deref())
+        .map(list_video_ids)
+        .unwrap_or_default();
+    let ids: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
+    let count = detail.header.as_ref().and_then(DetailHeader::count);
+    Ok((!ids.is_empty()).then_some(PlaylistStamp { ids, count }))
+}
+
 fn playlist_page(body: &str, id: &str, language: &str) -> Result<(Page, Option<MoreTracks>)> {
     let detail = Detail::read(body)?;
     if let Some(shelf) = &detail.shelf
@@ -1125,6 +1151,20 @@ mod tests {
     fn listing(signed_in: bool, second_subtitle: Value, id: &str, rows: Vec<Value>) -> String {
         let header = header(second_subtitle, json!([]));
         answer(signed_in, header, shelf(id, rows))
+    }
+
+    #[test]
+    fn a_stamp_holds_the_count_and_first_songs() {
+        let body = listing(true, runs(&["1B views", DOT, "200 songs"]), "PLx", rows());
+        let stamp = stamp_in(&body).unwrap().unwrap();
+        assert_eq!(stamp.ids, ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+        assert_eq!(stamp.count, Some(200));
+
+        let own = answer(true, editable("PRIVATE"), shelf("PLown", rows()));
+        assert_eq!(stamp_in(&own).unwrap().unwrap().count, Some(2));
+
+        let bare = listing(true, runs(&["0 songs"]), "PLx", Vec::new());
+        assert_eq!(stamp_in(&bare).unwrap(), None, "no songs says nothing");
     }
 
     #[test]

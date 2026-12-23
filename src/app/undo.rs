@@ -343,9 +343,17 @@ impl App {
     fn edit_sent(self: &Rc<Self>, edit: Edit) {
         self.edit_settled(&edit);
         match edit {
-            Edit::Unlike {
-                track: Some(track), ..
-            } => self.scrobble_love(&track, false),
+            Edit::Unlike { id, track, .. } => {
+                let account = self.state.borrow().account;
+                self.edit_downloaded("LM", account, |songs| songs.retain(|t| t.id != id));
+                if let Some(track) = track {
+                    self.scrobble_love(&track, false);
+                }
+            }
+            Edit::Songs(removed) => {
+                let target = &removed.target;
+                self.edit_downloaded(&target.id, target.account, |songs| removed.take_from(songs));
+            }
             Edit::Delete(deleted) => self.playlist_gone(&deleted),
             _ => {}
         }

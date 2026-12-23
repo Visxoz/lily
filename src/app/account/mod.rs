@@ -491,6 +491,7 @@ impl App {
             }
             self.load_library();
             self.refresh_account(true);
+            self.sync_downloads();
             self.renew_sign_in_when_due();
             if let Some(id) = self.playing_id() {
                 self.load_rating(id);
@@ -1283,6 +1284,7 @@ impl App {
             return;
         };
         let expected_page = page.clone();
+        let known = saved.clone();
         self.spawn(
             async move {
                 if !force && let Some(saved) = saved {
@@ -1333,6 +1335,7 @@ impl App {
                         }
                     }
                     Some(AccountRefresh::Fetched(Ok(Some(found)))) => {
+                        app.account_found(known.as_ref(), &found);
                         app.rt.spawn_blocking(settings::save_account_checked);
                         let changed = app.state.borrow().settings.account_photo != found.photo;
                         if changed {

@@ -150,7 +150,7 @@ export component TrackRow inherits Rectangle {
             activated => { Api.track-action("download", root.section, root.index); }
         }
 
-        if !root.track.local && (root.track.downloaded || root.track.download-failed): MenuEntry {
+        if !root.track.local && ((root.track.downloaded && !Api.is-download-listed(root.track.id, Api.downloads-revision)) || root.track.download-failed): MenuEntry {
             text: @tr("Remove download");
             icon: Icons.delete;
             activated => {

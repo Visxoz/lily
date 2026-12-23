@@ -5438,3 +5438,15 @@ msgstr ""
 #: src/app/playback/jam/controls.rs
 msgid "Only songs can be added to a Jam"
 msgstr ""
+
+#: src/app/library/offline.rs
+msgid "Albums and playlists"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove “{}” from this PC? Songs you downloaded on their own or with something else stay."
+msgstr ""
+
+#: src/app/library/offline.rs
+msgid "These songs are in a downloaded album or playlist. Remove that instead."
+msgstr ""

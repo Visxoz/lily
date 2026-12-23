@@ -192,7 +192,7 @@ export component QueueRow inherits Rectangle {
             }
         }
 
-        if !root.many && !root.item.local: MenuEntry {
+        if !root.many && !root.item.local && !(root.downloaded && Api.is-download-listed(root.item.id, Api.downloads-revision)): MenuEntry {
             text: root.downloaded ? @tr("Remove download") : @tr("Download");
             icon: root.downloaded ? Icons.delete : Icons.download;
             activated => { Api.download(root.item.id, root.downloaded); }

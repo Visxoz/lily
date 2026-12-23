@@ -59,6 +59,8 @@ component CardMenuEntries inherits VerticalLayout {
     property <bool> is-folder: root.card.kind == "folder";
     property <bool> is-local-playlist: root.card.kind == "local-playlist";
     property <bool> standard: !self.is-folder && !self.is-local-playlist;
+    /// Never a song, whose card doesn't say.
+    property <bool> downloaded: Api.is-list-downloaded(root.card.kind, root.card.id, Api.downloads-revision);
 
     if root.is-folder: MenuEntry {
         text: @tr("Add playlists");
@@ -115,10 +117,16 @@ component CardMenuEntries inherits VerticalLayout {
         activated => { Api.card-radio(root.card.kind, root.card.id); }
     }
 
-    if root.standard && (root.card.kind == "song" || root.card.kind == "album" || root.card.kind == "playlist"): MenuEntry {
+    if root.standard && (root.card.kind == "song" || root.card.kind == "album" || root.card.kind == "playlist") && !root.downloaded: MenuEntry {
         text: @tr("Download");
         icon: Icons.download;
         activated => { Api.card-download(root.card.kind, root.card.id); }
+    }
+
+    if root.downloaded: MenuEntry {
+        text: @tr("Remove download");
+        icon: Icons.delete;
+        activated => { Api.card-action("remove-download", root.card.kind, root.card.id); }
     }
 
     if root.song-listened-label != "": MenuEntry {

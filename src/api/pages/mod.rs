@@ -23,7 +23,7 @@ pub use search::no_results;
 
 use super::{
     Api, Card, CardKind, CardLayout, Header, LibraryList, LibrarySort, Lyrics, More, MoreTracks,
-    Page, QueueMode, Result, Route, SHELF_SONGS, Section, Track,
+    Page, PlaylistStamp, QueueMode, Result, Route, SHELF_SONGS, Section, Track,
     convert::{card_section, library_list, track_section},
     format::playlist_meta,
     home_feed,
@@ -586,6 +586,11 @@ impl Api {
     /// Every song of a playlist, as its owner sees it, or an error.
     pub async fn whole_playlist(&self, id: &str) -> Result<Vec<Track>> {
         playlist::whole_playlist(&self.query(), id).await
+    }
+
+    /// What tells whether a playlist changed, without loading it; none if YouTube didn't say.
+    pub async fn playlist_stamp(&self, id: &str) -> Result<Option<PlaylistStamp>> {
+        playlist::playlist_stamp(&self.query(), id).await
     }
 
     /// The releases an artist's page shows, with their release kind, in one signed-out request.

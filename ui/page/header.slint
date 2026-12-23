@@ -139,11 +139,17 @@ component HeaderActions inherits HorizontalLayout {
         clicked => { Api.header-action("radio"); }
     }
     // incomplete batches show the downloaded glyph muted so failed tracks stand out
-    if PageHeaderState.can-download: HeaderIcon {
+    if PageHeaderState.can-download && !(PageHeaderState.can-remove-download && PageHeaderState.downloaded): HeaderIcon {
         icon: (PageHeaderState.downloaded || PageHeaderState.download-incomplete) ? Icons.downloaded : Icons.download;
         active: PageHeaderState.downloaded;
         accessible-label: PageHeaderState.download-incomplete ? @tr("Retry download") : @tr("Download");
         clicked => { Api.header-action("download"); }
+    }
+    if PageHeaderState.can-remove-download: HeaderIcon {
+        icon: PageHeaderState.downloaded ? Icons.downloaded : Icons.delete;
+        active: PageHeaderState.downloaded;
+        accessible-label: @tr("Remove download");
+        clicked => { Api.header-action("remove-download"); }
     }
     if PageHeaderState.download-progress != "": Text {
         text: PageHeaderState.download-progress;

@@ -600,6 +600,7 @@ impl App {
         self.pause_story_hidden(false);
         self.set_story_soundtrack_backgrounded(false);
         self.arm_idle_trim();
+        self.sync_downloads_if_due();
         // The tick ignores an open Settings while hidden, so its status may be stale.
         if self.ui().get_settings_open() {
             self.wake_tick();
