@@ -65,6 +65,8 @@ const STORY_CACHE_CAP: usize = 4;
 /// Auto-advance duration per insight slide (Cover and Finale stay put).
 const STORY_SLIDE_SECS: f32 = 7.0;
 const STORY_TICK: Duration = Duration::from_millis(50);
+/// A year's days by December; a younger one is up against the last one's end, not all of it.
+const WHOLE_YEAR_DAYS: u32 = 334;
 const HOLD_DIM_DELAY: Duration = Duration::from_millis(250);
 const PREFETCH_NEXT_DELAY: Duration = Duration::from_millis(80);
 const PREFETCH_NEXT2_DELAY: Duration = Duration::from_millis(150);
@@ -722,6 +724,11 @@ pub(in crate::app) struct StoryRuntime {
 }
 
 impl StoryRuntime {
+    /// Whether its slides are moving on by themselves.
+    pub(in crate::app) fn running(&self) -> bool {
+        self.story_timer.running()
+    }
+
     fn stop_timers(&self) {
         self.story_timer.stop();
         self.hold_dim_timer.stop();
@@ -1255,6 +1262,7 @@ impl App {
     pub(in crate::app) fn forget_replay_state(&self) {
         self.replay_timer.stop();
         self.story_runtime.stop_timers();
+        self.sync_keep_screen_on();
         *self.story_runtime.session.borrow_mut() = None;
         clear_artist_replay_cache();
         let mut state = self.state.borrow_mut();
@@ -1304,7 +1312,9 @@ impl App {
                     {
                         Some((key, cached_story))
                     } else {
-                        let yoy = times.and_then(|t| t.change).map(|(c, _)| c);
+                        let yoy = (times.and_then(|t| t.change))
+                            .filter(|&(_, days)| days >= WHOLE_YEAR_DAYS)
+                            .map(|(change, _)| change);
                         replay.year_story(year, now, Some(yoy)).map(|s| (key, s))
                     }
                 }
@@ -2896,32 +2906,23 @@ impl App {
     }
 
     fn sync_story_timer(self: &Rc<Self>) {
-        let should_run = {
-            let mut guard = self.story_runtime.session.borrow_mut();
-            let Some(session) = guard.as_mut() else {
-                self.story_runtime.story_timer.stop();
-                return;
-            };
+        let run = (self.story_runtime.session.borrow_mut().as_mut()).is_some_and(|session| {
             let run = session.can_run();
-            if run {
-                session.last_tick = Some(Instant::now());
-            } else {
-                session.last_tick = None;
-            }
+            session.last_tick = run.then(Instant::now);
             run
-        };
-        if !should_run {
-            self.story_runtime.story_timer.stop();
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        self.story_runtime
-            .story_timer
-            .start(TimerMode::Repeated, STORY_TICK, move || {
+        });
+        let timer = &self.story_runtime.story_timer;
+        if run {
+            let weak = Rc::downgrade(self);
+            timer.start(TimerMode::Repeated, STORY_TICK, move || {
                 if let Some(app) = weak.upgrade() {
                     app.tick_replay_story();
                 }
             });
+        } else {
+            timer.stop();
+        }
+        self.sync_keep_screen_on();
     }
 
     fn tick_replay_story(self: &Rc<Self>) {
@@ -3077,11 +3078,13 @@ impl App {
         } else if session.can_run() {
             session.last_tick = Some(Instant::now());
             self.story_runtime.story_timer.restart();
+            self.sync_keep_screen_on();
         }
     }
 
     pub(in crate::app) fn close_replay_story(self: &Rc<Self>) {
         self.story_runtime.stop_timers();
+        self.sync_keep_screen_on();
         self.ui().global::<ReplayStory>().set_open(false);
         self.end_story_soundtrack(true);
     }

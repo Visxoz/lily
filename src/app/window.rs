@@ -532,20 +532,24 @@ impl App {
         }
     }
 
-    /// Holds the display awake while the chosen surface shows a playing song;
-    /// run on each change that could flip it, never on a timer.
+    /// Holds the display awake while the chosen surface shows a playing song, or a Replay
+    /// story runs; called on each change that could flip it, never on a timer.
     pub(crate) fn sync_keep_screen_on(&self) {
-        let mode = self.state.borrow().settings.keep_screen_on;
         let ui = self.ui();
-        let want = want_screen_on(
-            mode,
-            self.saving_power.get() || self.hidden_paused.get(),
-            ui.global::<ApiGlobal>().get_is_playing(),
-            ui.get_full_player(),
-            ui.get_lyrics_shown(),
-            || is_shown(&ui),
-            || is_cloaked(&ui),
-        );
+        let held_back = self.saving_power.get() || self.hidden_paused.get();
+        let want = if self.story_runtime.running() {
+            !held_back && is_shown(&ui) && !is_cloaked(&ui)
+        } else {
+            want_screen_on(
+                self.state.borrow().settings.keep_screen_on,
+                held_back,
+                ui.global::<ApiGlobal>().get_is_playing(),
+                ui.get_full_player(),
+                ui.get_lyrics_shown(),
+                || is_shown(&ui),
+                || is_cloaked(&ui),
+            )
+        };
         if self.screen_awake.replace(want) != want {
             crate::platform::keep_screen_on(want);
         }
