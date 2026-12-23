@@ -421,6 +421,13 @@ macro_rules! mask {
             ")"
         )
     };
+    (past_searches) => {
+        concat!(
+            "contents.historySuggestionRenderer(suggestion",
+            mask!(text_any),
+            ",serviceEndpoint.feedbackEndpoint.feedbackToken)"
+        )
+    };
     (nav_button) => {
         concat!(
             "musicNavigationButtonRenderer(buttonText",
@@ -458,6 +465,7 @@ macro_rules! mask {
             mask!(text_plain)
         )
     };
+    // Multi-row items are the Podcasts mood's episodes, invalid in immersive carousels.
     (home_shelves) => {
         concat!(
             "musicCarouselShelfRenderer(header.",
@@ -466,6 +474,8 @@ macro_rules! mask {
             mask!(two_row),
             ",",
             mask!(home_list_item),
+            ",",
+            mask!(multi_row),
             ")),",
             "musicImmersiveCarouselShelfRenderer(header.",
             mask!(carousel_header_home),
@@ -476,9 +486,11 @@ macro_rules! mask {
             ")),",
             "musicShelfRenderer(title",
             mask!(text_plain),
-            ",contents.",
+            ",contents(",
             mask!(home_list_item),
-            "),",
+            ",",
+            mask!(multi_row),
+            ")),",
             "gridRenderer(header.gridHeaderRenderer.title",
             mask!(text_plain),
             ",items.",
@@ -1508,18 +1520,23 @@ pub const SEARCH_CONT_CARDS: &str = concat!(
     ")"
 );
 
-/// Search autocomplete strings alone.
+/// Search autocomplete strings alone, in either layout YouTube answers with.
 pub const SEARCH_SUGGESTIONS: &str = concat!(
-    "contents.searchSuggestionsSectionRenderer.contents.searchSuggestionRenderer.suggestion",
-    mask!(text_plain)
+    "contents(searchSuggestionsSectionRenderer.contents.searchSuggestionRenderer.suggestion",
+    mask!(text_plain),
+    ",sectionListRenderer.contents.musicShelfRenderer.contents.searchSuggestionRenderer.suggestion",
+    mask!(text_plain),
+    ")"
 );
 
 /// The account's past searches among the suggestions, each with its removal token.
 pub const SEARCH_HISTORY: &str = concat!(
     "responseContext.serviceTrackingParams,",
-    "contents.searchSuggestionsSectionRenderer.contents.historySuggestionRenderer(suggestion",
-    mask!(text_any),
-    ",serviceEndpoint.feedbackEndpoint.feedbackToken)"
+    "contents(searchSuggestionsSectionRenderer.",
+    mask!(past_searches),
+    ",sectionListRenderer.contents.musicShelfRenderer.",
+    mask!(past_searches),
+    ")"
 );
 
 // Library, History & Uploads
@@ -2121,6 +2138,16 @@ mod tests {
                 "musicImmersiveCarouselShelfRenderer(header.musicCarouselShelfBasicHeaderRenderer("
             ));
             assert!(mask.contains(",thumbnail.musicThumbnailRenderer."));
+            // The Podcasts mood's episodes.
+            for shelf in ["musicCarouselShelfRenderer(", "musicShelfRenderer("] {
+                let shelves = bodies(shelf, mask);
+                assert!(!shelves.is_empty());
+                assert!(
+                    shelves
+                        .iter()
+                        .all(|s| s.contains("musicMultiRowListItemRenderer("))
+                );
+            }
             let rows = bodies("musicResponsiveListItemRenderer(", mask);
             assert!(!rows.is_empty());
             assert!(rows.iter().all(|r| {

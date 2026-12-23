@@ -37,26 +37,33 @@ fn section(shelf: List, language: &str) -> Option<Section> {
     let unknown = super::slot(&title).is_none();
     // Tracks win over cards, so neither is read past the point it can count.
     for item in shelf.items() {
-        if let Some(list) = item.music_responsive_list_item_renderer {
-            if let Some(track) = list.track_in(language) {
-                // Quick picks carries an `RDAMVM` radio playlist on the title
-                // link; the play button may hold a plain `watchEndpoint`.
-                if tracks.is_empty() && unknown {
-                    quick_picks = list
-                        .column(0)
-                        .and_then(|c| c.runs.first())
-                        .and_then(|r| r.navigation_endpoint.as_deref()?.watch_endpoint.as_deref())
-                        .is_some_and(|w| w.playlist_id.starts_with("RDAMVM"));
-                }
-                tracks.push(track);
-                if tracks.len() == SHELF_SONGS {
-                    break;
-                }
+        let track = if let Some(list) = item.music_responsive_list_item_renderer {
+            let track = list.track_in(language);
+            // Quick picks carries an `RDAMVM` radio playlist on the title
+            // link; the play button may hold a plain `watchEndpoint`.
+            if track.is_some() && tracks.is_empty() && unknown {
+                quick_picks = list
+                    .column(0)
+                    .and_then(|c| c.runs.first())
+                    .and_then(|r| r.navigation_endpoint.as_deref()?.watch_endpoint.as_deref())
+                    .is_some_and(|w| w.playlist_id.starts_with("RDAMVM"));
             }
-        } else if tracks.is_empty()
-            && let Some(two_row) = item.music_two_row_item_renderer
-        {
-            cards.extend((*two_row).card_in(language));
+            track
+        } else if let Some(episode) = item.music_multi_row_list_item_renderer {
+            episode.track_in(language)
+        } else {
+            if tracks.is_empty()
+                && let Some(two_row) = item.music_two_row_item_renderer
+            {
+                cards.extend((*two_row).card_in(language));
+            }
+            None
+        };
+        if let Some(track) = track {
+            tracks.push(track);
+            if tracks.len() == SHELF_SONGS {
+                break;
+            }
         }
     }
     let title = if quick_picks {
@@ -296,6 +303,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_podcasts_moods_episodes() {
+        let json = r#"{"continuationContents":{"sectionListContinuation":{"contents":[
+            {"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"History"}]}}},
+              "contents":[{"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"The Long Road"}]},
+                "subtitle":{"runs":[{"text":"113K views"},{"text":" • "},{"text":"1 Dec"}]},
+                "onTap":{"watchEndpoint":{"videoId":"3M1TNAf_lh4"}}}}]}}]}}}"#;
+        let (sections, _) = next_page(json, "en").unwrap();
+        let [Section::Tracks { title, tracks, .. }] = &sections[..] else {
+            panic!("expected one track list")
+        };
+        assert_eq!(title, "History");
+        assert_eq!(tracks[0].id, "3M1TNAf_lh4");
+        assert!(tracks[0].is_episode());
+    }
+
+    #[test]
     fn reads_mood_chips_that_open_home_feeds() {
         let chip = |text: &str, id: &str, params: &str| {
             format!(
@@ -303,9 +326,10 @@ mod tests {
             )
         };
         let header = format!(
-            r#""header":{{"chipCloudRenderer":{{"chips":[{},{},{},{},{{"chipCloudChipRenderer":7}}]}}}},"contents":["#,
+            r#""header":{{"chipCloudRenderer":{{"chips":[{},{},{},{},{},{{"chipCloudChipRenderer":7}}]}}}},"contents":["#,
             chip("Relax", "FEmusic_home", "ggMRelax"),
-            chip("Podcasts", "FEmusic_podcasts", "ggMPod"),
+            chip("Podcasts", "FEmusic_home", "ggMPod"),
+            chip("Charts", "FEmusic_charts", "ggMCharts"),
             chip("Blank", "FEmusic_home", ""),
             chip("Energise", "FEmusic_home", "ggMEnergy"),
         );
@@ -316,6 +340,13 @@ mod tests {
             .iter()
             .map(|c| (c.title.as_str(), c.params.as_str()))
             .collect();
-        assert_eq!(read, [("Relax", "ggMRelax"), ("Energise", "ggMEnergy")]);
+        assert_eq!(
+            read,
+            [
+                ("Relax", "ggMRelax"),
+                ("Podcasts", "ggMPod"),
+                ("Energise", "ggMEnergy")
+            ]
+        );
     }
 }

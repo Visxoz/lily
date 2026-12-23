@@ -2,7 +2,7 @@
 //! suggestions.
 
 use serde::{Deserialize, de::IgnoredAny};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 
 use crate::api::{
     CardLayout, QueueMode, Result, Section, Track,
@@ -407,6 +407,7 @@ struct Suggestions {
 #[serde(default, rename_all = "camelCase")]
 struct SuggestionSection {
     search_suggestions_section_renderer: Sections,
+    section_list_renderer: Sections,
 }
 
 #[derive(Deserialize, Default)]
@@ -426,10 +427,21 @@ fn terms(json: &str) -> Vec<String> {
     let Ok(answer) = serde_json::from_str::<Suggestions>(json) else {
         return Vec::new();
     };
-    (answer.contents.iter())
-        .flat_map(|s| each::<SuggestionItem>(&s.search_suggestions_section_renderer.contents))
-        .filter_map(|item| Some(item.search_suggestion_renderer?.suggestion.text()))
-        .collect()
+    let mut found = Vec::new();
+    let mut read = |rows: &[Box<RawValue>]| {
+        found.extend(
+            each::<SuggestionItem>(rows)
+                .filter_map(|item| Some(item.search_suggestion_renderer?.suggestion.text())),
+        );
+    };
+    for section in &answer.contents {
+        read(&section.search_suggestions_section_renderer.contents);
+        // Some visitor IDs always get them in a shelf instead.
+        for shelf in section.section_list_renderer.lists() {
+            read(&shelf.contents);
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -638,6 +650,10 @@ mod tests {
               {"searchSuggestionRenderer":{"suggestion":7}}]}},
             {"searchSuggestionsSectionRenderer":{"contents":[{"musicResponsiveListItemRenderer":{}}]}}]}"#;
         assert_eq!(terms(json), ["aespa", "aespa lemonade"]);
+        let shelf = r#"{"contents":[{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[
+            {"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"aesp","bold":true},{"text":"a"}]}}},
+            {"musicResponsiveListItemRenderer":{}}]}}]}}]}"#;
+        assert_eq!(terms(shelf), ["aespa"]);
         assert!(terms("not json").is_empty());
     }
 

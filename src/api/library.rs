@@ -540,11 +540,16 @@ fn parse_song_library(json: &str) -> Option<SongLibrary> {
 fn history_token(json: &str, query: &str) -> Option<String> {
     let v: Value = serde_json::from_str(json).ok()?;
     let query = query.trim();
-    (v["contents"].as_array()?.iter())
-        .filter_map(|s| {
-            s.pointer("/searchSuggestionsSectionRenderer/contents")?
-                .as_array()
-        })
+    let sections = v["contents"].as_array()?;
+    // Some visitor IDs always get them in a shelf instead.
+    let shelves = (sections.iter())
+        .filter_map(|s| s.pointer("/sectionListRenderer/contents")?.as_array())
+        .flatten()
+        .map(|s| &s["musicShelfRenderer"]);
+    (sections.iter())
+        .map(|s| &s["searchSuggestionsSectionRenderer"])
+        .chain(shelves)
+        .filter_map(|list| list["contents"].as_array())
         .flatten()
         .filter_map(|item| item.get("historySuggestionRenderer"))
         .find(|past| {
@@ -756,6 +761,13 @@ pub(super) mod tests {
         assert_eq!(history_token(json, " AESPA ").as_deref(), Some("T1"));
         assert_eq!(history_token(json, "aespa drama").as_deref(), Some("T2"));
         assert_eq!(history_token(json, "aesp"), None, "only the whole search");
+        let shelf = json
+            .replace(
+                r#"{"searchSuggestionsSectionRenderer":"#,
+                r#"{"sectionListRenderer":{"contents":[{"musicShelfRenderer":"#,
+            )
+            .replace(r#""T2"}}}}]}}]}"#, r#""T2"}}}}]}}]}}]}"#);
+        assert_eq!(history_token(&shelf, "aespa").as_deref(), Some("T1"));
         assert_eq!(history_token("{}", "aespa"), None);
     }
 
