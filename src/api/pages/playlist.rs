@@ -12,7 +12,7 @@ use crate::api::{
     convert::{CARD_THUMB, HEADER_THUMB, ROW_THUMB, card_section, join_artists, track_section},
     err,
     format::{self, playlist_meta, songs},
-    innertube::{Query, logged_in, masks},
+    innertube::{Query, answered_signed_out, logged_in, masks},
     model::token_hash,
     parse::{
         self, Button, DOT, Item, List, MoreButton, Navigation, Runs, Shelf, Tab, TabContent, Tabs,
@@ -552,6 +552,8 @@ async fn fetch_tracks(q: &Query, id: &str, limit: usize) -> Result<(Vec<Track>, 
     )
     .await;
     tracks.extend(more);
+    // YouTube leaves songs out of a signed-out answer.
+    let whole = whole && !(signed_in && answered_signed_out(&body));
     Ok((keep_entries(tracks, false), whole))
 }
 
