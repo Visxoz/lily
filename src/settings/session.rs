@@ -11,7 +11,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{SESSION_SAVES, Saves, data_dir, new_id, read_json, read_json_within, save_json};
+use super::{
+    Episodes, SESSION_SAVES, Saves, data_dir, new_id, read_json, read_json_within, save_json,
+};
 use crate::{api::Track, queue::Queue};
 
 /// The queue and position at exit, restored paused on the next start.
@@ -112,6 +114,22 @@ impl Session {
         Some(session)
     }
 
+    /// Where `track`, the current one, starts. An episode's or long track's place may
+    /// have been kept since, as by a pause.
+    pub fn place(&self, track: &Track, episodes: &Episodes) -> f64 {
+        if !Episodes::keeps(track, self.duration) {
+            return self.position;
+        }
+        episodes.place(&track.id).unwrap_or_else(|| {
+            // Sessions from before snapshots kept a long track's place themselves.
+            if self.snapshot.is_empty() && !track.is_episode() {
+                self.position
+            } else {
+                0.0
+            }
+        })
+    }
+
     /// The part of a queue `len` long that is kept: all of it, or the
     /// window around the track at `index` if it is long.
     pub fn window(len: usize, index: usize) -> Range<usize> {
@@ -129,6 +147,7 @@ impl Session {
                 .skip(window.start)
                 .take(window.len())
                 .cloned()
+                .map(Track::unrated)
                 .collect(),
             index: place.index,
             position: place.position,
@@ -331,6 +350,85 @@ pub(super) fn sample_playlist(count: usize) -> Vec<Track> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_long_tracks_place_survives_from_an_older_session() {
+        let track = |seconds| Track {
+            id: "a".into(),
+            duration: Some(seconds),
+            ..Default::default()
+        };
+        let session = |snapshot: &str| Session {
+            position: 42.0,
+            snapshot: snapshot.into(),
+            ..Default::default()
+        };
+        let (short, long) = (track(200), track(3600));
+        let episode = Track {
+            episode: Some(Box::default()),
+            ..long.clone()
+        };
+        let mut episodes = Episodes::default();
+        assert_eq!(session("s").place(&short, &episodes), 42.0);
+        assert_eq!(session("s").place(&long, &episodes), 0.0);
+        assert_eq!(session("").place(&long, &episodes), 42.0);
+        assert_eq!(session("").place(&episode, &episodes), 0.0);
+        episodes.leave("a", 300.0, 3600.0, false);
+        assert_eq!(session("").place(&long, &episodes), 300.0, "kept since");
+    }
+
+    #[test]
+    fn files_that_outlive_a_rating_leave_it_out() {
+        use crate::{
+            api::{Card, Rating},
+            settings::{History, LocalLibrary, Searches, Versions},
+        };
+        let plain = Track {
+            id: "a".into(),
+            ..Default::default()
+        };
+        let liked = Track {
+            rating: Rating::Like,
+            ..plain.clone()
+        };
+        let mut queue = Queue::new();
+        queue.set(vec![liked.clone()], 0, false);
+        let place = Bookmark {
+            snapshot: String::new(),
+            index: 0,
+            position: 0.0,
+            duration: 0.0,
+        };
+        assert_eq!(
+            Session::capture(&queue, 0..1, &place).queue,
+            std::slice::from_ref(&plain)
+        );
+
+        let mut history = History::default();
+        history.record(&liked);
+        assert_eq!(history.tracks().next(), Some(&plain));
+
+        let mut searches = Searches::default();
+        assert!(searches.record_play(&liked));
+        assert!(
+            !searches.record_play(&liked),
+            "the same song, nothing to save"
+        );
+        assert_eq!(searches.played().next(), Some(&plain));
+
+        let mut versions = Versions::default();
+        let original = Track {
+            id: "b".into(),
+            ..Default::default()
+        };
+        versions.pick(liked.clone(), original);
+        assert_eq!(versions.version("b"), Some(&plain));
+
+        let mut library = LocalLibrary::default();
+        library.create("Mix", vec![liked.clone()]);
+        assert_eq!(library.playlists()[0].tracks, std::slice::from_ref(&plain));
+        assert_eq!(Card::song(&liked).track.as_deref(), Some(&plain));
+    }
 
     #[test]
     fn only_an_acknowledged_unchanged_queue_can_resume_from_a_bookmark() {

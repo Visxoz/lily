@@ -79,7 +79,7 @@ impl SongVersionsCache {
 
     /// Stores a confirmed result (`Some(song)` or `None` for no song version), evicting LRU past 512.
     pub fn put(&mut self, video_id: String, song: Option<Track>) {
-        self.cache.set(video_id, song);
+        self.cache.set(video_id, song.map(Track::unrated));
     }
 
     /// Snapshot ordered oldest-to-newest so LRU recency survives restarts.

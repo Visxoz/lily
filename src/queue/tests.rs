@@ -223,9 +223,21 @@ fn replaces_in_place_through_shuffle() {
     assert_eq!(q.revision(), revision, "nothing moved");
     assert_eq!(q.current(), Some(&2));
     assert!(q.replace(|&i| i == 99, &0).is_empty(), "nothing to replace");
+    let session = q.session_revision();
+    assert!(q.update(|_| false).is_empty());
+    assert_eq!(q.session_revision(), session, "nothing to save");
+    let changed = q.update(|i| {
+        let hit = *i == 70;
+        if hit {
+            *i = 71;
+        }
+        hit
+    });
+    assert_eq!((changed, q.revision()), (vec![at], revision));
+    assert_ne!(q.session_revision(), session, "what's kept changed");
 
     q.set_shuffle(false);
-    assert_eq!(items(&q), [0, 1, 2, 3, 4, 5, 6, 70, 8, 9]);
+    assert_eq!(items(&q), [0, 1, 2, 3, 4, 5, 6, 71, 8, 9]);
 }
 
 #[test]

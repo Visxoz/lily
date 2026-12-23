@@ -16,7 +16,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::{Lyrics, Track},
+    api::{Lyrics, Rating, Track},
     audio::{self, FetchFileError, Refresh, Source, TransferGuard},
     audio_cache::AudioCache,
     i18n::tr,
@@ -883,7 +883,8 @@ impl Downloads {
         out
     }
 
-    pub fn insert(&mut self, saved: Saved) {
+    pub fn insert(&mut self, mut saved: Saved) {
+        saved.track.rating = Rating::None;
         saved.show_cover(true);
         if saved.cover
             && let Some(url) = saved.track.large_thumb()
@@ -1190,6 +1191,7 @@ mod tests {
             track: Track {
                 id: "dQw4w9WgXcQ".into(),
                 title: "Offline Hit".into(),
+                rating: Rating::Like,
                 ..Default::default()
             },
             stream: ResolvedStream::default(),
@@ -1200,6 +1202,7 @@ mod tests {
         let found = downloads.track("dQw4w9WgXcQ").expect("returns saved track");
         assert_eq!(found.id, "dQw4w9WgXcQ");
         assert_eq!(found.title, "Offline Hit");
+        assert_eq!(found.rating, Rating::None, "the account's, not the file's");
         assert!(downloads.track("other123456").is_none());
     }
 

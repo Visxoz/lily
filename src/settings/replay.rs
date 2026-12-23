@@ -331,7 +331,9 @@ impl<'de> Deserialize<'de> for Replay {
 
         let mut stored = deserializer.deserialize_map(Object)?;
         // Backups can hold anything, and the rest expects real dates, newest first.
-        stored.months.retain(|m| (1..=12).contains(&m.month.month));
+        stored
+            .months
+            .retain(|m| (1..=9_999).contains(&m.month.year) && (1..=12).contains(&m.month.month));
         for month in &mut stored.months {
             month.days.retain(|day, _| (1..=31).contains(day));
         }
@@ -648,7 +650,7 @@ impl Plays {
             Some(when.hour()),
             Some(when.date().to_julian_day()),
         );
-        self.tracks.insert(track.id.clone(), track.clone());
+        self.tracks.insert(track.id.clone(), track.clone().unrated());
         let ts = when.unix_timestamp();
         self.since = Some(self.since.map_or(ts, |s| s.min(ts)));
     }
@@ -3748,7 +3750,7 @@ mod tests {
     #[test]
     fn a_backup_must_be_an_object_with_real_dates() {
         assert!(serde_json::from_str::<Replay>("[]").is_err());
-        let odd = r#"{"months":[{"month":{"year":2026,"month":13},"songs":{},"total":{"plays":1,"ms":1}},{"month":{"year":2026,"month":5},"songs":{},"total":{"plays":1,"ms":1},"days":{"0":{"plays":1,"ms":1},"7":{"plays":1,"ms":1}}}],"imports":[]}"#;
+        let odd = r#"{"months":[{"month":{"year":2147483647,"month":1},"songs":{},"total":{"plays":1,"ms":1}},{"month":{"year":2026,"month":13},"songs":{},"total":{"plays":1,"ms":1}},{"month":{"year":2026,"month":5},"songs":{},"total":{"plays":1,"ms":1},"days":{"0":{"plays":1,"ms":1},"7":{"plays":1,"ms":1}}}],"imports":[]}"#;
         let replay: Replay = serde_json::from_str(odd).unwrap();
         assert_eq!(replay.months.len(), 1);
         assert_eq!(

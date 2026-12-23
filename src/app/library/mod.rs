@@ -464,8 +464,8 @@ impl App {
     }
 
     /// Forgets every rating, as they were another account's, and any lookup on its way.
-    pub(super) fn clear_ratings(&self) {
-        {
+    pub(super) fn clear_ratings(self: &Rc<Self>) {
+        let unrated = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
             clear_rating_state(
@@ -474,7 +474,14 @@ impl App {
                 &mut state.owed_rating,
                 &mut state.deferred_rating,
             );
-        }
+            // Songs kept still carry what the old account's lists said.
+            state.smart.reset();
+            (state.queue).update(|t| !std::mem::take(&mut t.rating).is_none())
+        };
+        self.ui()
+            .global::<ApiGlobal>()
+            .set_playing_rating(Rating::None.index());
+        self.refresh_queue_rows(&unrated);
         self.redraw_ratings();
     }
 

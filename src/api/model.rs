@@ -126,6 +126,14 @@ impl Track {
         join_artists(&self.artists)
     }
 
+    /// For files that outlive the rating, or the account it's from.
+    pub fn unrated(self) -> Self {
+        Self {
+            rating: super::Rating::None,
+            ..self
+        }
+    }
+
     pub fn first_artist_id(&self) -> Option<&str> {
         self.artists.iter().find_map(|a| a.id.as_deref())
     }
@@ -275,7 +283,7 @@ impl Card {
             title: track.title.clone(),
             subtitle: track.artist_names(),
             thumb: (track.thumb.as_deref()).map(|url| resize_thumb(url, CARD_THUMB)),
-            track: Some(Box::new(track.clone())),
+            track: Some(Box::new(track.clone().unrated())),
         }
     }
 

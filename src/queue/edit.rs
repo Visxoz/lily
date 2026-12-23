@@ -379,18 +379,28 @@ impl<T: Clone + Spread> Queue<T> {
         changed
     }
 
-    /// Puts `item` in place of every entry `matches` picks, keeping their
-    /// places, so the revision stays. Returns the indices replaced.
+    /// Puts `item` in place of every entry `matches` picks. Returns the indices replaced.
     pub fn replace(&mut self, matches: impl Fn(&T) -> bool, item: &T) -> Vec<usize> {
-        let mut replaced = Vec::new();
+        self.update(|kept| {
+            let hit = matches(kept);
+            if hit {
+                *kept = item.clone();
+            }
+            hit
+        })
+    }
+
+    /// Runs `change` on every item, keeping their places, so the revision stays.
+    /// Returns the indices of those it says it changed.
+    pub fn update(&mut self, change: impl Fn(&mut T) -> bool) -> Vec<usize> {
+        let mut changed = Vec::new();
         for (index, entry) in self.entries.iter_mut().enumerate() {
-            if matches(&entry.item) {
-                entry.item = item.clone();
-                replaced.push(index);
+            if change(&mut entry.item) {
+                changed.push(index);
                 self.content_changes += 1;
             }
         }
-        replaced
+        changed
     }
 
     /// Returns what went, to put back, unless nothing followed the current.

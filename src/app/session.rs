@@ -801,12 +801,7 @@ impl App {
         let track = tracks[session.index].clone();
         let position = {
             let mut state = self.state.borrow_mut();
-            // An episode's or long track's place may have been kept since, as by a pause.
-            let position = if Episodes::keeps(&track, session.duration) {
-                state.episodes.place(&track.id).unwrap_or(0.0)
-            } else {
-                session.position
-            };
+            let position = session.place(&track, &state.episodes);
             state.set_queue(tracks, session.index, false);
             state
                 .queue

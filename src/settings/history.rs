@@ -185,7 +185,7 @@ impl History {
         // Its page's own ID, which here would send another play's removal.
         let track = crate::api::Track {
             set_video_id: None,
-            ..track.clone()
+            ..track.clone().unrated()
         };
         tracks.push_front(track);
         self.trim();

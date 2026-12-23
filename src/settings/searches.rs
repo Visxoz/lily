@@ -85,11 +85,12 @@ impl Searches {
     /// Puts a song started from search results first, dropping an earlier play
     /// of it. Episodes are left to their shows. Returns whether the songs changed.
     pub fn record_play(&mut self, track: &Track) -> bool {
-        if track.is_episode() || self.played.front() == Some(track) {
+        let track = track.clone().unrated();
+        if track.is_episode() || self.played.front() == Some(&track) {
             return false;
         }
         self.played.retain(|t| t.id != track.id);
-        self.played.push_front(track.clone());
+        self.played.push_front(track);
         self.played.truncate(PLAYED_LIMIT);
         self.changed = true;
         true

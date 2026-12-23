@@ -202,6 +202,7 @@ impl Versions {
             }
             return false;
         }
+        let (version, original) = (version.unrated(), original.unrated());
         let mut dirty_versions: Vec<String> = Vec::new();
         // Drop any pick owned by the target version so picks can never chain.
         if let Some(dropped) = self.picks.remove(&version.id) {

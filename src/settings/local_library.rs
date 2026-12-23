@@ -177,7 +177,7 @@ impl LocalLibrary {
         let before = playlist.tracks.len();
         for track in tracks {
             if held.insert(track.id.clone()) {
-                playlist.tracks.push(track);
+                playlist.tracks.push(track.unrated());
             }
         }
         playlist.tracks.len() != before
