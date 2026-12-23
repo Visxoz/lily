@@ -154,7 +154,7 @@ pub fn load_proxy() {
         let _ = PROXY.set(None);
         return;
     }
-    match parse_proxy(&saved) {
+    match parse_saved_proxy(&saved) {
         Ok(proxy) => {
             log::info!(
                 "connecting through the proxy at {}",
@@ -219,6 +219,18 @@ pub fn proxy_server_arg() -> Option<String> {
 fn proxy_server_flag(url: &Url) -> String {
     let address = proxy_address(url).replacen("socks5h://", "socks5://", 1);
     format!("--proxy-server={address}")
+}
+
+/// As `parse_proxy`, less any path, query or fragment, which older versions took
+/// and saved, so the proxy still applies.
+fn parse_saved_proxy(saved: &str) -> Result<(Url, reqwest::Proxy), &'static str> {
+    let Ok(mut url) = Url::parse(saved) else {
+        return parse_proxy(saved);
+    };
+    url.set_path("");
+    url.set_query(None);
+    url.set_fragment(None);
+    parse_proxy(url.as_str())
 }
 
 /// A proxy address as typed: HTTP, HTTPS or SOCKS5, with a host and a port.
@@ -2089,6 +2101,25 @@ mod tests {
             address(DIRECT).is_err(),
             "older versions fall back to Windows'"
         );
+    }
+
+    #[test]
+    fn a_proxy_saved_before_addresses_were_strict_still_applies() {
+        let read = |saved| parse_saved_proxy(saved).unwrap().0;
+        for (saved, shown) in [
+            ("http://proxy:8080/path?a#b", "http://proxy:8080"),
+            ("http://proxy.lan/pac", "http://proxy.lan:80"),
+            ("socks5://proxy:1080/#a", "socks5://proxy:1080"),
+        ] {
+            assert_eq!(proxy_address(&read(saved)), shown);
+            assert!(parse_proxy(saved).is_err(), "typed anew, it's refused");
+        }
+        assert_eq!(
+            read("http://user:pa%23ss@proxy:8080/x").password(),
+            Some("pa%23ss")
+        );
+        assert!(parse_saved_proxy("socks5://proxy/").is_err());
+        assert!(parse_saved_proxy("not a proxy").is_err());
     }
 
     #[test]
