@@ -361,7 +361,7 @@ msgid "Crossfade curve"
 msgstr "Çapraz geçiş eğrisi"
 
 msgid "How one song's volume gives way to the next's."
-msgstr "Bir şarkının sesinin bir sonrakine nasıl yerini bıraktığı."
+msgstr "Bir şarkının ses düzeyinin, yerini sonraki şarkınınkine nasıl bıraktığı."
 
 msgid "Equal power"
 msgstr "Eşit güç"
@@ -1475,8 +1475,8 @@ msgstr "YouTube arama geçmişinizden kaldırılamadı: {}"
 
 msgid "Removed {n} song from the queue"
 msgid_plural "Removed {n} songs from the queue"
-msgstr[0] "Sıradan {n} şarkı kaldırıldı"
-msgstr[1] "Sıradan {n} şarkı kaldırıldı"
+msgstr[0] "Sıradan {n} parça kaldırıldı"
+msgstr[1] "Sıradan {n} parça kaldırıldı"
 
 msgid "Queue cleared"
 msgstr "Sıra temizlendi"
@@ -1934,7 +1934,7 @@ msgstr[1] "{n} ay üst üste en çok dinlenen sanatçı"
 
 msgid "Against the {n} day before"
 msgid_plural "Against the {n} days before"
-msgstr[0] "Önceki {n} güne göre"
+msgstr[0] "Önceki güne göre"
 msgstr[1] "Önceki {n} güne göre"
 
 msgid "PNG picture"
@@ -2854,7 +2854,7 @@ msgid "Playlist name"
 msgstr "Oynatma listesi adı"
 
 msgid "Queue"
-msgstr "Sıraya ekle"
+msgstr "Sıra"
 
 msgid "Recently added"
 msgstr "Son Eklenenler"
@@ -3579,8 +3579,8 @@ msgstr "Dinleme süresi"
 msgid "Top artist"
 msgstr "En çok dinlenen sanatçı"
 
-msgid "Top of your queue on day one."
-msgstr "İlk gün listenizin zirvesindeydi."
+msgid "Your most played song on day one."
+msgstr "İlk gün en çok dinlediğiniz parça."
 
 msgid "Top song"
 msgstr "En çok dinlenen parça"
@@ -3619,7 +3619,7 @@ msgid "You held a {0}-day streak across {1} active days."
 msgstr "{1} aktif gün içinde {0} günlük kesintisiz seri yakaladınız."
 
 msgid "You played “{0}” {1} times, {2}% of your year."
-msgstr "“{0}” parçasını {1} kez dinlediniz — yılınızın %{2} oranı."
+msgstr "“{0}” parçasını {1} kez dinlediniz — yılınızın %{2} kadarı."
 
 msgid "Your soundtrack out of the gate."
 msgstr "Yıla başlarken size eşlik eden parça."
@@ -3655,25 +3655,25 @@ msgid "{0} artists · {1} songs"
 msgstr "{0} sanatçı · {1} parça"
 
 msgid "{0} led {1} months and made up {2}% of your plays."
-msgstr "{0}, {1} ay boyunca zirvedeydi ve dinlemelerinizin %{2} oranını oluşturdu."
+msgstr "{0}, {1} ay boyunca zirvedeydi ve dinlemelerinizin %{2} kadarını oluşturdu."
 
 msgid "{0} made up {1}% of your listening this year."
-msgstr "Bu yılki dinlemelerinizin %{1} oranı {0} oldu."
+msgstr "{0}, bu yılki dinlemelerinizin %{1} kadarını oluşturdu."
 
 msgid "{0} vs {1}"
 msgstr "{1} yılına göre {0}"
 
 msgid "{0}% of your listening started in the morning, peaking around {1}."
-msgstr "Dinlemelerinizin %{0} oranı sabah başladı; zirve saati {1} civarıydı."
+msgstr "Dinlemelerinizin %{0} kadarı sabah başladı; zirve saati {1} civarıydı."
 
 msgid "{0}% of your plays landed after dark, peaking around {1}."
-msgstr "Dinlemelerinizin %{0} oranı hava karardıktan sonraydı; zirve saati {1} civarıydı."
+msgstr "Dinlemelerinizin %{0} kadarı hava karardıktan sonraydı; zirve saati {1} civarıydı."
 
 msgid "{} edition"
 msgstr "{} baskısı"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
-msgstr "“{0}” {1} dinlenme ile yılınızın zirvesindeydi — toplamın %{2} oranı."
+msgstr "“{0}” {1} dinlenme ile yılınızın zirvesindeydi — toplamın %{2} kadarı."
 
 msgid "Lossless"
 msgstr "Kayıpsız"
@@ -3693,8 +3693,8 @@ msgstr "Her şarkı değil"
 msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
 msgstr "Monochrome'da her şarkı yoktur, yavaş olabilir ya da çökebilir. Lily bunu düzeltemez, bu yüzden o şarkılar YouTube'dan çalınır."
 
-msgid "It sees what you play"
-msgstr "Ne çaldığınızı görür"
+msgid "Monochrome sees what you play"
+msgstr "Monochrome ne çaldığınızı görür"
 
 msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
 msgstr "Sıradakiler dahil her şarkının adı ve sanatçısı ile IP adresiniz. YouTube hesabınızdan hiçbir şey gönderilmez."
@@ -3838,7 +3838,7 @@ msgid "The file can't be streamed in parts"
 msgstr "Dosya parça parça akışla alınamıyor"
 
 msgid "Monochrome took too long"
-msgstr "Monochrome çok uzun sürdü"
+msgstr "Monochrome çok geç yanıt verdi"
 
 msgid "The file failed to play"
 msgstr "Dosya çalınamadı"
@@ -3869,3 +3869,177 @@ msgstr "Ölçülü bağlantılarda sorulmaz"
 
 msgid "Not asked offline"
 msgstr "Çevrimdışıyken sorulmaz"
+
+msgid "Jam is unavailable in this build."
+msgstr "Bu sürümde Jam kullanılamıyor."
+
+msgid "Your Jam name"
+msgstr "Jam’deki adınız"
+
+msgid "Guest"
+msgstr "Misafir"
+
+msgid "Paste an invite link"
+msgstr "Davet bağlantısını yapıştırın"
+
+msgid "Paste"
+msgstr "Yapıştır"
+
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr "Bir site veya başka bir uygulama açmadan katılmak için bağlantının tamamını buraya yapıştırın."
+
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr "Aracı sunucu IP adresinizi görür. Adınız ve parça bilgileriniz şifrelenir. Müzik her aygıtta ayrı bir akış üzerinden çalınır."
+
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr "Aygıtlar birbirine yakınsa yankı duyabilirsiniz. Jam duraklatıldığında bilgisayarınız uyku moduna girerse bağlantı kesilebilir."
+
+msgid "Join Jam"
+msgstr "Jam’e katıl"
+
+msgid "Start a Jam"
+msgstr "Jam başlat"
+
+msgid "Your music won’t change until the host lets you in."
+msgstr "Ev sahibi sizi kabul edene kadar müziğiniz değişmeyecek."
+
+msgid "Joining as"
+msgstr "Katılım adınız"
+
+msgid "Cancel request"
+msgstr "İsteği iptal et"
+
+msgid "Paused on this PC"
+msgstr "Bu bilgisayarda duraklatıldı"
+
+msgid "Loading"
+msgstr "Yükleniyor"
+
+msgid "Now Playing"
+msgstr "Şu an çalınan"
+
+msgid "Paused"
+msgstr "Duraklatıldı"
+
+msgid "Deny"
+msgstr "Reddet"
+
+msgid "Approve"
+msgstr "Kabul et"
+
+msgid "(you)"
+msgstr "(siz)"
+
+msgid "Reconnecting…"
+msgstr "Yeniden bağlanıyor…"
+
+msgid "Host"
+msgstr "Ev sahibi"
+
+msgid "Allowed"
+msgstr "İzin verildi"
+
+msgid "Host only"
+msgstr "Yalnızca ev sahibi"
+
+msgid "This song can’t play here. Waiting for the next one."
+msgstr "Bu parça burada çalınamıyor. Sıradaki parça bekleniyor."
+
+msgid "Join request"
+msgstr "Katılma isteği"
+
+msgid "Join requests"
+msgstr "Katılma istekleri"
+
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr "Adlar doğrulanmaz. Yalnızca tanıdığınızdan emin olduğunuz kişileri kabul edin."
+
+msgid "Deny all and lock Jam"
+msgstr "Tümünü reddet ve Jam’i kilitle"
+
+msgid "Listening together"
+msgstr "Birlikte dinleyenler"
+
+msgid "Jam controls"
+msgstr "Jam kontrolleri"
+
+msgid "Lock Jam"
+msgstr "Jam’i kilitle"
+
+msgid "Guests can add songs"
+msgstr "Misafirler parça ekleyebilir"
+
+msgid "Guests can control playback"
+msgstr "Misafirler çalmayı kontrol edebilir"
+
+msgid "Your permissions"
+msgstr "İzinleriniz"
+
+msgid "Add songs"
+msgstr "Parça ekleme"
+
+msgid "Control playback"
+msgstr "Çalmayı kontrol etme"
+
+msgid "Lock this Jam?"
+msgstr "Bu Jam kilitlensin mi?"
+
+msgid "Remove {} from the Jam?"
+msgstr "{} Jam’den çıkarılsın mı?"
+
+msgid "End this Jam?"
+msgstr "Bu Jam sonlandırılsın mı?"
+
+msgid "Leave this Jam?"
+msgstr "Bu Jam’den ayrılmak istiyor musunuz?"
+
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr "Bekleyen herkes reddedilecek.\nYeni kimse katılamayacak."
+
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr "Müziği duracak.\nGeri dönmek için onayınız gerekecek."
+
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr "Diğer herkesin müziği duracak.\nSizinki değişmeyecek."
+
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr "Müzik burada duracak.\nDiğer herkes dinlemeye devam edecek."
+
+msgid "End Jam"
+msgstr "Jam’i bitir"
+
+msgid "Leave Jam"
+msgstr "Jam’den ayrıl"
+
+msgid "Locked"
+msgstr "Kilitli"
+
+msgid "Invite"
+msgstr "Davet et"
+
+msgid "Resume on this PC"
+msgstr "Bu bilgisayarda sürdür"
+
+msgid "Pause on this PC"
+msgstr "Bu bilgisayarda duraklat"
+
+msgid "Connecting…"
+msgstr "Bağlanıyor…"
+
+msgid "Waiting for approval"
+msgstr "Onay bekleniyor"
+
+msgid "Waiting for the host"
+msgstr "Ev sahibi bekleniyor"
+
+msgid "Jam"
+msgstr "Jam"
+
+msgid "Listen together"
+msgstr "Birlikte dinle"
+
+msgid "Leave your current Jam first"
+msgstr "Önce mevcut Jam’den ayrılın"
+
+msgid "Added by {}"
+msgstr "Ekleyen: {}"

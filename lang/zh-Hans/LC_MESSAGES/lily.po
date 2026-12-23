@@ -1999,7 +1999,7 @@ msgid "YouTube sent no artist"
 msgstr "YouTube 没有返回艺人"
 
 msgid "the account needs a YouTube channel to share playlists"
-msgstr "账号需要 YouTube 频道才能分享播放列表"
+msgstr "账户需要 YouTube 频道才能分享播放列表"
 
 msgid "Covers and remixes"
 msgstr "翻唱与混音"
@@ -2802,7 +2802,7 @@ msgid "Playlist name"
 msgstr "播放列表名称"
 
 msgid "Queue"
-msgstr "加入队列"
+msgstr "队列"
 
 msgid "Recently added"
 msgstr "最近添加"
@@ -3166,7 +3166,7 @@ msgstr "一周各天"
 
 msgid "Top artist {n} month running"
 msgid_plural "Top artist {n} months running"
-msgstr[0] "连续 {n} 个月的热门艺人"
+msgstr[0] "连续 {n} 个月最常听的艺人"
 
 msgid "Against the {n} day before"
 msgid_plural "Against the {n} days before"
@@ -3407,7 +3407,7 @@ msgid "Chill phase"
 msgstr "惬意时光"
 
 msgid "Consistency"
-msgstr "陪伴足迹"
+msgstr "坚持收听"
 
 msgid "Couldn't hit pause."
 msgstr "根本停不下来。"
@@ -3422,7 +3422,7 @@ msgid "Day after day."
 msgstr "日复一日。"
 
 msgid "Days"
-msgstr "天"
+msgstr "天数"
 
 msgid "Deep-Cut Diver"
 msgstr "深潜掘金者"
@@ -3434,10 +3434,10 @@ msgid "Detects beats, bars and vocals on this PC. {} download."
 msgstr "在此电脑上检测节拍、小节和人声。需下载 {}。"
 
 msgid "Evening"
-msgstr "傍晚"
+msgstr "晚上"
 
 msgid "Evening unwind."
-msgstr "傍晚松弛时刻。"
+msgstr "晚间放松时刻。"
 
 msgid "Exploration"
 msgstr "探索期"
@@ -3485,13 +3485,13 @@ msgid "Mood pills on Home"
 msgstr "主页心情标签"
 
 msgid "Morning"
-msgstr "清晨"
+msgstr "早上"
 
 msgid "Morning Listener"
-msgstr "清晨听众"
+msgstr "晨间听众"
 
 msgid "Morning soundtrack."
-msgstr "清晨配乐。"
+msgstr "晨间配乐。"
 
 msgid "Most played that day"
 msgstr "当日播放最多"
@@ -3512,10 +3512,10 @@ msgid "Play your Replay"
 msgstr "播放你的音乐回忆"
 
 msgid "Plays"
-msgstr "播放"
+msgstr "播放次数"
 
 msgid "Remove Automix models?"
-msgstr "移除自动过渡模型？"
+msgstr "要移除自动过渡模型吗？"
 
 msgid "Replay summary"
 msgstr "年度回忆总结"
@@ -3538,8 +3538,8 @@ msgstr "收听时长"
 msgid "Top artist"
 msgstr "年度艺人"
 
-msgid "Top of your queue on day one."
-msgstr "第一天就在你的播放队列之首。"
+msgid "Your most played song on day one."
+msgstr "第一天播放最多的歌曲。"
 
 msgid "Top song"
 msgstr "年度歌曲"
@@ -3578,7 +3578,7 @@ msgid "You held a {0}-day streak across {1} active days."
 msgstr "你在 {1} 个活跃日里保持了 {0} 天的连续听歌记录。"
 
 msgid "You played “{0}” {1} times, {2}% of your year."
-msgstr "你循环播放了《{0}》{1} 次，占全年播放的 {2}%。"
+msgstr "你播放了“{0}”{1} 次，占全年播放的 {2}%。"
 
 msgid "Your soundtrack out of the gate."
 msgstr "为你拉开全年序幕的旋律。"
@@ -3591,7 +3591,7 @@ msgid "day streak"
 msgstr "天连续收听"
 
 msgid "longest run"
-msgstr "最长连续"
+msgstr "最长纪录"
 
 msgid "minute"
 msgid_plural "minutes"
@@ -3620,7 +3620,7 @@ msgid "{0} vs {1}"
 msgstr "较 {1} 年 {0}"
 
 msgid "{0}% of your listening started in the morning, peaking around {1}."
-msgstr "你有 {0}% 的听歌始于清晨，高峰出现在 {1} 左右。"
+msgstr "你的收听有 {0}% 始于早上，高峰出现在 {1} 左右。"
 
 msgid "{0}% of your plays landed after dark, peaking around {1}."
 msgstr "你有 {0}% 的播放发生在入夜后，高峰出现在 {1} 左右。"
@@ -3629,7 +3629,7 @@ msgid "{} edition"
 msgstr "{} 版"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
-msgstr "《{0}》以 {1} 次播放领跑全年，占总播放量的 {2}%。"
+msgstr "“{0}”以 {1} 次播放领跑全年，占总播放量的 {2}%。"
 
 msgid "Lossless"
 msgstr "无损"
@@ -3649,11 +3649,11 @@ msgstr "并非每首歌"
 msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
 msgstr "Monochrome 并没有每首歌，也可能变慢或无法使用。Lily 无法解决这些问题，因此这些歌曲会从 YouTube 播放。"
 
-msgid "It sees what you play"
-msgstr "它能看到你播放的内容"
+msgid "Monochrome sees what you play"
+msgstr "Monochrome 能看到你播放的内容"
 
 msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
-msgstr "每首歌（包括接下来播放的歌）的标题和艺人，以及你的 IP 地址。不会发送你 YouTube 账号的任何信息。"
+msgstr "每首歌（包括接下来播放的歌）的标题和艺人，以及你的 IP 地址。不会发送你 YouTube 账户的任何信息。"
 
 msgid "Audio from servers it chooses"
 msgstr "音频来自它选择的服务器"
@@ -3731,19 +3731,19 @@ msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
 msgstr "Cloudflare 验证未通过：复选框未通过 Lily 的检查"
 
 msgid "Cloudflare's check didn't pass: the page failed to load"
-msgstr "Cloudflare 验证未通过：页面加载失败"
+msgstr "Cloudflare 验证未通过：页面载入失败"
 
 msgid "Cloudflare's check didn't pass: it timed out"
 msgstr "Cloudflare 验证未通过：已超时"
 
 msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
-msgstr "Cloudflare 验证需要点击；Lily 稍后会再次询问，或关闭再打开无损"
+msgstr "Cloudflare 验证需要你点击；Lily 稍后会再次询问，你也可以关闭再打开无损来重试"
 
 msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
 msgstr "已推迟 Cloudflare 验证；关闭再打开无损即可重试"
 
 msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
-msgstr "Monochrome 拒绝了会话；Lily 稍后会重试，或关闭再打开无损"
+msgstr "Monochrome 拒绝了会话；Lily 稍后会重试，你也可以关闭再打开无损来重试"
 
 msgid "Monochrome asked Lily to slow down"
 msgstr "Monochrome 要求 Lily 放慢请求"
@@ -3752,7 +3752,7 @@ msgid "Resting after a failure"
 msgstr "失败后暂停中"
 
 msgid "Resting after repeated failures; Lily tries again within two hours, or turn Lossless off and on"
-msgstr "多次失败后暂停中；Lily 会在两小时内重试，或关闭再打开无损"
+msgstr "多次失败后暂停中；Lily 会在两小时内重试，你也可以关闭再打开无损来重试"
 
 msgid "No exact match on Monochrome"
 msgstr "Monochrome 上没有完全匹配"
@@ -3791,7 +3791,7 @@ msgid "The audio's server couldn't be reached"
 msgstr "无法连接音频的服务器"
 
 msgid "The file can't be streamed in parts"
-msgstr "文件无法分段串流"
+msgstr "文件无法分段流播放"
 
 msgid "Monochrome took too long"
 msgstr "Monochrome 响应太慢"
@@ -3825,3 +3825,177 @@ msgstr "按流量计费的连接下不查询"
 
 msgid "Not asked offline"
 msgstr "离线时不查询"
+
+msgid "Jam is unavailable in this build."
+msgstr "此版本暂不支持 Jam。"
+
+msgid "Your Jam name"
+msgstr "你在 Jam 中的名称"
+
+msgid "Guest"
+msgstr "访客"
+
+msgid "Paste an invite link"
+msgstr "粘贴邀请链接"
+
+msgid "Paste"
+msgstr "粘贴"
+
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr "将完整链接粘贴到这里，无需打开网站或其他应用。"
+
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr "中继服务器可以看到你的 IP 地址。你的名称和歌曲信息均已加密。每台设备都会单独流播放音乐。"
+
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr "多台设备靠得太近时可能会有回声。Jam 暂停期间，如果电脑进入睡眠状态，连接可能会断开。"
+
+msgid "Join Jam"
+msgstr "加入 Jam"
+
+msgid "Start a Jam"
+msgstr "发起 Jam"
+
+msgid "Your music won’t change until the host lets you in."
+msgstr "主持人同意你加入后，音乐才会切换。"
+
+msgid "Joining as"
+msgstr "加入时的昵称"
+
+msgid "Cancel request"
+msgstr "取消申请"
+
+msgid "Paused on this PC"
+msgstr "已在此电脑上暂停"
+
+msgid "Loading"
+msgstr "正在载入"
+
+msgid "Now Playing"
+msgstr "播放中"
+
+msgid "Paused"
+msgstr "已暂停"
+
+msgid "Deny"
+msgstr "拒绝"
+
+msgid "Approve"
+msgstr "允许"
+
+msgid "(you)"
+msgstr "（你）"
+
+msgid "Reconnecting…"
+msgstr "正在重新连接…"
+
+msgid "Host"
+msgstr "主持人"
+
+msgid "Allowed"
+msgstr "已允许"
+
+msgid "Host only"
+msgstr "仅主持人"
+
+msgid "This song can’t play here. Waiting for the next one."
+msgstr "此处无法播放这首歌。正在等待下一首。"
+
+msgid "Join request"
+msgstr "加入申请"
+
+msgid "Join requests"
+msgstr "加入申请"
+
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr "昵称未经验证。请只允许你能确认身份的人加入。"
+
+msgid "Deny all and lock Jam"
+msgstr "全部拒绝并锁定 Jam"
+
+msgid "Listening together"
+msgstr "正在一起听"
+
+msgid "Jam controls"
+msgstr "Jam 控制"
+
+msgid "Lock Jam"
+msgstr "锁定 Jam"
+
+msgid "Guests can add songs"
+msgstr "允许访客添加歌曲"
+
+msgid "Guests can control playback"
+msgstr "允许访客控制播放"
+
+msgid "Your permissions"
+msgstr "你的权限"
+
+msgid "Add songs"
+msgstr "添加歌曲"
+
+msgid "Control playback"
+msgstr "控制播放"
+
+msgid "Lock this Jam?"
+msgstr "要锁定此 Jam 吗？"
+
+msgid "Remove {} from the Jam?"
+msgstr "要将{}移出 Jam 吗？"
+
+msgid "End this Jam?"
+msgstr "要结束此 Jam 吗？"
+
+msgid "Leave this Jam?"
+msgstr "要退出此 Jam 吗？"
+
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr "所有等待中的人都会被拒绝。\n其他人无法再加入。"
+
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr "对方的音乐会停止。\n重新加入需要你的同意。"
+
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr "其他人的音乐会停止。\n你的音乐不受影响。"
+
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr "此处的音乐会停止。\n其他人可以继续收听。"
+
+msgid "End Jam"
+msgstr "结束 Jam"
+
+msgid "Leave Jam"
+msgstr "退出 Jam"
+
+msgid "Locked"
+msgstr "已锁定"
+
+msgid "Invite"
+msgstr "邀请"
+
+msgid "Resume on this PC"
+msgstr "在此电脑上继续播放"
+
+msgid "Pause on this PC"
+msgstr "在此电脑上暂停"
+
+msgid "Connecting…"
+msgstr "正在连接…"
+
+msgid "Waiting for approval"
+msgstr "正在等待批准"
+
+msgid "Waiting for the host"
+msgstr "正在等待主持人"
+
+msgid "Jam"
+msgstr "Jam"
+
+msgid "Listen together"
+msgstr "一起听"
+
+msgid "Leave your current Jam first"
+msgstr "请先退出当前的 Jam"
+
+msgid "Added by {}"
+msgstr "由{}添加"

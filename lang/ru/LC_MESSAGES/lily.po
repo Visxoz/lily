@@ -862,13 +862,13 @@ msgid "End of song"
 msgstr "В конце песни"
 
 msgid "Set loop start"
-msgstr "Задать начало цикла"
+msgstr "Задать начало повтора"
 
 msgid "Set loop end"
-msgstr "Задать конец цикла"
+msgstr "Задать конец повтора"
 
 msgid "Clear loop"
-msgstr "Убрать цикл"
+msgstr "Сбросить повтор фрагмента"
 
 msgid "Back 15 seconds"
 msgstr "Назад на 15 секунд"
@@ -2015,7 +2015,7 @@ msgid "YouTube Music has no such page"
 msgstr "В YouTube Music нет такой страницы"
 
 msgid "YouTube sent no artist"
-msgstr "YouTube не прислал исполнителя"
+msgstr "YouTube не прислал артиста"
 
 msgid "the account needs a YouTube channel to share playlists"
 msgstr "чтобы делиться плейлистами, аккаунту нужен канал YouTube"
@@ -2847,7 +2847,7 @@ msgid "Playlist name"
 msgstr "Название плейлиста"
 
 msgid "Queue"
-msgstr "В очередь"
+msgstr "Очередь"
 
 msgid "Recently added"
 msgstr "Недавно добавленные"
@@ -3027,7 +3027,7 @@ msgid "Shows “Listening to” followed by Lily."
 msgstr "Показывает «Слушает» и Lily."
 
 msgid "Shows “Listening to” followed by the artist."
-msgstr "Показывает «Слушает» и имя исполнителя."
+msgstr "Показывает «Слушает» и имя артиста."
 
 msgid "Shows “Listening to” followed by the song title."
 msgstr "Показывает «Слушает» и название трека."
@@ -3471,7 +3471,7 @@ msgid "All, Energise, Podcasts and the rest above Home's feed."
 msgstr "«Все», «Энергия», «Подкасты» и другие над лентой главной."
 
 msgid "Also in your mix"
-msgstr "А ещё в вашем миксе"
+msgstr "А еще в вашем миксе"
 
 msgid "Always something spinning."
 msgstr "Музыка звучала постоянно."
@@ -3480,7 +3480,7 @@ msgid "Automix models"
 msgstr "Модели Automix"
 
 msgid "Automix will fall back to its built-in tempo analysis and timed lyrics until you download the models again."
-msgstr "Automix вернётся к встроенному анализу темпа и синхронизированным текстам, пока вы снова не загрузите модели."
+msgstr "Automix вернется к встроенному анализу темпа и синхронизированным текстам, пока вы снова не загрузите модели."
 
 msgid "Barely a quiet moment all year."
 msgstr "Почти ни минуты тишины за весь год."
@@ -3501,7 +3501,7 @@ msgid "Daily Listener"
 msgstr "Ежедневный слушатель"
 
 msgid "Day after day."
-msgstr "День за днём."
+msgstr "День за днем."
 
 msgid "Days"
 msgstr "Дни"
@@ -3510,10 +3510,10 @@ msgid "Deep-Cut Diver"
 msgstr "Искатель редких треков"
 
 msgid "Detects beats, bars and vocals on this PC."
-msgstr "Распознаёт доли, такты и вокал на этом компьютере."
+msgstr "Распознает доли, такты и вокал на этом компьютере."
 
 msgid "Detects beats, bars and vocals on this PC. {} download."
-msgstr "Распознаёт доли, такты и вокал на этом компьютере. Размер загрузки — {}."
+msgstr "Распознает доли, такты и вокал на этом компьютере. Размер загрузки — {}."
 
 msgid "Evening"
 msgstr "Вечер"
@@ -3618,13 +3618,13 @@ msgid "Time listened"
 msgstr "Время прослушивания"
 
 msgid "Top artist"
-msgstr "Главный артист"
+msgstr "Топ-артист"
 
-msgid "Top of your queue on day one."
-msgstr "Главный трек вашего первого дня."
+msgid "Your most played song on day one."
+msgstr "Песня, которую вы слушали чаще всего в первый день."
 
 msgid "Top song"
-msgstr "Главная песня"
+msgstr "Топ-песня"
 
 msgid "Top weekday: {}"
 msgstr "Главный день: {}"
@@ -3648,16 +3648,16 @@ msgid "You averaged {0} minutes on active days, peaking at {1}."
 msgstr "В активные дни в среднем {0} минут, а максимум — {1}."
 
 msgid "You explored {0} songs across {1} artists."
-msgstr "Вы открыли {0} песен от {1} разных исполнителей."
+msgstr "Вы открыли {0} песен от {1} разных артистов."
 
 msgid "You explored {0} songs by {1} across {2} plays."
-msgstr "Вы открыли {0} песен исполнителя {1} — {2} прослушиваний."
+msgstr "Вы открыли {0} песен артиста {1} — {2} прослушиваний."
 
 msgid "You explored {} different songs."
 msgstr "Вы послушали {} разных песен."
 
 msgid "You held a {0}-day streak across {1} active days."
-msgstr "Вы держали серию {0} дней среди {1} активных дней."
+msgstr "Ваша серия — {0} дней подряд из {1} активных дней."
 
 msgid "You played “{0}” {1} times, {2}% of your year."
 msgstr "Вы включили «{0}» {1} раз — {2} % вашего года."
@@ -3696,10 +3696,10 @@ msgid "top weekday"
 msgstr "главный день"
 
 msgid "{0} artists · {1} songs"
-msgstr "{0} исполнителей · {1} песен"
+msgstr "{0} артистов · {1} песен"
 
 msgid "{0} led {1} months and made up {2}% of your plays."
-msgstr "{0} лидировал {1} месяцев — {2} % ваших прослушиваний."
+msgstr "{0}: {1} месяцев лидерства и {2} % ваших прослушиваний."
 
 msgid "{0} made up {1}% of your listening this year."
 msgstr "{0} — {1} % всего, что вы слушали в этом году."
@@ -3711,7 +3711,7 @@ msgid "{0}% of your listening started in the morning, peaking around {1}."
 msgstr "{0} % прослушиваний начиналось утром, с пиком около {1}."
 
 msgid "{0}% of your plays landed after dark, peaking around {1}."
-msgstr "{0} % прослушиваний пришлось на тёмное время суток, с пиком около {1}."
+msgstr "{0} % прослушиваний пришлось на темное время суток, с пиком около {1}."
 
 msgid "{} edition"
 msgstr "Выпуск {}"
@@ -3737,11 +3737,11 @@ msgstr "Не все песни"
 msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
 msgstr "В Monochrome есть не все песни, и он может работать медленно или быть недоступен. Lily не может это исправить, поэтому такие песни играют с YouTube."
 
-msgid "It sees what you play"
-msgstr "Он видит, что вы слушаете"
+msgid "Monochrome sees what you play"
+msgstr "Monochrome видит, что вы слушаете"
 
 msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
-msgstr "Название и исполнителя каждой песни, включая следующие, и ваш IP-адрес. Ничего из вашего аккаунта YouTube не отправляется."
+msgstr "Название и артиста каждой песни, включая следующие, и ваш IP-адрес. Ничего из вашего аккаунта YouTube не отправляется."
 
 msgid "Audio from servers it chooses"
 msgstr "Аудио с серверов, которые выбирает он"
@@ -3831,7 +3831,7 @@ msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
 msgstr "Проверка Cloudflare отложена; выключите и снова включите «Без потерь», чтобы попробовать еще раз"
 
 msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
-msgstr "Monochrome отклонил сессию; Lily попробует позже, или выключите и снова включите «Без потерь»"
+msgstr "Monochrome отклонил сеанс; Lily попробует позже, или выключите и снова включите «Без потерь»"
 
 msgid "Monochrome asked Lily to slow down"
 msgstr "Monochrome попросил Lily сбавить темп"
@@ -3900,10 +3900,10 @@ msgid "Not asked for videos"
 msgstr "Для видео не запрашивается"
 
 msgid "Not asked for uploads"
-msgstr "Для загрузок не запрашивается"
+msgstr "Для загруженной вами музыки не запрашивается"
 
 msgid "Not asked without a length and artist"
-msgstr "Без длительности и исполнителя не запрашивается"
+msgstr "Без длительности и артиста не запрашивается"
 
 msgid "Not asked ahead of time"
 msgstr "Заранее не запрашивается"
@@ -3913,3 +3913,177 @@ msgstr "При лимитном подключении не запрашивае
 
 msgid "Not asked offline"
 msgstr "Без сети не запрашивается"
+
+msgid "Jam is unavailable in this build."
+msgstr "В этой версии функция Jam недоступна."
+
+msgid "Your Jam name"
+msgstr "Ваше имя в Jam"
+
+msgid "Guest"
+msgstr "Гость"
+
+msgid "Paste an invite link"
+msgstr "Вставьте ссылку-приглашение"
+
+msgid "Paste"
+msgstr "Вставить"
+
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr "Вставьте сюда полную ссылку, чтобы не открывать сайт или другое приложение."
+
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr "Сервер ретрансляции видит ваш IP-адрес. Ваше имя и сведения о песнях зашифрованы. Каждое устройство получает свой аудиопоток."
+
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr "Если устройства рядом, может быть слышно эхо. Когда Jam на паузе, при переходе компьютера в спящий режим связь может прерваться."
+
+msgid "Join Jam"
+msgstr "Присоединиться к Jam"
+
+msgid "Start a Jam"
+msgstr "Начать Jam"
+
+msgid "Your music won’t change until the host lets you in."
+msgstr "Ваша музыка не изменится, пока ведущий не примет заявку."
+
+msgid "Joining as"
+msgstr "Ваше имя в Jam"
+
+msgid "Cancel request"
+msgstr "Отменить заявку"
+
+msgid "Paused on this PC"
+msgstr "На этом компьютере воспроизведение приостановлено"
+
+msgid "Loading"
+msgstr "Загрузка"
+
+msgid "Now Playing"
+msgstr "Исполняется"
+
+msgid "Paused"
+msgstr "На паузе"
+
+msgid "Deny"
+msgstr "Отклонить"
+
+msgid "Approve"
+msgstr "Принять"
+
+msgid "(you)"
+msgstr "(вы)"
+
+msgid "Reconnecting…"
+msgstr "Повторное подключение…"
+
+msgid "Host"
+msgstr "Ведущий"
+
+msgid "Allowed"
+msgstr "Разрешено"
+
+msgid "Host only"
+msgstr "Только ведущий"
+
+msgid "This song can’t play here. Waiting for the next one."
+msgstr "Здесь не удается воспроизвести эту песню. Ждем следующую."
+
+msgid "Join request"
+msgstr "Заявка на участие"
+
+msgid "Join requests"
+msgstr "Заявки на участие"
+
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr "Имена не проверяются. Принимайте заявки только от тех, кого узнаете."
+
+msgid "Deny all and lock Jam"
+msgstr "Отклонить все заявки и закрыть вход в Jam"
+
+msgid "Listening together"
+msgstr "Слушают вместе с вами"
+
+msgid "Jam controls"
+msgstr "Управление Jam"
+
+msgid "Lock Jam"
+msgstr "Закрыть вход в Jam"
+
+msgid "Guests can add songs"
+msgstr "Гости могут добавлять песни"
+
+msgid "Guests can control playback"
+msgstr "Гости могут управлять воспроизведением"
+
+msgid "Your permissions"
+msgstr "Ваши права"
+
+msgid "Add songs"
+msgstr "Добавлять песни"
+
+msgid "Control playback"
+msgstr "Управлять воспроизведением"
+
+msgid "Lock this Jam?"
+msgstr "Закрыть вход в этот Jam?"
+
+msgid "Remove {} from the Jam?"
+msgstr "Исключить {} из Jam?"
+
+msgid "End this Jam?"
+msgstr "Завершить этот Jam?"
+
+msgid "Leave this Jam?"
+msgstr "Выйти из этого Jam?"
+
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr "Все ожидающие получат отказ.\nНовые участники не смогут войти."
+
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr "Музыка у этого участника остановится.\nДля возвращения понадобится ваше согласие."
+
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr "У остальных музыка остановится.\nВаша не изменится."
+
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr "Здесь музыка остановится.\nОстальные продолжат слушать."
+
+msgid "End Jam"
+msgstr "Завершить Jam"
+
+msgid "Leave Jam"
+msgstr "Выйти из Jam"
+
+msgid "Locked"
+msgstr "Вход закрыт"
+
+msgid "Invite"
+msgstr "Пригласить"
+
+msgid "Resume on this PC"
+msgstr "Продолжить на этом компьютере"
+
+msgid "Pause on this PC"
+msgstr "Приостановить на этом компьютере"
+
+msgid "Connecting…"
+msgstr "Подключение…"
+
+msgid "Waiting for approval"
+msgstr "Ожидание одобрения"
+
+msgid "Waiting for the host"
+msgstr "Ожидание ведущего"
+
+msgid "Jam"
+msgstr "Jam"
+
+msgid "Listen together"
+msgstr "Слушать вместе"
+
+msgid "Leave your current Jam first"
+msgstr "Сначала выйдите из текущего Jam"
+
+msgid "Added by {}"
+msgstr "Кто добавил: {}"

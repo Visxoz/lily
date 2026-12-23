@@ -842,10 +842,10 @@ msgid "End of song"
 msgstr "노래가 끝날 때"
 
 msgid "Set loop start"
-msgstr "반복 시작 지점 설정"
+msgstr "구간 반복 시작점 설정"
 
 msgid "Set loop end"
-msgstr "반복 끝 지점 설정"
+msgstr "구간 반복 끝점 설정"
 
 msgid "Clear loop"
 msgstr "구간 반복 해제"
@@ -1355,10 +1355,10 @@ msgid "Couldn't get the AI music list. It will be tried again."
 msgstr "AI 음악 목록을 가져올 수 없습니다. 나중에 다시 시도합니다."
 
 msgid "Mark {} as not AI"
-msgstr "{}을(를) AI 아님으로 표시"
+msgstr "‘{}’ 아티스트를 AI가 아닌 것으로 표시"
 
 msgid "Mark {} as AI"
-msgstr "{}을(를) AI로 표시"
+msgstr "‘{}’ 아티스트를 AI로 표시"
 
 msgid "Only the first {n} song, as many as a playlist holds, is here."
 msgid_plural "Only the first {n} songs, as many as a playlist holds, are here."
@@ -2819,7 +2819,7 @@ msgid "Playlist name"
 msgstr "플레이리스트 이름"
 
 msgid "Queue"
-msgstr "대기 목록에 추가"
+msgstr "대기 목록"
 
 msgid "Recently added"
 msgstr "최근 추가된 항목"
@@ -3410,7 +3410,7 @@ msgid "Consistency"
 msgstr "꾸준함"
 
 msgid "Couldn't hit pause."
-msgstr "일시정지를 누를 수 없었어요."
+msgstr "일시 정지를 누를 틈이 없었어요."
 
 msgid "Cover"
 msgstr "커버"
@@ -3422,7 +3422,7 @@ msgid "Day after day."
 msgstr "하루도 빠짐없이."
 
 msgid "Days"
-msgstr "일"
+msgstr "일수"
 
 msgid "Deep-Cut Diver"
 msgstr "숨은 명곡 탐험가"
@@ -3512,10 +3512,10 @@ msgid "Play your Replay"
 msgstr "리플레이 재생"
 
 msgid "Plays"
-msgstr "재생"
+msgstr "재생 횟수"
 
 msgid "Remove Automix models?"
-msgstr "Automix 모델을 삭제할까요?"
+msgstr "Automix 모델을 제거하시겠습니까?"
 
 msgid "Replay summary"
 msgstr "리플레이 요약"
@@ -3536,13 +3536,13 @@ msgid "Time listened"
 msgstr "감상 시간"
 
 msgid "Top artist"
-msgstr "최고 아티스트"
+msgstr "가장 많이 들은 아티스트"
 
-msgid "Top of your queue on day one."
-msgstr "첫날 대기 목록의 맨 위에 있었어요."
+msgid "Your most played song on day one."
+msgstr "첫날 가장 많이 들은 곡이에요."
 
 msgid "Top song"
-msgstr "최고 인기곡"
+msgstr "가장 많이 들은 곡"
 
 msgid "Top weekday: {}"
 msgstr "최고 요일: {}"
@@ -3629,7 +3629,7 @@ msgid "{} edition"
 msgstr "{} 에디션"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
-msgstr "“{0}” — {1}회 재생으로 올해 전체의 {2}%를 이끌었어요."
+msgstr "올해 가장 많이 들은 앨범: ‘{0}’. {1}회 재생으로 전체의 {2}%를 차지했어요."
 
 msgid "Lossless"
 msgstr "무손실"
@@ -3649,8 +3649,8 @@ msgstr "일부 곡만"
 msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
 msgstr "Monochrome에 모든 곡이 있는 것은 아니며, 느리거나 중단될 수 있습니다. Lily가 해결할 수 없으므로 그런 곡은 YouTube에서 재생됩니다."
 
-msgid "It sees what you play"
-msgstr "재생하는 곡을 볼 수 있음"
+msgid "Monochrome sees what you play"
+msgstr "재생하는 곡이 Monochrome에 전달됨"
 
 msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
 msgstr "다음 곡을 포함한 각 곡의 제목과 아티스트, 그리고 IP 주소. YouTube 계정 정보는 전송되지 않습니다."
@@ -3704,7 +3704,7 @@ msgid "One quick check"
 msgstr "간단한 확인"
 
 msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
-msgstr "Monochrome이 무손실 오디오를 보내기 전에 Cloudflare가 사람인지 확인하려고 합니다."
+msgstr "Monochrome이 무손실 오디오를 보내기 전에 Cloudflare에서 사람인지 확인하려고 합니다."
 
 msgid "YouTube has no album for this song."
 msgstr "YouTube에 이 노래의 앨범이 없습니다."
@@ -3737,13 +3737,13 @@ msgid "Cloudflare's check didn't pass: it timed out"
 msgstr "Cloudflare 확인을 통과하지 못했습니다: 시간이 초과되었습니다"
 
 msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
-msgstr "Cloudflare 확인에서 클릭을 요청합니다. 나중에 다시 묻거나, 무손실을 껐다가 켜세요"
+msgstr "Cloudflare 확인에서 클릭을 요청합니다. Lily가 나중에 다시 표시합니다. 무손실을 껐다가 켜도 됩니다"
 
 msgid "Cloudflare's check was put off; turn Lossless off and on to try again"
 msgstr "Cloudflare 확인을 미뤘습니다. 다시 시도하려면 무손실을 껐다가 켜세요"
 
 msgid "Monochrome refused the session; Lily tries again later, or turn Lossless off and on"
-msgstr "Monochrome이 세션을 거부했습니다. 나중에 다시 시도하거나, 무손실을 껐다가 켜세요"
+msgstr "Monochrome이 세션을 거부했습니다. Lily가 나중에 다시 시도합니다. 무손실을 껐다가 켜도 됩니다"
 
 msgid "Monochrome asked Lily to slow down"
 msgstr "Monochrome이 Lily에 요청을 줄이라고 함"
@@ -3752,7 +3752,7 @@ msgid "Resting after a failure"
 msgstr "실패 후 잠시 쉬는 중"
 
 msgid "Resting after repeated failures; Lily tries again within two hours, or turn Lossless off and on"
-msgstr "실패가 반복되어 쉬는 중입니다. 2시간 안에 다시 시도하거나, 무손실을 껐다가 켜세요"
+msgstr "실패가 반복되어 쉬는 중입니다. Lily가 2시간 안에 다시 시도합니다. 무손실을 껐다가 켜도 됩니다"
 
 msgid "No exact match on Monochrome"
 msgstr "Monochrome에 정확히 일치하는 곡 없음"
@@ -3825,3 +3825,177 @@ msgstr "데이터 통신 연결에서는 요청하지 않음"
 
 msgid "Not asked offline"
 msgstr "오프라인에서는 요청하지 않음"
+
+msgid "Jam is unavailable in this build."
+msgstr "이 버전에서는 Jam을 사용할 수 없습니다."
+
+msgid "Your Jam name"
+msgstr "Jam에서 사용할 이름"
+
+msgid "Guest"
+msgstr "게스트"
+
+msgid "Paste an invite link"
+msgstr "초대 링크 붙여넣기"
+
+msgid "Paste"
+msgstr "붙여넣기"
+
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr "웹사이트나 다른 앱을 열지 않으려면 여기에 전체 링크를 붙여넣으세요."
+
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr "중계 서버에서 내 IP 주소를 볼 수 있습니다. 이름과 곡 정보는 암호화됩니다. 각 기기에서 음악을 개별적으로 스트리밍합니다."
+
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr "기기가 가까이 있으면 소리가 울릴 수 있습니다. Jam을 일시 정지한 상태에서 PC가 절전 모드로 전환되면 연결이 끊길 수 있습니다."
+
+msgid "Join Jam"
+msgstr "Jam 참여"
+
+msgid "Start a Jam"
+msgstr "Jam 시작"
+
+msgid "Your music won’t change until the host lets you in."
+msgstr "호스트가 참여를 승인할 때까지 지금 듣는 음악은 바뀌지 않습니다."
+
+msgid "Joining as"
+msgstr "참여 이름"
+
+msgid "Cancel request"
+msgstr "요청 취소"
+
+msgid "Paused on this PC"
+msgstr "이 PC에서 일시 정지됨"
+
+msgid "Loading"
+msgstr "불러오는 중"
+
+msgid "Now Playing"
+msgstr "지금 재생 중"
+
+msgid "Paused"
+msgstr "일시 정지됨"
+
+msgid "Deny"
+msgstr "거절"
+
+msgid "Approve"
+msgstr "승인"
+
+msgid "(you)"
+msgstr "(나)"
+
+msgid "Reconnecting…"
+msgstr "다시 연결 중…"
+
+msgid "Host"
+msgstr "호스트"
+
+msgid "Allowed"
+msgstr "허용됨"
+
+msgid "Host only"
+msgstr "호스트만"
+
+msgid "This song can’t play here. Waiting for the next one."
+msgstr "여기서는 이 곡을 재생할 수 없습니다. 다음 곡을 기다리는 중입니다."
+
+msgid "Join request"
+msgstr "참여 요청"
+
+msgid "Join requests"
+msgstr "참여 요청"
+
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr "이름은 인증되지 않습니다. 아는 사람인지 확인한 후에만 승인하세요."
+
+msgid "Deny all and lock Jam"
+msgstr "모두 거절하고 Jam 잠그기"
+
+msgid "Listening together"
+msgstr "함께 듣는 사람들"
+
+msgid "Jam controls"
+msgstr "Jam 설정"
+
+msgid "Lock Jam"
+msgstr "Jam 잠그기"
+
+msgid "Guests can add songs"
+msgstr "게스트가 곡을 추가할 수 있음"
+
+msgid "Guests can control playback"
+msgstr "게스트가 재생을 제어할 수 있음"
+
+msgid "Your permissions"
+msgstr "내 권한"
+
+msgid "Add songs"
+msgstr "곡 추가"
+
+msgid "Control playback"
+msgstr "재생 제어"
+
+msgid "Lock this Jam?"
+msgstr "이 Jam을 잠그시겠습니까?"
+
+msgid "Remove {} from the Jam?"
+msgstr "{} 님을 Jam에서 내보내시겠습니까?"
+
+msgid "End this Jam?"
+msgstr "이 Jam을 종료하시겠습니까?"
+
+msgid "Leave this Jam?"
+msgstr "이 Jam에서 나가시겠습니까?"
+
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr "기다리는 사람은 모두 거절됩니다.\n새로운 사람은 참여할 수 없습니다."
+
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr "이 사람의 음악은 멈춥니다.\n다시 참여하려면 내 승인이 필요합니다."
+
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr "다른 사람들의 음악은 멈춥니다.\n내 음악은 바뀌지 않습니다."
+
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr "여기서는 음악이 멈춥니다.\n다른 사람들은 계속 들을 수 있습니다."
+
+msgid "End Jam"
+msgstr "Jam 종료"
+
+msgid "Leave Jam"
+msgstr "Jam 나가기"
+
+msgid "Locked"
+msgstr "잠김"
+
+msgid "Invite"
+msgstr "초대"
+
+msgid "Resume on this PC"
+msgstr "이 PC에서 재개"
+
+msgid "Pause on this PC"
+msgstr "이 PC에서 일시 정지"
+
+msgid "Connecting…"
+msgstr "연결 중…"
+
+msgid "Waiting for approval"
+msgstr "승인 대기 중"
+
+msgid "Waiting for the host"
+msgstr "호스트를 기다리는 중"
+
+msgid "Jam"
+msgstr "Jam"
+
+msgid "Listen together"
+msgstr "함께 듣기"
+
+msgid "Leave your current Jam first"
+msgstr "먼저 현재 Jam에서 나가세요"
+
+msgid "Added by {}"
+msgstr "{} 님이 추가함"

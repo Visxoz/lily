@@ -2813,7 +2813,7 @@ msgid "Playlist name"
 msgstr "プレイリスト名"
 
 msgid "Queue"
-msgstr "キューに追加"
+msgstr "キュー"
 
 msgid "Recently added"
 msgstr "最近追加した項目"
@@ -2969,7 +2969,7 @@ msgid "Hide podcast episodes"
 msgstr "ポッドキャストのエピソードを非表示"
 
 msgid "Keeps podcast episodes off your Discord status."
-msgstr "ポッドキャストのエピソードを Discord ステータスに表示しません。"
+msgstr "ポッドキャストのエピソードをDiscordステータスに表示しません。"
 
 msgid "Keeps the track on your Discord status while paused for up to 10 minutes."
 msgstr "一時停止中も最大10分間、トラックをDiscordステータスに表示し続けます。"
@@ -3368,13 +3368,13 @@ msgid "Restore {}"
 msgstr "「{}」を復元"
 
 msgid "A year of your music"
-msgstr "あなたの1年の音楽"
+msgstr "この1年の音楽"
 
 msgid "Active days"
 msgstr "聴いた日数"
 
 msgid "Active {} of the year"
-msgstr "1年の{}で再生"
+msgstr "1年のうち{}の日に再生"
 
 msgid "After midnight."
 msgstr "真夜中のリスニング。"
@@ -3410,7 +3410,7 @@ msgid "Consistency"
 msgstr "継続力"
 
 msgid "Couldn't hit pause."
-msgstr "一時停止できませんでした。"
+msgstr "一時停止する暇もありませんでした。"
 
 msgid "Cover"
 msgstr "カバー"
@@ -3422,7 +3422,7 @@ msgid "Day after day."
 msgstr "毎日欠かさず。"
 
 msgid "Days"
-msgstr "日"
+msgstr "日数"
 
 msgid "Deep-Cut Diver"
 msgstr "深掘りリスナー"
@@ -3449,7 +3449,7 @@ msgid "Headliners"
 msgstr "ヘッドライナー"
 
 msgid "Headphones practically lived on."
-msgstr "ヘッドホンが手放せない一年でした。"
+msgstr "ヘッドフォンが手放せない一年でした。"
 
 msgid "Heavy rotation"
 msgstr "ヘビロテ期"
@@ -3512,7 +3512,7 @@ msgid "Play your Replay"
 msgstr "Replayを再生"
 
 msgid "Plays"
-msgstr "再生"
+msgstr "再生回数"
 
 msgid "Remove Automix models?"
 msgstr "Automixモデルを削除しますか？"
@@ -3538,14 +3538,14 @@ msgstr "再生時間"
 msgid "Top artist"
 msgstr "トップアーティスト"
 
-msgid "Top of your queue on day one."
-msgstr "初日のキューのトップでした。"
+msgid "Your most played song on day one."
+msgstr "初日に一番多く再生した曲です。"
 
 msgid "Top song"
 msgstr "トップソング"
 
 msgid "Top weekday: {}"
-msgstr "一番聴いた曜日：{}"
+msgstr "一番聴いた曜日:{}"
 
 msgid "True Fan"
 msgstr "一途なファン"
@@ -3563,22 +3563,22 @@ msgid "Update available ({}). Keeps your installed models."
 msgstr "アップデートがあります（{}）。インストール済みのモデルは保持されます。"
 
 msgid "You averaged {0} minutes on active days, peaking at {1}."
-msgstr "聴いた日は平均 {0} 分、最多は {1}でした。"
+msgstr "聴いた日は平均{0}分、最多は{1}でした。"
 
 msgid "You explored {0} songs across {1} artists."
-msgstr "{0} 曲・{1} 組のアーティストの世界を巡りました。"
+msgstr "{0}曲・{1}組のアーティストの世界を巡りました。"
 
 msgid "You explored {0} songs by {1} across {2} plays."
-msgstr "{1} の {0} 曲を合計 {2} 回再生しました。"
+msgstr "{1}の{0}曲を合計{2}回再生しました。"
 
 msgid "You explored {} different songs."
-msgstr "{} 曲もの音楽を旅しました。"
+msgstr "{}曲もの音楽を旅しました。"
 
 msgid "You held a {0}-day streak across {1} active days."
-msgstr "{1} 日間の中で、{0} 日連続再生を続けました。"
+msgstr "音楽を聴いた{1}日間のうち、最長で{0}日連続で再生しました。"
 
 msgid "You played “{0}” {1} times, {2}% of your year."
-msgstr "「{0}」を {1} 回再生しました（今年の {2}%）。"
+msgstr "「{0}」を{1}回再生しました（今年の{2}%）。"
 
 msgid "Your soundtrack out of the gate."
 msgstr "一年の幕開けを飾ったサウンドトラック。"
@@ -3611,25 +3611,25 @@ msgid "{0} artists · {1} songs"
 msgstr "{0}組のアーティスト・{1}曲"
 
 msgid "{0} led {1} months and made up {2}% of your plays."
-msgstr "{0} は {1} か月でトップとなり、再生全体の {2}% を占めました。"
+msgstr "{0}は{1}か月でトップとなり、再生全体の{2}%を占めました。"
 
 msgid "{0} made up {1}% of your listening this year."
-msgstr "{0} が今年の再生の {1}% を占めました。"
+msgstr "{0}が今年の再生の{1}%を占めました。"
 
 msgid "{0} vs {1}"
 msgstr "{1}年比 {0}"
 
 msgid "{0}% of your listening started in the morning, peaking around {1}."
-msgstr "再生の {0}% が朝から始まり、{1} 頃にピークを迎えました。"
+msgstr "再生の{0}%が朝に始まり、{1}頃にピークを迎えました。"
 
 msgid "{0}% of your plays landed after dark, peaking around {1}."
-msgstr "再生の {0}% が夜の時間帯に集中し、{1} 頃にピークを迎えました。"
+msgstr "再生の{0}%が夜の時間帯に集中し、{1}頃にピークを迎えました。"
 
 msgid "{} edition"
 msgstr "{}年版"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
-msgstr "「{0}」が {1} 回再生で今年のトップ（全体の {2}%）でした。"
+msgstr "「{0}」が{1}回再生で今年のトップ（全体の{2}%）でした。"
 
 msgid "Lossless"
 msgstr "ロスレス"
@@ -3649,8 +3649,8 @@ msgstr "一部の曲のみ"
 msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
 msgstr "Monochromeにすべての曲があるわけではなく、遅くなったり停止したりすることもあります。Lilyでは解決できないため、その曲はYouTubeから再生されます。"
 
-msgid "It sees what you play"
-msgstr "再生する曲が見えます"
+msgid "Monochrome sees what you play"
+msgstr "再生する曲がMonochromeに伝わります"
 
 msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
 msgstr "次に再生される曲も含めた各曲のタイトルとアーティスト、そしてIPアドレスです。YouTubeアカウントの情報は送信されません。"
@@ -3704,7 +3704,7 @@ msgid "One quick check"
 msgstr "簡単な確認"
 
 msgid "Cloudflare wants to confirm you're human before Monochrome sends lossless audio."
-msgstr "Monochromeがロスレス音源を送る前に、Cloudflareがあなたが人間であることを確認します。"
+msgstr "Monochromeがロスレス音源を送る前に、Cloudflareによる人間であることの確認が必要です。"
 
 msgid "YouTube has no album for this song."
 msgstr "この曲のアルバムはYouTubeにありません。"
@@ -3722,19 +3722,19 @@ msgid "Waiting for Cloudflare's check"
 msgstr "Cloudflareのチェックを待っています"
 
 msgid "Cloudflare's check didn't pass: no box appeared"
-msgstr "Cloudflareのチェックに失敗しました：チェックボックスが表示されませんでした"
+msgstr "Cloudflareのチェックに失敗しました:チェックボックスが表示されませんでした"
 
 msgid "Cloudflare's check didn't pass: the box was an unexpected size"
-msgstr "Cloudflareのチェックに失敗しました：チェックボックスのサイズが想定外でした"
+msgstr "Cloudflareのチェックに失敗しました:チェックボックスのサイズが想定外でした"
 
 msgid "Cloudflare's check didn't pass: the box failed Lily's checks"
-msgstr "Cloudflareのチェックに失敗しました：チェックボックスがLilyの検査を通りませんでした"
+msgstr "Cloudflareのチェックに失敗しました:チェックボックスがLilyの検査を通りませんでした"
 
 msgid "Cloudflare's check didn't pass: the page failed to load"
-msgstr "Cloudflareのチェックに失敗しました：ページを読み込めませんでした"
+msgstr "Cloudflareのチェックに失敗しました:ページを読み込めませんでした"
 
 msgid "Cloudflare's check didn't pass: it timed out"
-msgstr "Cloudflareのチェックに失敗しました：タイムアウトしました"
+msgstr "Cloudflareのチェックに失敗しました:タイムアウトしました"
 
 msgid "Cloudflare's check wants a click; Lily asks again later, or turn Lossless off and on"
 msgstr "Cloudflareのチェックがクリックを求めています。後でもう一度表示されます。ロスレスをオフにしてからオンにしても試せます"
@@ -3809,7 +3809,7 @@ msgid "The download broke off"
 msgstr "ダウンロードが途中で切れました"
 
 msgid "Not asked for videos"
-msgstr "動画では問い合わせません"
+msgstr "ビデオでは問い合わせません"
 
 msgid "Not asked for uploads"
 msgstr "アップロードでは問い合わせません"
@@ -3825,3 +3825,177 @@ msgstr "従量制課金接続では問い合わせません"
 
 msgid "Not asked offline"
 msgstr "オフラインでは問い合わせません"
+
+msgid "Jam is unavailable in this build."
+msgstr "このバージョンではJamを利用できません。"
+
+msgid "Your Jam name"
+msgstr "Jamでの表示名"
+
+msgid "Guest"
+msgstr "ゲスト"
+
+msgid "Paste an invite link"
+msgstr "招待リンクを貼り付け"
+
+msgid "Paste"
+msgstr "貼り付け"
+
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr "Webサイトやほかのアプリを開かずに参加するには、ここにリンク全体を貼り付けてください。"
+
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr "中継サーバーにはIPアドレスが伝わります。名前と曲の情報は暗号化されます。音楽は各デバイスで個別にストリーミング再生されます。"
+
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr "近くのデバイスと音がずれて聞こえることがあります。Jamを一時停止中にPCがスリープすると、接続が切れる場合があります。"
+
+msgid "Join Jam"
+msgstr "Jamに参加"
+
+msgid "Start a Jam"
+msgstr "Jamを開始"
+
+msgid "Your music won’t change until the host lets you in."
+msgstr "ホストが参加を承認するまで、今の音楽は変わりません。"
+
+msgid "Joining as"
+msgstr "参加名"
+
+msgid "Cancel request"
+msgstr "リクエストを取り消す"
+
+msgid "Paused on this PC"
+msgstr "このPCで一時停止中"
+
+msgid "Loading"
+msgstr "読み込み中"
+
+msgid "Now Playing"
+msgstr "再生中"
+
+msgid "Paused"
+msgstr "一時停止中"
+
+msgid "Deny"
+msgstr "拒否"
+
+msgid "Approve"
+msgstr "承認"
+
+msgid "(you)"
+msgstr "（自分）"
+
+msgid "Reconnecting…"
+msgstr "再接続中…"
+
+msgid "Host"
+msgstr "ホスト"
+
+msgid "Allowed"
+msgstr "許可"
+
+msgid "Host only"
+msgstr "ホストのみ"
+
+msgid "This song can’t play here. Waiting for the next one."
+msgstr "この曲はここでは再生できません。次の曲を待っています。"
+
+msgid "Join request"
+msgstr "参加リクエスト"
+
+msgid "Join requests"
+msgstr "参加リクエスト"
+
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr "名前の本人確認は行われません。知り合いだと確認できた人だけを承認してください。"
+
+msgid "Deny all and lock Jam"
+msgstr "すべて拒否してJamをロック"
+
+msgid "Listening together"
+msgstr "一緒に聴いている人"
+
+msgid "Jam controls"
+msgstr "Jamの設定"
+
+msgid "Lock Jam"
+msgstr "Jamをロック"
+
+msgid "Guests can add songs"
+msgstr "ゲストが曲を追加できる"
+
+msgid "Guests can control playback"
+msgstr "ゲストが再生を操作できる"
+
+msgid "Your permissions"
+msgstr "自分の権限"
+
+msgid "Add songs"
+msgstr "曲を追加"
+
+msgid "Control playback"
+msgstr "再生を操作"
+
+msgid "Lock this Jam?"
+msgstr "このJamをロックしますか？"
+
+msgid "Remove {} from the Jam?"
+msgstr "{}さんをJamから削除しますか？"
+
+msgid "End this Jam?"
+msgstr "このJamを終了しますか？"
+
+msgid "Leave this Jam?"
+msgstr "このJamから退出しますか？"
+
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr "承認待ちの人は全員拒否されます。\n新しい人は参加できなくなります。"
+
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr "この人の音楽は停止します。\n戻るには、もう一度承認が必要です。"
+
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr "ほかの人の音楽は停止します。\n自分の音楽は変わりません。"
+
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr "このPCの音楽は停止します。\nほかの人は引き続き聴けます。"
+
+msgid "End Jam"
+msgstr "Jamを終了"
+
+msgid "Leave Jam"
+msgstr "Jamから退出"
+
+msgid "Locked"
+msgstr "ロック中"
+
+msgid "Invite"
+msgstr "招待"
+
+msgid "Resume on this PC"
+msgstr "このPCで再開"
+
+msgid "Pause on this PC"
+msgstr "このPCで一時停止"
+
+msgid "Connecting…"
+msgstr "接続中…"
+
+msgid "Waiting for approval"
+msgstr "承認待ち"
+
+msgid "Waiting for the host"
+msgstr "ホストを待っています"
+
+msgid "Jam"
+msgstr "Jam"
+
+msgid "Listen together"
+msgstr "一緒に聴く"
+
+msgid "Leave your current Jam first"
+msgstr "先に現在のJamから退出してください"
+
+msgid "Added by {}"
+msgstr "{}さんが追加"

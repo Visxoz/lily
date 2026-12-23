@@ -2851,7 +2851,7 @@ msgid "Playlist name"
 msgstr "Nombre de la playlist"
 
 msgid "Queue"
-msgstr "Agregar a la cola"
+msgstr "Cola"
 
 msgid "Recently added"
 msgstr "Añadido recientemente"
@@ -3579,8 +3579,8 @@ msgstr "Tiempo de escucha"
 msgid "Top artist"
 msgstr "Artista top"
 
-msgid "Top of your queue on day one."
-msgstr "Lo primero en tu cola el primer día."
+msgid "Your most played song on day one."
+msgstr "Tu canción más escuchada el primer día."
 
 msgid "Top song"
 msgstr "Canción top"
@@ -3619,7 +3619,7 @@ msgid "You held a {0}-day streak across {1} active days."
 msgstr "Mantuviste una racha de {0} días a lo largo de {1} días activos."
 
 msgid "You played “{0}” {1} times, {2}% of your year."
-msgstr "Reprodujiste «{0}» {1} veces: el {2} % de tu año."
+msgstr "Reprodujiste “{0}” {1} veces: el {2} % de tu año."
 
 msgid "Your soundtrack out of the gate."
 msgstr "Tu banda sonora nada más empezar."
@@ -3673,7 +3673,7 @@ msgid "{} edition"
 msgstr "Edición {}"
 
 msgid "“{0}” led your year with {1} plays, {2}% of your total."
-msgstr "«{0}» lideró tu año con {1} reproducciones: el {2} % del total."
+msgstr "“{0}” lideró tu año con {1} reproducciones: el {2} % del total."
 
 msgid "Lossless"
 msgstr "Sin pérdida"
@@ -3693,8 +3693,8 @@ msgstr "No todas las canciones"
 msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
 msgstr "Monochrome no tiene todas las canciones y puede ir lento o estar caído. Lily no puede arreglarlo, así que esas canciones se reproducen desde YouTube."
 
-msgid "It sees what you play"
-msgstr "Ve lo que reproduces"
+msgid "Monochrome sees what you play"
+msgstr "Monochrome ve lo que reproduces"
 
 msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
 msgstr "El título y el artista de cada canción, incluidas las siguientes, y tu dirección IP. No se envía nada de tu cuenta de YouTube."
@@ -3853,7 +3853,7 @@ msgid "The download broke off"
 msgstr "La descarga se interrumpió"
 
 msgid "Not asked for videos"
-msgstr "No se consulta para vídeos"
+msgstr "No se consulta para videos"
 
 msgid "Not asked for uploads"
 msgstr "No se consulta para subidas"
@@ -3869,3 +3869,177 @@ msgstr "No se consulta con conexiones de uso medido"
 
 msgid "Not asked offline"
 msgstr "No se consulta sin conexión"
+
+msgid "Jam is unavailable in this build."
+msgstr "Jam no está disponible en esta versión."
+
+msgid "Your Jam name"
+msgstr "Tu nombre en la Jam"
+
+msgid "Guest"
+msgstr "Invitado"
+
+msgid "Paste an invite link"
+msgstr "Pega un enlace de invitación"
+
+msgid "Paste"
+msgstr "Pegar"
+
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr "Pega aquí el enlace completo para evitar abrir un sitio web u otra app."
+
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr "El servidor de retransmisión ve tu dirección IP. Tu nombre y tus canciones están cifrados. Cada dispositivo reproduce la música en streaming por su cuenta."
+
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr "Si hay varios dispositivos cerca, puede que oigas eco. Si la Jam está en pausa, se puede perder la conexión cuando el equipo entre en suspensión."
+
+msgid "Join Jam"
+msgstr "Unirse a la Jam"
+
+msgid "Start a Jam"
+msgstr "Iniciar una Jam"
+
+msgid "Your music won’t change until the host lets you in."
+msgstr "Tu música no cambiará hasta que el anfitrión te deje entrar."
+
+msgid "Joining as"
+msgstr "Te unirás como"
+
+msgid "Cancel request"
+msgstr "Cancelar solicitud"
+
+msgid "Paused on this PC"
+msgstr "En pausa en este equipo"
+
+msgid "Loading"
+msgstr "Cargando"
+
+msgid "Now Playing"
+msgstr "Ahora suena"
+
+msgid "Paused"
+msgstr "En pausa"
+
+msgid "Deny"
+msgstr "Rechazar"
+
+msgid "Approve"
+msgstr "Aceptar"
+
+msgid "(you)"
+msgstr "(tú)"
+
+msgid "Reconnecting…"
+msgstr "Reconectando…"
+
+msgid "Host"
+msgstr "Anfitrión"
+
+msgid "Allowed"
+msgstr "Permitido"
+
+msgid "Host only"
+msgstr "Solo el anfitrión"
+
+msgid "This song can’t play here. Waiting for the next one."
+msgstr "Esta canción no se puede reproducir aquí. Esperando la siguiente."
+
+msgid "Join request"
+msgstr "Solicitud para unirse"
+
+msgid "Join requests"
+msgstr "Solicitudes para unirse"
+
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr "Los nombres no se verifican. Acepta solo a personas que reconozcas."
+
+msgid "Deny all and lock Jam"
+msgstr "Rechazar todas las solicitudes y bloquear la Jam"
+
+msgid "Listening together"
+msgstr "Quiénes están escuchando"
+
+msgid "Jam controls"
+msgstr "Controles de la Jam"
+
+msgid "Lock Jam"
+msgstr "Bloquear Jam"
+
+msgid "Guests can add songs"
+msgstr "Los invitados pueden agregar canciones"
+
+msgid "Guests can control playback"
+msgstr "Los invitados pueden controlar la reproducción"
+
+msgid "Your permissions"
+msgstr "Tus permisos"
+
+msgid "Add songs"
+msgstr "Agregar canciones"
+
+msgid "Control playback"
+msgstr "Controlar la reproducción"
+
+msgid "Lock this Jam?"
+msgstr "¿Bloquear esta Jam?"
+
+msgid "Remove {} from the Jam?"
+msgstr "¿Quitar a {} de la Jam?"
+
+msgid "End this Jam?"
+msgstr "¿Finalizar esta Jam?"
+
+msgid "Leave this Jam?"
+msgstr "¿Salir de esta Jam?"
+
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr "Se rechazará a quienes estén esperando.\nNadie más podrá unirse."
+
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr "Su música se detendrá.\nNecesitará tu aprobación para volver."
+
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr "La música de los demás se detendrá.\nLa tuya no cambiará."
+
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr "La música se detendrá aquí.\nLos demás seguirán escuchando."
+
+msgid "End Jam"
+msgstr "Finalizar Jam"
+
+msgid "Leave Jam"
+msgstr "Salir de la Jam"
+
+msgid "Locked"
+msgstr "Bloqueada"
+
+msgid "Invite"
+msgstr "Invitar"
+
+msgid "Resume on this PC"
+msgstr "Reanudar en este equipo"
+
+msgid "Pause on this PC"
+msgstr "Pausar en este equipo"
+
+msgid "Connecting…"
+msgstr "Conectando…"
+
+msgid "Waiting for approval"
+msgstr "Esperando aprobación"
+
+msgid "Waiting for the host"
+msgstr "Esperando al anfitrión"
+
+msgid "Jam"
+msgstr "Jam"
+
+msgid "Listen together"
+msgstr "Escuchar juntos"
+
+msgid "Leave your current Jam first"
+msgstr "Primero sal de tu Jam actual"
+
+msgid "Added by {}"
+msgstr "Agregada por {}"

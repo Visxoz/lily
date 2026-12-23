@@ -884,7 +884,7 @@ fn totals_commentary(total_minutes: u64) -> &'static str {
 fn opening_note(precision: OpeningPrecision) -> &'static str {
     match precision {
         OpeningPrecision::ExactDaySingleTrack => tr!("The very first track you put on."),
-        OpeningPrecision::ExactDayTopTrack => tr!("Top of your queue on day one."),
+        OpeningPrecision::ExactDayTopTrack => tr!("Your most played song on day one."),
         OpeningPrecision::FirstActiveDayMonthTop | OpeningPrecision::FirstActiveMonthTop => {
             tr!("Your soundtrack out of the gate.")
         }

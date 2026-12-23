@@ -40,7 +40,7 @@ msgstr ""
 
 #: ui/dialogs/dialog.slint ui/dialogs/playlist-edit.slint
 #: ui/dialogs/playlist-import.slint ui/dialogs/settings.slint
-#: ui/dialogs/sign-in.slint ui/dialogs/sleep-timer.slint
+#: ui/dialogs/sign-in.slint ui/dialogs/sleep-timer.slint ui/dialogs/jam.slint
 msgid "Cancel"
 msgstr ""
 
@@ -95,6 +95,7 @@ msgid "Find your headphones below to correct their sound."
 msgstr ""
 
 #: ui/dialogs/equaliser.slint ui/panel/side-panel.slint ui/app.slint
+#: ui/dialogs/jam.slint
 msgid "Remove"
 msgstr ""
 
@@ -898,6 +899,7 @@ msgstr ""
 
 #: ui/page/cards.slint ui/page/header.slint ui/page/track-row.slint
 #: ui/panel/queue.slint ui/shell/player-bar.slint ui/shell/sidebar.slint
+#: ui/dialogs/jam.slint
 msgid "Copy link"
 msgstr ""
 
@@ -1012,7 +1014,7 @@ msgctxt "Lyrics timing"
 msgid "Later"
 msgstr ""
 
-#: ui/panel/lyrics.slint
+#: ui/panel/lyrics.slint ui/dialogs/jam.slint
 msgid "Back"
 msgstr ""
 
@@ -1036,7 +1038,7 @@ msgstr ""
 msgid "Remove from queue"
 msgstr ""
 
-#: ui/panel/side-panel.slint
+#: ui/panel/side-panel.slint ui/dialogs/jam.slint
 msgid "Up next"
 msgstr ""
 
@@ -2897,7 +2899,7 @@ msgstr ""
 msgid "Choose files"
 msgstr ""
 
-#: ui/dialogs/history-import.slint
+#: ui/dialogs/history-import.slint ui/dialogs/jam.slint ui/mini-player.slint
 msgid "Close"
 msgstr ""
 
@@ -3211,7 +3213,7 @@ msgstr ""
 msgid "Reads recent scrobbles for a public Last.fm username, up to the oldest month Replay keeps."
 msgstr ""
 
-#: ui/dialogs/settings.slint
+#: ui/dialogs/settings.slint ui/dialogs/jam.slint
 msgid "Remove {}"
 msgstr ""
 
@@ -3732,7 +3734,7 @@ msgid "Playlist name"
 msgstr ""
 
 #: ui/dialogs/settings.slint ui/shell/player-bar.slint
-#: src/app/palette.rs
+#: src/app/palette.rs ui/dialogs/jam.slint
 msgid "Queue"
 msgstr ""
 
@@ -4471,7 +4473,7 @@ msgstr ""
 msgid "Damaged file"
 msgstr ""
 
-#: src/downloads.rs
+#: src/downloads.rs ui/dialogs/jam.slint
 msgid "Not available"
 msgstr ""
 
@@ -4760,7 +4762,7 @@ msgid "Top artist"
 msgstr ""
 
 #: src/app/library/replay.rs
-msgid "Top of your queue on day one."
+msgid "Your most played song on day one."
 msgstr ""
 
 #: ui/dialogs/replay-story.slint
@@ -4910,7 +4912,7 @@ msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't f
 msgstr ""
 
 #: ui/dialogs/lossless.slint
-msgid "It sees what you play"
+msgid "Monochrome sees what you play"
 msgstr ""
 
 #: ui/dialogs/lossless.slint
@@ -5143,4 +5145,236 @@ msgstr ""
 
 #: src/app/playback/lossless.rs
 msgid "Not asked offline"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Jam is unavailable in this build."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Your Jam name"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Guest"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Paste an invite link"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Paste"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Join Jam"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Start a Jam"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Your music won’t change until the host lets you in."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Joining as"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Cancel request"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Paused on this PC"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Loading"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Now Playing"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Paused"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Deny"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Approve"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "(you)"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Reconnecting…"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Host"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Allowed"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Host only"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "This song can’t play here. Waiting for the next one."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Join request"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Join requests"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Deny all and lock Jam"
+msgstr ""
+
+#: ui/dialogs/jam.slint ui/shell/player-bar.slint
+msgid "Listening together"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Jam controls"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Lock Jam"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Guests can add songs"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Guests can control playback"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Your permissions"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Add songs"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Control playback"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Lock this Jam?"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Remove {} from the Jam?"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "End this Jam?"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Leave this Jam?"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "End Jam"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Leave Jam"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Locked"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Invite"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Resume on this PC"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Pause on this PC"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Connecting…"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Waiting for approval"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Waiting for the host"
+msgstr ""
+
+#: ui/dialogs/jam.slint ui/mini-player.slint ui/shell/player-bar.slint
+msgid "Jam"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Listen together"
+msgstr ""
+
+#: ui/dialogs/jam.slint
+msgid "Leave your current Jam first"
+msgstr ""
+
+#: ui/panel/queue.slint
+msgid "Added by {}"
 msgstr ""

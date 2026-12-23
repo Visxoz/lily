@@ -843,10 +843,10 @@ msgid "End of song"
 msgstr "Ende des Titels"
 
 msgid "Set loop start"
-msgstr "Schleifenanfang setzen"
+msgstr "Schleifenanfang festlegen"
 
 msgid "Set loop end"
-msgstr "Schleifenende setzen"
+msgstr "Schleifenende festlegen"
 
 msgid "Clear loop"
 msgstr "Schleife aufheben"
@@ -1176,19 +1176,19 @@ msgid "{} MB"
 msgstr "{} MB"
 
 msgid "Connects through this proxy."
-msgstr "Verbindet über diesen Proxy."
+msgstr "Verbindet sich über diesen Proxy."
 
 msgid "Connects through this proxy from Lily's next start."
-msgstr "Verbindet ab dem nächsten Start von Lily über diesen Proxy."
+msgstr "Verbindet sich ab dem nächsten Start von Lily über diesen Proxy."
 
 msgid "Follows the proxy set in Windows."
 msgstr "Folgt dem in Windows festgelegten Proxy."
 
 msgid "Connects directly, without any proxy."
-msgstr "Verbindet direkt, ohne Proxy."
+msgstr "Verbindet sich direkt, ohne Proxy."
 
 msgid "Connects directly from Lily's next start."
-msgstr "Verbindet ab dem nächsten Start von Lily direkt."
+msgstr "Verbindet sich ab dem nächsten Start von Lily direkt."
 
 msgid "Windows"
 msgstr "Windows"
@@ -2002,7 +2002,7 @@ msgid "Listen again"
 msgstr "Nochmal hören"
 
 msgid "Song mixes"
-msgstr "Song-Mixe"
+msgstr "Titel-Mixe"
 
 msgid "Quick picks"
 msgstr "Schnellauswahl"
@@ -2011,7 +2011,7 @@ msgid "Forgotten favorites"
 msgstr "Vergessene Favoriten"
 
 msgid "Trending songs for you"
-msgstr "Angesagte Songs für dich"
+msgstr "Angesagte Titel für dich"
 
 msgid "Mixed for you"
 msgstr "Für dich gemixt"
@@ -2610,7 +2610,7 @@ msgid "That file has no usable name."
 msgstr "Diese Datei hat keinen brauchbaren Namen."
 
 msgid "Sign in to upload songs."
-msgstr "Melde dich an, um Songs hochzuladen."
+msgstr "Melde dich an, um Titel hochzuladen."
 
 msgid "Their songs are left out of what plays unless you pick one yourself. Unblock one here to bring it back."
 msgstr "Ihre Titel werden nicht gespielt, außer du wählst selbst einen aus. Hebe hier die Blockierung auf, um einen Künstler wieder zuzulassen."
@@ -2848,7 +2848,7 @@ msgid "Playlist name"
 msgstr "Name der Playlist"
 
 msgid "Queue"
-msgstr "Zur Warteliste"
+msgstr "Warteliste"
 
 msgid "Recently added"
 msgstr "Zuletzt hinzugefügt"
@@ -3579,8 +3579,8 @@ msgstr "Hörzeit"
 msgid "Top artist"
 msgstr "Top-Künstler"
 
-msgid "Top of your queue on day one."
-msgstr "Ganz oben in deiner Warteliste an Tag eins."
+msgid "Your most played song on day one."
+msgstr "Dein meistgehörter Titel am ersten Tag."
 
 msgid "Top song"
 msgstr "Top-Titel"
@@ -3688,22 +3688,22 @@ msgid "Monochrome isn't run, controlled or vetted by Lily."
 msgstr "Monochrome wird von Lily weder betrieben noch kontrolliert oder geprüft."
 
 msgid "Not every song"
-msgstr "Nicht jeder Song"
+msgstr "Nicht jeder Titel"
 
 msgid "Monochrome doesn't have every song, and can be slow or down. Lily can't fix that, so those songs play from YouTube."
-msgstr "Monochrome hat nicht jeden Song und kann langsam oder nicht erreichbar sein. Lily kann das nicht beheben, daher werden diese Songs von YouTube abgespielt."
+msgstr "Monochrome hat nicht jeden Titel und kann langsam oder nicht erreichbar sein. Lily kann das nicht beheben, daher werden diese Titel von YouTube abgespielt."
 
-msgid "It sees what you play"
-msgstr "Es sieht, was du hörst"
+msgid "Monochrome sees what you play"
+msgstr "Monochrome sieht, was du hörst"
 
 msgid "Each song's title and artist, including songs up next, and your IP address. Nothing from your YouTube account is sent."
-msgstr "Titel und Interpret jedes Songs, auch der nächsten, und deine IP-Adresse. Nichts aus deinem YouTube-Konto wird gesendet."
+msgstr "Titel und Künstler jedes Songs, auch der nächsten, und deine IP-Adresse. Nichts aus deinem YouTube-Konto wird gesendet."
 
 msgid "Audio from servers it chooses"
 msgstr "Audio von Servern, die es wählt"
 
 msgid "Lily downloads from any public server Monochrome names, currently Cloudflare's storage. They see your IP address, and Lily doesn't vet them."
-msgstr "Lily lädt von jedem öffentlichen Server, den Monochrome nennt, derzeit der Speicher von Cloudflare. Diese sehen deine IP-Adresse, und Lily prüft sie nicht."
+msgstr "Lily lädt von jedem öffentlichen Server, den Monochrome nennt, derzeit vom Speicher von Cloudflare. Diese Server sehen deine IP-Adresse, und Lily prüft sie nicht."
 
 msgid "Lily can't check what's in the audio"
 msgstr "Lily kann den Inhalt des Audios nicht prüfen"
@@ -3721,19 +3721,19 @@ msgid "Never on metered connections"
 msgstr "Nie bei getakteten Verbindungen"
 
 msgid "Lossless isn't used while Windows says the connection is metered. It uses much more data and storage: each song downloads whole as it starts."
-msgstr "„Verlustfrei“ wird nicht verwendet, solange Windows die Verbindung als getaktet meldet. Es braucht viel mehr Daten und Speicherplatz: Jeder Song wird beim Start ganz heruntergeladen."
+msgstr "„Verlustfrei“ wird nicht verwendet, solange Windows die Verbindung als getaktet meldet. Es braucht viel mehr Daten und Speicherplatz: Jeder Titel wird beim Start ganz heruntergeladen."
 
 msgid "Slower to start"
 msgstr "Langsamerer Start"
 
 msgid "Lily asks Monochrome before each song plays, so songs usually take up to two seconds longer to start, more if its server is slow."
-msgstr "Lily fragt Monochrome, bevor ein Song abgespielt wird, daher dauert der Start meist bis zu zwei Sekunden länger, bei einem langsamen Server mehr."
+msgstr "Lily fragt Monochrome, bevor ein Titel abgespielt wird, daher dauert der Start meist bis zu zwei Sekunden länger, bei einem langsamen Server mehr."
 
 msgid "If anything goes wrong"
 msgstr "Wenn etwas schiefgeht"
 
 msgid "The song switches to YouTube, even part way through."
-msgstr "Der Song wechselt zu YouTube, auch mittendrin."
+msgstr "Der Titel wechselt zu YouTube, auch mittendrin."
 
 msgid "Turning Lossless off deletes Monochrome's session, the check's data and the lossless copies kept on this PC."
 msgstr "Wenn du „Verlustfrei“ ausschaltest, werden die Sitzung von Monochrome, die Daten der Prüfung und die auf diesem PC behaltenen verlustfreien Kopien gelöscht."
@@ -3869,3 +3869,177 @@ msgstr "Bei getakteten Verbindungen nicht angefragt"
 
 msgid "Not asked offline"
 msgstr "Offline nicht angefragt"
+
+msgid "Jam is unavailable in this build."
+msgstr "Jam ist in dieser Version nicht verfügbar."
+
+msgid "Your Jam name"
+msgstr "Dein Name im Jam"
+
+msgid "Guest"
+msgstr "Gast"
+
+msgid "Paste an invite link"
+msgstr "Einladungslink einfügen"
+
+msgid "Paste"
+msgstr "Einfügen"
+
+msgid "Paste the full link here to avoid opening a website or another app."
+msgstr "Füge hier den vollständigen Link ein, um keine Website oder andere App zu öffnen."
+
+msgid "The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music."
+msgstr "Der Vermittlungsserver sieht deine IP-Adresse. Dein Name und deine Titel sind verschlüsselt. Jedes Gerät streamt die Musik selbst."
+
+msgid "Nearby devices may echo. A paused Jam can disconnect when your PC sleeps."
+msgstr "Bei Geräten in der Nähe kann ein Echo entstehen. Wenn dein PC in den Ruhezustand wechselt, kann die Verbindung zu einem pausierten Jam abbrechen."
+
+msgid "Join Jam"
+msgstr "Jam beitreten"
+
+msgid "Start a Jam"
+msgstr "Jam starten"
+
+msgid "Your music won’t change until the host lets you in."
+msgstr "Deine Musik ändert sich erst, wenn der Gastgeber dich zulässt."
+
+msgid "Joining as"
+msgstr "Dein Name im Jam"
+
+msgid "Cancel request"
+msgstr "Anfrage zurückziehen"
+
+msgid "Paused on this PC"
+msgstr "Auf diesem PC pausiert"
+
+msgid "Loading"
+msgstr "Wird geladen"
+
+msgid "Now Playing"
+msgstr "Jetzt läuft"
+
+msgid "Paused"
+msgstr "Pausiert"
+
+msgid "Deny"
+msgstr "Ablehnen"
+
+msgid "Approve"
+msgstr "Zulassen"
+
+msgid "(you)"
+msgstr "(du)"
+
+msgid "Reconnecting…"
+msgstr "Verbindung wird wiederhergestellt…"
+
+msgid "Host"
+msgstr "Gastgeber"
+
+msgid "Allowed"
+msgstr "Erlaubt"
+
+msgid "Host only"
+msgstr "Nur Gastgeber"
+
+msgid "This song can’t play here. Waiting for the next one."
+msgstr "Dieser Titel kann hier nicht abgespielt werden. Warten auf den nächsten."
+
+msgid "Join request"
+msgstr "Beitrittsanfrage"
+
+msgid "Join requests"
+msgstr "Beitrittsanfragen"
+
+msgid "Names aren’t verified. Only approve people you recognise."
+msgstr "Namen werden nicht überprüft. Lass nur Leute zu, die du erkennst."
+
+msgid "Deny all and lock Jam"
+msgstr "Alle ablehnen und Jam sperren"
+
+msgid "Listening together"
+msgstr "Wer mithört"
+
+msgid "Jam controls"
+msgstr "Jam-Steuerung"
+
+msgid "Lock Jam"
+msgstr "Jam sperren"
+
+msgid "Guests can add songs"
+msgstr "Gäste dürfen Titel hinzufügen"
+
+msgid "Guests can control playback"
+msgstr "Gäste dürfen die Wiedergabe steuern"
+
+msgid "Your permissions"
+msgstr "Deine Berechtigungen"
+
+msgid "Add songs"
+msgstr "Titel hinzufügen"
+
+msgid "Control playback"
+msgstr "Wiedergabe steuern"
+
+msgid "Lock this Jam?"
+msgstr "Diesen Jam sperren?"
+
+msgid "Remove {} from the Jam?"
+msgstr "{} aus dem Jam entfernen?"
+
+msgid "End this Jam?"
+msgstr "Diesen Jam beenden?"
+
+msgid "Leave this Jam?"
+msgstr "Diesen Jam verlassen?"
+
+msgid "Everyone waiting is turned away.\nNobody new can join."
+msgstr "Alle Wartenden werden abgelehnt.\nNiemand Neues kann beitreten."
+
+msgid "Their music stops.\nThey’ll need your approval to come back."
+msgstr "Dort stoppt die Musik.\nFür eine Rückkehr ist deine Zustimmung nötig."
+
+msgid "Everyone else’s music stops.\nYours won’t change."
+msgstr "Bei allen anderen stoppt die Musik.\nDeine ändert sich nicht."
+
+msgid "The music stops here.\nEveryone else keeps listening."
+msgstr "Die Musik stoppt hier.\nAlle anderen hören weiter."
+
+msgid "End Jam"
+msgstr "Jam beenden"
+
+msgid "Leave Jam"
+msgstr "Jam verlassen"
+
+msgid "Locked"
+msgstr "Gesperrt"
+
+msgid "Invite"
+msgstr "Einladen"
+
+msgid "Resume on this PC"
+msgstr "Auf diesem PC fortsetzen"
+
+msgid "Pause on this PC"
+msgstr "Auf diesem PC pausieren"
+
+msgid "Connecting…"
+msgstr "Verbinde…"
+
+msgid "Waiting for approval"
+msgstr "Warten auf Genehmigung"
+
+msgid "Waiting for the host"
+msgstr "Warten auf den Gastgeber"
+
+msgid "Jam"
+msgstr "Jam"
+
+msgid "Listen together"
+msgstr "Gemeinsam hören"
+
+msgid "Leave your current Jam first"
+msgstr "Verlasse zuerst deinen aktuellen Jam"
+
+msgid "Added by {}"
+msgstr "Hinzugefügt von {}"
