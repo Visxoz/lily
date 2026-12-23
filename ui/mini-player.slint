@@ -177,7 +177,7 @@ export component MiniPlayer inherits Window {
                     if !root.loading: PlayButton {
                         size: 32px;
                         playing: root.playing;
-                        color: Theme.text;
+                        color: Theme.light ? Theme.accent : Theme.text;
                         icon-color: Theme.text-inverse;
                         clicked => { root.toggle-play(); }
                     }

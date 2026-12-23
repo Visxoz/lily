@@ -434,7 +434,7 @@ export component PlayerBar inherits Rectangle {
                 if !root.np-loading: PlayButton {
                     size: 36px;
                     playing: Api.is-playing;
-                    color: Theme.text;
+                    color: Theme.light ? Theme.accent : Theme.text;
                     icon-color: Theme.text-inverse;
                     clicked => { root.toggle-play(); }
                 }
