@@ -26,16 +26,14 @@ const KANA: [(u32, u32); 6] = [
     (0xFF71, 0xFF9D),
 ];
 const HAN: [(u32, u32); 2] = [(0x3400, 0x4DBF), (0x4E00, 0x9FFF)];
-/// Scripts that transliterate well besides Han: Greek, Cyrillic, Armenian,
-/// Georgian and Hangul. Not those written without most vowels, as Arabic.
-const TRANSLITERABLE: [(u32, u32); 7] = [
+const HANGUL: [(u32, u32); 3] = [(0x1100, 0x11FF), (0x3130, 0x318F), (0xAC00, 0xD7AF)];
+/// Scripts that transliterate well besides Han and Hangul: Greek, Cyrillic, Armenian
+/// and Georgian. Not those written without most vowels, as Arabic.
+const TRANSLITERABLE: [(u32, u32); 4] = [
     (0x0370, 0x03FF),
     (0x0400, 0x058F),
     (0x10A0, 0x10FF),
-    (0x1100, 0x11FF),
     (0x1F00, 0x1FFF),
-    (0x3130, 0x318F),
-    (0xAC00, 0xD7AF),
 ];
 /// Abjads, Hebrew to Arabic, all written right to left. Skips FE00-FE6F, as
 /// emoji carry its variation selectors.
@@ -50,7 +48,41 @@ fn within(ranges: &[(u32, u32)], c: char) -> bool {
 }
 
 fn transliterable(c: char) -> bool {
-    within(&TRANSLITERABLE, c) || within(&HAN, c)
+    within(&TRANSLITERABLE, c) || within(&HANGUL, c) || within(&HAN, c)
+}
+
+/// What a line is written in, as far as it tells languages apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Script {
+    Other,
+    JapaneseOrChinese,
+    Korean,
+    Latin,
+}
+
+impl Script {
+    pub const ALL: [Self; 4] = [
+        Self::Other,
+        Self::JapaneseOrChinese,
+        Self::Korean,
+        Self::Latin,
+    ];
+
+    /// Latin only without a word of the others, as many a line mixes in English.
+    pub fn of(line: &str) -> Self {
+        let has = |ranges: &[(u32, u32)]| line.chars().any(|c| within(ranges, c));
+        if line.is_ascii() {
+            Self::Latin
+        } else if has(&HANGUL) {
+            Self::Korean
+        } else if reads_in_japanese(line) {
+            Self::JapaneseOrChinese
+        } else if has(&TRANSLITERABLE) || online(line) {
+            Self::Other
+        } else {
+            Self::Latin
+        }
+    }
 }
 
 /// Kana or kanji, the only text a Japanese reading changes.

@@ -16,7 +16,12 @@ use sha1::{Digest, Sha1};
 use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 
 use super::is_break;
-use crate::{http, lru::LruCache, platform::romanise, settings};
+use crate::{
+    http,
+    lru::LruCache,
+    platform::romanise::{self, Script},
+    settings,
+};
 
 const UNISON: &str = "https://unison.betterlyrics.org/translate";
 const GOOGLE: &str = "https://translate.googleapis.com/translate_a/single";
@@ -73,15 +78,42 @@ impl Translated {
     }
 }
 
-/// `lines`' translations, kept by language and the exact set of distinct trimmed lines;
-/// a partial hit on that set asks only for the lines still missing.
+/// `lines`' translations and any readings that came with them.
 pub async fn translate(lines: &[String], want_romanise: bool) -> Translated {
-    let asked = asked(lines);
-    if asked.is_empty() {
-        return Translated::default();
+    let mut found = Translated::default();
+    for group in by_script(&asked(lines)) {
+        let part = translate_group(&group, want_romanise).await;
+        found.lines.extend(part.lines);
+        found.romanised.extend(part.romanised);
     }
+    expand_trimmed(lines, &mut found);
+    found
+}
+
+/// The lines asked apart by script, as a service takes all it is sent for one language and
+/// leaves the others' lines as they are. Latin ones go with the script most lines are in,
+/// as theirs alone is often only "la la la".
+fn by_script<'a>(asked: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let scripts: Vec<Script> = asked.iter().map(|line| Script::of(line)).collect();
+    let main = (Script::ALL.into_iter())
+        .max_by_key(|script| scripts.iter().filter(|s| *s == script).count())
+        .unwrap_or(Script::Latin);
+    (Script::ALL.into_iter())
+        .map(|script| {
+            (asked.iter().zip(&scripts))
+                .filter(|&(_, &s)| script == if s == Script::Latin { main } else { s })
+                .map(|(&line, _)| line)
+                .collect::<Vec<_>>()
+        })
+        .filter(|group| !group.is_empty())
+        .collect()
+}
+
+/// `asked`'s translations, kept by language and those exact lines; a partial hit
+/// asks only for the lines still missing.
+async fn translate_group(asked: &[&str], want_romanise: bool) -> Translated {
     let target = target();
-    let key = cache_key(target, &asked);
+    let key = cache_key(target, asked);
     let path = kept_path(&key);
     let (mut found, from_ram) = match ram_get(&key) {
         Some(hit) => (hit, true),
@@ -95,7 +127,6 @@ pub async fn translate(lines: &[String], want_romanise: bool) -> Translated {
         if !from_ram {
             ram_put(key, &found);
         }
-        expand_trimmed(lines, &mut found);
         return found;
     }
     unison(&missing, target, &mut found).await;
@@ -114,7 +145,6 @@ pub async fn translate(lines: &[String], want_romanise: bool) -> Translated {
         ram_put(key, &found);
         keep_found(path, &found).await;
     }
-    expand_trimmed(lines, &mut found);
     found
 }
 
@@ -318,9 +348,18 @@ fn keep(path: &Path, found: &Translated) -> std::io::Result<()> {
 /// Each distinct trimmed sung line once, in order, so trailing spaces don't duplicate API requests.
 fn asked(lines: &[String]) -> Vec<&str> {
     let mut seen = HashSet::new();
-    (lines.iter().map(|line| line.trim()))
+    let mut asked: Vec<&str> = (lines.iter().map(|line| line.trim()))
         .filter(|line| !is_break(line) && seen.insert(*line))
-        .collect()
+        .collect();
+    // Some files head even English songs with Chinese credits, "词 : Name".
+    let chinese = |line: &&str| Script::of(line) == Script::JapaneseOrChinese;
+    let credits = (asked.iter())
+        .take_while(|line| chinese(line) && line.contains([':', '：']))
+        .count();
+    if !asked[credits..].iter().any(chinese) {
+        asked.drain(..credits);
+    }
+    asked
 }
 
 /// Windows' display language, as the services name it.
@@ -557,6 +596,32 @@ mod tests {
             found.lines.get("Line one\t").map(String::as_str),
             Some("Ligne un")
         );
+    }
+
+    #[test]
+    fn asks_for_each_script_of_a_mixed_song_on_its_own() {
+        let english = ["Walking home tonight", "The rain is falling", "La la la"];
+        let korean = ["오늘 밤 집으로 걸어가요", "Waiting for you 비가 내려요"];
+        let japanese = "きょうは雨がふる";
+        let mixed = [english[0], korean[0], english[1], japanese, korean[1]];
+        assert_eq!(
+            by_script(&mixed),
+            [vec![japanese], korean.to_vec(), english[..2].to_vec()]
+        );
+        let sung = [korean[0], english[2], korean[1]];
+        assert_eq!(by_script(&sung), [sung.to_vec()], "Latin with the rest");
+        assert!(by_script(&[]).is_empty());
+    }
+
+    #[test]
+    fn leaves_out_chinese_credits_over_a_song_in_another_language() {
+        let credits = ["作词 : Someone", "作曲：Someone Else"];
+        let english = owned(&[credits[0], credits[1], "Walking home", "Note: 雨"]);
+        assert_eq!(asked(&english).len(), 4, "Chinese is sung");
+        let english = owned(&[credits[0], credits[1], "Walking home"]);
+        assert_eq!(asked(&english), ["Walking home"]);
+        let chinese = owned(&[credits[0], "外面下着雨"]);
+        assert_eq!(asked(&chinese).len(), 2);
     }
 
     #[test]
