@@ -193,6 +193,16 @@ fn seek_bands(active: &[SkipSegment], duration: f64) -> Vec<SeekBand> {
         .collect()
 }
 
+impl State {
+    /// None as a Jam's guest, who hears the parts the host does.
+    fn wanted_segments(&self, track: &Track) -> HashSet<SegmentCategory> {
+        if self.is_jam_guest() {
+            return HashSet::new();
+        }
+        SegmentCategory::applicable(track, &self.settings.sponsor_block)
+    }
+}
+
 impl App {
     /// Applies cached SponsorBlock segments for `track` immediately without hitting the network.
     pub(in crate::app) fn prepare_sponsorblock(&self, track: &Track, new_song: bool) {
@@ -200,7 +210,7 @@ impl App {
         self.sponsor_undo.set(None);
         let bands = {
             let mut state = self.state.borrow_mut();
-            let wanted = SegmentCategory::applicable(track, &state.settings.sponsor_block);
+            let wanted = state.wanted_segments(track);
             let duration = state.playback.duration;
             if new_song || state.sponsor.for_id.as_deref() != Some(track.id.as_str()) {
                 state.sponsor.reset(Some(track.id.clone()));
@@ -261,7 +271,7 @@ impl App {
     fn fetch_sponsorblock(self: &Rc<Self>, track: Track) {
         let missing = {
             let state = self.state.borrow();
-            let wanted = SegmentCategory::applicable(&track, &state.settings.sponsor_block);
+            let wanted = state.wanted_segments(&track);
             if wanted.is_empty() || state.sponsor.asking.contains_key(&track.id) {
                 return;
             }
@@ -289,12 +299,12 @@ impl App {
                     match result {
                         Ok(_) if state.settings.sponsor_block.is_empty() => false,
                         Ok(segments) => {
+                            let applicable = state.wanted_segments(&track);
                             let State {
                                 segments: memory,
                                 downloads,
                                 sponsor,
                                 queue,
-                                settings,
                                 playback,
                                 ..
                             } = &mut *state;
@@ -311,8 +321,6 @@ impl App {
                             let current = queue.current().is_some_and(|t| t.id == track.id);
                             if current {
                                 sponsor.for_id = Some(track.id.clone());
-                                let applicable =
-                                    SegmentCategory::applicable(&track, &settings.sponsor_block);
                                 let merged = memory
                                     .get(&track.id)
                                     .map(|e| e.segments.clone())
@@ -357,7 +365,7 @@ impl App {
         let bands = {
             let mut state = self.state.borrow_mut();
             if let Some(track) = state.queue.current().cloned() {
-                let wanted = SegmentCategory::applicable(&track, &state.settings.sponsor_block);
+                let wanted = state.wanted_segments(&track);
                 let duration = state.playback.duration;
                 if state.sponsor.for_id.as_deref() == Some(track.id.as_str()) {
                     state.sponsor.recompute(&wanted, duration);

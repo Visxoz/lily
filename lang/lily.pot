@@ -1784,11 +1784,11 @@ msgstr ""
 msgid "Couldn't start the radio: {}"
 msgstr ""
 
-#: src/app/browse/actions.rs
+#: src/app/browse/actions.rs src/app/playback/jam/mod.rs
 msgid "Link copied"
 msgstr ""
 
-#: src/app/browse/actions.rs
+#: src/app/browse/actions.rs src/app/playback/jam/mod.rs
 msgid "Couldn't copy the link: {}"
 msgstr ""
 
@@ -4473,7 +4473,7 @@ msgstr ""
 msgid "Damaged file"
 msgstr ""
 
-#: src/downloads.rs ui/dialogs/jam.slint
+#: src/downloads.rs ui/dialogs/jam.slint src/app/playback/jam/guest.rs
 msgid "Not available"
 msgstr ""
 
@@ -5371,10 +5371,70 @@ msgstr ""
 msgid "Listen together"
 msgstr ""
 
-#: ui/dialogs/jam.slint
+#: ui/dialogs/jam.slint src/app/playback/cast.rs
 msgid "Leave your current Jam first"
 msgstr ""
 
 #: ui/panel/queue.slint
 msgid "Added by {}"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "The Jam has ended"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "The Jam timed out"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "The host isn't accepting you into this Jam"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "This Jam is full"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "Too many Jam requests"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "Update Lily to join this Jam"
+msgstr ""
+
+#: src/app/playback/jam/mod.rs
+msgid "This Jam is unavailable"
+msgstr ""
+
+#: src/app/playback/jam/guest.rs
+msgid "The host declined this request"
+msgstr ""
+
+#: src/app/playback/jam/controls.rs
+msgid "Leave the Jam to play something else"
+msgstr ""
+
+#: src/app/playback/jam/controls.rs
+msgid "The host controls the queue"
+msgstr ""
+
+#: src/app/playback/jam/controls.rs
+msgid "The host controls playback"
+msgstr ""
+
+#: src/app/playback/jam/controls.rs
+msgid "The host has turned off song requests"
+msgstr ""
+
+#: src/app/playback/jam/controls.rs
+msgid "You can queue up to 5 songs at a time"
+msgstr ""
+
+#: src/app/playback/jam/controls.rs
+msgid "Only songs can be added to a Jam"
 msgstr ""

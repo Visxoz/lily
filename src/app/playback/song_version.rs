@@ -72,10 +72,17 @@ fn record_song_version_result(
 }
 
 impl App {
-    /// Replaces `track` across the queue with any hand-picked version, unless
-    /// we're offline and only the original is held locally.
+    /// Replaces `track` across the queue with any hand-picked version, unless we're
+    /// offline and only the original is held locally, or it's Replay's or a friend's pick.
     pub(in crate::app) fn with_picked_version(self: &Rc<Self>, track: Track) -> Track {
-        let Some(picked) = self.state.borrow().versions.version(&track.id).cloned() else {
+        let picked = {
+            let state = self.state.borrow();
+            let picked = state.versions.version(&track.id).filter(|_| {
+                !state.is_playing_story_soundtrack() && !state.is_jam_selection(&track.id)
+            });
+            picked.cloned()
+        };
+        let Some(picked) = picked else {
             return track;
         };
         let cache = AudioCache::default();
@@ -105,8 +112,8 @@ impl App {
             || self.has_own_flac(track)
     }
 
-    /// Whether `video` may play as its song version: not playing, downloaded,
-    /// picked by hand or matched to the user's own file.
+    /// Whether `video` may play as its song version: not playing, downloaded, picked
+    /// by hand or by a friend in a Jam, or matched to the user's own file.
     pub(in crate::app) fn may_swap(&self, video: &Track) -> bool {
         self.may_swap_in(&self.state.borrow(), video)
     }
@@ -117,6 +124,7 @@ impl App {
             && !state.queue.current().is_some_and(|t| t.id == video.id)
             && !state.downloads.contains(&video.id)
             && !state.versions.is_picked(&video.id)
+            && !state.is_jam_selection(&video.id)
             && !self.has_own_flac(video)
     }
 
@@ -369,6 +377,7 @@ impl App {
             let state = self.state.borrow();
             if state.queue.current().is_some_and(|t| t.id == video_id)
                 || state.versions.is_picked(video_id)
+                || state.is_jam_selection(video_id)
                 || state.leaves_out(song)
             {
                 return false;
@@ -399,7 +408,10 @@ impl App {
     /// once if not known; anything else fails as before.
     pub(super) fn resolve_refused(self: &Rc<Self>, video: Track, error: String) {
         // Most errors are neither, so fail them before cloning the cached song.
-        if !video.video || crate::streams::refusal(&video.id).is_ok() {
+        if !video.video
+            || crate::streams::refusal(&video.id).is_ok()
+            || self.state.borrow().is_jam_selection(&video.id)
+        {
             return self.playback_failed(&video.title, &error);
         }
         let known = (self.state.borrow().song_versions.peek(&video.id)).map(|s| s.cloned());
@@ -539,6 +551,12 @@ impl App {
             }
             state.versions.pick(picked.clone(), base);
             state.versions_dirty = true;
+            // In a friend's Jam it changes only the queue to come back to.
+            if state.is_jam_guest() {
+                state.own_queue_mut().replace(|t| t.id == old_id, &picked);
+                drop(state);
+                return self.persist_soon();
+            }
             let playing = state.queue.current().is_some_and(|t| t.id == old_id);
             let rows = state.queue.replace(|t| t.id == old_id, &picked);
             if !rows.is_empty() {
@@ -546,6 +564,7 @@ impl App {
             }
             if playing {
                 state.playback.chosen(&picked.id);
+                state.resume_jam_sound();
             }
             (rows, playing)
         };

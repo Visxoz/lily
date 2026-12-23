@@ -354,6 +354,7 @@ pub struct App {
     model_removing: Cell<bool>,
     /// Non-essential requests held back on non-gapless starts until sound or timeout.
     deferred_start: RefCell<Option<playback::DeferredStart>>,
+    jam_work: playback::jam::Work,
     deferred_timer: Timer,
     /// Fires on the beat when a SponsorBlock segment starts before the next tick.
     sponsor_timer: Timer,
@@ -671,6 +672,7 @@ impl App {
             model_generation: Arc::new(AtomicU64::new(0)),
             model_removing: Cell::new(false),
             deferred_start: RefCell::new(None),
+            jam_work: playback::jam::Work::default(),
             deferred_timer: Timer::default(),
             sponsor_timer: Timer::default(),
             sponsor_undo: Cell::new(None),
@@ -1209,6 +1211,15 @@ impl App {
     /// Enables or disables leading/trailing silence trimming.
     pub(super) fn set_skip_silence(&self, on: bool) {
         self.update_settings(|s| s.skip_silence = on);
+        self.apply_skip_silence();
+    }
+
+    /// Off in a Jam, whose songs run at one pace for everyone.
+    fn apply_skip_silence(&self) {
+        let on = {
+            let state = self.state.borrow();
+            state.settings.skip_silence && !state.syncs_jam()
+        };
         self.player.set_skip_silence(on);
     }
 
@@ -1431,7 +1442,9 @@ impl App {
         }
     }
 
-    fn shutdown(&self, undo_wait: Duration) {
+    fn shutdown(self: &Rc<Self>, undo_wait: Duration) {
+        // First, as a guest's own queue comes back to be saved.
+        let goodbye = self.leave_jam();
         self.idle_trim_timer.stop();
         self.related_timer.stop();
         self.media_flush_timer.stop();
@@ -1467,6 +1480,10 @@ impl App {
         self.shutdown_cast();
         self.presence.shutdown();
         self.commit_undo_on_exit(undo_wait);
+        if let Some(goodbye) = goodbye {
+            // A second at most, and mostly over by now.
+            let _ = self.rt.block_on(goodbye);
+        }
         crate::streams::evict_po_tokens();
         crate::streams::evict_solver();
     }

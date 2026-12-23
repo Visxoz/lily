@@ -1,4 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
+import { JamView } from "../types.slint";
 import { Icon } from "buttons.slint";
 
 export component Art inherits Rectangle {
@@ -23,6 +24,27 @@ export component Art inherits Rectangle {
         image-fit: cover;
         opacity: root.source.width > 0 ? 1 : 0;
         animate opacity { duration: 300ms; }
+    }
+}
+
+/// Someone in a Jam: the first letter of their name in their own colour.
+export component JamAvatar inherits Rectangle {
+    in property <string> name;
+    in property <int> slot;
+    in property <length> size: 40px;
+    property <color> colour: Theme.jam-colour(root.slot);
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    border-width: 1px;
+    border-color: root.colour.with-alpha(0.2);
+    background: root.colour.with-alpha(0.18);
+    Text {
+        text: JamView.initial(root.name);
+        font-size: root.size * 0.45;
+        font-weight: 600;
+        color: root.colour;
+        accessible-role: none;
     }
 }
 

@@ -49,16 +49,7 @@ impl App {
             _ => None,
         });
         match sleep {
-            // Let the song end rather than prefetching or running on past it.
-            Some(Sleep::EndOfSong) => {
-                self.unqueue_next();
-                let current_id = self.state.borrow().queue.current().map(|t| t.id.clone());
-                self.cancel_prefetches(current_id.as_deref());
-                if self.is_casting() {
-                    self.cast_sync();
-                }
-                self.prefetch_sung();
-            }
+            Some(Sleep::EndOfSong) => self.end_after_song(),
             Some(Sleep::At(_)) => self.check_sleep(),
             Some(Sleep::Songs(_)) | None => {}
         }
@@ -66,6 +57,20 @@ impl App {
             self.prefetch_next();
         }
         self.show_sleep(if sleep.is_some() { minutes } else { 0 });
+    }
+
+    /// Lets the song end rather than prefetching, or carrying on gaplessly, on Cast or
+    /// in a Jam, past it.
+    fn end_after_song(self: &Rc<Self>) {
+        self.unqueue_next();
+        let current_id = self.state.borrow().queue.current().map(|t| t.id.clone());
+        self.cancel_prefetches(current_id.as_deref());
+        if self.is_casting() {
+            self.cast_sync();
+        }
+        self.stop_jam_ahead();
+        self.publish_jam(self.position());
+        self.prefetch_sung();
     }
 
     /// Pushes a running timed sleep back a few minutes, from its exact end.
@@ -87,7 +92,8 @@ impl App {
 
     // user transport or pick mid-fade means they're awake, so drop the timer and lift the fade
     pub(in crate::app) fn wake_from_sleep_fade(self: &Rc<Self>) {
-        if self.is_playing_story_soundtrack() {
+        // Nor does a Jam's guest know the host is awake.
+        if self.is_playing_story_soundtrack() || self.state.borrow().jam_guest_acting() {
             return;
         }
         let sleep = self.state.borrow().sleep;
@@ -112,8 +118,10 @@ impl App {
         // A song stopped offline stays stopped.
         self.forget_carry_on();
         self.note_story_sleep_timer_fired();
-        if !self.is_paused() && !self.stopped() {
-            self.set_paused(true);
+        let in_jam = self.state.borrow().jam.is_some();
+        if in_jam || !self.is_paused() && !self.stopped() {
+            // Not the user's own pause, so no friend may lift it.
+            self.set_paused_internal(true, !in_jam);
             if !self.is_playing_story_soundtrack() {
                 self.toast(paused());
             }
@@ -138,14 +146,7 @@ impl App {
         };
         match next {
             Some(Sleep::EndOfSong) => {
-                // Stop gapless, prefetches, and Cast lookahead from carrying past the last song.
-                self.unqueue_next();
-                let current_id = self.state.borrow().queue.current().map(|t| t.id.clone());
-                self.cancel_prefetches(current_id.as_deref());
-                if self.is_casting() {
-                    self.cast_sync();
-                }
-                self.prefetch_sung();
+                self.end_after_song();
                 self.show_sleep(END_OF_SONG);
             }
             Some(Sleep::Songs(n)) => self.show_sleep(-(n as i32)),
@@ -169,6 +170,16 @@ impl App {
         {
             return false;
         }
+        self.toast(paused());
+        if self.state.borrow().is_jam_guest() {
+            // The host picks what's next, so it only stays quiet here.
+            self.set_paused_internal(true, false);
+            // The player holds nothing more of it to resume.
+            self.jam_song_ended();
+            self.set_sleep(0);
+            return true;
+        }
+        self.note_jam_pause(true, false);
         // stop first so clearing EndOfSong won't trigger prefetch_next; Cast stays connected
         self.teardown_playback(super::transport::CastStopMode::ParkIdle);
         self.set_sleep(0);
@@ -191,7 +202,6 @@ impl App {
             ui.set_np_premium(false);
             self.report_playback_at(position);
         }
-        self.toast(paused());
         true
     }
 

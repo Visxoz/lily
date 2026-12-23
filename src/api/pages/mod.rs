@@ -662,6 +662,12 @@ impl Api {
             .await
     }
 
+    /// The songs a Jam names by ID alone. A friend can suggest any ID, and
+    /// only YouTube says what it is.
+    pub async fn songs_by_id(&self, ids: &[&str]) -> Result<Vec<Track>> {
+        next::songs_by_id(&self.query(), ids).await
+    }
+
     /// The page of the album a song is on, for a row that didn't name it.
     pub async fn album_of(&self, video_id: &str) -> Result<String> {
         next::album_of(&self.query(), video_id).await

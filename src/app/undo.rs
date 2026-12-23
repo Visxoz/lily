@@ -145,6 +145,7 @@ impl App {
         let edit = self.undo.borrow_mut().take();
         if let Some(edit) = edit {
             self.put_back(edit);
+            self.look_up_jam_additions();
         }
     }
 
@@ -179,12 +180,13 @@ impl App {
         };
         self.drop_toast_action();
         if matches!(edit, Edit::Queue(_)) {
-            // Smart Shuffle waited on the Undo. A turn later, so an edit
+            // Smart Shuffle and a Jam's guests waited on the Undo. A turn later, so an edit
             // offered in its place is held first.
             let weak = Rc::downgrade(self);
             Timer::single_shot(Duration::ZERO, move || {
                 if let Some(app) = weak.upgrade() {
                     app.prefetch_next();
+                    app.look_up_jam_additions();
                 }
             });
         }

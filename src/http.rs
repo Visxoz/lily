@@ -10,6 +10,7 @@ use std::{
 
 use bytes::{Buf, Bytes};
 use reqwest::{Url, dns, redirect};
+use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
 
 use crate::i18n::{tr, tr_noop};
 
@@ -439,6 +440,66 @@ pub fn translate_client() -> &'static reqwest::Client {
             TRANSLATE_HOSTS,
         )
     })
+}
+
+/// Jam's relay. Exact host, as nothing else on that domain is needed.
+const JAM_HOST: &str = "jam.visx.red";
+const JAM_PROTOCOL: &str = "lily-jam.1";
+
+/// Opens the relay's WebSocket for `room`, its ID in hex. An error would name
+/// the room, so this gives none to log.
+pub async fn jam_socket(room: &str) -> Option<reqwest::Upgraded> {
+    use reqwest::header;
+
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        proxied(reqwest::Client::builder())
+            .user_agent("Lily")
+            // WebSockets upgrade an HTTP/1.1 connection.
+            .http1_only()
+            .no_gzip()
+            .connect_timeout(Duration::from_secs(15))
+            // A Jam pings the relay itself, and less often. Any one of these
+            // left set would keep the probes on.
+            .tcp_keepalive(None::<Duration>)
+            .tcp_keepalive_interval(None::<Duration>)
+            .tcp_keepalive_retries(None::<u32>)
+            .redirect(redirect::Policy::none())
+            .build()
+            .expect("HTTP client builds")
+    });
+    let key = generate_key();
+    let response = client
+        .get(format!("https://{JAM_HOST}/v1/room/{room}"))
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header(header::SEC_WEBSOCKET_VERSION, "13")
+        .header(header::SEC_WEBSOCKET_KEY, &key)
+        .header(header::SEC_WEBSOCKET_PROTOCOL, JAM_PROTOCOL)
+        .send()
+        .await
+        .ok()?;
+    if !opens_jam(response.status(), response.headers(), &key) {
+        return None;
+    }
+    response.upgrade().await.ok()
+}
+
+/// Whether the relay itself agreed to speak a Jam's protocol, with no
+/// extensions, rather than something in between answering for it.
+fn opens_jam(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap, key: &str) -> bool {
+    use reqwest::header;
+
+    let text = |name: header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
+    let connection = text(header::CONNECTION).unwrap_or_default();
+    status == reqwest::StatusCode::SWITCHING_PROTOCOLS
+        && text(header::UPGRADE).is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+        && connection
+            .split(',')
+            .any(|value| value.trim().eq_ignore_ascii_case("upgrade"))
+        && text(header::SEC_WEBSOCKET_ACCEPT) == Some(derive_accept_key(key.as_bytes()).as_str())
+        && text(header::SEC_WEBSOCKET_PROTOCOL) == Some(JAM_PROTOCOL)
+        && !headers.contains_key(header::SEC_WEBSOCKET_EXTENSIONS)
 }
 
 /// SponsorBlock's skip-segment API, exact host only.
@@ -1663,6 +1724,41 @@ pub fn upload_client() -> reqwest::Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jam_opens_only_on_the_relays_own_answer() {
+        use reqwest::{StatusCode, header};
+
+        // The key and answer RFC 6455 gives as its example.
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let mut headers = header::HeaderMap::new();
+        for (name, value) in [
+            (header::UPGRADE, "WebSocket"),
+            (header::CONNECTION, "keep-alive, Upgrade"),
+            (header::SEC_WEBSOCKET_ACCEPT, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+            (header::SEC_WEBSOCKET_PROTOCOL, "lily-jam.1"),
+        ] {
+            headers.insert(name, value.parse().unwrap());
+        }
+        let switched = StatusCode::SWITCHING_PROTOCOLS;
+        assert!(opens_jam(switched, &headers, key));
+        assert!(!opens_jam(StatusCode::OK, &headers, key));
+        assert!(!opens_jam(switched, &headers, "another"));
+        for name in [
+            header::UPGRADE,
+            header::CONNECTION,
+            header::SEC_WEBSOCKET_PROTOCOL,
+        ] {
+            let mut without = headers.clone();
+            without.remove(name);
+            assert!(!opens_jam(switched, &without, key));
+        }
+        headers.insert(
+            header::SEC_WEBSOCKET_EXTENSIONS,
+            "permessage-deflate".parse().unwrap(),
+        );
+        assert!(!opens_jam(switched, &headers, key));
+    }
 
     #[test]
     fn allows_youtube_hosts_over_https() {

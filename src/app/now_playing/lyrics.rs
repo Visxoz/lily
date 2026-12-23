@@ -855,7 +855,9 @@ impl App {
     fn fetch_lyrics_with(self: &Rc<Self>, track: Track, drop_saved: bool) {
         let api = self.api.clone();
         let id = track.id.clone();
-        let matched = self.matched_local_file(&track);
+        // A friend's pick plays as YouTube has it, which the file's words may not fit.
+        let matched = (self.matched_local_file(&track))
+            .filter(|_| !self.state.borrow().is_jam_selection(&id));
         let (track, downloaded, pick) = {
             let mut state = self.state.borrow_mut();
             let known = known_duration(&state, &track);

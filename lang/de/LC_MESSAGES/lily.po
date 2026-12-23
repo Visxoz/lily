@@ -4043,3 +4043,48 @@ msgstr "Verlasse zuerst deinen aktuellen Jam"
 
 msgid "Added by {}"
 msgstr "Hinzugefügt von {}"
+
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr "Beende Cast oder schließe Replay, bevor du einem Jam beitrittst"
+
+msgid "The Jam has ended"
+msgstr "Der Jam ist beendet"
+
+msgid "The Jam timed out"
+msgstr "Die Zeit für den Jam ist abgelaufen"
+
+msgid "The host isn't accepting you into this Jam"
+msgstr "Der Gastgeber nimmt dich nicht in diesen Jam auf"
+
+msgid "This Jam is full"
+msgstr "Dieser Jam ist voll"
+
+msgid "Too many Jam requests"
+msgstr "Zu viele Jam-Anfragen"
+
+msgid "Update Lily to join this Jam"
+msgstr "Aktualisiere Lily, um diesem Jam beizutreten"
+
+msgid "This Jam is unavailable"
+msgstr "Dieser Jam ist nicht verfügbar"
+
+msgid "The host declined this request"
+msgstr "Der Gastgeber hat diese Anfrage abgelehnt"
+
+msgid "Leave the Jam to play something else"
+msgstr "Verlasse den Jam, um etwas anderes abzuspielen"
+
+msgid "The host controls the queue"
+msgstr "Der Gastgeber verwaltet die Warteliste"
+
+msgid "The host controls playback"
+msgstr "Der Gastgeber steuert die Wiedergabe"
+
+msgid "The host has turned off song requests"
+msgstr "Der Gastgeber hat Songwünsche deaktiviert"
+
+msgid "You can queue up to 5 songs at a time"
+msgstr "Du kannst bis zu 5 Titel auf einmal zur Warteliste hinzufügen"
+
+msgid "Only songs can be added to a Jam"
+msgstr "Zu einem Jam lassen sich nur Titel hinzufügen"

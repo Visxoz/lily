@@ -966,6 +966,27 @@ fn enqueue_unique_deduplicates_tracks_by_borrowed_id() {
 }
 
 #[test]
+fn who_added_an_entry_stays_with_it_through_edits() {
+    let friend = Origin { room: 1, slot: 2 };
+    let mut q: Queue<u32> = Queue::with_seed(1);
+    q.set(vec![0, 1, 2, 3], 0, false);
+    q.mark_origin([2], friend);
+    assert!(q.move_to(2, 1));
+    let added = |q: &Queue<u32>| {
+        let rows = (0..q.len()).filter(|&row| q.origin(row) == Some(friend));
+        rows.map(|row| q.items().nth(row).copied().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(added(&q), [2]);
+    q.set_shuffle(true);
+    q.set_shuffle(false);
+    q.remove_many([0]);
+    assert_eq!(added(&q), [2]);
+    q.set(vec![2, 5], 0, false);
+    assert_eq!(added(&q), [2], "moved next, so it outlives the list");
+}
+
+#[test]
 fn next_matching_goes_round_only_on_repeat_and_never_to_the_current() {
     let mut q: Queue<u32> = Queue::with_seed(1);
     q.set(vec![0, 1, 2, 3, 4], 2, false);

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::{Entry, Identity, Queue, Spread};
+use super::{Entry, Identity, Origin, Queue, Spread};
 
 enum Selection {
     One(usize),
@@ -20,6 +20,10 @@ impl<T: Clone + Spread> Queue<T> {
     /// The current entry's uid, which stays its own as entries move.
     pub fn current_uid(&self) -> Option<u64> {
         self.current.map(|c| self.entries[c].uid)
+    }
+
+    pub fn uid(&self, index: usize) -> Option<u64> {
+        self.entries.get(index).map(|e| e.uid)
     }
 
     pub fn find_uid(&self, uid: u64) -> Option<usize> {
@@ -66,6 +70,15 @@ impl<T: Clone + Spread> Queue<T> {
                 && !entry.queued
             {
                 entry.queued = true;
+                self.content_changes += 1;
+            }
+        }
+    }
+
+    pub fn mark_origin(&mut self, indices: impl IntoIterator<Item = usize>, origin: Origin) {
+        for index in indices {
+            if let Some(entry) = self.entries.get_mut(index) {
+                entry.origin = Some(origin);
                 self.content_changes += 1;
             }
         }

@@ -390,8 +390,12 @@ impl App {
     /// Asks once a session whether YouTube labels a song AI (a video by its song version);
     /// a failure is retried once as it starts. True when it took `entry` out at once.
     pub(in crate::app) fn check_ai_label(self: &Rc<Self>, entry: &Track, starting: bool) -> bool {
-        if !self.state.borrow().settings.block_ai {
-            return false;
+        {
+            let state = self.state.borrow();
+            // A friend's pick in a Jam was asked about before it joined.
+            if !state.settings.block_ai || state.is_jam_selection(&entry.id) {
+                return false;
+            }
         }
         let may_swap = self.may_swap(entry);
         let (song_id, ids, found, retrying) = {
@@ -641,6 +645,9 @@ impl App {
 
     /// As `leave_out`, offering the songs back only when `undo`.
     fn leave_out_with(self: &Rc<Self>, pred: impl Fn(&Track) -> bool, undo: bool) {
+        if self.state.borrow().is_jam_guest() {
+            return self.filter_jam_playback(pred);
+        }
         let rows = {
             let queue = &self.state.borrow().queue;
             let current = queue.current_index();

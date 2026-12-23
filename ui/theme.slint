@@ -63,6 +63,14 @@ export global Theme {
     public pure function tint(c: color) -> color {
         root.light ? c.mix(#ffffff, 0.3) : c
     }
+
+    property <[color]> jam-colours: [#f18ed3, #bca4ff, #58d8ba, #ffa646, #8abfff, #f6979d, #bbd978, #72d4ed];
+
+    /// Someone's colour in a Jam, by their slot, deepened in the light look.
+    public pure function jam-colour(slot: int) -> color {
+        let colour = root.jam-colours[mod(slot, 8)];
+        root.light ? colour.darker(0.85) : colour
+    }
 }
 
 /// Material Symbols paths on a 24×24 grid.
@@ -94,6 +102,9 @@ export global Icons {
     out property <string> lyrics: "M14 17H4v2h10v-2zm6-8H4v2h16V9zM4 15h16v-2H4v2zM4 5v2h16V5H4z";
     out property <string> radio: "M3.24 6.15C2.51 6.43 2 7.17 2 8v12c0 1.1.89 2 2 2h16c1.11 0 2-.9 2-2V8c0-1.11-.89-2-2-2H8.3l8.26-3.34L15.88 1 3.24 6.15zM7 20c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm13-8h-2v-2h-2v2H4V8h16v4z";
     out property <string> account: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+    out property <string> group: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm7 0a3.5 3.5 0 1 0 0-7c-.43 0-.84.08-1.22.22a5.5 5.5 0 0 1 0 6.56c.38.14.79.22 1.22.22zM9 13c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4zm7 0c-.34 0-.72.02-1.12.06C17.15 14.01 19 15.36 19 17v3h4v-3c0-2.66-4.67-4-7-4z";
+    out property <string> crown: "M2 5l5 4 5-6 5 6 5-4-2.3 12H4.3L2 5zm2.5 14h15v2h-15z";
+    out property <string> lock: "M12 1a5 5 0 0 0-5 5v3H5a1 1 0 0 0-1 1v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a1 1 0 0 0-1-1h-2V6a5 5 0 0 0-5-5zm0 2a3 3 0 0 1 3 3v3H9V6a3 3 0 0 1 3-3zm-6 8h12v9H6zm6 2a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 1 0 0-3.4";
     out property <string> note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z";
     out property <string> tune: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z";
     out property <string> more: "M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";

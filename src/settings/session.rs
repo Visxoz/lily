@@ -31,6 +31,9 @@ pub struct Session {
     /// Queue entries the user queued.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<usize>,
+    /// Queue entries a Jam's guests asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested: Vec<usize>,
     /// A fresh ID for every full write. An older bookmark left by a crash,
     /// another queue or a rollback can never reposition this one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -155,13 +158,16 @@ impl Session {
             snapshot: place.snapshot.clone(),
             ..Self::default()
         };
-        // Neither list of flags needs to scan beyond the saved window.
+        // No list of flags needs to scan beyond the saved window.
         for (offset, i) in window.enumerate() {
             if queue.is_recommended(i) {
                 session.recommended.push(offset);
             }
             if queue.is_queued(i) {
                 session.queued.push(offset);
+            }
+            if queue.origin(i).is_some() {
+                session.suggested.push(offset);
             }
         }
         session
@@ -180,7 +186,7 @@ impl Session {
                 ok
             })
         };
-        valid(&self.recommended) && valid(&self.queued)
+        valid(&self.recommended) && valid(&self.queued) && valid(&self.suggested)
     }
 }
 
@@ -781,12 +787,14 @@ mod tests {
             duration: 180.0,
             recommended: vec![2],
             queued: vec![1],
+            suggested: vec![1],
             ..Session::default()
         };
         let json = serde_json::to_string(&session).unwrap();
         let read: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(read.queued, [1]);
         assert_eq!(read.recommended, [2]);
+        assert_eq!(read.suggested, [1]);
 
         let older = r#"{"queue":[{"id":"a"},{"id":"b"}],"index":0,"position":5.0,"duration":100.0,"recommended":[]}"#;
         let read: Session = serde_json::from_str(older).unwrap();

@@ -16,13 +16,14 @@ use crate::app::{
     state::{HistoryCache, InFlightPage, PageStamp},
 };
 use crate::{
-    Api as ApiGlobal, AppWindow, CardItem, PageFind,
+    Api as ApiGlobal, AppWindow, CardItem, JamView, PageFind,
     api::{
         self, Card, CardLayout, Header, HomeChip, LibraryList, LibrarySort, More, Page, QueueMode,
         ReplayPeriod, Route, Section, UploadList,
     },
     i18n::{self, tr, trn},
     images,
+    jam::is_private_text,
     launch::Link,
     platform::network::Online,
     settings,
@@ -1971,9 +1972,17 @@ impl App {
         if query.is_empty() {
             return;
         }
+        let private = is_private_text(query);
+        if private {
+            self.ui().set_search_text(SharedString::new());
+        }
         // A pasted link plays or opens, and isn't kept as a search.
         if let Some(link) = Link::parse(query) {
             return self.open_link(link);
+        }
+        if private {
+            // A cut-off invite, so the dialog asks for a whole one.
+            return self.ui().global::<JamView>().invoke_show(false);
         }
         let recorded = self.state.borrow_mut().searches.record(query);
         // Each new search starts on All.
@@ -2155,8 +2164,11 @@ impl App {
     }
 
     pub(in crate::app) fn suggest(self: &Rc<Self>, query: String) {
-        // A link never goes to YouTube's suggestions.
-        if query.trim().chars().count() < 2 || Link::parse(&query).is_some() {
+        // A link never goes to YouTube's suggestions, nor a piece of a Jam's.
+        if query.trim().chars().count() < 2
+            || is_private_text(&query)
+            || Link::parse(&query).is_some()
+        {
             self.drop_suggestions();
             return;
         }

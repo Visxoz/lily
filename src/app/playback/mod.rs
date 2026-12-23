@@ -4,6 +4,7 @@
 pub(super) mod ahead;
 pub(super) mod cast;
 pub(super) mod gapless;
+pub(super) mod jam;
 pub(super) mod lossless;
 pub(super) mod premium_state;
 pub(super) mod resolve;
@@ -12,6 +13,7 @@ pub(super) mod smart_shuffle;
 pub(super) mod soak;
 pub(super) mod song_version;
 pub(super) mod sponsorblock;
+mod stash;
 pub(super) mod story;
 mod transport;
 
@@ -261,11 +263,7 @@ impl App {
             return;
         };
         let story = self.is_playing_story_soundtrack();
-        let track = if story {
-            track
-        } else {
-            self.with_picked_version(track)
-        };
+        let track = self.with_picked_version(track);
         self.forget_guess();
         self.cancel_prefetches(Some(&track.id));
         self.cancel_stale_ai_tag_lookups();
@@ -318,9 +316,10 @@ impl App {
             }
             return;
         }
-        let (generation, fades, carried_play) = {
+        let (generation, fades, carried_play, sounds) = {
             let mut state = self.state.borrow_mut();
-            let fade_on_skip = state.settings.fade_on_skip;
+            let sounds = state.jam_wants_sound();
+            let fade_on_skip = state.settings.fade_on_skip && !state.syncs_jam();
             let playback = &mut state.playback;
             // Another song chosen as one plays, not a failure or retry moving on.
             let fades = fade_on_skip
@@ -365,7 +364,7 @@ impl App {
             if !story {
                 state.resume_place();
             }
-            (new_gen, fades, carried_play)
+            (new_gen, fades, carried_play, sounds)
         };
         if let Some((old_gen, new_gen)) = carried_play {
             self.carry_now_playing_generation(old_gen, new_gen);
@@ -386,7 +385,10 @@ impl App {
         } else {
             self.player.stop();
         }
-        self.player.set_paused(false);
+        if sounds {
+            self.note_jam_output();
+        }
+        self.player.set_paused(!sounds);
         if !self.player.is_paused() {
             self.player.prepare();
         }
@@ -398,7 +400,8 @@ impl App {
             || track.is_local()
             || self.state.borrow().downloads.contains(&track.id)
             || self.has_own_flac(&track);
-        let mut deferred = self.present_deferred(&track, self.resume_position());
+        let mut deferred = self.present_deferred(&track, self.resume_position(), sounds);
+        self.publish_jam(self.resume_position());
         deferred.generation = generation;
         deferred.radio = radio;
         let keep_for_rating = self.state.borrow().owed_rating.is_some();
@@ -458,6 +461,8 @@ impl App {
         let Some(track) = self.state.borrow().queue.current().cloned() else {
             return self.stop();
         };
+        // As Play would, so it doesn't change once pressed.
+        let track = self.with_picked_version(track);
         {
             let mut state = self.state.borrow_mut();
             let playback = &mut state.playback;
@@ -684,6 +689,10 @@ impl App {
         if self.story_soundtrack_track_failed() {
             return;
         }
+        let guest = self.state.borrow().is_jam_guest();
+        if guest && !self.state.borrow().follows_jam_host() {
+            return self.sit_out_jam_song();
+        }
         let position = self.player.position();
         let (id, sounded, tries, generation, may_carry_on) = {
             let mut state = self.state.borrow_mut();
@@ -702,7 +711,11 @@ impl App {
                 playback.may_carry_on(),
             )
         };
-        let paused = self.player.is_paused();
+        if guest && tries > MAX_REOPENS {
+            return self.sit_out_jam_song();
+        }
+        // A guest's opens paused too, as the host may resume it any moment.
+        let paused = self.player.is_paused() && !guest;
         if paused || tries > MAX_REOPENS {
             if tries > MAX_REOPENS {
                 self.toast(tr!("Lost the connection. Press play to carry on."));
@@ -737,7 +750,7 @@ impl App {
                     *resume = Some((id, app.player.position()));
                 }
             }
-            if app.player.is_paused() {
+            if app.player.is_paused() && !guest {
                 // Play then opens it.
                 app.show_loading(false);
             } else {
@@ -791,7 +804,9 @@ impl App {
 
     fn playback_failed(self: &Rc<Self>, title: &str, error: &str) {
         log::warn!("playback failed: {error}");
-        let paused = !self.is_casting() && self.player.is_paused();
+        let guest = self.state.borrow().is_jam_guest();
+        // A guest's opens again paused, ready for the host to play on.
+        let paused = !guest && !self.is_casting() && self.player.is_paused();
         // A kept copy that will not play gets one retry from the network, and
         // a Premium stream one on the free stream.
         let retry = {
@@ -865,6 +880,9 @@ impl App {
         }
         if self.story_soundtrack_track_failed() {
             return;
+        }
+        if guest {
+            return self.sit_out_jam_song();
         }
         if paused {
             // Kept where it is, for Play to try again.
@@ -966,7 +984,7 @@ impl App {
                 let story = self.is_playing_story_soundtrack();
                 if !story {
                     if !recorded {
-                        self.record_play();
+                        self.record_play_once_heard();
                     } else if !self.player.is_paused() {
                         self.scrobble_paused(false);
                     }
@@ -1006,6 +1024,7 @@ impl App {
                     if !self.player.is_paused() {
                         self.check_sponsorblock(self.position());
                     }
+                    self.align_jam();
                     self.schedule_prefetch_next();
                 }
             }
@@ -1031,11 +1050,16 @@ impl App {
                     }
                 }
             }
+            // The host moved on just before, so it's counted already.
+            "ended" if self.jam_moved_on() => {}
             "ended" => {
                 self.state.borrow_mut().playback.failures = 0;
                 self.mark_ended();
                 if self.sleep_at_end() {
                     self.refresh_stats();
+                } else if self.state.borrow().is_jam_guest() {
+                    self.jam_song_ended();
+                    self.sleep_song_finished();
                 } else {
                     self.next(false);
                 }
@@ -1048,7 +1072,9 @@ impl App {
             }
             // The player paused itself; the rest follows as for the user's pause.
             "unplugged" if !self.is_casting() => {
-                self.set_paused(true);
+                // Not the user's own pause in a Jam, where no friend may lift it.
+                let user = self.state.borrow().jam.is_none();
+                self.set_paused_internal(true, user);
                 self.toast(tr!("Paused, as the device playing was unplugged"));
             }
             "no-device" => {
@@ -1084,7 +1110,20 @@ impl App {
 
     /// Schedules the next track's prefetch after the settle delay.
     pub(super) fn prefetch_next(self: &Rc<Self>) {
+        self.publish_jam(self.position());
         self.schedule_prefetch_next();
+    }
+
+    /// Counts the play now, or once unpaused should it have loaded paused in a Jam.
+    fn record_play_once_heard(self: &Rc<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if self.player.is_paused() && (state.is_jam_guest() || state.guest_added_song()) {
+                state.playback.record_on_resume = Some(state.playback.generation);
+                return;
+            }
+        }
+        self.record_play();
     }
 
     /// Cancels the pending prefetch timer and aborts every in-flight prefetch except `keep`.
@@ -1179,6 +1218,12 @@ impl App {
             let current_id = self.state.borrow().queue.current().map(|t| t.id.clone());
             self.abort_stale_prefetches(&[current_id.as_deref()], None);
             self.cancel_song_version_lookups(None);
+            self.prefetch_sung();
+            return;
+        }
+        if self.state.borrow().is_jam_guest() && !self.prepare_jam_next() {
+            self.prefetch_timer.stop();
+            *self.prefetch_pending.borrow_mut() = None;
             self.prefetch_sung();
             return;
         }
@@ -1368,7 +1413,7 @@ impl App {
                 && (!state.playback.has_prefetched(&next.id)
                     || state.playback.unasked(&next.id).is_some())
                 && !state.playback.prefetching.contains(&next.id)
-                && !self.has_own_flac(&next)
+                && (state.is_jam_selection(&next.id) || !self.has_own_flac(&next))
                 && !state.downloads.contains(&next.id)
                 && !next.is_local()
         };
@@ -1430,7 +1475,7 @@ impl App {
     fn maybe_extend_autoplay(self: &Rc<Self>, position: f64, duration: f64) {
         // Held back while Undo could still put the queue back, unless the song's nearly done.
         if self.is_paused()
-            || self.is_playing_story_soundtrack()
+            || self.state.borrow().borrows_queue()
             || (duration - position > AUTOPLAY_HELD_UNTIL && self.queue_edit_held())
         {
             return;
@@ -1474,7 +1519,7 @@ impl App {
 
     /// Queues a radio at the end of the queue so playback carries on.
     pub(super) fn extend_with_radio_if_ending(self: &Rc<Self>) {
-        if self.is_playing_story_soundtrack() {
+        if self.state.borrow().borrows_queue() {
             return;
         }
         // Never from a song skipped past, whose radio failed to land.
@@ -1525,10 +1570,12 @@ impl App {
                     return;
                 }
                 app.state.borrow_mut().playback.extending = false;
-                // Another queue the radio is not for, or Replay's soundtrack holding
-                // this one; should it end, `next` asks again.
-                let replaced = app.state.borrow().queue_generation != queue_generation
-                    || app.is_playing_story_soundtrack();
+                // Another queue the radio is not for, or Replay's soundtrack or a Jam
+                // holding this one; should it end, `next` asks again.
+                let replaced = {
+                    let state = app.state.borrow();
+                    state.queue_generation != queue_generation || state.borrows_queue()
+                };
                 match result {
                     Ok(_) if replaced => {}
                     Ok(tracks) => {
@@ -1766,6 +1813,8 @@ impl App {
             if !story {
                 self.update_gapless(position);
                 self.maybe_extend_autoplay(position, duration);
+                self.check_jam_drift();
+                self.check_jam_stall(position);
             }
         }
         let awaiting_lossless = !casting && self.watch_lossless();

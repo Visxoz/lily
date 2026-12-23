@@ -17,7 +17,7 @@ use slint::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
 
 use crate::app::App;
-use crate::{Api as ApiGlobal, MiniPlayer, Theme, api::Rating};
+use crate::{Api as ApiGlobal, JamView, MiniPlayer, Theme, api::Rating};
 
 thread_local! {
     /// Set while the mini player's window is made, as `main`'s attributes
@@ -215,13 +215,28 @@ impl App {
         }
     }
 
-    /// Syncs all mini player properties on track, playback state, rating, art, or open changes.
+    /// Syncs the Jam dialog's song and all mini player properties on track, playback
+    /// state, rating, art, or open changes.
     pub(in crate::app) fn sync_mini(&self) {
+        let ui = self.ui();
+        let jam = ui.global::<JamView>();
+        if jam.get_active() {
+            let shown = ui.get_has_track();
+            jam.set_song_title(if shown {
+                ui.get_np_title()
+            } else {
+                Default::default()
+            });
+            jam.set_song_artist(ui.get_np_artists());
+            jam.set_song_art(ui.get_np_art());
+            jam.set_song_loading(self.np_loading.get());
+        }
         let mini = self.mini.borrow();
         let Some(mini) = mini.as_ref() else {
             return;
         };
-        let ui = self.ui();
+        mini.set_jam(jam.get_active());
+        mini.set_may_control(jam.get_may_control());
         let api = ui.global::<ApiGlobal>();
         mini.set_has_track(ui.get_has_track());
         mini.set_song(ui.get_np_title());
@@ -257,8 +272,9 @@ impl App {
         }
     }
 
-    /// Updates only the mini player's loading spinner when buffering state flips.
+    /// Updates only the loading spinners outside the player bar when buffering state flips.
     pub(in crate::app) fn sync_mini_loading(&self, loading: bool) {
+        self.ui().global::<JamView>().set_song_loading(loading);
         if let Some(mini) = self.mini.borrow().as_ref() {
             mini.set_loading(loading);
         }

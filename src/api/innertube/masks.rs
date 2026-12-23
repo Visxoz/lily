@@ -1710,6 +1710,15 @@ pub fn radio(authenticated: bool) -> &'static str {
     }
 }
 
+/// Songs named by ID alone, as `music/get_queue` describes them to anyone.
+pub const QUEUED_SONGS: &str = concat!(
+    "queueDatas.content(",
+    mask!(panel_item_anon),
+    ",playlistPanelVideoWrapperRenderer.primaryRenderer.",
+    mask!(panel_item_anon),
+    ")"
+);
+
 /// Lyrics tab browse ID alone from `/next`.
 pub const LYRICS_NEXT: &str = mask!(watch_next_tabs_endpoint);
 
@@ -1920,6 +1929,7 @@ mod tests {
             ("FEEDBACK_RESPONSE", FEEDBACK_RESPONSE),
             ("SONG_LIBRARY", SONG_LIBRARY),
             ("SONG_ALBUM", SONG_ALBUM),
+            ("QUEUED_SONGS", QUEUED_SONGS),
             ("GUIDE_PHOTO", GUIDE_PHOTO),
             ("ACCOUNT_MENU", ACCOUNT_MENU),
             ("SESSION_CHECK", SESSION_CHECK),

@@ -133,7 +133,7 @@ impl App {
     /// and asks for a batch when the pool runs dry.
     pub(in crate::app) fn smart_top_up(self: &Rc<Self>) {
         // Inserting now would shift the places Undo puts songs back to, and Replay stays isolated.
-        if self.is_playing_story_soundtrack() || self.queue_edit_held() {
+        if self.state.borrow().borrows_queue() || self.queue_edit_held() {
             return;
         }
         let (before, inserted, fetch) = {

@@ -5,7 +5,10 @@ use std::borrow::Cow;
 
 use url::Url;
 
-use crate::api::{Route, UPLOADED_ALBUM, UPLOADED_ARTIST, id_chars, is_video_id};
+use crate::{
+    api::{Route, UPLOADED_ALBUM, UPLOADED_ARTIST, id_chars, is_video_id},
+    jam::{Invite, is_private_text},
+};
 
 /// The most a launch's arguments may hold, in bytes, joined by `SEPARATOR`.
 pub const MAX_LEN: usize = 2048;
@@ -50,19 +53,27 @@ pub enum Command {
     Sleep(u32),
 }
 
-/// What a YouTube or YouTube Music link points at.
+/// What a YouTube, YouTube Music or `lily://` link points at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
     /// A song by its video ID, and the second to start at.
     Song(String, u32),
     /// A playlist's, album's or artist's page.
     Page(Route),
+    /// A friend's Jam, never logged, saved or put in the jump list.
+    Jam(Invite),
 }
 
 impl Link {
     /// A web link may come without its scheme, as pasted ones often do.
     pub fn parse(text: &str) -> Option<Self> {
-        parse_link(text.trim(), true)
+        let text = text.trim();
+        if let Some(invite) = Invite::from_link(text) {
+            return Some(Self::Jam(invite));
+        }
+        // An upload's long page ID can look like an invite's code by chance.
+        parse_link(text, true)
+            .filter(|link| matches!(link, Self::Page(_)) || !is_private_text(text))
     }
 
     /// Never a `lily://` link, so an imported file or `lily://open` can't nest one.
@@ -284,7 +295,7 @@ impl Command {
         {
             return Some(Self::Show);
         }
-        parse_url(&url, true).map(|link| Self::Play(Some(link)))
+        Link::parse(link).map(|link| Self::Play(Some(link)))
     }
 }
 
@@ -362,6 +373,37 @@ mod tests {
         assert!(parse(&["--search", &"é".repeat(MAX_QUERY)]).is_some());
         let long = format!("--downloads\0{}", "a".repeat(MAX_LEN));
         assert_eq!(Command::parse(&long), None);
+    }
+
+    #[test]
+    fn reads_only_whole_jam_invites() {
+        // Made up, with a version byte of 1 and zeros after it.
+        let code = format!("AQ{}", "A".repeat(64));
+        let app = format!("lily://jam/{code}");
+        let page = format!("https://visxoz.github.io/Lily-ios/jam/#{code}");
+        for link in [&app, &page] {
+            let jam = Link::parse(&format!(" {link} "));
+            assert!(matches!(jam, Some(Link::Jam(_))), "{link}");
+            assert_eq!(parse(&["--play", link]), Some(Command::Play(jam)));
+            assert_eq!(Link::parse_web(link), None, "{link}");
+        }
+        assert!(matches!(
+            parse(&[&app]),
+            Some(Command::Play(Some(Link::Jam(_))))
+        ));
+        assert_eq!(parse(&[&page]), None, "the shell passes only lily: links");
+        for link in [
+            format!("{app}/"),
+            format!("{app}?play=1"),
+            app[..app.len() - 1].to_owned(),
+            format!("lily://open?url={page}"),
+            format!("lily://open?url={app}"),
+            format!("lily://play/dQw4w9WgXcQ#{app}"),
+            format!("https://music.youtube.com/watch?v=dQw4w9WgXcQ&invite={code}"),
+        ] {
+            assert_eq!(Link::parse(&link), None, "{link}");
+        }
+        assert!(is_bad_link("lily://jam/oops"));
     }
 
     #[test]

@@ -55,6 +55,10 @@ fn transition_for(
 /// How the next track comes in, read again as its stream arrives, so a
 /// toggle meanwhile counts.
 fn next_transition(state: &State) -> Transition {
+    // A blend plays the next song early, away from where a Jam's others hear it.
+    if state.syncs_jam() {
+        return Transition::Gapless;
+    }
     transition_for(
         state.settings.transition(),
         state.queue.current(),
@@ -421,7 +425,7 @@ impl App {
         let modelling_lead = self.automix_models_lead();
         let (stale, swap_video, due, generation, episode) = {
             let mut state = self.state.borrow_mut();
-            if state.is_playing_story_soundtrack() || state.sleep == Some(Sleep::EndOfSong) {
+            if state.borrows_queue() || state.sleep == Some(Sleep::EndOfSong) {
                 return;
             }
             let transition = next_transition(&state);

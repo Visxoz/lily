@@ -4043,3 +4043,48 @@ msgstr "Önce mevcut Jam’den ayrılın"
 
 msgid "Added by {}"
 msgstr "Ekleyen: {}"
+
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr "Jam’e katılmadan önce yayını durdurun veya Dinlediklerin’i kapatın"
+
+msgid "The Jam has ended"
+msgstr "Jam sona erdi"
+
+msgid "The Jam timed out"
+msgstr "Jam zaman aşımına uğradı"
+
+msgid "The host isn't accepting you into this Jam"
+msgstr "Ev sahibi bu Jam’e katılmanıza izin vermiyor"
+
+msgid "This Jam is full"
+msgstr "Bu Jam dolu"
+
+msgid "Too many Jam requests"
+msgstr "Çok fazla Jam isteği gönderildi"
+
+msgid "Update Lily to join this Jam"
+msgstr "Bu Jam’e katılmak için Lily’yi güncelleyin"
+
+msgid "This Jam is unavailable"
+msgstr "Bu Jam kullanılamıyor"
+
+msgid "The host declined this request"
+msgstr "Ev sahibi bu isteği reddetti"
+
+msgid "Leave the Jam to play something else"
+msgstr "Başka bir şey dinlemek için Jam’den ayrılın"
+
+msgid "The host controls the queue"
+msgstr "Sırayı ev sahibi yönetiyor"
+
+msgid "The host controls playback"
+msgstr "Çalmayı ev sahibi kontrol ediyor"
+
+msgid "The host has turned off song requests"
+msgstr "Ev sahibi parça isteklerini kapattı"
+
+msgid "You can queue up to 5 songs at a time"
+msgstr "Sıraya tek seferde en fazla 5 parça ekleyebilirsiniz"
+
+msgid "Only songs can be added to a Jam"
+msgstr "Jam’e yalnızca parça ekleyebilirsiniz"

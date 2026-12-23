@@ -1,6 +1,6 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, QueueItem, SongLinks } from "../types.slint";
-import { Art } from "../widgets/art.slint";
+import { Api, JamView, QueueItem, SongLinks } from "../types.slint";
+import { Art, JamAvatar } from "../widgets/art.slint";
 import { Icon, IconButton } from "../widgets/buttons.slint";
 import { MenuEntry, PopupMenu, SongAccountEntries } from "../widgets/menu.slint";
 import { Equalizer } from "../widgets/spinner.slint";
@@ -36,6 +36,9 @@ export component PanelRowBody inherits Rectangle {
     in property <string> subtitle;
     /// A sparkle before the subtitle, for a song autoplay added.
     in property <bool> recommended;
+    /// Who put a Jam's song in the queue, their avatar before the subtitle.
+    in property <string> added-by;
+    in property <int> added-slot;
     /// Keeps the second line even when empty, so rows line up.
     in property <bool> two-lines;
     /// Kept clear at the right, for the row's own buttons.
@@ -74,6 +77,13 @@ export component PanelRowBody inherits Rectangle {
                 color: Theme.text-secondary;
             }
 
+            if root.added-by != "": JamAvatar {
+                y: (parent.height - self.height) / 2;
+                name: root.added-by;
+                slot: root.added-slot;
+                size: 18px;
+            }
+
             Text {
                 text: root.subtitle;
                 overflow: elide;
@@ -107,6 +117,9 @@ export component QueueRow inherits Rectangle {
     property <bool> many: root.item.selected && root.selected-count > 1;
     /// One song's YouTube actions, which a local file has none of.
     property <bool> youtube: Api.signed-in && !root.many && !root.item.local;
+    /// The host's queue, which a guest may only pick another song from.
+    property <bool> fixed: JamView.guest;
+    property <bool> inert: root.fixed && (!JamView.may-control || root.item.current);
     /// This row started the drag and still has the pointer.
     property <bool> dragging;
     // Ended elsewhere, as by the queue changing under it.
@@ -272,9 +285,9 @@ export component QueueRow inherits Rectangle {
         y: root.head-height;
         height: Theme.queue-row;
         enabled: !root.ghost;
-        mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : root.inert ? MouseCursor.default : MouseCursor.pointer;
         pointer-event(ev) => {
-            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up && !root.dragging {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up && !root.dragging && !root.fixed {
                 root.menu-at = { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y };
                 root.block-label = Api.block-label("song", root.item.id);
                 root.spare-label = Api.spare-label(root.item.id);
@@ -304,8 +317,8 @@ export component QueueRow inherits Rectangle {
                 if root.dragging {
                     root.dragging = false;
                     root.dropped();
-                } else if root.held {
-                    root.clicked(ev.modifiers.control, ev.modifiers.shift);
+                } else if root.held && !root.inert {
+                    root.clicked(!root.fixed && ev.modifiers.control, !root.fixed && ev.modifiers.shift);
                 }
                 root.held = false;
             }
@@ -319,7 +332,7 @@ export component QueueRow inherits Rectangle {
             reject
         }
         moved => {
-            if !root.dragging && self.pressed && abs(self.mouse-y - root.pressed-y) > 6px {
+            if !root.dragging && !root.fixed && self.pressed && abs(self.mouse-y - root.pressed-y) > 6px {
                 root.dragging = true;
                 // Its release is a drop, never a click.
                 root.held = false;
@@ -336,14 +349,16 @@ export component QueueRow inherits Rectangle {
     PanelRowBody {
         y: root.head-height;
         visible: !root.dragged;
-        background: root.ghost ? Theme.menu : root.item.selected ? Theme.highlight : root.hot ? Theme.hover : transparent;
+        background: root.ghost ? Theme.menu : root.item.selected ? Theme.highlight : root.hot && !root.inert ? Theme.hover : transparent;
         drop-shadow-blur: root.ghost ? 16px : 0;
         drop-shadow-color: root.ghost ? #00000080 : transparent;
         art: root.item.art;
         title: root.item.title;
         title-colour: root.item.current ? Theme.accent : Theme.text;
-        subtitle: root.item.artists;
+        subtitle: root.hot && root.item.added-by != "" ? @tr("Added by {}", root.item.added-by) : root.item.artists;
         recommended: root.item.recommended;
+        added-by: root.item.added-by;
+        added-slot: root.item.added-slot;
         two-lines: true;
         end-room: 56px;
 
@@ -362,13 +377,13 @@ export component QueueRow inherits Rectangle {
         remove-button := IconButton {
             x: parent.width - self.width - 8px;
             icon: Icons.close;
-            enabled: root.hot && !root.item.current;
+            enabled: root.hot && !root.item.current && !root.fixed;
             visible: self.enabled;
             accessible-label: @tr("Remove from queue");
             clicked => { root.remove(); }
         }
 
-        if !root.hot || root.item.current: Text {
+        if !root.hot || root.item.current || root.fixed: Text {
             x: parent.width - 52px;
             width: 40px;
             height: 100%;

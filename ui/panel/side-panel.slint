@@ -1,5 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, ChapterItem, QueueItem } from "../types.slint";
+import { Api, ChapterItem, JamView, QueueItem } from "../types.slint";
 import { Icon, IconButton, PillButton, PillGroup } from "../widgets/buttons.slint";
 import { ListView } from "../widgets/list.slint";
 import { ListPlaceholder, LyricsPlaceholder } from "../widgets/skeleton.slint";
@@ -246,11 +246,12 @@ export component SidePanel inherits Rectangle {
                         accessible-label: @tr("Cancel");
                         clicked => { root.queue-clear-selection(); }
                     }
-                    if root.queue-selected == 0 && Api.signed-in && root.queue.length > 0: PanelAction {
+                    // Not while a friend's queue may take this one's place.
+                    if root.queue-selected == 0 && Api.signed-in && root.queue.length > 0 && !(JamView.active && JamView.awaiting): PanelAction {
                         text: @tr("Save");
                         clicked => { root.queue-save(); }
                     }
-                    if root.queue-selected == 0 && root.queue.length > 1: PanelAction {
+                    if root.queue-selected == 0 && root.queue.length > 1 && !JamView.guest: PanelAction {
                         text: @tr("Clear");
                         clicked => { root.queue-clear(); }
                     }

@@ -149,6 +149,8 @@ pub(super) struct Playback {
     /// The generation whose play is already recorded: a free-stream retry
     /// carrying on a song, so its start is not a second play.
     pub(super) play_recorded: Option<u64>,
+    /// The generation loaded paused in a Jam, whose play is recorded once it's heard.
+    pub(super) record_on_resume: Option<u64>,
     /// The song a Cast receiver had already counted when casting ended, so
     /// playing it on here carries that play rather than counting it again.
     pub(super) handed_back: Option<String>,
@@ -213,6 +215,16 @@ impl Playback {
         self.prune_refreshed_clients();
     }
 
+    /// Forgets how the current track was being opened, as another queue takes over.
+    pub(super) fn forget_track(&mut self) {
+        self.force_free = None;
+        self.skip_waits = None;
+        self.reopen = None;
+        self.record_on_resume = None;
+        self.failures = 0;
+        self.forget_queued();
+    }
+
     /// `forget_queued`, but keeps the stream as prefetched so it isn't asked for
     /// again. Not for a quality change or a Premium retry, which must drop it.
     pub(super) fn unqueue(&mut self) {
@@ -272,7 +284,9 @@ impl Playback {
     pub(super) fn keep_play(&mut self, id: &str, position: f64) {
         if self.started {
             self.resume = Some((id.to_owned(), position));
-            self.play_recorded = Some(self.generation);
+            if self.record_on_resume != Some(self.generation) {
+                self.play_recorded = Some(self.generation);
+            }
         }
     }
 
@@ -507,6 +521,8 @@ pub(super) struct State {
     /// Active Replay Story soundtrack session and mute override.
     pub(super) story_soundtrack: Option<playback::story::StorySoundtrack>,
     pub(super) story_mute_override: Option<bool>,
+    /// The Jam this PC hosts, or asked to join.
+    pub(super) jam: Option<playback::jam::Session>,
     /// Hand-picked song versions keyed by original video ID.
     pub(super) versions: settings::Versions,
     pub(super) versions_dirty: bool,
@@ -621,6 +637,7 @@ impl State {
             replay_cache: library::replay::ReplayViewCache::default(),
             story_soundtrack: None,
             story_mute_override: None,
+            jam: None,
             versions: settings::Versions::default(),
             versions_dirty: false,
             local_library: settings::LocalLibrary::default(),
@@ -656,8 +673,19 @@ impl State {
         )
     }
 
-    // skip brand channels so plays don't land in the login's own YouTube history
+    /// True while the queue isn't the user's own but Replay's or a friend's Jam's.
+    pub(super) fn borrows_queue(&self) -> bool {
+        self.is_playing_story_soundtrack() || self.is_jam_guest()
+    }
+
+    // skip brand channels so plays don't land in the login's own YouTube history,
+    // and songs friends picked in a Jam
     pub(super) fn reports_plays(&self) -> bool {
+        self.reports_watchtime() && !self.is_jam_guest() && !self.guest_added_song()
+    }
+
+    /// Whether a play already reported may say how much of it was heard.
+    pub(super) fn reports_watchtime(&self) -> bool {
         self.account_history() && !self.settings.history_paused && !self.brand_channel
     }
 
@@ -676,9 +704,13 @@ impl State {
     }
 
     /// The current track's: its show's own, else Settings', so a show's
-    /// never reaches music.
+    /// never reaches music. In a Jam music keeps to 1x, so everyone stays together.
     pub(super) fn speed(&self) -> f32 {
-        (self.queue.current().and_then(Track::show))
+        let current = self.queue.current();
+        if self.syncs_jam() && !current.is_some_and(Track::is_episode) {
+            return 1.0;
+        }
+        (current.and_then(Track::show))
             .and_then(|show| self.episodes.speed(show))
             .unwrap_or(self.settings.speed)
     }
@@ -799,8 +831,13 @@ impl State {
         self.page_selected.shrink_to_fit();
     }
 
-    /// `Playback::chosen` for the current song.
+    /// `Playback::chosen` for the current song, unless a Jam's guest chose it.
     pub(super) fn current_chosen(&mut self) {
+        if self.jam_guest_acting() {
+            self.playback.picked.clear();
+            return;
+        }
+        self.resume_jam_sound();
         if let Some(track) = self.queue.current() {
             self.playback.chosen(&track.id);
         }

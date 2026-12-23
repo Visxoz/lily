@@ -23,6 +23,7 @@ use crate::{
     audio::{Crossfeed, Reverb},
     i18n::{self, tr, trn},
     images,
+    jam::is_private_text,
     settings::{
         self, Settings,
         local_matches::{ManualMatch, MatchOverride},
@@ -742,7 +743,7 @@ impl App {
         dialog.set_query(s(query));
         dialog.set_error(SharedString::new());
         dialog.set_results(ModelRc::default());
-        if query.is_empty() {
+        if query.is_empty() || is_private_text(query) {
             dialog.set_loading(false);
             return;
         }
@@ -1509,7 +1510,8 @@ impl App {
         dialog.set_searched(false);
         dialog.set_error(SharedString::new());
         dialog.set_results(ModelRc::default());
-        if title.is_empty() {
+        // A Jam's invite pasted by mistake never goes to a lyrics site.
+        if title.is_empty() || is_private_text(&title) || is_private_text(&artist) {
             dialog.set_title(SharedString::new());
             dialog.set_loading(false);
             return;

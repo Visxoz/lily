@@ -5,7 +5,7 @@ import { MenuDivider, MenuEntry } from "../widgets/menu.slint";
 /// In-window popover so click-outside always tells Rust to stop mDNS sockets.
 export component CastPicker inherits Rectangle {
     // right edge of the player bar's Cast button from the window's right edge
-    property <length> right-inset: root.width - 2 * Theme.gap < 1302px ? 252px : 316px;
+    property <length> right-inset: root.width - 2 * Theme.gap < 1334px ? 252px : 316px;
 
     TouchArea {
         clicked => { CastState.close-picker(); }

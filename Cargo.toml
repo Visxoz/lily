@@ -16,6 +16,8 @@ winresource = "0.1.34"
 base64 = "0.22"
 # Already built for reqwest; used for zero-copy streaming HTTP reads and uploads.
 bytes = "1"
+# Seals a Jam's messages, so its relay can't read them.
+chacha20poly1305 = { version = "0.10", default-features = false }
 # Already built for Slint's own copy and paste.
 clipboard-win = "5.4.3"
 # `realtime` registers the device callback's thread with MMCSS, so Windows
@@ -23,12 +25,20 @@ clipboard-win = "5.4.3"
 cpal = { version = "0.18.2", features = ["realtime"] }
 # Already built for Slint's images; inflates KuGou's lyrics.
 flate2 = "1.1"
+# Already built for reqwest; polls a Jam's WebSocket.
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Windows' own randomness, for a Jam's keys.
+getrandom = "0.4"
+# Turns the keys a Jam agrees on into the ones it seals with.
+hkdf = "0.12"
 # Checks a proxy address as hyper-util will parse it.
 http = "1.5"
 # Already built for reqwest; streams upload bodies without enabling reqwest/stream.
 http-body = "1"
 # Already built for Slint; folds accents out of names animated artwork matches.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+# Already built for url; finds the unseen characters in names from a Jam.
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 log = "0.4.34"
 # Last.fm signs its API calls with MD5.
@@ -40,6 +50,8 @@ oxc_ast = "0.155"
 oxc_ast_visit = "0.155"
 oxc_parser = "0.155"
 oxc_span = "0.155"
+# Draws a Jam's invite as a QR code.
+qrcodegen = "1.8"
 raw-window-handle = "0.6.2"
 # YouTube's answers come gzip-compressed.
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "native-tls-alpn", "http2", "gzip", "socks", "system-proxy"] }
@@ -62,6 +74,8 @@ time = { version = "0.3.55", features = ["local-offset"] }
 tokio = { version = "1.54.0", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 # Already built for reqwest; async TLS for the Cast protocol.
 tokio-native-tls = "0.3"
+# Frames a Jam's WebSocket, on a connection reqwest opens.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 unsafe-libopus = "0.2.0"
 url = "2.5"
 # Win32_System_Registry is only there because SHELLEXECUTEINFOW carries an HKEY.
@@ -73,6 +87,8 @@ webview2-com = "0.39"
 windows-registry = "0.6"
 # Already built for Slint; COM/WinRT for file dialogs, SMTC, jump list, MF, taskbar buttons, toasts, and Japanese readings.
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation_Collections", "Globalization", "Media", "Storage_Streams", "UI_Notifications", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+# The keys a Jam's host and guests agree on, wiped from memory after.
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
 
 [profile.release]
 # Speed over size (about 56 MB against 38 MB at "z"): level 3 is what lets LTO vectorise.

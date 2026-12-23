@@ -474,7 +474,8 @@ impl App {
             // As after a drop, so with the internet gone too the song waits for it.
             playback.reopen_try(&id, position);
         }
-        if self.player.is_paused() {
+        // A guest's loads again paused, ready for the host to play on.
+        if self.player.is_paused() && !self.state.borrow().is_jam_guest() {
             self.stop();
         } else {
             self.start_current();

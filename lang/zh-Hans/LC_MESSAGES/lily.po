@@ -3999,3 +3999,48 @@ msgstr "请先退出当前的 Jam"
 
 msgid "Added by {}"
 msgstr "由{}添加"
+
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr "加入 Jam 前，请先停止投放或关闭“音乐回忆”"
+
+msgid "The Jam has ended"
+msgstr "Jam 已结束"
+
+msgid "The Jam timed out"
+msgstr "Jam 已超时"
+
+msgid "The host isn't accepting you into this Jam"
+msgstr "主持人未允许你加入此 Jam"
+
+msgid "This Jam is full"
+msgstr "此 Jam 已满员"
+
+msgid "Too many Jam requests"
+msgstr "Jam 请求过多"
+
+msgid "Update Lily to join this Jam"
+msgstr "请更新 Lily 以加入此 Jam"
+
+msgid "This Jam is unavailable"
+msgstr "此 Jam 暂不可用"
+
+msgid "The host declined this request"
+msgstr "主持人拒绝了此请求"
+
+msgid "Leave the Jam to play something else"
+msgstr "如要播放其他内容，请先退出 Jam"
+
+msgid "The host controls the queue"
+msgstr "队列由主持人管理"
+
+msgid "The host controls playback"
+msgstr "播放由主持人控制"
+
+msgid "The host has turned off song requests"
+msgstr "主持人已关闭点歌功能"
+
+msgid "You can queue up to 5 songs at a time"
+msgstr "一次最多可向队列添加 5 首歌曲"
+
+msgid "Only songs can be added to a Jam"
+msgstr "只能向 Jam 添加歌曲"

@@ -428,6 +428,7 @@ impl App {
             PowerTransition::EnterSaver => {
                 self.stop_motion();
                 self.forget_guess();
+                self.stop_jam_ahead();
                 self.cancel_prefetches(None);
                 self.state
                     .borrow_mut()
@@ -478,6 +479,7 @@ impl App {
                 self.navigate(Route::Downloads, true);
             }
             Command::Play(None) if !ui.get_has_track() => self.toast(tr!("Nothing is queued")),
+            Command::Play(None) if self.state.borrow().is_jam_guest() => self.set_paused(false),
             Command::Play(None) => {
                 if self.stopped() || self.is_paused() {
                     self.toggle_play();
@@ -519,6 +521,7 @@ impl App {
                 self.close_cast_picker();
                 self.navigate(route, true);
             }
+            Link::Jam(invite) => self.open_jam_invite(invite),
         }
     }
 
@@ -756,12 +759,12 @@ impl App {
         self.restore_visible_work();
     }
 
-    pub fn quit(&self) {
+    pub fn quit(self: &Rc<Self>) {
         self.quit_within(super::undo::WAIT);
     }
 
     /// Quits, giving edits on their way to YouTube up to `undo_wait`.
-    fn quit_within(&self, undo_wait: Duration) {
+    fn quit_within(self: &Rc<Self>, undo_wait: Duration) {
         if self.quit_done.replace(true) {
             return;
         }

@@ -167,7 +167,29 @@ pub(in crate::app) struct Scrobbler {
     love_rate_limited: bool,
 }
 
+/// The user's play as a friend's Jam takes over, to go on counting once they leave it.
+pub(in crate::app) struct HeldPlay {
+    playing: Option<(Play, u32)>,
+    now_playing: Option<Play>,
+}
+
 impl Scrobbler {
+    pub(in crate::app) fn set_aside_play(&mut self) -> HeldPlay {
+        let now_playing = self.now_playing_pending.take().map(|(_, play)| play);
+        self.cancel_now_playing();
+        HeldPlay {
+            playing: self.playing.take(),
+            now_playing,
+        }
+    }
+
+    /// Goes on with `held` as `generation`'s, dropping whatever counted meanwhile.
+    pub(in crate::app) fn restore_play(&mut self, held: HeldPlay, generation: u64) {
+        self.cancel_now_playing();
+        self.playing = held.playing;
+        self.now_playing_pending = held.now_playing.map(|play| (generation, play));
+    }
+
     pub(in crate::app) fn load() -> Self {
         Self {
             links: Service::ALL.map(Link::load),

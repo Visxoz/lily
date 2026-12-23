@@ -38,6 +38,7 @@ fn item(queue: &Queue<Track>, row: usize, selected: bool, art: Option<Image>) ->
         selected,
         local: track.is_local(),
         rating: track.rating.index(),
+        ..Default::default()
     })
 }
 
@@ -47,7 +48,14 @@ impl QueueModel {
             let app = app.upgrade()?;
             let state = app.state.try_borrow().ok()?;
             let selected = app.selection.try_borrow().ok()?.contains(row);
-            item(&state.queue, row, selected, art)
+            if state.is_jam_guest() {
+                return state.jam_row(row, selected, art);
+            }
+            let mut item = item(&state.queue, row, selected, art)?;
+            let (name, slot) = state.jam_credit(row);
+            item.added_by = s(name);
+            item.added_slot = slot.into();
+            Some(item)
         })
     }
 
@@ -66,7 +74,7 @@ impl QueueModel {
         self.notify.reset();
     }
 
-    pub(super) fn changed(&self, row: usize) {
+    pub(in crate::app) fn changed(&self, row: usize) {
         if row < self.len.get() {
             self.notify.row_changed(row);
         }

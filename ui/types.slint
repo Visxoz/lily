@@ -99,6 +99,9 @@ export struct QueueItem {
     local: bool,
     /// As its list rated it, like `TrackItem`'s.
     rating: int,
+    /// Who put it in a Jam's queue, empty outside one, and their `JamPerson.slot`.
+    added-by: string,
+    added-slot: int,
 }
 
 /// Whether Go to artist and Go to album lead anywhere for a song.
@@ -561,4 +564,94 @@ export global CastState {
     callback close-picker();
     callback pick-device(id: string);
     callback stop-casting();
+}
+
+/// How a Jam's connection stands.
+export enum JamStatus { connecting, waiting, connected, reconnecting, host-away }
+
+/// Someone in a Jam, or asking to join it.
+export struct JamPerson {
+    /// Their place in the Jam, which picks their colour; the host's is 0.
+    slot: int,
+    name: string,
+    /// This PC's own.
+    you: bool,
+}
+
+/// Listening together: everything `JamDialog`, the player bar and Up next show
+/// of a Jam. What follows `active` is only read while it's on.
+export global JamView {
+    in-out property <bool> open;
+    /// Opened through an invite link, which Rust keeps until `closed`.
+    in-out property <bool> invited;
+    /// That invite was accepted here, so the Jam that is on came from it.
+    in-out property <bool> submitted;
+    /// Lily was built with a relay to connect to.
+    in property <bool> available;
+    /// The name to join as, empty for "Guest".
+    in-out property <string> name;
+
+    in property <bool> active;
+    /// Asked to join, and the host hasn't let this PC in yet.
+    in property <bool> awaiting;
+    in property <JamStatus> status;
+    in property <bool> is-host;
+    in property <[JamPerson]> members;
+    /// Lost their connection, and may be back.
+    in property <[JamPerson]> away;
+    /// Waiting for the host, who alone is told of them.
+    in property <[JamPerson]> pending;
+    /// Bumped as `members` or `away` change, to ask `is-here` again.
+    in property <int> people-revision;
+    in property <bool> locked;
+    /// What guests may do, or this PC as one.
+    in property <bool> can-add;
+    in property <bool> can-control;
+    /// A guest's music is paused here alone.
+    in property <bool> paused-here;
+    /// The Jam's song can't play here.
+    in property <bool> sitting-out;
+    /// The Jam's song, its title empty when there is none.
+    in property <string> song-title;
+    in property <string> song-artist;
+    in property <image> song-art;
+    in property <bool> song-loading;
+    /// The invite as a QR code, a pixel a module with its white border, or
+    /// empty until there is an invite.
+    in property <image> invite-code;
+
+    /// In someone else's Jam, whose queue replaces this PC's.
+    out property <bool> guest: root.active && !root.awaiting && !root.is-host;
+    /// Skipping, seeking and picking songs work here.
+    out property <bool> may-control: !root.guest || (root.can-control && root.status == JamStatus.connected);
+    out property <bool> shareable: root.active && root.is-host && !root.locked && root.status == JamStatus.connected && root.invite-code.width > 0;
+
+    /// A typed name as it may stay: cut to length, or emptied if it's an invite.
+    callback clean-name(name: string) -> string;
+    /// Whether pasted text is an invite.
+    callback check-invite(link: string) -> bool;
+    callback start(name: string);
+    /// Joins through a pasted link, or the one that opened the dialog when empty.
+    callback join(name: string, link: string);
+    /// Leaves the Jam, ends it as its host, or takes back a request to join.
+    callback leave();
+    /// The dialog has closed, so its invite can be forgotten.
+    callback closed();
+    callback decide(slot: int, approve: bool);
+    callback remove(person: JamPerson);
+    callback set-locked(on: bool);
+    callback set-can-add(on: bool);
+    callback set-can-control(on: bool);
+    callback set-paused-here(on: bool);
+    callback copy-link();
+    /// The letter on someone's avatar.
+    pure callback initial(name: string) -> string;
+    /// Still a member or away under the same name; `revision` only reruns it.
+    pure callback is-here(person: JamPerson, revision: int) -> bool;
+
+    public function show(invited: bool) {
+        root.invited = invited;
+        root.submitted = false;
+        root.open = true;
+    }
 }

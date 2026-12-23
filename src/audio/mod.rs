@@ -311,6 +311,8 @@ enum Command {
     TrimIdle,
     /// Wakes the engine from a long wait to see `Shared::device_lost`.
     Wake,
+    /// Takes the device a song would open on now as the one to miss.
+    NoteDevice,
 }
 
 /// Empties a download slot and cancels what it held, once the slot's lock
@@ -446,6 +448,8 @@ struct Shared {
     /// Set by the device's error callback once its stream needs reopening.
     device_lost: AtomicBool,
     pause_on_unplug: AtomicBool,
+    /// Whether an unplug counts while nothing sounds too.
+    watch_device: AtomicBool,
     /// The volume and the loudness correction, as f32 bits.
     volume: AtomicU32,
     /// A `Normalise`, as its index.
@@ -481,6 +485,7 @@ impl Default for Shared {
             paused: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
             pause_on_unplug: AtomicBool::new(true),
+            watch_device: AtomicBool::new(false),
             volume: AtomicU32::new(1f32.to_bits()),
             normalise: AtomicU8::new(Normalise::Normal as u8),
             loudness_gain: AtomicU32::new(1f32.to_bits()),
@@ -751,6 +756,15 @@ impl Player {
 
     pub fn set_pause_on_unplug(&self, on: bool) {
         self.shared.pause_on_unplug.store(on, Ordering::Relaxed);
+    }
+
+    /// Reports an unplug even while paused or stopped, for when someone else may start the
+    /// sound. Asked again, only the device there by then counts.
+    pub fn watch_device(&self, on: bool) {
+        self.shared.watch_device.store(on, Ordering::Relaxed);
+        if on {
+            let _ = self.tx.send(Command::NoteDevice);
+        }
     }
 
     pub fn is_paused(&self) -> bool {

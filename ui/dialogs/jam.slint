@@ -1,0 +1,973 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Icons, Theme } from "../theme.slint";
+import { Api, JamPerson, JamStatus, JamView } from "../types.slint";
+import { Art, JamAvatar } from "../widgets/art.slint";
+import { Icon, IconButton, PillButton } from "../widgets/buttons.slint";
+import { Spinner } from "../widgets/spinner.slint";
+import { Toggle } from "../widgets/toggle.slint";
+import { Dialog, SectionHeading } from "dialog.slint";
+
+enum JamPage { setup, conflict, waiting, room, invite }
+
+/// What the room asks before doing it.
+enum JamQuestion { none, exit, lock, remove }
+
+component JamNote inherits Text {
+    wrap: word-wrap;
+    font-size: 13px;
+    color: Theme.text-secondary;
+}
+
+/// Names this PC, and takes an invite unless a link brought one.
+component JamSetup inherits VerticalLayout {
+    /// The dialog is on screen, as focus set before then doesn't take.
+    in property <bool> ready;
+    callback cancel();
+    // Kept here, so an invite goes with the dialog.
+    property <string> link;
+    property <bool> link-ok;
+    property <bool> joining: JamView.invited || root.link != "";
+    property <bool> can-go: JamView.available && (JamView.invited || root.link == "" || root.link-ok);
+
+    function submit() {
+        if !root.ready || !root.can-go {
+            return;
+        }
+        if root.joining {
+            JamView.submitted = true;
+            JamView.join(JamView.name, root.link);
+        } else {
+            JamView.start(JamView.name);
+        }
+    }
+
+    function take-focus() {
+        if root.ready {
+            name-field.focus();
+        }
+    }
+
+    init => { root.take-focus(); }
+    changed ready => { root.take-focus(); }
+    changed link => { root.link-ok = JamView.check-invite(root.link); }
+
+    spacing: 18px;
+    if !JamView.available: JamNote {
+        text: @tr("Jam is unavailable in this build.");
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: @tr("Your Jam name");
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+            accessible-role: none;
+        }
+
+        name-field := LineEdit {
+            text <=> JamView.name;
+            placeholder-text: @tr("Guest");
+            accessible-label: @tr("Your Jam name");
+            edited(text) => { JamView.name = JamView.clean-name(text); }
+            accepted => { root.submit(); }
+            // Tab stays between the two fields, not on to what's behind.
+            key-pressed(ev) => {
+                if ev.text == Key.Backtab || (ev.text == Key.Tab && (ev.modifiers.shift || JamView.invited)) {
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+
+    if !JamView.invited: VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            link-field := LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.link;
+                input-type: InputType.password;
+                placeholder-text: @tr("Paste an invite link");
+                accessible-label: @tr("Paste an invite link");
+                accepted => { root.submit(); }
+                key-pressed(ev) => {
+                    if ev.text == Key.Tab && !ev.modifiers.shift {
+                        name-field.focus();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Paste");
+                small: true;
+                clicked => {
+                    root.link = "";
+                    link-field.focus();
+                    link-field.paste();
+                    // A failed paste mustn't leave Start or an earlier invite ready.
+                    if root.link == "" {
+                        root.link = "…";
+                        link-field.select-all();
+                    }
+                }
+            }
+        }
+
+        JamNote {
+            text: @tr("Paste the full link here to avoid opening a website or another app.");
+        }
+    }
+
+    JamNote {
+        text: @tr("The relay sees your IP address. Your name and songs are encrypted. Each device streams its own music.");
+    }
+
+    JamNote {
+        text: @tr("Nearby devices may echo. A paused Jam can disconnect when your PC sleeps.");
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: 12px;
+        PillButton {
+            text: @tr("Cancel");
+            clicked => { root.cancel(); }
+        }
+
+        PillButton {
+            text: root.joining ? @tr("Join Jam") : @tr("Start a Jam");
+            primary: true;
+            enabled: root.can-go;
+            clicked => { root.submit(); }
+        }
+    }
+}
+
+/// Until the host answers. Nothing moves, as that can take long.
+component JamWaiting inherits VerticalLayout {
+    in property <string> status-text;
+    callback cancel();
+    property <string> name: JamView.name != "" ? JamView.name : @tr("Guest");
+    spacing: 18px;
+    Rectangle {
+        height: 136px;
+        for ring in [136px, 100px]: Rectangle {
+            width: ring;
+            height: ring;
+            border-radius: ring / 2;
+            border-width: 1px;
+            border-color: Theme.accent.with-alpha(0.2);
+        }
+
+        Rectangle {
+            width: 64px;
+            height: 64px;
+            border-radius: 32px;
+            background: Theme.accent.with-alpha(0.14);
+            Icon {
+                path: Icons.group;
+                size: 32px;
+                color: Theme.accent;
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: root.status-text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            font-size: 20px;
+            font-weight: 700;
+            font-family: Theme.display-font;
+            color: Theme.text;
+        }
+
+        JamNote {
+            text: @tr("Your music won’t change until the host lets you in.");
+            horizontal-alignment: center;
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        spacing: 8px;
+        JamAvatar {
+            name: root.name;
+            slot: 1;
+            size: 28px;
+        }
+
+        Text {
+            text: @tr("Joining as");
+            color: Theme.text-secondary;
+        }
+
+        Text {
+            text: root.name;
+            overflow: elide;
+            font-weight: 600;
+            color: Theme.text;
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        PillButton {
+            text: @tr("Cancel request");
+            clicked => { root.cancel(); }
+        }
+    }
+}
+
+/// What the Jam plays, opening its queue.
+component JamSong inherits Rectangle {
+    callback clicked();
+    property <bool> has-song: JamView.song-title != "";
+    property <string> state: JamView.paused-here ? @tr("Paused on this PC")
+        : JamView.sitting-out ? @tr("Not available")
+        : JamView.song-loading ? @tr("Loading")
+        : Api.is-playing ? @tr("Now Playing") : @tr("Paused");
+    height: root.has-song ? 80px : 48px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.ink.with-alpha(0.12) : Theme.hover;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.has-song ? "\{root.state}: \{JamView.song-title}, \{JamView.song-artist}" : @tr("Queue");
+        accessible-description: @tr("Up next");
+        accessible-action-default => { root.clicked(); }
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 16px;
+        spacing: 14px;
+        cross-axis-alignment: center;
+        if root.has-song: Art {
+            width: 56px;
+            height: 56px;
+            source: JamView.song-art;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+            if root.has-song: HorizontalLayout {
+                spacing: 5px;
+                if Api.is-playing && !JamView.song-loading: Icon {
+                    y: (parent.height - self.height) / 2;
+                    path: Icons.chart;
+                    size: 14px;
+                    color: Theme.accent;
+                }
+
+                Text {
+                    text: root.state;
+                    overflow: elide;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.accent;
+                    accessible-role: none;
+                }
+            }
+
+            Text {
+                text: root.has-song ? JamView.song-title : @tr("Queue");
+                overflow: elide;
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.text;
+                accessible-role: none;
+            }
+
+            if root.has-song: Text {
+                text: JamView.song-artist;
+                overflow: elide;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                accessible-role: none;
+            }
+        }
+
+        Icon {
+            path: Icons.queue;
+            size: 20px;
+            color: Theme.text-secondary;
+        }
+    }
+}
+
+/// Someone asking to join.
+component JamRequest inherits Rectangle {
+    in property <JamPerson> person;
+    in property <bool> connected;
+    height: 56px;
+    border-radius: 10px;
+    background: Theme.hover;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+        JamAvatar {
+            name: root.person.name;
+            slot: root.person.slot;
+            size: 36px;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.person.name;
+            overflow: elide;
+            font-weight: 600;
+            color: Theme.text;
+        }
+
+        PillButton {
+            text: @tr("Deny");
+            small: true;
+            enabled: root.connected;
+            accessible-description: root.person.name;
+            clicked => { JamView.decide(root.person.slot, false); }
+        }
+
+        PillButton {
+            text: @tr("Approve");
+            primary: true;
+            small: true;
+            enabled: root.connected && !JamView.locked;
+            accessible-description: root.person.name;
+            clicked => { JamView.decide(root.person.slot, true); }
+        }
+    }
+}
+
+/// Someone listening, whom the host can take out.
+component JamPersonRow inherits Rectangle {
+    in property <JamPerson> person;
+    in property <bool> away;
+    in property <bool> connected;
+    callback remove();
+    height: 52px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+        JamAvatar {
+            name: root.person.name;
+            slot: root.person.slot;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                Text {
+                    text: root.person.name;
+                    overflow: elide;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+
+                if root.person.you: Text {
+                    text: @tr("(you)");
+                    color: Theme.text-secondary;
+                }
+            }
+
+            if root.away: Text {
+                text: @tr("Reconnecting…");
+                overflow: elide;
+                font-size: 12px;
+                color: Theme.text-secondary;
+            }
+        }
+
+        if root.person.slot == 0: Icon {
+            path: Icons.crown;
+            size: 16px;
+            color: Theme.accent;
+        }
+
+        if root.person.slot == 0: Text {
+            text: @tr("Host");
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.accent;
+        }
+
+        if root.person.slot != 0 && JamView.is-host: IconButton {
+            icon: Icons.close;
+            icon-size: 16px;
+            enabled: root.connected;
+            accessible-label: @tr("Remove {}", root.person.name);
+            clicked => { root.remove(); }
+        }
+    }
+}
+
+component JamRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> clickable;
+    callback clicked();
+    height: 44px;
+    border-radius: 8px;
+    background: touch.has-hover && root.clickable ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+        Icon {
+            path: root.icon;
+            size: 20px;
+            color: Theme.text-secondary;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.label;
+            overflow: elide;
+            color: Theme.text;
+            accessible-role: none;
+        }
+
+        @children
+    }
+
+    touch := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// The row over its switch takes the click, so the switch only ever shows what Rust says.
+component JamSwitch inherits JamRow {
+    in property <bool> checked;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-enabled: root.clickable;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.clickable { root.clicked(); } }
+    Toggle {
+        checked: root.checked;
+        enabled: root.clickable;
+    }
+}
+
+/// What the host lets this PC do.
+component JamPermission inherits JamRow {
+    in property <bool> allowed;
+    property <string> value: root.allowed ? @tr("Allowed") : @tr("Host only");
+    accessible-role: text;
+    accessible-label: "\{root.label}: \{root.value}";
+    Text {
+        text: root.value;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.allowed ? Theme.accent : Theme.text-secondary;
+        accessible-role: none;
+    }
+}
+
+/// Asks in place of the room's buttons, so what it's about stays in view.
+component JamAsk inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <string> action;
+    in property <bool> enabled;
+    callback cancel();
+    callback confirm();
+    border-radius: 10px;
+    background: Theme.hover;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: root.title;
+                wrap: word-wrap;
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+
+            JamNote {
+                text: root.note;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 12px;
+            PillButton {
+                text: @tr("Cancel");
+                small: true;
+                clicked => { root.cancel(); }
+            }
+
+            PillButton {
+                text: root.action;
+                primary: true;
+                small: true;
+                enabled: root.enabled;
+                clicked => { root.confirm(); }
+            }
+        }
+    }
+}
+
+component JamRoom inherits VerticalLayout {
+    in property <string> status-text;
+    /// The window's, which the room scrolls to fit.
+    in property <length> window-height;
+    in property <bool> has-queue;
+    in-out property <JamQuestion> asked;
+    /// Whom `JamQuestion.remove` is about.
+    in-out property <JamPerson> asked-person;
+    in property <bool> can-confirm;
+    callback open-queue();
+    callback exit();
+    callback confirm();
+    callback invite();
+    property <bool> connected: JamView.status == JamStatus.connected;
+
+    function ask-remove(person: JamPerson) {
+        root.asked-person = person;
+        root.asked = JamQuestion.remove;
+    }
+
+    spacing: 18px;
+    box := Rectangle {
+        height: min(content.preferred-height, max(160px, root.window-height - 270px));
+        ScrollView {
+            width: box.width + 14px;
+            height: box.height;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                width: box.width;
+                spacing: 10px;
+                alignment: start;
+                if !root.connected: HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+                    // The host can be away for long, so nothing turns then.
+                    if JamView.status != JamStatus.host-away: Spinner {
+                        size: 16px;
+                        color: Theme.text-secondary;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.status-text;
+                        overflow: elide;
+                        color: Theme.text;
+                    }
+                }
+
+                if JamView.song-title != "" || root.has-queue: JamSong {
+                    clicked => { root.open-queue(); }
+                }
+
+                if JamView.sitting-out: JamNote {
+                    text: @tr("This song can’t play here. Waiting for the next one.");
+                }
+
+                if JamView.is-host && JamView.pending.length > 0: VerticalLayout {
+                    spacing: 10px;
+                    SectionHeading {
+                        title: JamView.pending.length == 1 ? @tr("Join request") : @tr("Join requests");
+                    }
+
+                    JamNote {
+                        text: @tr("Names aren’t verified. Only approve people you recognise.");
+                    }
+
+                    for person in JamView.pending: JamRequest {
+                        person: person;
+                        connected: root.connected;
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        PillButton {
+                            text: @tr("Deny all and lock Jam");
+                            small: true;
+                            enabled: root.connected;
+                            clicked => { root.asked = JamQuestion.lock; }
+                        }
+                    }
+                }
+
+                if JamView.members.length > 0 || JamView.away.length > 0: VerticalLayout {
+                    SectionHeading {
+                        title: @tr("Listening together") + "  •  " + JamView.members.length;
+                    }
+
+                    for person in JamView.members: JamPersonRow {
+                        person: person;
+                        connected: root.connected;
+                        remove => { root.ask-remove(person); }
+                    }
+
+                    for person in JamView.away: JamPersonRow {
+                        person: person;
+                        away: true;
+                        connected: root.connected;
+                        remove => { root.ask-remove(person); }
+                    }
+                }
+
+                if JamView.is-host && JamView.invite-code.width > 0: VerticalLayout {
+                    SectionHeading {
+                        title: @tr("Jam controls");
+                    }
+
+                    JamSwitch {
+                        icon: Icons.lock;
+                        label: @tr("Lock Jam");
+                        checked: JamView.locked;
+                        clickable: root.connected;
+                        clicked => {
+                            if !JamView.locked && JamView.pending.length > 0 {
+                                root.asked = JamQuestion.lock;
+                            } else {
+                                JamView.set-locked(!JamView.locked);
+                            }
+                        }
+                    }
+
+                    JamSwitch {
+                        icon: Icons.add-to-queue;
+                        label: @tr("Guests can add songs");
+                        checked: JamView.can-add;
+                        clickable: root.connected;
+                        clicked => { JamView.set-can-add(!JamView.can-add); }
+                    }
+
+                    JamSwitch {
+                        icon: Icons.tune;
+                        label: @tr("Guests can control playback");
+                        checked: JamView.can-control;
+                        clickable: root.connected;
+                        clicked => { JamView.set-can-control(!JamView.can-control); }
+                    }
+                }
+
+                if !JamView.is-host && JamView.members.length > 0: VerticalLayout {
+                    SectionHeading {
+                        title: @tr("Your permissions");
+                    }
+
+                    JamPermission {
+                        icon: Icons.add-to-queue;
+                        label: @tr("Add songs");
+                        allowed: JamView.can-add;
+                    }
+
+                    JamPermission {
+                        icon: Icons.tune;
+                        label: @tr("Control playback");
+                        allowed: JamView.can-control;
+                    }
+                }
+            }
+        }
+    }
+
+    if root.asked != JamQuestion.none: JamAsk {
+        title: root.asked == JamQuestion.lock ? @tr("Lock this Jam?")
+            : root.asked == JamQuestion.remove ? @tr("Remove {} from the Jam?", root.asked-person.name)
+            : JamView.is-host ? @tr("End this Jam?") : @tr("Leave this Jam?");
+        note: root.asked == JamQuestion.lock ? @tr("Everyone waiting is turned away.\nNobody new can join.")
+            : root.asked == JamQuestion.remove ? @tr("Their music stops.\nThey’ll need your approval to come back.")
+            : JamView.is-host ? @tr("Everyone else’s music stops.\nYours won’t change.")
+            : @tr("The music stops here.\nEveryone else keeps listening.");
+        action: root.asked == JamQuestion.lock ? @tr("Lock Jam")
+            : root.asked == JamQuestion.remove ? @tr("Remove")
+            : JamView.is-host ? @tr("End Jam") : @tr("Leave Jam");
+        enabled: root.can-confirm;
+        cancel => { root.asked = JamQuestion.none; }
+        confirm => { root.confirm(); }
+    }
+
+    if root.asked == JamQuestion.none: HorizontalLayout {
+        spacing: 12px;
+        PillButton {
+            text: JamView.is-host ? @tr("End Jam") : @tr("Leave Jam");
+            clicked => { root.exit(); }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        if JamView.shareable || (JamView.is-host && JamView.locked): PillButton {
+            text: JamView.locked ? @tr("Locked") : @tr("Invite");
+            primary: true;
+            enabled: JamView.shareable;
+            clicked => { root.invite(); }
+        }
+
+        if !JamView.is-host && JamView.members.length > 0: PillButton {
+            text: JamView.paused-here ? @tr("Resume on this PC") : @tr("Pause on this PC");
+            primary: true;
+            enabled: root.connected || !JamView.paused-here;
+            clicked => { JamView.set-paused-here(!JamView.paused-here); }
+        }
+    }
+}
+
+component JamInvite inherits VerticalLayout {
+    callback back();
+    spacing: 18px;
+    Rectangle {
+        height: 240px;
+        Image {
+            // Whole screen pixels for each module, so all are one size and crisp.
+            property <length> module: floor(240px / 1phx / max(1, JamView.invite-code.width)) * 1phx;
+            width: self.module * JamView.invite-code.width;
+            height: self.width;
+            source: JamView.invite-code;
+            image-rendering: pixelated;
+            accessible-role: none;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        PillButton {
+            text: @tr("Back");
+            clicked => { root.back(); }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        PillButton {
+            text: @tr("Copy link");
+            primary: true;
+            clicked => { JamView.copy-link(); }
+        }
+    }
+}
+
+/// Starts or joins a Jam, and shows the one that's on.
+export component JamDialog inherits Dialog {
+    /// Up next has songs, which the room offers to open.
+    in property <bool> has-queue;
+    callback open-queue();
+
+    property <bool> dialog-open: JamView.open;
+    property <bool> ready;
+    property <bool> inviting;
+    property <JamQuestion> asked;
+    property <JamPerson> asked-person;
+    property <JamPage> wanted: !JamView.active ? JamPage.setup
+        : JamView.invited && !JamView.submitted ? JamPage.conflict
+        : JamView.awaiting ? JamPage.waiting
+        : root.inviting && JamView.shareable ? JamPage.invite
+        : JamPage.room;
+    /// `wanted`, held as it was while the dialog fades out.
+    property <JamPage> page;
+    property <string> status-text: JamView.status == JamStatus.connecting ? @tr("Connecting…")
+        : JamView.status == JamStatus.waiting ? @tr("Waiting for approval")
+        : JamView.status == JamStatus.reconnecting ? @tr("Reconnecting…")
+        : JamView.status == JamStatus.host-away ? @tr("Waiting for the host")
+        : @tr("Listening together");
+    /// Whoever was to be removed has left.
+    property <bool> gone: root.asked == JamQuestion.remove && !JamView.is-here(root.asked-person, JamView.people-revision);
+    property <bool> can-confirm: root.asked == JamQuestion.exit || JamView.status == JamStatus.connected;
+    property <bool> shareable: JamView.shareable;
+    property <int> requests: JamView.pending.length;
+    property <int> seen-requests;
+
+    function dismiss() {
+        JamView.open = false;
+    }
+
+    // Closed first, so a second click while it fades does nothing.
+    function leave() {
+        if JamView.open {
+            JamView.open = false;
+            JamView.leave();
+        }
+    }
+
+    function confirm() {
+        if !root.can-confirm {
+            return;
+        }
+        let question = root.asked;
+        root.asked = JamQuestion.none;
+        if question == JamQuestion.exit {
+            root.leave();
+        } else if question == JamQuestion.lock {
+            JamView.set-locked(true);
+        } else if question == JamQuestion.remove {
+            JamView.remove(root.asked-person);
+        }
+    }
+
+    init => { root.page = root.wanted; }
+    changed wanted => {
+        if JamView.open {
+            root.page = root.wanted;
+        }
+    }
+    changed page => {
+        if root.page != JamPage.room && root.page != JamPage.invite {
+            root.asked = JamQuestion.none;
+            root.inviting = false;
+        }
+        // The setup's name field takes it there.
+        if root.ready && root.page != JamPage.setup {
+            scope.focus();
+        }
+    }
+    changed dialog-open => {
+        if !root.dialog-open {
+            root.ready = false;
+            JamView.closed();
+        }
+    }
+    changed gone => {
+        if root.gone {
+            root.asked = JamQuestion.none;
+        }
+    }
+    changed shareable => { root.inviting = false; }
+    // Someone new asking to join is shown over the invite.
+    changed requests => {
+        if root.requests > root.seen-requests {
+            root.inviting = false;
+        }
+        root.seen-requests = root.requests;
+    }
+
+    title: root.page == JamPage.invite ? @tr("Invite")
+        : root.page != JamPage.setup ? @tr("Jam")
+        : JamView.invited ? @tr("Join Jam") : @tr("Listen together");
+    dialog-width: 480px;
+    open: JamView.open;
+    close => { root.dismiss(); }
+    // Opened again while still fading out, the dialog is kept, not made afresh.
+    opened => {
+        root.asked = JamQuestion.none;
+        root.inviting = false;
+        root.seen-requests = root.requests;
+        root.page = root.wanted;
+        root.ready = true;
+        if root.page != JamPage.setup {
+            scope.focus();
+        }
+    }
+
+    scope := FocusScope {
+        height: content.preferred-height;
+        key-pressed(ev) => {
+            if !JamView.open {
+                return reject;
+            }
+            if ev.text == Key.Escape {
+                if root.asked != JamQuestion.none {
+                    root.asked = JamQuestion.none;
+                } else if root.page == JamPage.invite {
+                    root.inviting = false;
+                } else {
+                    root.dismiss();
+                }
+                return accept;
+            }
+            if ev.text == Key.Return && !ev.repeat && root.asked != JamQuestion.none {
+                root.confirm();
+                return accept;
+            }
+            // Only the setup has fields; elsewhere Tab would reach what's behind.
+            if (ev.text == Key.Tab || ev.text == Key.Backtab) && root.page != JamPage.setup {
+                return accept;
+            }
+            reject
+        }
+
+        content := VerticalLayout {
+            if root.page == JamPage.setup: JamSetup {
+                ready: root.ready;
+                cancel => { root.dismiss(); }
+            }
+
+            if root.page == JamPage.conflict: VerticalLayout {
+                spacing: 18px;
+                Text {
+                    text: @tr("Leave your current Jam first");
+                    wrap: word-wrap;
+                    color: Theme.text;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    PillButton {
+                        text: @tr("Close");
+                        clicked => { root.dismiss(); }
+                    }
+                }
+            }
+
+            if root.page == JamPage.waiting: JamWaiting {
+                status-text: root.status-text;
+                cancel => { root.leave(); }
+            }
+
+            if root.page == JamPage.room: JamRoom {
+                status-text: root.status-text;
+                window-height: root.height;
+                has-queue: root.has-queue;
+                asked <=> root.asked;
+                asked-person <=> root.asked-person;
+                can-confirm: root.can-confirm;
+                open-queue => { root.open-queue(); }
+                exit => {
+                    // Nobody to warn when the host is alone.
+                    if JamView.is-host && JamView.members.length < 2 && JamView.away.length == 0 && JamView.pending.length == 0 {
+                        root.leave();
+                    } else {
+                        root.asked = JamQuestion.exit;
+                    }
+                }
+                confirm => { root.confirm(); }
+                invite => { root.inviting = true; }
+            }
+
+            if root.page == JamPage.invite: JamInvite {
+                back => { root.inviting = false; }
+            }
+        }
+    }
+}

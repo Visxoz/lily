@@ -3999,3 +3999,48 @@ msgstr "先に現在のJamから退出してください"
 
 msgid "Added by {}"
 msgstr "{}さんが追加"
+
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr "Jamに参加するには、キャストを停止するかReplayを閉じてください"
+
+msgid "The Jam has ended"
+msgstr "Jamが終了しました"
+
+msgid "The Jam timed out"
+msgstr "Jamがタイムアウトしました"
+
+msgid "The host isn't accepting you into this Jam"
+msgstr "ホストがこのJamへの参加を許可していません"
+
+msgid "This Jam is full"
+msgstr "このJamは満員です"
+
+msgid "Too many Jam requests"
+msgstr "Jamへのリクエストが多すぎます"
+
+msgid "Update Lily to join this Jam"
+msgstr "このJamに参加するにはLilyをアップデートしてください"
+
+msgid "This Jam is unavailable"
+msgstr "このJamは利用できません"
+
+msgid "The host declined this request"
+msgstr "リクエストはホストに拒否されました"
+
+msgid "Leave the Jam to play something else"
+msgstr "ほかの曲を聴くにはJamから退出してください"
+
+msgid "The host controls the queue"
+msgstr "キューはホストが管理します"
+
+msgid "The host controls playback"
+msgstr "再生はホストが操作します"
+
+msgid "The host has turned off song requests"
+msgstr "ホストが曲のリクエストをオフにしています"
+
+msgid "You can queue up to 5 songs at a time"
+msgstr "一度にキューに追加できるのは5曲までです"
+
+msgid "Only songs can be added to a Jam"
+msgstr "Jamに追加できるのは楽曲のみです"

@@ -618,7 +618,19 @@ impl App {
         generation
     }
 
+    /// Says why nothing casts in a Jam, whose songs play on each PC at the same second.
+    fn refuses_cast(self: &Rc<Self>) -> bool {
+        let jam = self.state.borrow().jam.is_some();
+        if jam {
+            self.toast(tr!("Leave your current Jam first"));
+        }
+        jam
+    }
+
     pub(in crate::app) fn start_casting(self: &Rc<Self>, device: CastDevice) {
+        if self.refuses_cast() {
+            return;
+        }
         self.end_story_soundtrack(false);
         // switching receivers hands back paused, so carry the playing state across
         let was_playing = self.is_casting() && !self.is_paused();
@@ -1920,6 +1932,9 @@ impl App {
     }
 
     pub(in crate::app) fn open_cast_picker(self: &Rc<Self>) {
+        if self.refuses_cast() {
+            return;
+        }
         if let Some(old) = self.cast_browse.take() {
             old.abort();
         }

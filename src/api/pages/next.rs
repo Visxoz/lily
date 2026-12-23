@@ -1,6 +1,8 @@
 //! What the player asks for: radios, a song's details and lyrics, and search
 //! suggestions.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json, value::RawValue};
 
@@ -89,8 +91,31 @@ pub(super) async fn album_of(q: &Query, id: &str) -> Result<String> {
 
 fn queued_album(json: &str) -> Option<String> {
     let queued: Queued = serde_json::from_str(json).ok()?;
-    let song = queued.queue_datas.into_iter().next()?.content.song()?;
+    let song = queued.songs().next()?;
     song.long_byline_text.album().map(|(id, _)| id)
+}
+
+/// Songs known by ID alone, as YouTube describes them; those it doesn't know
+/// or can't make a radio of are left out.
+pub(super) async fn songs_by_id(q: &Query, ids: &[&str]) -> Result<Vec<Track>> {
+    for id in ids {
+        video_id(id)?;
+    }
+    let q = q.pinned().without_visitor().field_mask(masks::QUEUED_SONGS);
+    let lang = q.hl();
+    let body = json!({ "videoIds": ids });
+    let json = q.post("music/get_queue", body).await.map_err(err)?;
+    queued_songs(&json, ids, &lang)
+}
+
+/// Each song asked for once, whatever else the answer holds.
+fn queued_songs(json: &str, ids: &[&str], language: &str) -> Result<Vec<Track>> {
+    let queued: Queued = serde_json::from_str(json).map_err(err)?;
+    let mut wanted: HashSet<&str> = ids.iter().copied().collect();
+    let tracks = (queued.songs().take(ids.len()))
+        .filter_map(|song| song.track_in(language))
+        .filter(|track| track.seeds_radio() && wanted.remove(track.id.as_str()));
+    Ok(tracks.collect())
 }
 
 /// The Lyrics and Related tabs' browse IDs, each `None` when greyed out or missing.
@@ -205,7 +230,13 @@ struct QueueContent {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Queued {
-    queue_datas: Vec<QueuedSong>,
+    queue_datas: Vec<Box<RawValue>>,
+}
+
+impl Queued {
+    fn songs(&self) -> impl Iterator<Item = PanelVideo> + '_ {
+        each::<QueuedSong>(&self.queue_datas).filter_map(|row| row.content.song())
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -543,6 +574,34 @@ mod tests {
         let video = item("y6120QOlsfU", VIDEO, VIDEO_BYLINE);
         assert_eq!(queued_album(&queued(&video)), None);
         assert_eq!(queued_album(r#"{"queueDatas":[]}"#), None);
+    }
+
+    #[test]
+    fn reads_only_the_songs_asked_for_by_id() {
+        let row = |content: &str| format!(r#"{{"content":{content}}}"#);
+        let song = row(&item("yjDMUQPpJk4", SONG, SONG_BYLINE));
+        let wrapped = row(&format!(
+            r#"{{"playlistPanelVideoWrapperRenderer":{{"primaryRenderer":{}}}}}"#,
+            item("y6120QOlsfU", VIDEO, VIDEO_BYLINE)
+        ));
+        let other = row(&item("TjsfgUkT0eg", SONG, SONG_BYLINE));
+        let episode = row(&item("episode0001", EPISODE, EPISODE_BYLINE));
+        let json = format!(
+            r#"{{"queueDatas":[{}]}}"#,
+            [&song, &song, "7", &other, &episode, &wrapped].join(",")
+        );
+        let ids = [
+            "yjDMUQPpJk4",
+            "y6120QOlsfU",
+            "episode0001",
+            "missing0001",
+            "missing0002",
+        ];
+        let tracks = queued_songs(&json, &ids, "en").unwrap();
+        let found: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(found, ["yjDMUQPpJk4", "y6120QOlsfU"]);
+        assert!(!tracks[0].video && tracks[1].video);
+        assert!(queued_songs("[", &ids, "en").is_err());
     }
 
     #[test]

@@ -495,7 +495,7 @@ impl App {
 
     /// Play next or Add to queue, leaving out songs already waiting when the setting asks.
     fn enqueue_tracks(self: &Rc<Self>, tracks: Vec<Track>, next: bool) {
-        if tracks.is_empty() {
+        if tracks.is_empty() || self.request_jam_songs(&tracks, next) {
             return;
         }
         if self.is_playing_story_soundtrack() {
@@ -530,6 +530,7 @@ impl App {
             };
             if let Some(first_id) = first_id {
                 state.playback.chosen(&first_id);
+                state.resume_jam_sound();
             }
             (empty, range, removed, first_title)
         };
@@ -656,6 +657,9 @@ impl App {
             Radio(Track),
         }
 
+        if self.refuses_new_queue() {
+            return;
+        }
         let id = row_track(&self.state.borrow(), section, index).map(|t| t.id.clone());
         if let Some(id) = id {
             self.keep_search_play(&id);
@@ -755,6 +759,9 @@ impl App {
             self.play_queue(vec![track], Some(0));
             return;
         }
+        if self.refuses_new_queue() {
+            return;
+        }
         self.cancel_story_soundtrack();
         let seed = track.id.clone();
         let (queue_generation, radio_generation) = {
@@ -815,6 +822,9 @@ impl App {
     /// A song known by its video ID alone, as a launch names it, with its
     /// radio after.
     pub(in crate::app) fn play_song(self: &Rc<Self>, id: String, start: u32) {
+        if self.refuses_new_queue() {
+            return;
+        }
         // Bound first, as an `if let` scrutinee's borrow would outlive into the body.
         let downloaded = self.state.borrow().downloads.track(&id);
         if let Some(track) = downloaded {
@@ -866,7 +876,8 @@ impl App {
         let state = self.state.borrow();
         state.filter_queue_tracks(&mut tracks, None);
         if unqueued {
-            let queued: HashSet<&str> = state.queue.items().map(|t| t.id.as_str()).collect();
+            let queue = state.own_queue();
+            let queued: HashSet<&str> = queue.items().map(|t| t.id.as_str()).collect();
             tracks.retain(|t| !queued.contains(t.id.as_str()));
         }
         radio_tracks(tracks, &state.played, &state.settings)
@@ -882,12 +893,15 @@ impl App {
         if tracks.is_empty() {
             return;
         }
-        // Replay's soundtrack holds the active queue, so playlist continuations join the stashed one.
-        if self.is_playing_story_soundtrack() {
-            self.append_to_saved_soundtrack_queue(tracks);
-            return;
+        let borrowed = {
+            let mut state = self.state.borrow_mut();
+            state.own_queue_mut().extend(tracks);
+            state.borrows_queue()
+        };
+        // Replay's soundtrack or a friend's Jam plays, so the user's queue shows later.
+        if borrowed {
+            return self.persist_soon();
         }
-        self.state.borrow_mut().queue.extend(tracks);
         self.refresh_queue();
         // Shuffled in, one may now be next.
         self.drop_stale_next();
@@ -901,6 +915,9 @@ impl App {
             self.toast(tr!("Nothing to play here"));
             return;
         }
+        if self.refuses_new_queue() {
+            return;
+        }
         // Saving the settings writes to disk, so only for a change.
         if shuffle && !self.state.borrow().settings.shuffle {
             self.update_settings(|s| s.set_shuffle(true));
@@ -911,6 +928,9 @@ impl App {
     /// `None` starts randomly if shuffling, else at the first; `start` plays even if blocked
     /// or explicit, the rest drop blocked and skipped ones. False when nothing started.
     fn play_queue(self: &Rc<Self>, mut tracks: Vec<Track>, start: Option<usize>) -> bool {
+        if self.refuses_new_queue() {
+            return false;
+        }
         let all_artist = {
             let state = self.state.borrow();
             tracks.iter().all(|t| state.settings.blocked_artists.has(t))
@@ -947,6 +967,9 @@ impl App {
     }
 
     fn play_radio(self: &Rc<Self>, radio_id: String) {
+        if self.refuses_new_queue() {
+            return;
+        }
         let queue_generation = self.state.borrow().queue_generation;
         let api = self.api.clone();
         self.spawn(
@@ -1092,6 +1115,9 @@ impl App {
                 led_by,
             )
         };
+        if matches!(action, "play" | "shuffle") && self.refuses_new_queue() {
+            return;
+        }
         match action {
             // Played from what has loaded, with the rest queued as it arrives.
             "play" | "shuffle" if unloaded || led_by.is_some() => {
@@ -1458,6 +1484,9 @@ impl App {
 
     pub(in crate::app) fn play_song_card(self: &Rc<Self>, id: &str) {
         if let Some(track) = self.song_card(id) {
+            if self.refuses_new_queue() {
+                return;
+            }
             self.keep_search_play(id);
             self.play_with_radio(track);
         }
@@ -1486,6 +1515,7 @@ impl App {
             CardKind::Playlist if radio => return self.play_radio(format!("RDAMPL{id}")),
             // A show starts no radio.
             CardKind::Podcast if radio => return,
+            _ if self.refuses_new_queue() => return,
             _ => {}
         }
         // A queue chosen while it loads stands.
@@ -1609,6 +1639,9 @@ impl App {
     /// Plays an album or playlist page's tracks, or its first one's radio, at
     /// once, and queues the rest of a long playlist as it arrives.
     fn play_page(self: &Rc<Self>, route: Route, page: Rc<Page>, radio: bool) {
+        if self.refuses_new_queue() {
+            return;
+        }
         let more = page.more.is_some() && !radio;
         let mut tracks = match page.sections.first() {
             Some(Section::Tracks { tracks, .. }) => tracks.clone(),

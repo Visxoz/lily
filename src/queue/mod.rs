@@ -52,6 +52,14 @@ pub trait Identity {
     fn id(&self) -> Self::Id<'_>;
 }
 
+/// Who put an entry in from a Jam: the Jam, by a number of its own, and the
+/// guest's slot in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    pub room: u32,
+    pub slot: u8,
+}
+
 #[derive(Debug, Clone)]
 struct Entry<T> {
     uid: u64,
@@ -60,6 +68,8 @@ struct Entry<T> {
     recommended: bool,
     /// Put in with Play next or Add to queue, so it outlives a new list.
     queued: bool,
+    /// Asked for by a Jam's guest rather than the user.
+    origin: Option<Origin>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +131,7 @@ impl<T: Clone + Spread> Queue<T> {
             item,
             recommended: false,
             queued: false,
+            origin: None,
         }
     }
 
@@ -227,6 +238,10 @@ impl<T: Clone + Spread> Queue<T> {
         self.entries.get(index).is_some_and(|e| e.queued)
     }
 
+    pub fn origin(&self, index: usize) -> Option<Origin> {
+        self.entries.get(index).and_then(|e| e.origin)
+    }
+
     #[cfg(test)]
     pub fn queued(&self) -> impl Iterator<Item = usize> {
         self.entries
@@ -244,7 +259,7 @@ impl<T: Clone + Spread> Queue<T> {
         self.next_index(true).map(|i| &self.entries[i].item)
     }
 
-    fn next_index(&self, user: bool) -> Option<usize> {
+    pub fn next_index(&self, user: bool) -> Option<usize> {
         let current = self.current?;
         if self.repeat == Repeat::One && !user {
             return Some(current);

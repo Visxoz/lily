@@ -5,7 +5,7 @@ use slint::ComponentHandle;
 use super::{App, library::replay::this_month};
 use crate::{
     AboutTextState, Api as ApiGlobal, AppWindow, CastState, CommandPalette, ConfirmDedupState,
-    CreditsDialogState, FolderDialogState, HistoryImport, LocalMatchState, LocalePicker,
+    CreditsDialogState, FolderDialogState, HistoryImport, JamView, LocalMatchState, LocalePicker,
     LosslessState, LyricShare, LyricsExtras, LyricsSearchState, PageFind, PageSelection,
     PlaylistImport, PlaylistPickerExtras, ReplayExtras, ReplayRange, ReplayStory, SelfTest,
     SettingsExtras, StatsDialogState, UploadBanner, VersionsDialogState, WhatsNew,
@@ -63,10 +63,16 @@ impl App {
             .queue_clicked(index as usize, control, shift));
         on!(on_queue_move, |app, from, to| app
             .queue_move(from as usize, to as usize));
-        on!(on_queue_remove, |app, index| app
-            .queue_remove(vec![index as usize]));
-        on!(on_queue_remove_selected, |app| app
-            .queue_remove(app.selected_rows()));
+        on!(on_queue_remove, |app, index| {
+            if !app.refuses_queue_edit() {
+                app.queue_remove(vec![index as usize]);
+            }
+        });
+        on!(on_queue_remove_selected, |app| {
+            if !app.refuses_queue_edit() {
+                app.queue_remove(app.selected_rows());
+            }
+        });
         on!(on_queue_play_next, |app, index| app
             .queue_play_next(vec![index as usize]));
         on!(on_queue_play_next_selected, |app| app
@@ -529,7 +535,7 @@ impl App {
             on_media_action,
             |app, action, value| match action.as_str() {
                 // After a stop, Play reloads the track like the in-app button.
-                "play" if app.stopped() => app.toggle_play(),
+                "play" if app.stopped() && !app.state.borrow().is_jam_guest() => app.toggle_play(),
                 "play" => app.set_paused(false),
                 "pause" => app.set_paused(true),
                 "next" => {
@@ -568,6 +574,31 @@ impl App {
                 _ => {}
             }
         );
+
+        self.bind_jam();
+        let jam = ui.global::<JamView>();
+        on!(jam.on_start, |app, name| app.start_jam(&name));
+        on!(jam.on_join, |app, name, link| app.join_jam(&name, &link));
+        on!(jam.on_leave, |app| {
+            app.leave_jam();
+        });
+        on!(jam.on_closed, |app| app.forget_jam_invite());
+        on!(jam.on_decide, |app, slot, approve| {
+            app.decide_jam_request(slot as u8, approve);
+        });
+        on!(jam.on_remove, |app, person| {
+            app.remove_jam_guest(person.slot as u8, &person.name);
+        });
+        on!(jam.on_set_locked, |app, on| app.set_jam_locked(on));
+        on!(jam.on_set_can_add, |app, on| {
+            app.set_jam_permissions(|may| may.add = on);
+        });
+        on!(jam.on_set_can_control, |app, on| {
+            app.set_jam_permissions(|may| may.control = on);
+        });
+        on!(jam.on_set_paused_here, |app, on| app
+            .set_jam_paused_here(on));
+        on!(jam.on_copy_link, |app| app.copy_jam_link());
 
         let api = ui.global::<ApiGlobal>();
         on!(api.on_navigate, |app, kind, id| app.open_kind(&kind, &id));

@@ -14,6 +14,7 @@ mod google_sign_in;
 mod http;
 mod i18n;
 mod images;
+mod jam;
 mod lastfm;
 mod launch;
 mod listenbrainz;

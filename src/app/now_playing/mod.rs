@@ -22,7 +22,7 @@ use std::{
 use slint::{ComponentHandle, Image, Timer, TimerMode};
 
 use super::{
-    App,
+    App, State,
     playback::{DeferredStart, lossless::Playing},
     s,
 };
@@ -40,6 +40,42 @@ fn quality_label(stream: &ResolvedStream) -> String {
         // A local file's, which isn't measured.
         _ if stream.bitrate_kbps <= 0.0 => codec,
         _ => format!("{codec} {}", stream.bitrate_kbps.round()),
+    }
+}
+
+/// What Up next lists: the user's queue, or a friend's Jam's.
+struct ShownQueue {
+    revision: u64,
+    current: Option<usize>,
+    queued_end: usize,
+    len: usize,
+}
+
+impl State {
+    fn shown_queue(&self) -> ShownQueue {
+        match self.jam_rows() {
+            Some((len, current, edits)) => ShownQueue {
+                // Apart from any revision of the user's own.
+                revision: (1 << 63) | edits,
+                current,
+                queued_end: 0,
+                len,
+            },
+            None => ShownQueue {
+                revision: self.queue.revision(),
+                current: self.queue.current_index(),
+                queued_end: self.queue.queued_end(),
+                len: self.queue.len(),
+            },
+        }
+    }
+
+    fn queue_thumb(&self, row: usize) -> Option<&String> {
+        if self.is_jam_guest() {
+            self.jam_row_thumb(row)
+        } else {
+            self.queue.get(row)?.thumb.as_ref()
+        }
     }
 }
 
@@ -105,8 +141,13 @@ impl App {
     }
 
     /// Shows `track` immediately, holding back non-essential network requests until sound starts.
-    pub(super) fn present_deferred(self: &Rc<Self>, track: &Track, position: f64) -> DeferredStart {
-        self.present_with(track, position, true, true)
+    pub(super) fn present_deferred(
+        self: &Rc<Self>,
+        track: &Track,
+        position: f64,
+        playing: bool,
+    ) -> DeferredStart {
+        self.present_with(track, position, true, playing)
     }
 
     fn present_with(
@@ -621,7 +662,9 @@ impl App {
     }
 
     fn update_media_state_at(&self, position: f64) {
-        let playing = if self.ui().get_has_track() {
+        // A Jam's song shows before it's loaded here.
+        let loaded = !self.state.borrow().queue.is_empty();
+        let playing = if loaded && self.ui().get_has_track() {
             Some(!self.is_paused())
         } else {
             None
@@ -660,6 +703,7 @@ impl App {
     pub(super) fn report_playback_at(&self, position: f64) {
         self.update_media_state_at(position);
         self.update_presence_at(position);
+        self.publish_jam(position);
     }
 
     fn update_presence_at(&self, position: f64) {
@@ -712,14 +756,12 @@ impl App {
     }
 
     pub(super) fn refresh_queue(self: &Rc<Self>) {
-        let (revision, current, queued_end) = {
-            let state = self.state.borrow();
-            (
-                state.queue.revision(),
-                state.queue.current_index(),
-                state.queue.queued_end(),
-            )
-        };
+        let ShownQueue {
+            revision,
+            current,
+            queued_end,
+            len,
+        } = self.state.borrow().shown_queue();
         let current = current.map_or(-1, |i| i as i32);
         let ui = self.ui();
         let previous = ui.get_queue_current();
@@ -737,14 +779,18 @@ impl App {
         }
         self.forget_selection();
         self.queue_art.reset();
-        self.queue_model.reset(self.state.borrow().queue.len());
+        self.queue_model.reset(len);
     }
 
     /// Shows the queue entries at `rows`, whose tracks were replaced in
     /// place, without rebuilding the rest.
     pub(super) fn refresh_queue_rows(self: &Rc<Self>, rows: &[usize]) {
-        let revision = self.state.borrow().queue.revision();
-        if self.queue_shown.get() != Some(revision) {
+        let (revision, guest) = {
+            let state = self.state.borrow();
+            (state.queue.revision(), state.is_jam_guest())
+        };
+        // A guest's rows are the host's, whatever plays here.
+        if guest || self.queue_shown.get() != Some(revision) {
             self.refresh_queue();
             return;
         }
@@ -755,26 +801,21 @@ impl App {
 
     /// Loads the artwork of queue row `index`, asked for by the row once on screen.
     pub(super) fn load_queue_art(self: &Rc<Self>, index: usize) {
-        let Some(url) = self
-            .state
-            .borrow()
-            .queue
-            .get(index)
-            .and_then(|t| t.thumb.clone())
-        else {
+        let (url, guest) = {
+            let state = self.state.borrow();
+            (state.queue_thumb(index).cloned(), state.is_jam_guest())
+        };
+        let Some(url) = url else {
+            if guest {
+                self.load_jam_artwork();
+            }
             return;
         };
         self.load_row_image(
             Some(url.clone()),
             index,
             |app| &app.queue_art,
-            move |app| {
-                app.state
-                    .borrow()
-                    .queue
-                    .get(index)
-                    .is_some_and(|track| track.thumb.as_ref() == Some(&url))
-            },
+            move |app| app.state.borrow().queue_thumb(index) == Some(&url),
             move |app, image| app.queue_model.set_art(index, image),
             |app, row| app.queue_model.release_art(row),
         );

@@ -1,5 +1,5 @@
 //! Minimal protobuf wire reader/writer and base64url helper shared by API tokens,
-//! SABR streaming, and Spotify canvas metadata.
+//! SABR streaming, Spotify canvas metadata and Jam messages.
 
 use std::ops::Range;
 
@@ -26,6 +26,10 @@ pub fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     for shift in (7..64).step_by(7) {
         let byte = *bytes.get(*at)?;
         *at += 1;
+        // The tenth byte has room for one more bit.
+        if shift == 63 && byte > 1 {
+            return None;
+        }
         value |= u64::from(byte & 0x7f) << shift;
         if byte < 0x80 {
             return Some(value);
@@ -264,6 +268,11 @@ mod tests {
             fields,
             vec![(1, Value::Varint(42)), (2, Value::Bytes(b"hello"))]
         );
+        // So is a number past 64 bits.
+        let most = [[0xff; 9].as_slice(), &[1]].concat();
+        assert_eq!(read_varint(&most, &mut 0), Some(u64::MAX));
+        let past = [[0x80; 9].as_slice(), &[2]].concat();
+        assert_eq!(read_varint(&past, &mut 0), None);
         // Field 0 is rejected.
         assert!(parse_fields(&[0x00, 0x01]).is_none());
         // A truncated fixed field errors once, then the iterator stops.

@@ -2392,7 +2392,7 @@ msgid "Nothing new to add"
 msgstr "Новых прослушиваний нет"
 
 msgid "Nothing new to add. Replay has these plays already, or they're older than it keeps."
-msgstr "Новых прослушиваний нет: они уже есть в «Моем годе» или старше срока его хранения."
+msgstr "Новых прослушиваний нет: они уже есть в Replay или старше срока его хранения."
 
 msgid "Nov"
 msgstr "Ноя"
@@ -2526,7 +2526,7 @@ msgid "S"
 msgstr "В"
 
 msgid "Takes shows and episodes off Home, Library and search. History and Replay keep what you've played."
-msgstr "Убирает подкасты и выпуски с Главной, из медиатеки и поиска. В Истории и «Моем годе» прослушанное сохраняется."
+msgstr "Убирает подкасты и выпуски с Главной, из медиатеки и поиска. В Истории и Replay прослушанное сохраняется."
 
 msgid "Test"
 msgstr "Проверить"
@@ -4087,3 +4087,48 @@ msgstr "Сначала выйдите из текущего Jam"
 
 msgid "Added by {}"
 msgstr "Кто добавил: {}"
+
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr "Чтобы присоединиться к Jam, остановите трансляцию или закройте Replay"
+
+msgid "The Jam has ended"
+msgstr "Jam завершен"
+
+msgid "The Jam timed out"
+msgstr "Время ожидания Jam истекло"
+
+msgid "The host isn't accepting you into this Jam"
+msgstr "Ведущий не разрешил вам присоединиться к этому Jam"
+
+msgid "This Jam is full"
+msgstr "В этом Jam нет свободных мест"
+
+msgid "Too many Jam requests"
+msgstr "Слишком много запросов в Jam"
+
+msgid "Update Lily to join this Jam"
+msgstr "Обновите Lily, чтобы присоединиться к этому Jam"
+
+msgid "This Jam is unavailable"
+msgstr "Этот Jam недоступен"
+
+msgid "The host declined this request"
+msgstr "Ведущий отклонил запрос"
+
+msgid "Leave the Jam to play something else"
+msgstr "Чтобы включить что-то другое, выйдите из Jam"
+
+msgid "The host controls the queue"
+msgstr "Очередью управляет ведущий"
+
+msgid "The host controls playback"
+msgstr "Воспроизведением управляет ведущий"
+
+msgid "The host has turned off song requests"
+msgstr "Ведущий отключил заявки на песни"
+
+msgid "You can queue up to 5 songs at a time"
+msgstr "В очередь можно добавить до 5 песен за раз"
+
+msgid "Only songs can be added to a Jam"
+msgstr "В Jam можно добавлять только песни"

@@ -1,5 +1,5 @@
 import { Icons, Theme } from "../theme.slint";
-import { Api, CastState, LosslessState } from "../types.slint";
+import { Api, CastState, JamView, LosslessState } from "../types.slint";
 import { Art } from "../widgets/art.slint";
 import { IconButton, PlayButton } from "../widgets/buttons.slint";
 import { LibraryEntry, MenuDivider, MenuEntry, PopupMenu } from "../widgets/menu.slint";
@@ -10,6 +10,37 @@ import { Spinner } from "../widgets/spinner.slint";
 component MinorButton inherits IconButton {
     size: 28px;
     icon-size: 16px;
+}
+
+/// Lit while a Jam is on, counting who asks to join it.
+component JamButton {
+    property <int> requests: JamView.active ? JamView.pending.length : 0;
+    width: button.width;
+    height: button.height;
+
+    button := MinorButton {
+        icon: Icons.group;
+        active: JamView.active;
+        accessible-label: @tr("Jam");
+        accessible-value: root.requests > 0 ? "\{root.requests}" : JamView.active ? @tr("Listening together") : @tr("Off");
+        clicked => { JamView.show(false); }
+    }
+
+    if root.requests > 0: Rectangle {
+        x: parent.width - self.width + 2px;
+        y: -2px;
+        width: max(self.height, count.preferred-width + 8px);
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.text;
+        count := Text {
+            text: root.requests;
+            font-size: 10px;
+            font-weight: 700;
+            color: Theme.text-inverse;
+            accessible-role: none;
+        }
+    }
 }
 
 export component PlayerBar inherits Rectangle {
@@ -95,7 +126,7 @@ export component PlayerBar inherits Rectangle {
     property <Point> menu-at;
     // Too narrow for the centre to clear everything on the right, so the
     // quality badge goes and the volume slider shortens.
-    property <bool> narrow: root.width < 1302px;
+    property <bool> narrow: root.width < 1334px;
     // Fits "-1:02:03"; both sides match so the seek bar stays centred.
     property <length> time-width: 50px;
     // the drag's value while seeking, so both times follow the thumb
@@ -414,7 +445,7 @@ export component PlayerBar inherits Rectangle {
             IconButton {
                 icon: root.np-podcast ? Icons.replay-15 : Icons.previous;
                 icon-size: 22px;
-                enabled: root.has-track;
+                enabled: root.has-track && JamView.may-control;
                 accessible-label: root.np-podcast ? @tr("Back 15 seconds") : @tr("Previous");
                 clicked => {
                     if root.np-podcast {
@@ -443,7 +474,7 @@ export component PlayerBar inherits Rectangle {
             IconButton {
                 icon: root.np-podcast ? Icons.forward-30 : Icons.next;
                 icon-size: 22px;
-                enabled: root.has-track;
+                enabled: root.has-track && JamView.may-control;
                 accessible-label: root.np-podcast ? @tr("Forward 30 seconds") : @tr("Next");
                 clicked => {
                     if root.np-podcast {
@@ -491,7 +522,7 @@ export component PlayerBar inherits Rectangle {
                 seek-bar := Slider {
                     // Out of a layout, so it has no width of its own.
                     width: parent.width;
-                    enabled: root.has-track;
+                    enabled: root.has-track && JamView.may-control;
                     value: root.np-duration > 0 ? root.np-position / root.np-duration : 0;
                     buffered: root.np-buffered;
                     skip-bands: Api.skip-bands;
@@ -507,8 +538,8 @@ export component PlayerBar inherits Rectangle {
                     menu(f, x, y) => {
                         root.loop-at = f * root.np-duration;
                         root.menu-at = { x: x, y: y };
-                        // the receiver can't lap a loop
-                        if !CastState.active {
+                        // the receiver can't lap a loop, nor can a Jam
+                        if !CastState.active && (!JamView.active || JamView.awaiting) {
                             loop-menu.show();
                         }
                     }
@@ -614,6 +645,8 @@ export component PlayerBar inherits Rectangle {
             accessible-label: @tr("Sleep timer");
             clicked => { sleep-menu.show(); }
         }
+
+        if JamView.available: JamButton { }
 
         MinorButton {
             icon: CastState.connected ? Icons.cast-connected : Icons.cast;

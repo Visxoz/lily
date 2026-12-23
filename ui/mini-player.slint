@@ -29,6 +29,9 @@ export component MiniPlayer inherits Window {
     /// The playing song's: 1 liked.
     in property <int> rating;
     in property <bool> can-rate;
+    /// In a Jam, marked on the cover, and whether it lets this PC skip and seek.
+    in property <bool> jam;
+    in property <bool> may-control: true;
     callback toggle-play();
     callback next();
     callback previous();
@@ -106,6 +109,20 @@ export component MiniPlayer inherits Window {
             width: 64px;
             height: 64px;
             source: root.art;
+            if root.jam: Rectangle {
+                x: parent.width - self.width - 3px;
+                y: parent.height - self.height - 3px;
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.text;
+                Icon {
+                    path: Icons.group;
+                    size: 14px;
+                    color: Theme.text-inverse;
+                }
+            }
+
             if root.over-art: Rectangle {
                 background: Theme.elevated.with-alpha(0.75);
                 Icon {
@@ -137,7 +154,7 @@ export component MiniPlayer inherits Window {
             // Clear of the buttons in the corner.
             padding-right: 52px;
             Text {
-                text: root.has-track ? root.song : @tr("Nothing playing");
+                text: root.has-track ? root.song : root.jam ? @tr("Jam") : @tr("Nothing playing");
                 overflow: elide;
                 font-weight: 600;
                 color: Theme.text;
@@ -157,7 +174,7 @@ export component MiniPlayer inherits Window {
                 IconButton {
                     icon: root.podcast ? Icons.replay-15 : Icons.previous;
                     icon-size: 20px;
-                    enabled: root.has-track;
+                    enabled: root.has-track && root.may-control;
                     accessible-label: root.podcast ? @tr("Back 15 seconds") : @tr("Previous");
                     clicked => {
                         if root.podcast {
@@ -186,7 +203,7 @@ export component MiniPlayer inherits Window {
                 IconButton {
                     icon: root.podcast ? Icons.forward-30 : Icons.next;
                     icon-size: 20px;
-                    enabled: root.has-track;
+                    enabled: root.has-track && root.may-control;
                     accessible-label: root.podcast ? @tr("Forward 30 seconds") : @tr("Next");
                     clicked => {
                         if root.podcast {
@@ -236,7 +253,7 @@ export component MiniPlayer inherits Window {
         y: parent.height - self.height;
         width: parent.width - 24px;
         height: 15px;
-        enabled: root.has-track;
+        enabled: root.has-track && root.may-control;
         value: root.progress;
         wheel-settle: 300ms;
         seek(f) => { root.seek(f); }

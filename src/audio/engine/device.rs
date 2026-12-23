@@ -84,14 +84,11 @@ impl Engine {
         if self.stream.is_some() {
             return Ok(());
         }
+        // Unplugged since the last one closed.
+        self.pause_if_unplugged();
 
         let host = cpal::default_host();
-        let chosen = self
-            .shared
-            .device
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let chosen = self.chosen_device();
         if let Some(device) = chosen
             .as_deref()
             .filter(|_| !broken)
@@ -117,6 +114,27 @@ impl Engine {
         // Only mark fallback once the default stream is actually running.
         self.fallback_since = chosen.is_some().then(Instant::now);
         Ok(())
+    }
+
+    fn chosen_device(&self) -> Option<String> {
+        self.shared
+            .device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// While an unplug is watched for, takes the device a song would open on now as the
+    /// one playing, unless one plays.
+    pub(super) fn note_device(&mut self) {
+        if self.stream.is_some() || !self.shared.watch_device.load(Ordering::Relaxed) {
+            return;
+        }
+        let host = cpal::default_host();
+        self.playing_on = (self.chosen_device())
+            .and_then(|id| find_device(&host, &id))
+            .or_else(|| host.default_output_device())
+            .and_then(|device| device.id().ok());
     }
 
     /// An unstarted stream on `device`.
@@ -220,12 +238,12 @@ impl Engine {
         {
             return;
         }
+        self.pause_if_unplugged();
         if self.track.is_none() && self.previous.is_none() {
             self.close_stream();
             self.retry_at = None;
             return;
         }
-        self.pause_if_unplugged();
         if self.shared.paused.load(Ordering::Relaxed) {
             self.close_stream();
             self.retry_at = None;
@@ -271,7 +289,7 @@ impl Engine {
             return;
         }
         self.fallback_since = Some(Instant::now());
-        let chosen = self.shared.device.lock().unwrap().clone();
+        let chosen = self.chosen_device();
         let Some(device) = chosen.and_then(|id| find_device(&cpal::default_host(), &id)) else {
             return;
         };
@@ -295,17 +313,19 @@ impl Engine {
     /// nothing meant for headphones plays through the speakers; Play carries
     /// on from the queue. A device only no longer the default plays on there.
     fn pause_if_unplugged(&mut self) {
-        if self.stream.is_none()
-            || self.track.is_none()
-            || !self.shared.pause_on_unplug.load(Ordering::Relaxed)
-            || self.paused
-            || self.shared.paused.load(Ordering::Relaxed)
-        {
+        let sounds = self.stream.is_some()
+            && self.track.is_some()
+            && !self.paused
+            && !self.shared.paused.load(Ordering::Relaxed);
+        let watched = self.playing_on.is_some() && self.shared.watch_device.load(Ordering::Relaxed);
+        if !(sounds || watched) || !self.shared.pause_on_unplug.load(Ordering::Relaxed) {
             return;
         }
         // Unreadable, it counts as gone, pausing being the safe side.
         let host = cpal::default_host();
         if !(self.playing_on.as_ref()).is_some_and(|id| host.device_by_id(id).is_some()) {
+            // Told of once.
+            self.playing_on = None;
             self.paused = true;
             self.shared.paused.store(true, Ordering::Relaxed);
             self.sync_download_paused(true);
@@ -379,7 +399,37 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
+    use crate::audio::Shared;
+
+    #[test]
+    fn a_watched_device_gone_while_nothing_sounds_is_told_of_once() {
+        let shared = Arc::new(Shared::default());
+        let (_, rx) = mpsc::channel();
+        let (tx, events) = mpsc::channel();
+        let on_event = move |event| tx.send(event).unwrap();
+        let mut engine = Engine::new(rx, Arc::clone(&shared), Box::new(on_event));
+        let gone: Option<cpal::DeviceId> = "wasapi:gone".parse().ok();
+        assert!(gone.is_some());
+
+        engine.playing_on.clone_from(&gone);
+        engine.pause_if_unplugged();
+        assert!(events.try_recv().is_err(), "nothing sounds to be paused");
+
+        shared.watch_device.store(true, Ordering::Relaxed);
+        shared.paused.store(true, Ordering::Relaxed);
+        engine.pause_if_unplugged();
+        assert!(matches!(events.try_recv(), Ok(PlayerEvent::Unplugged)));
+        engine.pause_if_unplugged();
+        assert!(events.try_recv().is_err());
+
+        shared.pause_on_unplug.store(false, Ordering::Relaxed);
+        engine.playing_on = gone;
+        engine.pause_if_unplugged();
+        assert!(events.try_recv().is_err());
+    }
 
     #[test]
     fn rechecks_a_failing_device_ever_more_rarely() {

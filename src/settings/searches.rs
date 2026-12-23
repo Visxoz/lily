@@ -6,7 +6,7 @@ use std::{collections::VecDeque, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{data_dir, read_json, save_json};
-use crate::api::Track;
+use crate::{api::Track, jam::is_private_text};
 
 /// The last few searches, newest first. Saved as soon as they change, being
 /// tiny, and again on exit should that write have failed.
@@ -54,10 +54,13 @@ impl Searches {
     }
 
     /// Puts `query` first, dropping an earlier search for it whatever its
-    /// capitals. Returns whether the searches changed.
+    /// capitals; never a Jam's invite. Returns whether the searches changed.
     pub fn record(&mut self, query: &str) -> bool {
         let query = query.trim();
-        if query.is_empty() || self.queries.front().is_some_and(|newest| newest == query) {
+        if query.is_empty()
+            || self.queries.front().is_some_and(|newest| newest == query)
+            || is_private_text(query)
+        {
             return false;
         }
         self.remove(query);
@@ -133,6 +136,7 @@ mod tests {
         );
         assert!(!searches.record("C"), "searching again changes nothing");
         assert!(!searches.record("   "), "blank searches are not kept");
+        assert!(!searches.record("join lily://jam/x"), "nor are invites");
         assert!(!searches.remove("missing"));
         assert!(searches.remove("f"));
         assert_eq!(searches.queries().collect::<Vec<_>>(), ["C", "e", "d", "b"]);

@@ -45,13 +45,7 @@ impl App {
     pub(in crate::app) fn queue_clicked(self: &Rc<Self>, index: usize, control: bool, shift: bool) {
         if !(control || shift) {
             self.clear_selection();
-            self.cancel_story_soundtrack();
-            self.flush_pending_radio();
-            if self.state.borrow_mut().queue.jump(index).is_some() {
-                self.wake_from_sleep_fade();
-                self.state.borrow_mut().current_chosen();
-                self.start_current();
-            }
+            self.play_queued(index);
             return;
         }
         let anchor = self.selection.borrow().anchor;
@@ -68,6 +62,20 @@ impl App {
             }
         }
         self.show_selection();
+    }
+
+    /// Plays the queue's song at `index`, or asks a Jam's host to.
+    pub(in crate::app) fn play_queued(self: &Rc<Self>, index: usize) {
+        if self.request_jam_jump(index) {
+            return;
+        }
+        self.cancel_story_soundtrack();
+        self.flush_pending_radio();
+        if self.state.borrow_mut().queue.jump(index).is_some() {
+            self.wake_from_sleep_fade();
+            self.state.borrow_mut().current_chosen();
+            self.start_current();
+        }
     }
 
     fn select(&self, row: usize, on: bool) {
@@ -131,7 +139,7 @@ impl App {
     }
 
     pub(in crate::app) fn queue_move(self: &Rc<Self>, from: usize, to: usize) {
-        if !self.state.borrow_mut().queue.move_to(from, to) {
+        if self.refuses_queue_edit() || !self.state.borrow_mut().queue.move_to(from, to) {
             return;
         }
         self.with_selection_cleared(|| {
@@ -174,6 +182,9 @@ impl App {
     }
 
     pub(in crate::app) fn queue_play_next(self: &Rc<Self>, mut rows: Vec<usize>) {
+        if self.refuses_queue_edit() {
+            return;
+        }
         let current = {
             let mut state = self.state.borrow_mut();
             let Some(current) = state.queue.current_index() else {
@@ -212,6 +223,9 @@ impl App {
     }
 
     pub(in crate::app) fn queue_clear(self: &Rc<Self>) {
+        if self.refuses_queue_edit() {
+            return;
+        }
         let cleared = {
             let mut state = self.state.borrow_mut();
             // So the rest of a playlist, or a radio, still loading isn't added.
@@ -227,12 +241,21 @@ impl App {
         self.queue_edited();
     }
 
-    /// Undone: back as it was, unless the queue changed meanwhile.
+    /// Undone: back as it was, unless the queue changed meanwhile. Set aside by a Jam
+    /// since, it's put right for later.
     pub(in crate::app) fn put_back_queue(self: &Rc<Self>, taken: Taken<Track>) {
-        if !self.state.borrow_mut().queue.put_back(taken) {
+        let (put_back, borrowed) = {
+            let mut state = self.state.borrow_mut();
+            let put_back = state.own_queue_mut().put_back(taken);
+            (put_back, state.borrows_queue())
+        };
+        if !put_back {
             self.toast(tr!("The queue has changed, so that can't be undone"));
             // The Smart Shuffle top-ups held back while Undo was on offer.
             return self.prefetch_next();
+        }
+        if borrowed {
+            return self.persist_soon();
         }
         self.refresh_queue();
         self.queue_edited();
@@ -288,18 +311,11 @@ impl App {
 
     /// After rows changed in place, so the model is at the queue's revision.
     fn queue_edited(self: &Rc<Self>) {
-        let (revision, current, queued_end) = {
-            let state = self.state.borrow();
-            (
-                state.queue.revision(),
-                state.queue.current_index(),
-                state.queue.queued_end(),
-            )
-        };
-        self.queue_shown.set(Some(revision));
+        let shown = self.state.borrow().shown_queue();
+        self.queue_shown.set(Some(shown.revision));
         let ui = self.ui();
-        ui.set_queue_current(current.map_or(-1, |i| i as i32));
-        ui.set_queue_queued_end(queued_end as i32);
+        ui.set_queue_current(shown.current.map_or(-1, |i| i as i32));
+        ui.set_queue_queued_end(shown.queued_end as i32);
         self.drop_stale_next();
         self.persist_soon();
         self.prefetch_next();
@@ -328,6 +344,10 @@ impl App {
     }
 
     pub(in crate::app) fn save_queue_as_playlist(self: &Rc<Self>) {
+        let shared = self.state.borrow().jam_song_ids();
+        if let Some(ids) = shared {
+            return self.save_jam_as_playlist(ids);
+        }
         let (ids, queued, thumb): (Vec<String>, bool, Option<String>) = {
             let state = self.state.borrow();
             let tracks: Vec<_> = state.queue.items().filter(|t| !t.is_local()).collect();
@@ -341,10 +361,44 @@ impl App {
             }
             return;
         }
-        let today = crate::app::local_now();
-        let title = tr!("Queue {} {}", i18n::day_month(today.date()), today.year());
-        self.save_playlist(title, ids, thumb, |_, _| {});
+        self.save_playlist(queue_title(), ids, thumb, |_, _| {});
     }
+
+    /// Saves the songs a friend's Jam showed. The host named them, so YouTube is asked
+    /// about each before it reaches this account.
+    fn save_jam_as_playlist(self: &Rc<Self>, ids: Vec<String>) {
+        let api = self.api.clone();
+        let account = self.state.borrow().account;
+        let ask = async move {
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            api.songs_by_id(&ids).await
+        };
+        self.spawn(ask, move |app, found| {
+            if app.state.borrow().account != account {
+                return;
+            }
+            let mut tracks = match found {
+                Ok(tracks) => tracks,
+                Err(e) => return app.toast(tr!("Couldn't save the playlist: {}", e)),
+            };
+            tracks.retain(|track| !app.state.borrow().leaves_out(track));
+            if tracks.is_empty() {
+                return app.toast(tr!("Couldn't find that song"));
+            }
+            let thumb = tracks.iter().find_map(|t| t.thumb.clone());
+            let ids = tracks.into_iter().map(|t| t.id).collect();
+            app.save_playlist(queue_title(), ids, thumb, |_, _| {});
+        });
+    }
+}
+
+/// The name a playlist saved from Up next goes by.
+fn queue_title() -> String {
+    let today = crate::app::local_now();
+    tr!("Queue {} {}", i18n::day_month(today.date()), today.year())
 }
 
 #[cfg(test)]

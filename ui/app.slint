@@ -4,6 +4,7 @@ import { ConfirmDialog, SettingsFocus } from "dialogs/dialog.slint";
 import { EqualiserDialog, HeadphonesDialog } from "dialogs/equaliser.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { HistoryImport, HistoryImportDialog } from "dialogs/history-import.slint";
+import { JamDialog } from "dialogs/jam.slint";
 import { LocalMatchDialog } from "dialogs/local-match.slint";
 import { LocaleOption, LocalePicker, LocalePickerDialog } from "dialogs/locale-picker.slint";
 import { LosslessDialog } from "dialogs/lossless.slint";
@@ -42,7 +43,8 @@ import { Icons, Theme } from "theme.slint";
 import {
     AboutTextState, AccentChoice, Api, CardItem, CastDeviceItem, CastState, ChapterItem,
     CheckCard, ConfirmDedupState, CreditEntry, CreditsDialogState, FolderChoice, FolderDialogState,
-    LocalMatchChoice, LocalMatchState, LosslessState, LyricsSearchChoice, LyricsSearchState,
+    JamPerson, JamStatus, JamView, LocalMatchChoice, LocalMatchState, LosslessState,
+    LyricsSearchChoice, LyricsSearchState,
     PageFind, PageJump, PageSelection, PlaylistChoice, PlaylistPickerExtras, QueueItem, RowItem,
     RowKind, SeekBand, StatRow, StatsDialogState, TrackItem, UploadBanner, VersionChoice,
     VersionsDialogState,
@@ -67,6 +69,9 @@ export {
     FolderDialogState,
     HiddenCardItem,
     HotkeyRow,
+    JamPerson,
+    JamStatus,
+    JamView,
     LocalMatchChoice,
     LocalMatchState,
     LyricsSearchChoice,
@@ -228,10 +233,11 @@ export component AppWindow inherits Window {
     /// The pointer is on the full player's backdrop, where it may hide.
     out property <bool> cursor-rests;
     /// The queue entry that plays after this one, as `Queue::next_index`
-    /// picks it, or -1 when none or the same one does.
-    property <int> up-next: root.repeat-mode == 2 ? -1
+    /// picks it, or -1 when none or the same one does. A Jam's guest repeats nothing.
+    property <int> repeats: JamView.guest ? 0 : root.repeat-mode;
+    property <int> up-next: root.repeats == 2 ? -1
         : root.queue-current + 1 < root.queue.length ? root.queue-current + 1
-        : root.repeat-mode != 0 && root.queue.length > 0 ? 0 : -1;
+        : root.repeats != 0 && root.queue.length > 0 ? 0 : -1;
     out property <bool> queue-shown: root.full-player ? root.queue-drawer : root.panel-open && root.panel-tab == 0;
     out property <bool> lyrics-shown: !(root.np-podcast || root.chapters.length > 0) && (root.full-player || (root.panel-open && root.panel-tab == 1));
     out property <bool> related-shown: !root.full-player && root.panel-open && root.panel-tab == 2;
@@ -555,7 +561,7 @@ export component AppWindow inherits Window {
         }
     }
     // hands focus back to the keys when a dialog that took it closes
-    property <bool> focus-dialog-open: root.sleep-timer-open || ReplayRange.open || LyricsSearchState.open;
+    property <bool> focus-dialog-open: root.sleep-timer-open || ReplayRange.open || LyricsSearchState.open || JamView.open;
     changed focus-dialog-open => {
         if !root.focus-dialog-open {
             keys.focus();
@@ -612,7 +618,7 @@ export component AppWindow inherits Window {
 
     property <bool> dialog-open: root.settings-open || root.other-dialog-open;
     /// Any dialog but Settings, so Settings is on top when this is off.
-    property <bool> other-dialog-open: root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.remove-downloads-open || root.block-ai-open || root.animated-art-open || root.remove-automix-models-open || SettingsExtras.restore-backup-open || LosslessState.open || root.sleep-timer-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || ReplayRange.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open || WhatsNew.open || StatsDialogState.open || LyricsSearchState.open || CommandPalette.open || CastState.open;
+    property <bool> other-dialog-open: root.sign-in-open || root.picker-open || root.eq-open || root.eq-naming || root.hp-open || root.rename-open || root.delete-open || root.delete-upload-open || root.clear-replay-open || root.remove-downloads-open || root.block-ai-open || root.animated-art-open || root.remove-automix-models-open || SettingsExtras.restore-backup-open || LosslessState.open || root.sleep-timer-open || LocalePicker.open || SelfTest.open || HistoryImport.open || LyricShare.open || PlaylistImport.open || ReplayStory.open || ReplayRange.open || CreditsDialogState.open || VersionsDialogState.open || LocalMatchState.open || FolderDialogState.open || AboutTextState.open || ConfirmDedupState.open || WhatsNew.open || StatsDialogState.open || LyricsSearchState.open || CommandPalette.open || JamView.open || CastState.open;
     /// Typing and dialogs keep their keys.
     property <bool> keys-free: !TextInputInterface.text-input-focused && !root.dialog-open;
 
@@ -770,6 +776,9 @@ export component AppWindow inherits Window {
     }
     sleep-timer-linger := Linger {
         open: root.sleep-timer-open;
+    }
+    jam-linger := Linger {
+        open: JamView.open;
     }
     eq-linger := Linger {
         open: root.eq-open;
@@ -966,6 +975,7 @@ export component AppWindow inherits Window {
                     ReplayRange.close();
                 }
                 CommandPalette.open = false;
+                JamView.open = false;
                 return accept;
             }
             if ev.text == Key.Escape && PageFind.open && !root.full-player {
@@ -1582,6 +1592,16 @@ export component AppWindow inherits Window {
         if sleep-timer-linger.shown: SleepTimerDialog {
             sleep-open <=> root.sleep-timer-open;
             start(minutes) => { root.set-sleep(minutes); }
+        }
+
+        if jam-linger.shown: JamDialog {
+            has-queue: root.queue.length > 0;
+            open-queue => {
+                JamView.open = false;
+                if !root.queue-shown {
+                    root.open-panel(0);
+                }
+            }
         }
 
         if confirm-dedup-linger.shown: ConfirmDialog {

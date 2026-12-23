@@ -8,6 +8,7 @@ use super::{App, State, TICK, library::playlist_edit::songs, undo::Edit};
 use crate::{
     api::{Page, Track, Watched, Watchtime},
     i18n::tr,
+    queue::Origin,
     settings::{self, Episodes},
 };
 
@@ -27,6 +28,9 @@ pub(super) struct Listening {
     /// The setting as the play started: heard this long, or half a shorter
     /// song, the play reaches Listen again.
     counts_after: Duration,
+    /// A Jam guest's play, which reaches the history only once it counts, as the
+    /// host skips through songs too.
+    late: bool,
     heard: Duration,
     /// The position at the last tick, and when that was, so only time
     /// played through counts, not stalls or seeks.
@@ -83,10 +87,12 @@ impl Listening {
         let heard = self.heard;
         let counts = play_counts(heard, length, self.counts_after);
         if let Some(id) = self.unheard.take_if(|_| counts) {
+            let track = (target.track).filter(|t| t.id == id && !target.history_paused);
+            if let Some(track) = track.filter(|_| self.late) {
+                target.history.record(track);
+            }
             target.history.mark_heard(&id);
-            if !target.history_paused
-                && let Some(track) = target.track.filter(|t| t.id == id)
-            {
+            if let Some(track) = track {
                 let when = wall_now();
                 target.replay.count_at(track, heard, when);
                 self.replay = Some((id, when));
@@ -219,6 +225,7 @@ impl App {
         let reported = {
             let mut state = self.state.borrow_mut();
             let reports = state.reports_plays();
+            let guest = state.is_jam_guest();
             let State {
                 history,
                 history_plays,
@@ -233,10 +240,12 @@ impl App {
                 return;
             };
             let kept = !settings.history_paused;
-            if kept {
-                history.record(track);
+            if !guest {
+                if kept {
+                    history.record(track);
+                }
+                *history_plays = history_plays.wrapping_add(1);
             }
-            *history_plays = history_plays.wrapping_add(1);
             played.record(&track.id);
             // As YouTube Music does, so the account's recommendations and
             // Listen again follow what plays here too.
@@ -254,6 +263,7 @@ impl App {
             playback.listening = Listening {
                 unheard: kept.then(|| track.id.clone()),
                 counts_after: Duration::from_secs(settings.play_counts_after.into()),
+                late: guest,
                 watch,
                 ..Listening::default()
             };
@@ -274,12 +284,15 @@ impl App {
             playback,
             settings,
             history,
+            history_plays,
             queue,
             replay,
             ..
         } = &mut *state;
         let duration = playback.duration;
-        playback.listening.record_at(
+        let listening = &mut playback.listening;
+        let owed = listening.late && listening.unheard.is_some();
+        let heard = listening.record_at(
             ListenTarget {
                 track: queue.current(),
                 duration,
@@ -291,7 +304,11 @@ impl App {
             speed,
             Instant::now(),
             super::local_now,
-        )
+        );
+        if owed && listening.unheard.is_none() {
+            *history_plays = history_plays.wrapping_add(1);
+        }
+        heard
     }
 
     /// Counts what was heard since the last tick, letting the play into
@@ -354,7 +371,7 @@ impl App {
         let paused = self.is_paused();
         let sending = {
             let mut state = self.state.borrow_mut();
-            let reporting = state.reports_plays();
+            let reporting = state.reports_watchtime();
             let account = state.account;
             let from_disk = state
                 .playback
@@ -679,7 +696,7 @@ impl App {
     /// Marks the playing episode finished, or forgets a long track's place,
     /// when playback reaches its natural end.
     pub(super) fn mark_ended(self: &Rc<Self>) {
-        if self.is_playing_story_soundtrack() {
+        if self.state.borrow().borrows_queue() {
             return;
         }
         let changed = {
@@ -713,7 +730,7 @@ impl App {
     /// (whole-second changes) unless `force` is set (e.g. minute boundary).
     fn keep_place_at(&self, position: f64, force: bool) -> bool {
         let state = &mut *self.state.borrow_mut();
-        if state.is_playing_story_soundtrack() {
+        if state.borrows_queue() {
             return false;
         }
         let playback = &state.playback;
@@ -735,7 +752,7 @@ impl App {
     pub(super) fn keep_place(&self) -> bool {
         let cast_pos = self.is_casting().then(|| self.cast_position());
         let state = &mut *self.state.borrow_mut();
-        if state.is_playing_story_soundtrack() {
+        if state.borrows_queue() {
             return false;
         }
         let playback = &state.playback;
@@ -782,14 +799,11 @@ impl App {
 
     fn session(&self) -> Option<settings::SessionSave> {
         let state = self.state.borrow();
-        if state.is_playing_story_soundtrack() {
-            return None;
-        }
-        self.session_cache.borrow_mut().capture(
-            &state.queue,
-            self.position(),
-            state.playback.duration,
-        )
+        let (queue, position, duration) = match state.set_aside() {
+            Some(saved) => (&saved.queue, saved.position, saved.duration),
+            None => (&state.queue, self.position(), state.playback.duration),
+        };
+        (self.session_cache.borrow_mut()).capture(queue, position, duration)
     }
 
     pub(super) fn restore_session(self: &Rc<Self>) {
@@ -807,6 +821,11 @@ impl App {
                 .queue
                 .mark_recommended(session.recommended.iter().copied());
             state.queue.mark_queued(session.queued.iter().copied());
+            // A guest's in an earlier Jam, as this run's rooms count from 1.
+            let suggested = session.suggested.iter().copied();
+            state
+                .queue
+                .mark_origin(suggested, Origin { room: 0, slot: 0 });
             state.playback.resume = Some((track.id.clone(), position));
             state.playback.duration = track.duration.map_or(session.duration, f64::from);
             self.session_cache
@@ -823,7 +842,11 @@ impl App {
 
     /// Plays the restored track from where it was, should Settings ask.
     pub fn resume_on_open(self: &Rc<Self>) {
-        if self.state.borrow().settings.resume_on_open && self.stopped() {
+        let wanted = {
+            let state = self.state.borrow();
+            state.settings.resume_on_open && state.jam.is_none()
+        };
+        if wanted && self.stopped() {
             self.toggle_play();
         }
     }
@@ -1090,5 +1113,42 @@ mod tests {
         assert!(replay.is_empty());
         assert!(listening.replay.is_none());
         assert_eq!(history.heard().count(), 1);
+    }
+
+    #[test]
+    fn a_guests_play_reaches_the_history_only_once_it_counts() {
+        let track = Track {
+            id: "song1".into(),
+            ..Default::default()
+        };
+        let mut history = settings::History::default();
+        let mut replay = settings::Plays::default();
+        let t0 = Instant::now();
+        let mut listening = Listening {
+            unheard: Some(track.id.clone()),
+            counts_after: Duration::from_secs(30),
+            late: true,
+            heard: Duration::from_millis(29_500),
+            last_tick: Some((29.5, t0)),
+            ..Listening::default()
+        };
+        for (position, recorded) in [(29.75, 0), (30.0, 1)] {
+            let after = Duration::from_secs_f64(position - 29.5);
+            listening.record_at(
+                ListenTarget {
+                    track: Some(&track),
+                    duration: 200.0,
+                    history_paused: false,
+                    history: &mut history,
+                    replay: &mut replay,
+                },
+                position,
+                1.0,
+                t0 + after,
+                || utc(2026, 12, 12, 12, 0, 0),
+            );
+            assert_eq!(history.heard().count(), recorded);
+        }
+        assert!(!replay.is_empty());
     }
 }

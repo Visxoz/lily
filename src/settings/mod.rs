@@ -748,6 +748,9 @@ pub struct Settings {
     pub discord_show_paused: bool,
     pub discord_show_button: bool,
     pub discord_hide_episodes: bool,
+    /// What friends in a Jam see; empty for none chosen.
+    #[serde(deserialize_with = "jam_name")]
+    pub jam_name: String,
     pub autoplay: bool,
     /// Skips songs already waiting in the queue; Play next moves a waiting copy up.
     pub avoid_queue_duplicates: bool,
@@ -971,6 +974,10 @@ impl From<bool> for LyricsTranslation {
     fn from(on: bool) -> Self {
         if on { Self::Under } else { Self::Off }
     }
+}
+
+fn jam_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(|name| crate::jam::clean_name(&name))
 }
 
 fn content_language_code<'de, D: serde::Deserializer<'de>>(
@@ -1265,6 +1272,7 @@ impl Default for Settings {
             discord_show_paused: true,
             discord_show_button: true,
             discord_hide_episodes: false,
+            jam_name: String::new(),
             autoplay: true,
             avoid_queue_duplicates: false,
             tap_keeps_queue: false,
@@ -2611,6 +2619,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(round_trip(&custom), custom);
+    }
+
+    #[test]
+    fn a_jam_name_is_cleaned_and_never_an_invite() {
+        assert_eq!(Settings::parse(b"{}").jam_name, "");
+        let named = Settings::parse(br#"{"jam_name": " Ada\u202e\n"}"#);
+        assert_eq!(named.jam_name, "Ada");
+        assert_eq!(round_trip(&named), named);
+        let invite = Settings::parse(br#"{"jam_name": "lily://jam/x", "volume": 0.4}"#);
+        assert_eq!(invite.jam_name, "");
+        assert_eq!(invite.volume, 0.4);
     }
 
     #[test]

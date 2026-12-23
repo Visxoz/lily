@@ -650,7 +650,8 @@ impl Plays {
             Some(when.hour()),
             Some(when.date().to_julian_day()),
         );
-        self.tracks.insert(track.id.clone(), track.clone().unrated());
+        self.tracks
+            .insert(track.id.clone(), track.clone().unrated());
         let ts = when.unix_timestamp();
         self.since = Some(self.since.map_or(ts, |s| s.min(ts)));
     }

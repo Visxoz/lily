@@ -1048,7 +1048,7 @@ impl App {
         player.set_balance(new.balance);
         player.set_reverb(new.reverb);
         player.set_reverb_mix(new.reverb_mix);
-        player.set_skip_silence(new.skip_silence);
+        self.apply_skip_silence();
         player.set_pause_on_unplug(new.pause_on_unplug);
         if new.sponsor_block != old.sponsor_block {
             // load or drop the segment cache off the UI thread when sponsorblock turns on or off

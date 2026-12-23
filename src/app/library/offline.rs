@@ -502,6 +502,10 @@ impl App {
         }
         let (path, loudness_db) = {
             let state = self.state.borrow();
+            // Everyone in a Jam hears the same recording.
+            if state.is_jam_selection(video_id) {
+                return None;
+            }
             // As the queue has it, with the names and length it is matched by.
             let song = state.queue.items().find(|t| t.id == video_id)?;
             let (path, loudness) = matches.find(song)?;

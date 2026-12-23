@@ -3999,3 +3999,48 @@ msgstr "먼저 현재 Jam에서 나가세요"
 
 msgid "Added by {}"
 msgstr "{} 님이 추가함"
+
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr "Jam에 참여하려면 먼저 캐스트를 중지하거나 리플레이를 닫으세요"
+
+msgid "The Jam has ended"
+msgstr "Jam이 종료되었습니다"
+
+msgid "The Jam timed out"
+msgstr "Jam 연결 시간이 초과되었습니다"
+
+msgid "The host isn't accepting you into this Jam"
+msgstr "호스트가 이 Jam 참여를 허용하지 않았습니다"
+
+msgid "This Jam is full"
+msgstr "이 Jam은 정원이 찼습니다"
+
+msgid "Too many Jam requests"
+msgstr "Jam 요청이 너무 많습니다"
+
+msgid "Update Lily to join this Jam"
+msgstr "이 Jam에 참여하려면 Lily를 업데이트하세요"
+
+msgid "This Jam is unavailable"
+msgstr "이 Jam은 이용할 수 없습니다"
+
+msgid "The host declined this request"
+msgstr "호스트가 요청을 거절했습니다"
+
+msgid "Leave the Jam to play something else"
+msgstr "다른 음악을 들으려면 Jam에서 나가세요"
+
+msgid "The host controls the queue"
+msgstr "호스트가 대기 목록을 관리합니다"
+
+msgid "The host controls playback"
+msgstr "호스트가 재생을 제어합니다"
+
+msgid "The host has turned off song requests"
+msgstr "호스트가 곡 신청을 껐습니다"
+
+msgid "You can queue up to 5 songs at a time"
+msgstr "대기 목록에는 한 번에 최대 5곡까지 추가할 수 있습니다"
+
+msgid "Only songs can be added to a Jam"
+msgstr "Jam에는 곡만 추가할 수 있습니다"

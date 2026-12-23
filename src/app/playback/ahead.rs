@@ -72,7 +72,8 @@ impl App {
             }
             return;
         }
-        if self.skips_prefetch() {
+        // A guest's click starts nothing.
+        if self.skips_prefetch() || self.state.borrow().is_jam_guest() {
             self.forget_guess();
             return;
         }

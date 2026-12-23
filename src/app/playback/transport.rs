@@ -10,6 +10,7 @@ use crate::{
     api::Track,
     app::{App, SPEEDS, session::Flush, window},
     cast::CastVolume,
+    jam::Action,
 };
 
 /// A volume hotkey's step, out of 1, as Slint's `Volume.step`.
@@ -27,15 +28,25 @@ impl App {
     /// The user's Next: the song is chosen, so earlier failures no longer
     /// count towards the run that stops playback.
     pub(in crate::app) fn skip(self: &Rc<Self>) {
+        if self.request_jam_control(Action::Next) {
+            return;
+        }
         self.flush_pending_radio();
         self.wake_from_sleep_fade();
-        self.state.borrow_mut().playback.failures = 0;
+        {
+            let mut state = self.state.borrow_mut();
+            state.playback.failures = 0;
+            state.resume_jam_sound();
+        }
         self.next(true);
     }
 
     /// Skips a song disliked or blocked, with autoplay's radio from it; with
     /// nothing else next, stops on it until a radio on its way lands.
     pub(in crate::app) fn skip_past(self: &Rc<Self>, id: &str) {
+        if self.state.borrow().is_jam_guest() {
+            return self.sit_out_jam_song();
+        }
         self.flush_pending_radio();
         self.drop_autoplay_radio(id);
         let skips = (self.state.borrow().queue.peek_skip()).is_some_and(|t| t.id != id);
@@ -166,7 +177,11 @@ impl App {
     }
 
     pub(in crate::app) fn previous(self: &Rc<Self>) {
+        if self.request_jam_control(Action::Previous) {
+            return;
+        }
         self.flush_pending_radio();
+        self.state.borrow_mut().resume_jam_sound();
         let story = self.is_playing_story_soundtrack();
         if self.position() > RESTART_AFTER_SECS {
             self.wake_from_sleep_fade();
@@ -178,8 +193,13 @@ impl App {
             {
                 self.check_sponsorblock(0.0);
             }
-            // Starting over is a new play, as a replay through repeat-one is.
-            if !story && self.state.borrow().playback.started {
+            // Starting over is a new play, as a replay through repeat-one is, but a Jam's
+            // guest could ask for it over and over.
+            let counts = {
+                let state = self.state.borrow();
+                !story && state.playback.started && !state.jam_guest_acting()
+            };
+            if counts {
                 self.record_play();
             }
             return;
@@ -268,6 +288,20 @@ impl App {
     }
 
     pub(in crate::app) fn toggle_play(self: &Rc<Self>) {
+        let guest_paused = {
+            let state = self.state.borrow();
+            // With no song loaded here yet, whether one is to play.
+            state.is_jam_guest().then(|| {
+                if state.queue.is_empty() {
+                    !state.jam_wants_sound()
+                } else {
+                    self.player.is_paused()
+                }
+            })
+        };
+        if let Some(paused) = guest_paused {
+            return self.pause_jam_guest(!paused, true, false);
+        }
         if !self.ui().get_has_track() {
             return;
         }
@@ -326,6 +360,10 @@ impl App {
         if user {
             self.note_story_user_play_or_pause();
         }
+        if self.state.borrow().is_jam_guest() {
+            return self.pause_jam_guest(paused, user, false);
+        }
+        self.note_jam_pause(paused, user);
         if !paused {
             self.wake_from_sleep_fade();
         }
@@ -333,7 +371,15 @@ impl App {
             self.cast_set_paused(paused);
             return;
         }
+        self.set_local_pause(paused);
+    }
+
+    /// Pauses or resumes this PC's own sound, whoever asked.
+    pub(super) fn set_local_pause(self: &Rc<Self>, paused: bool) {
         let story = self.is_playing_story_soundtrack();
+        if !paused {
+            self.note_jam_output();
+        }
         self.player.set_paused(paused);
         self.show_playing(!paused);
         self.report_playback();
@@ -381,7 +427,20 @@ impl App {
                 self.arm_deferred_timer(generation, super::DEFERRED_FALLBACK);
             }
             if self.state.borrow().playback.started {
-                if self.prefetch_pending.borrow_mut().take().is_some() {
+                let first_heard = {
+                    let playback = &mut self.state.borrow_mut().playback;
+                    let generation = Some(playback.generation);
+                    (playback
+                        .record_on_resume
+                        .take_if(|owed| Some(*owed) == generation))
+                    .is_some()
+                };
+                if first_heard {
+                    self.record_play();
+                }
+                // A guest's next song isn't looked up while paused.
+                let pending = self.prefetch_pending.borrow_mut().take().is_some();
+                if pending || self.state.borrow().is_jam_guest() {
                     self.schedule_prefetch_next();
                 } else {
                     self.prefetch_sung();
@@ -425,6 +484,9 @@ impl App {
     /// User-driven seek, pruning SponsorBlock's passed segments before `secs`.
     pub(in crate::app) fn seek_to(self: &Rc<Self>, secs: f64) {
         let secs = self.clamp_position(secs);
+        if self.request_jam_seek(secs) {
+            return;
+        }
         self.state.borrow_mut().sponsor.sought(secs);
         self.move_to(secs);
     }
@@ -432,8 +494,10 @@ impl App {
     /// Loops the song from `start` to `end` seconds, either below zero when unset;
     /// the engine loops once there's an end, from the song's start without a start.
     pub(in crate::app) fn set_loop(&self, start: f32, end: f32) {
-        // a receiver can't lap, so a menu left open across a cast can't set one
-        if (start >= 0.0 || end >= 0.0) && self.casting.borrow().is_some() {
+        // neither a receiver nor a Jam can lap, so a menu left open across either can't set one
+        if (start >= 0.0 || end >= 0.0)
+            && (self.casting.borrow().is_some() || self.state.borrow().syncs_jam())
+        {
             return;
         }
         let ui = self.ui();
@@ -639,16 +703,17 @@ impl App {
     }
 
     fn set_shuffle_modes(self: &Rc<Self>, (shuffle, smart): (bool, bool)) {
-        if self.shuffle_modes() == (shuffle, smart) {
+        if self.shuffle_modes() == (shuffle, smart) || self.refuses_queue_edit() {
             return;
         }
         let story = {
             let mut state = self.state.borrow_mut();
-            if let Some(super::story::StorySoundtrack::Saved(saved)) = &mut state.story_soundtrack {
+            if state.is_playing_story_soundtrack() {
+                let queue = state.own_queue_mut();
                 if !smart {
-                    saved.queue.remove_recommended();
+                    queue.remove_recommended();
                 }
-                saved.queue.set_shuffle(shuffle);
+                queue.set_shuffle(shuffle);
                 true
             } else {
                 if !smart {
@@ -670,31 +735,18 @@ impl App {
     }
 
     pub(in crate::app) fn cycle_repeat(self: &Rc<Self>) {
-        let next = {
-            let state = self.state.borrow();
-            let current = match &state.story_soundtrack {
-                Some(super::story::StorySoundtrack::Saved(saved)) => saved.queue.repeat,
-                _ => state.queue.repeat,
-            };
-            current.next()
-        };
+        let next = self.state.borrow().own_queue().repeat.next();
         self.set_repeat(next);
     }
 
     pub(in crate::app) fn set_repeat(self: &Rc<Self>, repeat: crate::queue::Repeat) {
+        if self.refuses_queue_edit() {
+            return;
+        }
         let (changed, story) = {
             let mut state = self.state.borrow_mut();
-            if let Some(super::story::StorySoundtrack::Saved(saved)) = &mut state.story_soundtrack {
-                (
-                    std::mem::replace(&mut saved.queue.repeat, repeat) != repeat,
-                    true,
-                )
-            } else {
-                (
-                    std::mem::replace(&mut state.queue.repeat, repeat) != repeat,
-                    false,
-                )
-            }
+            let changed = std::mem::replace(&mut state.own_queue_mut().repeat, repeat) != repeat;
+            (changed, state.is_playing_story_soundtrack())
         };
         if !changed {
             return;

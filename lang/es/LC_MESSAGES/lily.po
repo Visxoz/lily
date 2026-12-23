@@ -4043,3 +4043,48 @@ msgstr "Primero sal de tu Jam actual"
 
 msgid "Added by {}"
 msgstr "Agregada por {}"
+
+msgid "Stop casting or close Replay before joining a Jam"
+msgstr "Detén la transmisión o cierra Replay antes de unirte a una Jam"
+
+msgid "The Jam has ended"
+msgstr "La Jam terminó"
+
+msgid "The Jam timed out"
+msgstr "Se agotó el tiempo de espera de la Jam"
+
+msgid "The host isn't accepting you into this Jam"
+msgstr "El anfitrión no te permite entrar en esta Jam"
+
+msgid "This Jam is full"
+msgstr "Esta Jam está llena"
+
+msgid "Too many Jam requests"
+msgstr "Demasiadas solicitudes de Jam"
+
+msgid "Update Lily to join this Jam"
+msgstr "Actualiza Lily para unirte a esta Jam"
+
+msgid "This Jam is unavailable"
+msgstr "Esta Jam no está disponible"
+
+msgid "The host declined this request"
+msgstr "El anfitrión rechazó esta solicitud"
+
+msgid "Leave the Jam to play something else"
+msgstr "Sal de la Jam para escuchar otra cosa"
+
+msgid "The host controls the queue"
+msgstr "El anfitrión controla la cola"
+
+msgid "The host controls playback"
+msgstr "El anfitrión controla la reproducción"
+
+msgid "The host has turned off song requests"
+msgstr "El anfitrión desactivó las solicitudes de canciones"
+
+msgid "You can queue up to 5 songs at a time"
+msgstr "Puedes agregar hasta 5 canciones a la cola a la vez"
+
+msgid "Only songs can be added to a Jam"
+msgstr "Solo puedes agregar canciones a una Jam"

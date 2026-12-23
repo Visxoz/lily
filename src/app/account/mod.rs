@@ -354,6 +354,7 @@ impl App {
                 ui.set_signing_in(false);
                 match result {
                     Ok(local_library) => {
+                        app.leave_jam();
                         app.end_story_soundtrack(false);
                         if was_signed_in {
                             app.set_paused(true);
@@ -571,6 +572,7 @@ impl App {
                     {
                         return;
                     }
+                    app.leave_jam();
                     app.end_story_soundtrack(false);
                     if !fallback {
                         app.set_paused(true);
@@ -1455,6 +1457,7 @@ impl App {
                     after(app, SignOutOutcome::Stale);
                     return;
                 }
+                app.leave_jam();
                 app.end_story_soundtrack(false);
                 let hands_over = app.api.has_cookie();
                 // Uploads play only signed in, so Play must re-resolve rather than resume.

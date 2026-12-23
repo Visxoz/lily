@@ -450,6 +450,7 @@ impl Engine {
                     } else {
                         self.shared.device_lost.store(false, Ordering::Relaxed);
                     }
+                    self.note_device();
                 }
                 Some(Command::Speed(speed)) => self.set_speed(speed),
                 Some(Command::SkipSilence(on)) => self.set_skip_silence(on),
@@ -463,6 +464,7 @@ impl Engine {
                 Some(Command::TrimIdle) => self.trim_idle(),
                 // `reopen_lost_device` above already handled it.
                 Some(Command::Wake) => {}
+                Some(Command::NoteDevice) => self.note_device(),
                 None => {
                     self.expire_prepared();
                     self.recheck_device();
@@ -670,7 +672,6 @@ impl Engine {
         self.prepare_until = None;
         self.pause_at = None;
         self.drop_stream();
-        self.playing_on = None;
         self.started_at = None;
         self.fallback_since = None;
         self.chosen_since = None;
