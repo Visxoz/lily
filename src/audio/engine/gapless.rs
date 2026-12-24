@@ -4759,9 +4759,11 @@ mod tests {
 
         let mut dec = Decoder::open(NonSeekable(Cursor::new(bytes.clone())), "audio/wav").unwrap();
         let mut lead = Vec::new();
-        let (_, _, all_silent, _) = trim_lead(&mut dec, &mut lead, 1.0).unwrap();
-        assert!(all_silent);
-        assert!(!lead.is_empty(), "emitted a silent frame instead of empty");
+        let (skipped, start, all_silent, ended) = trim_lead(&mut dec, &mut lead, 1.0).unwrap();
+        assert!(all_silent && ended);
+        assert_eq!(lead, [0.0]);
+        assert_eq!(skipped + lead.len(), 16_000);
+        assert_eq!(start, skipped as f64 / 8_000.0);
 
         let download = Download::open(s.clone());
         let decoder = Decoder::open(NonSeekable(Cursor::new(bytes)), "audio/wav").unwrap();
@@ -4794,7 +4796,8 @@ mod tests {
         };
         run.play(|_, _| false);
         let _ = std::fs::remove_file(s);
-        assert!(!run.heard.is_empty());
+        assert_eq!(run.heard, [0.0]);
+        assert!((position(&run) - 2.0).abs() < 1e-9);
         assert_eq!(run.events(), ["Started", "Ended"]);
     }
 

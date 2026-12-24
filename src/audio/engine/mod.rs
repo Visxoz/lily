@@ -122,6 +122,7 @@ impl LeadTrim {
         if let Ok(reached) = decoder.seek(0.0) {
             return Some(reached);
         }
+        self.skipped = self.skipped.saturating_sub(1);
         samples.resize(decoder.channels, 0.0);
         None
     }
