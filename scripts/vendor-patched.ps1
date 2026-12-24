@@ -1,5 +1,5 @@
 # Rebuilds vendor/<crate> from crates.io with patches/<crate>.patch applied.
-# Run after cloning and after updating Slint or Symphonia.
+# Run after cloning and whenever a patch or its crate changes.
 # CI vendors into a folder outside the repo with -Destination.
 param([string]$Destination)
 $ErrorActionPreference = 'Stop'
@@ -46,6 +46,12 @@ $crates = @(
         Name    = 'symphonia-format-mkv'
         Version = { Get-LockedVersion 'symphonia-format-mkv' }
         Hint    = 'Symphonia changed its mkv demuxer. Check a BlockGroup''s DiscardPadding still reaches trim_end and a seek after the end still works, and update the patch.'
+    },
+    @{
+        # CELT's single static mode bounds the scratch space per frame and band.
+        Name    = 'unsafe-libopus'
+        Version = { Get-LockedVersion 'unsafe-libopus' }
+        Hint    = 'Check the CELT mode, channel and band limits and decoder pointer ranges before updating the libopus patch.'
     }
 )
 

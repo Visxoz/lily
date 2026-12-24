@@ -188,7 +188,7 @@ It follows a proxy set by hand in Windows' settings, or one of your own in **Set
 <summary><b>Building from source</b></summary>
 <br>
 
-You need Rust with the MSVC toolchain. Five crates (four of Slint's and `symphonia-format-mkv`) are built from `vendor/` with patches from `patches/` applied, so vendor them once after cloning, and again after updating Slint or Symphonia:
+You need Rust with the MSVC toolchain. Lily patches four Slint crates, `symphonia-format-mkv` and `unsafe-libopus`. Run the following after cloning and whenever a patch or one of those dependencies changes.
 
 ```powershell
 ./scripts/vendor-patched.ps1

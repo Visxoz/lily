@@ -131,10 +131,11 @@ overflow-checks = false
 overflow-checks = false
 
 # Patched crates from patches/*.patch: Slint for D3D12 trims, lazy AccessKit and Windows font
-# fallbacks; mkv for WebM Opus DiscardPadding, so YouTube joins stay gapless.
+# fallbacks, mkv for WebM DiscardPadding, libopus for bounded CELT scratch buffers.
 [patch.crates-io]
 i-slint-backend-winit = { path = "vendor/i-slint-backend-winit" }
 i-slint-common = { path = "vendor/i-slint-common" }
 i-slint-core = { path = "vendor/i-slint-core" }
 i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
 symphonia-format-mkv = { path = "vendor/symphonia-format-mkv" }
+unsafe-libopus = { path = "vendor/unsafe-libopus" }

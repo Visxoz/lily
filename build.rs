@@ -31,6 +31,10 @@ fn check_vendored(lock: &str) {
             "symphonia-format-mkv",
             quoted_after(lock, "name = \"symphonia-format-mkv\"\nversion = \""),
         ),
+        (
+            "unsafe-libopus",
+            quoted_after(lock, "name = \"unsafe-libopus\"\nversion = \""),
+        ),
     ];
     for (name, version) in wanted {
         let vendored = vendored_version(&dir, name);

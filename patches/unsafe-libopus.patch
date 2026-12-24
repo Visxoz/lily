@@ -1,0 +1,705 @@
+diff --git a/src/celt/bands.rs b/src/celt/bands.rs
+--- a/src/celt/bands.rs
++++ b/src/celt/bands.rs
+@@ -9,7 +9,7 @@
+     pub const EPSILON: f32 = 1e-15f32;
+ }
+ pub mod stack_alloc_h {
+-    pub const ALLOC_NONE: i32 = 1;
++    pub const ALLOC_NONE: i32 = 0;
+ }
+ pub mod stddef_h {
+     pub const NULL: i32 = 0;
+@@ -263,11 +263,7 @@
+         i += 1;
+     }
+     assert!(start <= end);
+-    memset(
+-        &mut *freq.offset(bound as isize) as *mut celt_sig as *mut core::ffi::c_void,
+-        0,
+-        ((N - bound) as u64).wrapping_mul(::core::mem::size_of::<celt_sig>() as u64),
+-    );
++    core::ptr::write_bytes(freq.add(bound as usize), 0, (N - bound) as usize);
+ }
+ pub unsafe fn anti_collapse(
+     m: *const OpusCustomMode,
+@@ -563,7 +559,7 @@
+     }
+     return decision;
+ }
+-static mut ordery_table: [i32; 30] = [
++static ordery_table: [i32; 30] = [
+     1, 0, 3, 0, 2, 1, 7, 0, 4, 3, 6, 1, 5, 2, 15, 0, 8, 7, 12, 3, 11, 4, 14, 1, 9, 6, 13, 2, 10, 5,
+ ];
+ unsafe fn deinterleave_hadamard(X: *mut celt_norm, N0: i32, stride: i32, hadamard: i32) {
+@@ -571,8 +567,7 @@
+     let mut j: i32 = 0;
+     let mut N: i32 = 0;
+     N = N0 * stride;
+-    let vla = N as usize;
+-    let mut tmp: Vec<celt_norm> = ::std::vec::from_elem(0., vla);
++    let tmp = &mut [0_f32; crate::celt::modes::MAX_BAND_SIZE][..N as usize];
+     assert!(stride > 0);
+     if hadamard != 0 {
+         let ordery: *const i32 = ordery_table
+@@ -602,21 +597,14 @@
+             i += 1;
+         }
+     }
+-    memcpy(
+-        X as *mut core::ffi::c_void,
+-        tmp.as_mut_ptr() as *const core::ffi::c_void,
+-        (N as u64)
+-            .wrapping_mul(::core::mem::size_of::<celt_norm>() as u64)
+-            .wrapping_add((0 * X.offset_from(tmp.as_mut_ptr()) as i64) as u64),
+-    );
++    core::ptr::copy_nonoverlapping(tmp.as_ptr(), X, tmp.len());
+ }
+ unsafe fn interleave_hadamard(X: *mut celt_norm, N0: i32, stride: i32, hadamard: i32) {
+     let mut i: i32 = 0;
+     let mut j: i32 = 0;
+     let mut N: i32 = 0;
+     N = N0 * stride;
+-    let vla = N as usize;
+-    let mut tmp: Vec<celt_norm> = ::std::vec::from_elem(0., vla);
++    let tmp = &mut [0_f32; crate::celt::modes::MAX_BAND_SIZE][..N as usize];
+     if hadamard != 0 {
+         let ordery: *const i32 = ordery_table
+             .as_ptr()
+@@ -644,13 +632,7 @@
+             i += 1;
+         }
+     }
+-    memcpy(
+-        X as *mut core::ffi::c_void,
+-        tmp.as_mut_ptr() as *const core::ffi::c_void,
+-        (N as u64)
+-            .wrapping_mul(::core::mem::size_of::<celt_norm>() as u64)
+-            .wrapping_add((0 * X.offset_from(tmp.as_mut_ptr()) as i64) as u64),
+-    );
++    core::ptr::copy_nonoverlapping(tmp.as_ptr(), X, tmp.len());
+ }
+ pub unsafe fn haar1(X: *mut celt_norm, mut N0: i32, stride: i32) {
+     let mut i: i32 = 0;
+@@ -1214,13 +1196,7 @@
+         && !lowband.is_null()
+         && (recombine != 0 || N_B & 1 == 0 && tf_change < 0 || B0 > 1)
+     {
+-        memcpy(
+-            lowband_scratch as *mut core::ffi::c_void,
+-            lowband as *const core::ffi::c_void,
+-            (N as u64)
+-                .wrapping_mul(::core::mem::size_of::<celt_norm>() as u64)
+-                .wrapping_add((0 * lowband_scratch.offset_from(lowband) as i64) as u64),
+-        );
++        core::ptr::copy_nonoverlapping(lowband, lowband_scratch, N as usize);
+         lowband = lowband_scratch;
+     }
+     k = 0;
+@@ -1516,30 +1492,16 @@
+     n2 = M
+         * (*eBands.offset((start + 2) as isize) as i32
+             - *eBands.offset((start + 1) as isize) as i32);
+-    memcpy(
+-        &mut *norm.offset(n1 as isize) as *mut celt_norm as *mut core::ffi::c_void,
+-        &mut *norm.offset((2 * n1 - n2) as isize) as *mut celt_norm as *const core::ffi::c_void,
+-        ((n2 - n1) as u64)
+-            .wrapping_mul(::core::mem::size_of::<celt_norm>() as u64)
+-            .wrapping_add(
+-                (0 * (&mut *norm.offset(n1 as isize) as *mut celt_norm)
+-                    .offset_from(&mut *norm.offset((2 * n1 - n2) as isize))
+-                    as i64) as u64,
+-            ),
+-    );
++    let fold = |band: *mut celt_norm| {
++        core::ptr::copy_nonoverlapping(
++            band.add((2 * n1 - n2) as usize),
++            band.add(n1 as usize),
++            (n2 - n1) as usize,
++        );
++    };
++    fold(norm);
+     if dual_stereo != 0 {
+-        memcpy(
+-            &mut *norm2.offset(n1 as isize) as *mut celt_norm as *mut core::ffi::c_void,
+-            &mut *norm2.offset((2 * n1 - n2) as isize) as *mut celt_norm
+-                as *const core::ffi::c_void,
+-            ((n2 - n1) as u64)
+-                .wrapping_mul(::core::mem::size_of::<celt_norm>() as u64)
+-                .wrapping_add(
+-                    (0 * (&mut *norm2.offset(n1 as isize) as *mut celt_norm)
+-                        .offset_from(&mut *norm2.offset((2 * n1 - n2) as isize))
+-                        as i64) as u64,
+-                ),
+-        );
++        fold(norm2);
+     }
+ }
+ pub unsafe fn quant_all_bands(
+@@ -1603,13 +1565,11 @@
+     M = (1) << LM;
+     B = if shortBlocks != 0 { M } else { 1 };
+     norm_offset = M * *eBands.offset(start as isize) as i32;
+-    let vla =
+-        (C * (M * *eBands.offset(((*m).nbEBands - 1) as isize) as i32 - norm_offset)) as usize;
+-    let mut _norm: Vec<celt_norm> = ::std::vec::from_elem(0., vla);
+-    norm = _norm.as_mut_ptr();
+-    norm2 = norm
+-        .offset((M * *eBands.offset(((*m).nbEBands - 1) as isize) as i32) as isize)
+-        .offset(-(norm_offset as isize));
++    // Hybrid mode forms absolute band pointers before subtracting norm_offset.
++    let stride = M * *eBands.offset(((*m).nbEBands - 1) as isize) as i32;
++    let scratch = &mut [0_f32; 2 * crate::celt::modes::MAX_NORM_SIZE][..(C * stride) as usize];
++    norm = scratch.as_mut_ptr();
++    norm2 = norm.add(stride as usize);
+     if encode != 0 && resynth != 0 {
+         resynth_alloc = M
+             * (*eBands.offset((*m).nbEBands as isize) as i32
+diff --git a/src/celt/celt.rs b/src/celt/celt.rs
+--- a/src/celt/celt.rs
++++ b/src/celt/celt.rs
+@@ -6,7 +6,6 @@
+ }
+
+ pub use self::arch_h::{opus_val16, opus_val32};
+-use crate::externs::memmove;
+
+ pub static trim_icdf: [u8; 11] = [126, 124, 119, 109, 87, 41, 19, 9, 4, 2, 0];
+ pub static spread_icdf: [u8; 4] = [25, 23, 2, 0];
+@@ -108,13 +107,7 @@
+     ];
+     if g0 == 0 as f32 && g1 == 0 as f32 {
+         if x != y {
+-            memmove(
+-                y as *mut core::ffi::c_void,
+-                x as *const core::ffi::c_void,
+-                (N as u64)
+-                    .wrapping_mul(::core::mem::size_of::<opus_val32>() as u64)
+-                    .wrapping_add((0 * y.offset_from(x) as i64) as u64),
+-            );
++            core::ptr::copy(x, y, N as usize);
+         }
+         return;
+     }
+@@ -158,17 +151,10 @@
+     }
+     if g1 == 0 as f32 {
+         if x != y {
+-            memmove(
+-                y.offset(overlap as isize) as *mut core::ffi::c_void,
+-                x.offset(overlap as isize) as *const core::ffi::c_void,
+-                ((N - overlap) as u64)
+-                    .wrapping_mul(::core::mem::size_of::<opus_val32>() as u64)
+-                    .wrapping_add(
+-                        (0 * y
+-                            .offset(overlap as isize)
+-                            .offset_from(x.offset(overlap as isize))
+-                            as i64) as u64,
+-                    ),
++            core::ptr::copy(
++                x.add(overlap as usize),
++                y.add(overlap as usize),
++                (N - overlap) as usize,
+             );
+         }
+         return;
+diff --git a/src/celt/celt_decoder.rs b/src/celt/celt_decoder.rs
+--- a/src/celt/celt_decoder.rs
++++ b/src/celt/celt_decoder.rs
+@@ -234,7 +234,7 @@
+         return;
+     }
+     assert!(accum == 0);
+-    let vla = N as usize;
++    let vla = if downsample > 1 { N as usize } else { 0 };
+     let mut scratch: Vec<celt_sig> = ::std::vec::from_elem(0., vla);
+     coef0 = *coef.offset(0 as isize);
+     Nd = N / downsample;
+@@ -308,8 +308,7 @@
+     overlap = (*mode).overlap;
+     nbEBands = (*mode).nbEBands;
+     N = (*mode).shortMdctSize << LM;
+-    let vla = N as usize;
+-    let mut freq: Vec<celt_sig> = ::std::vec::from_elem(0., vla);
++    let freq = &mut [0_f32; crate::celt::modes::MAX_CELT_SIZE][..N as usize];
+     M = (1) << LM;
+     if isTransient != 0 {
+         B = M;
+@@ -334,18 +333,12 @@
+             silence,
+         );
+         freq2 = (*out_syn.offset(1 as isize)).offset((overlap / 2) as isize);
+-        memcpy(
+-            freq2 as *mut core::ffi::c_void,
+-            freq.as_mut_ptr() as *const core::ffi::c_void,
+-            (N as u64)
+-                .wrapping_mul(::core::mem::size_of::<celt_sig>() as u64)
+-                .wrapping_add((0 * freq2.offset_from(freq.as_mut_ptr()) as i64) as u64),
+-        );
++        core::ptr::copy_nonoverlapping(freq.as_ptr(), freq2, N as usize);
+         b = 0;
+         while b < B {
+             clt_mdct_backward_c(
+                 &(*mode).mdct,
+-                &mut *freq2.offset(b as isize),
++                freq2.offset(b as isize),
+                 (*out_syn.offset(0 as isize)).offset((NB * b) as isize),
+                 (*mode).window,
+                 overlap,
+@@ -359,7 +352,7 @@
+         while b < B {
+             clt_mdct_backward_c(
+                 &(*mode).mdct,
+-                &mut *freq.as_mut_ptr().offset(b as isize),
++                freq.as_mut_ptr().offset(b as isize),
+                 (*out_syn.offset(1 as isize)).offset((NB * b) as isize),
+                 (*mode).window,
+                 overlap,
+@@ -404,7 +397,7 @@
+         while b < B {
+             clt_mdct_backward_c(
+                 &(*mode).mdct,
+-                &mut *freq.as_mut_ptr().offset(b as isize),
++                freq.as_mut_ptr().offset(b as isize),
+                 (*out_syn.offset(0 as isize)).offset((NB * b) as isize),
+                 (*mode).window,
+                 overlap,
+@@ -432,7 +425,7 @@
+             while b < B {
+                 clt_mdct_backward_c(
+                     &(*mode).mdct,
+-                    &mut *freq.as_mut_ptr().offset(b as isize),
++                    freq.as_mut_ptr().offset(b as isize),
+                     (*out_syn.offset(c as isize)).offset((NB * b) as isize),
+                     (*mode).window,
+                     overlap,
+@@ -556,11 +549,11 @@
+     nbEBands = (*mode).nbEBands;
+     overlap = (*mode).overlap;
+     eBands = (*mode).eBands;
++    // The decoder allocation extends beyond the one-element tail field.
++    let memory = (&raw mut (*st)._decode_mem).cast::<celt_sig>();
+     c = 0;
+     loop {
+-        decode_mem[c as usize] = ((*st)._decode_mem)
+-            .as_mut_ptr()
+-            .offset((c * (DECODE_BUFFER_SIZE + overlap)) as isize);
++        decode_mem[c as usize] = memory.offset((c * (DECODE_BUFFER_SIZE + overlap)) as isize);
+         out_syn[c as usize] = (decode_mem[c as usize])
+             .offset(DECODE_BUFFER_SIZE as isize)
+             .offset(-(N as isize));
+@@ -569,9 +562,7 @@
+             break;
+         }
+     }
+-    lpc = ((*st)._decode_mem)
+-        .as_mut_ptr()
+-        .offset(((DECODE_BUFFER_SIZE + overlap) * C) as isize) as *mut opus_val16;
++    lpc = memory.offset(((DECODE_BUFFER_SIZE + overlap) * C) as isize);
+     oldBandE = lpc.offset((C * LPC_ORDER) as isize);
+     oldLogE = oldBandE.offset((2 * nbEBands) as isize);
+     oldLogE2 = oldLogE.offset((2 * nbEBands) as isize);
+@@ -753,18 +744,10 @@
+                 24,
+                 (*st).arch,
+             );
+-            memcpy(
+-                exc.offset(1024 as isize).offset(-(exc_length as isize)) as *mut core::ffi::c_void,
+-                fir_tmp.as_mut_ptr() as *const core::ffi::c_void,
+-                (exc_length as u64)
+-                    .wrapping_mul(::core::mem::size_of::<opus_val16>() as u64)
+-                    .wrapping_add(
+-                        (0 * exc
+-                            .offset(1024 as isize)
+-                            .offset(-(exc_length as isize))
+-                            .offset_from(fir_tmp.as_mut_ptr()) as i64)
+-                            as u64,
+-                    ),
++            core::ptr::copy_nonoverlapping(
++                fir_tmp.as_ptr(),
++                exc.add(1024 - exc_length as usize),
++                exc_length as usize,
+             );
+             let mut E1: opus_val32 = 1 as opus_val32;
+             let mut E2: opus_val32 = 1 as opus_val32;
+@@ -953,9 +936,8 @@
+     start = (*st).start;
+     end = (*st).end;
+     frame_size *= (*st).downsample;
+-    lpc = ((*st)._decode_mem)
+-        .as_mut_ptr()
+-        .offset(((DECODE_BUFFER_SIZE + overlap) * CC) as isize) as *mut opus_val16;
++    let memory = (&raw mut (*st)._decode_mem).cast::<celt_sig>();
++    lpc = memory.offset(((DECODE_BUFFER_SIZE + overlap) * CC) as isize);
+     oldBandE = lpc.offset((CC * LPC_ORDER) as isize);
+     oldLogE = oldBandE.offset((2 * nbEBands) as isize);
+     oldLogE2 = oldLogE.offset((2 * nbEBands) as isize);
+@@ -977,9 +959,7 @@
+     N = M * (*mode).shortMdctSize;
+     c = 0;
+     loop {
+-        decode_mem[c as usize] = ((*st)._decode_mem)
+-            .as_mut_ptr()
+-            .offset((c * (DECODE_BUFFER_SIZE + overlap)) as isize);
++        decode_mem[c as usize] = memory.offset((c * (DECODE_BUFFER_SIZE + overlap)) as isize);
+         out_syn[c as usize] = (decode_mem[c as usize])
+             .offset(DECODE_BUFFER_SIZE as isize)
+             .offset(-(N as isize));
+@@ -1077,19 +1057,16 @@
+         0
+     };
+     unquant_coarse_energy(mode, start, end, oldBandE, intra_ener, dec, C, LM);
+-    let vla = nbEBands as usize;
+-    let mut tf_res: Vec<i32> = ::std::vec::from_elem(0, vla);
++    let tf_res = &mut [0_i32; crate::celt::modes::BANDS][..nbEBands as usize];
+     tf_decode(start, end, isTransient, tf_res.as_mut_ptr(), LM, dec);
+     tell = ec_tell(dec);
+     spread_decision = SPREAD_NORMAL;
+     if tell + 4 <= total_bits {
+         spread_decision = ec_dec_icdf(dec, &spread_icdf, 5);
+     }
+-    let vla_0 = nbEBands as usize;
+-    let mut cap: Vec<i32> = ::std::vec::from_elem(0, vla_0);
++    let cap = &mut [0_i32; crate::celt::modes::BANDS][..nbEBands as usize];
+     init_caps(mode, cap.as_mut_ptr(), LM, C);
+-    let vla_1 = nbEBands as usize;
+-    let mut offsets: Vec<i32> = ::std::vec::from_elem(0, vla_1);
++    let offsets = &mut [0_i32; crate::celt::modes::BANDS][..nbEBands as usize];
+     dynalloc_logp = 6;
+     total_bits <<= BITRES;
+     tell = ec_tell_frac(dec) as i32;
+@@ -1133,8 +1110,7 @@
+         }
+         i += 1;
+     }
+-    let vla_2 = nbEBands as usize;
+-    let mut fine_quant: Vec<i32> = ::std::vec::from_elem(0, vla_2);
++    let fine_quant = &mut [0_i32; crate::celt::modes::BANDS][..nbEBands as usize];
+     alloc_trim = if tell + ((6) << BITRES) <= total_bits {
+         ec_dec_icdf(dec, &trim_icdf, 7)
+     } else {
+@@ -1149,10 +1125,8 @@
+         0
+     };
+     bits -= anti_collapse_rsv;
+-    let vla_3 = nbEBands as usize;
+-    let mut pulses: Vec<i32> = ::std::vec::from_elem(0, vla_3);
+-    let vla_4 = nbEBands as usize;
+-    let mut fine_priority: Vec<i32> = ::std::vec::from_elem(0, vla_4);
++    let pulses = &mut [0_i32; crate::celt::modes::BANDS][..nbEBands as usize];
++    let fine_priority = &mut [0_i32; crate::celt::modes::BANDS][..nbEBands as usize];
+     codedBands = clt_compute_allocation(
+         mode,
+         start,
+@@ -1193,18 +1167,17 @@
+             break;
+         }
+     }
+-    let vla_5 = (C * nbEBands) as usize;
+-    let mut collapse_masks: Vec<u8> = ::std::vec::from_elem(0, vla_5);
+-    let vla_6 = (C * N) as usize;
+-    let mut X: Vec<celt_norm> = ::std::vec::from_elem(0., vla_6);
++    let collapse_masks = &mut [0_u8; 2 * crate::celt::modes::BANDS][..(C * nbEBands) as usize];
++    let X = &mut [0_f32; 2 * crate::celt::modes::MAX_CELT_SIZE][..(C * N) as usize];
++    let x_ptr = X.as_mut_ptr();
+     quant_all_bands(
+         0,
+         mode,
+         start,
+         end,
+-        X.as_mut_ptr(),
++        x_ptr,
+         if C == 2 {
+-            X.as_mut_ptr().offset(N as isize)
++            x_ptr.offset(N as isize)
+         } else {
+             NULL as *mut celt_norm
+         },
+@@ -1339,16 +1312,7 @@
+         (*st).postfilter_tapset_old = (*st).postfilter_tapset;
+     }
+     if C == 1 {
+-        memcpy(
+-            &mut *oldBandE.offset(nbEBands as isize) as *mut opus_val16 as *mut core::ffi::c_void,
+-            oldBandE as *const core::ffi::c_void,
+-            (nbEBands as u64)
+-                .wrapping_mul(::core::mem::size_of::<opus_val16>() as u64)
+-                .wrapping_add(
+-                    (0 * (&mut *oldBandE.offset(nbEBands as isize) as *mut opus_val16)
+-                        .offset_from(oldBandE) as i64) as u64,
+-                ),
+-        );
++        core::ptr::copy_nonoverlapping(oldBandE, oldBandE.add(nbEBands as usize), nbEBands as usize);
+     }
+     if isTransient == 0 {
+         let mut max_background_increase: opus_val16 = 0.;
+@@ -1490,21 +1454,15 @@
+             let mut oldBandE: *mut opus_val16 = 0 as *mut opus_val16;
+             let mut oldLogE: *mut opus_val16 = 0 as *mut opus_val16;
+             let mut oldLogE2: *mut opus_val16 = 0 as *mut opus_val16;
+-            lpc = ((*st)._decode_mem)
+-                .as_mut_ptr()
+-                .offset(((DECODE_BUFFER_SIZE + (*st).overlap) * (*st).channels) as isize)
+-                as *mut opus_val16;
++            lpc = (&raw mut (*st)._decode_mem)
++                .cast::<celt_sig>()
++                .offset(((DECODE_BUFFER_SIZE + (*st).overlap) * (*st).channels) as isize);
+             oldBandE = lpc.offset(((*st).channels * LPC_ORDER) as isize);
+             oldLogE = oldBandE.offset((2 * (*(*st).mode).nbEBands) as isize);
+             oldLogE2 = oldLogE.offset((2 * (*(*st).mode).nbEBands) as isize);
+-            memset(
+-                &mut (*st).rng as *mut u32 as *mut i8 as *mut core::ffi::c_void,
+-                0,
+-                ((opus_custom_decoder_get_size((*st).mode, (*st).channels) as i64
+-                    - (&mut (*st).rng as *mut u32 as *mut i8).offset_from(st as *mut i8) as i64)
+-                    as u64)
+-                    .wrapping_mul(::core::mem::size_of::<i8>() as u64),
+-            );
++            let size = opus_custom_decoder_get_size((*st).mode, (*st).channels) as usize;
++            let start = core::mem::offset_of!(OpusCustomDecoder, rng);
++            core::ptr::write_bytes(st.cast::<u8>().add(start), 0, size - start);
+             i = 0;
+             while i < 2 * (*(*st).mode).nbEBands {
+                 let ref mut fresh2 = *oldLogE2.offset(i as isize);
+diff --git a/src/celt/mdct.rs b/src/celt/mdct.rs
+--- a/src/celt/mdct.rs
++++ b/src/celt/mdct.rs
+@@ -170,8 +170,9 @@
+         yi = *xp1 * t[i as usize] - *xp2 * t[(N4 + i) as usize];
+         *yp.offset((2 * rev + 1) as isize) = yr;
+         *yp.offset((2 * rev) as isize) = yi;
+-        xp1 = xp1.offset((2 * stride) as isize);
+-        xp2 = xp2.offset(-((2 * stride) as isize));
++        // Advancing past the final pair can leave this strided input.
++        xp1 = xp1.wrapping_offset((2 * stride) as isize);
++        xp2 = xp2.wrapping_offset(-((2 * stride) as isize));
+         i += 1;
+     }
+     opus_fft_impl(
+diff --git a/src/celt/modes/static_modes_float_h.rs b/src/celt/modes/static_modes_float_h.rs
+--- a/src/celt/modes/static_modes_float_h.rs
++++ b/src/celt/modes/static_modes_float_h.rs
+@@ -874,7 +874,7 @@
+     },
+ };
+ pub static mut static_mode_list: [*const OpusCustomMode; 1] =
+-    unsafe { [&mode48000_960_120 as *const OpusCustomMode] };
++    [&raw const mode48000_960_120];
+
+ use super::arch_h::opus_val16;
+ use super::{band_allocation, eband5ms};
+diff --git a/src/celt/modes.rs b/src/celt/modes.rs
+--- a/src/celt/modes.rs
++++ b/src/celt/modes.rs
+@@ -45,6 +45,12 @@
+ use crate::celt::mdct::mdct_lookup;
+ use crate::src::opus_defines::{OPUS_BAD_ARG, OPUS_OK};
+
++// The sole mode has 21 bands, maxLM 3 and its widest band spans bins 78..100.
++pub(crate) const BANDS: usize = 21;
++pub(crate) const MAX_BAND_SIZE: usize = (100 - 78) << 3;
++pub(crate) const MAX_NORM_SIZE: usize = 78 << 3;
++pub(crate) const MAX_CELT_SIZE: usize = 120 << 3;
++
+ static eband5ms: [i16; 22] = [
+     0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 34, 40, 48, 60, 78, 100,
+ ];
+diff --git a/src/celt/quant_bands.rs b/src/celt/quant_bands.rs
+--- a/src/celt/quant_bands.rs
++++ b/src/celt/quant_bands.rs
+@@ -109,7 +109,7 @@
+         ],
+     ],
+ ];
+-static mut small_energy_icdf: [u8; 3] = [2, 1, 0];
++static small_energy_icdf: [u8; 3] = [2, 1, 0];
+ unsafe fn loss_distortion(
+     eBands: *const opus_val16,
+     oldEBands: *mut opus_val16,
+diff --git a/src/celt/rate.rs b/src/celt/rate.rs
+--- a/src/celt/rate.rs
++++ b/src/celt/rate.rs
+@@ -463,14 +463,10 @@
+             total -= dual_stereo_rsv;
+         }
+     }
+-    let vla = len as usize;
+-    let mut bits1: Vec<i32> = ::std::vec::from_elem(0, vla);
+-    let vla_0 = len as usize;
+-    let mut bits2: Vec<i32> = ::std::vec::from_elem(0, vla_0);
+-    let vla_1 = len as usize;
+-    let mut thresh: Vec<i32> = ::std::vec::from_elem(0, vla_1);
+-    let vla_2 = len as usize;
+-    let mut trim_offset: Vec<i32> = ::std::vec::from_elem(0, vla_2);
++    let bits1 = &mut [0_i32; crate::celt::modes::BANDS][..len as usize];
++    let bits2 = &mut [0_i32; crate::celt::modes::BANDS][..len as usize];
++    let thresh = &mut [0_i32; crate::celt::modes::BANDS][..len as usize];
++    let trim_offset = &mut [0_i32; crate::celt::modes::BANDS][..len as usize];
+     j = start;
+     while j < end {
+         *thresh.as_mut_ptr().offset(j as isize) = if C << 3
+diff --git a/src/celt/vq.rs b/src/celt/vq.rs
+--- a/src/celt/vq.rs
++++ b/src/celt/vq.rs
+@@ -33,17 +33,15 @@
+         *fresh0 = c * x1 + ms * x2;
+         i += 1;
+     }
+-    Xptr = &mut *X.offset((len - 2 * stride - 1) as isize) as *mut celt_norm;
+     i = len - 2 * stride - 1;
+     while i >= 0 {
++        Xptr = X.offset(i as isize);
+         let mut x1_0: celt_norm = 0.;
+         let mut x2_0: celt_norm = 0.;
+         x1_0 = *Xptr.offset(0 as isize);
+         x2_0 = *Xptr.offset(stride as isize);
+         *Xptr.offset(stride as isize) = c * x2_0 + s * x1_0;
+-        let fresh1 = Xptr;
+-        Xptr = Xptr.offset(-1);
+-        *fresh1 = c * x1_0 + ms * x2_0;
++        *Xptr = c * x1_0 + ms * x2_0;
+         i -= 1;
+     }
+ }
+@@ -309,8 +307,7 @@
+     let mut collapse_mask: u32 = 0;
+     assert!(K > 0);
+     assert!(N > 1);
+-    let vla = N as usize;
+-    let mut iy: Vec<i32> = ::std::vec::from_elem(0, vla);
++    let iy = &mut [0_i32; crate::celt::modes::MAX_BAND_SIZE][..N as usize];
+     Ryy = decode_pulses(iy.as_mut_ptr(), N, K, dec);
+     normalise_residual(iy.as_mut_ptr(), X, N, Ryy, gain);
+     exp_rotation(X, N, -1, B, K, spread);
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,6 @@
++// A path dependency loses Cargo's registry lint cap for this translated code.
++#![expect(unused_imports, dead_code, mismatched_lifetime_syntaxes)]
++
+ extern crate core;
+
+ pub mod externs;
+@@ -11,6 +14,7 @@
+     pub mod bands;
+     pub mod celt;
+     pub mod celt_decoder;
++    #[expect(static_mut_refs)] // Upstream encoder tables, unused by Lily.
+     pub mod celt_encoder;
+     pub mod celt_lpc;
+     pub mod cwrs;
+@@ -71,6 +75,7 @@
+     pub mod bwexpander_32;
+     pub mod check_control_input;
+     pub mod code_signs;
++    #[expect(static_mut_refs)]
+     pub mod control_SNR;
+     pub mod control_audio_bandwidth;
+     pub mod control_codec;
+@@ -159,17 +164,21 @@
+ #[allow(non_upper_case_globals)]
+ #[allow(unused_assignments)]
+ mod src {
++    #[expect(static_mut_refs)]
+     pub mod analysis;
+     pub mod mapping_matrix;
+     pub mod mlp;
++    #[expect(static_mut_refs)]
+     pub mod mlp_data;
+     pub mod opus;
+     pub mod opus_decoder;
++    #[expect(static_mut_refs)]
+     pub mod opus_encoder;
+     pub mod opus_multistream;
+     pub mod opus_multistream_decoder;
+     pub mod opus_multistream_encoder;
+     pub mod opus_projection_decoder;
++    #[expect(static_mut_refs)]
+     pub mod opus_projection_encoder;
+     pub mod repacketizer;
+     // stuff for structs that do not have a clear home, named after the header files
+diff --git a/src/silk/decode_parameters.rs b/src/silk/decode_parameters.rs
+--- a/src/silk/decode_parameters.rs
++++ b/src/silk/decode_parameters.rs
+@@ -29,7 +29,7 @@
+     );
+     silk_NLSF_decode(
+         &mut pNLSF_Q15[..(*psDec).psNLSF_CB.order as usize],
+-        &(*psDec).indices.NLSFIndices[..(*psDec).psNLSF_CB.order as usize + 1],
++        &(&(*psDec).indices.NLSFIndices)[..(*psDec).psNLSF_CB.order as usize + 1],
+         (*psDec).psNLSF_CB,
+     );
+     silk_NLSF2A(
+diff --git a/src/silk/enc_API.rs b/src/silk/enc_API.rs
+--- a/src/silk/enc_API.rs
++++ b/src/silk/enc_API.rs
+@@ -348,7 +348,7 @@
+                 &mut (*((*psEnc).state_Fxx).as_mut_ptr().offset(0 as isize))
+                     .sCmn
+                     .resampler_state,
+-                &mut (*psEnc).state_Fxx[0].sCmn.inputBuf
++                &mut (&mut (*psEnc).state_Fxx[0].sCmn.inputBuf)
+                     [((*psEnc).state_Fxx[0].sCmn.inputBufIx + 2) as usize..]
+                     [..nSamplesToBuffer as usize],
+                 &buf[..nSamplesFromInput as usize],
+@@ -373,7 +373,7 @@
+                 &mut (*((*psEnc).state_Fxx).as_mut_ptr().offset(1 as isize))
+                     .sCmn
+                     .resampler_state,
+-                &mut (*psEnc).state_Fxx[1].sCmn.inputBuf
++                &mut (&mut (*psEnc).state_Fxx[1].sCmn.inputBuf)
+                     [((*psEnc).state_Fxx[1].sCmn.inputBufIx + 2) as usize..]
+                     [..nSamplesToBuffer as usize],
+                 &buf[..nSamplesFromInput as usize],
+@@ -396,7 +396,7 @@
+                 &mut (*((*psEnc).state_Fxx).as_mut_ptr().offset(0 as isize))
+                     .sCmn
+                     .resampler_state,
+-                &mut (*psEnc).state_Fxx[0].sCmn.inputBuf
++                &mut (&mut (*psEnc).state_Fxx[0].sCmn.inputBuf)
+                     [((*psEnc).state_Fxx[0].sCmn.inputBufIx + 2) as usize..]
+                     [..nSamplesToBuffer as usize],
+                 &buf[..nSamplesFromInput as usize],
+@@ -407,7 +407,7 @@
+                     &mut (*((*psEnc).state_Fxx).as_mut_ptr().offset(1 as isize))
+                         .sCmn
+                         .resampler_state,
+-                    &mut (*psEnc).state_Fxx[1].sCmn.inputBuf
++                    &mut (&mut (*psEnc).state_Fxx[1].sCmn.inputBuf)
+                         [((*psEnc).state_Fxx[1].sCmn.inputBufIx + 2) as usize..],
+                     &buf[..nSamplesFromInput as usize],
+                 );
+@@ -437,7 +437,7 @@
+                 &mut (*((*psEnc).state_Fxx).as_mut_ptr().offset(0 as isize))
+                     .sCmn
+                     .resampler_state,
+-                &mut (*psEnc).state_Fxx[0].sCmn.inputBuf
++                &mut (&mut (*psEnc).state_Fxx[0].sCmn.inputBuf)
+                     [((*psEnc).state_Fxx[0].sCmn.inputBufIx + 2) as usize..]
+                     [..nSamplesToBuffer as usize],
+                 &buf[..nSamplesFromInput as usize],
+diff --git a/src/silk/float/find_LPC_FLP.rs b/src/silk/float/find_LPC_FLP.rs
+--- a/src/silk/float/find_LPC_FLP.rs
++++ b/src/silk/float/find_LPC_FLP.rs
+@@ -63,7 +63,7 @@
+         while k >= 0 {
+             silk_interpolate(
+                 &mut NLSF0_Q15[..(*psEncC).predictLPCOrder as usize],
+-                &(*psEncC).prev_NLSFq_Q15[..(*psEncC).predictLPCOrder as usize],
++                &(&(*psEncC).prev_NLSFq_Q15)[..(*psEncC).predictLPCOrder as usize],
+                 std::slice::from_raw_parts(NLSF_Q15, (*psEncC).predictLPCOrder as usize),
+                 k,
+             );
+diff --git a/src/src/opus_decoder.rs b/src/src/opus_decoder.rs
+--- a/src/src/opus_decoder.rs
++++ b/src/src/opus_decoder.rs
+@@ -21,7 +21,7 @@
+     }
+ }
+ pub mod stack_alloc_h {
+-    pub const ALLOC_NONE: i32 = 1;
++    pub const ALLOC_NONE: i32 = 0;
+     #[inline]
+     pub unsafe fn _opus_false() -> i32 {
+         return 0;
