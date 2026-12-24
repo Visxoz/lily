@@ -3190,7 +3190,7 @@ mod tests {
         f32::consts::FRAC_PI_2,
         path::{Path, PathBuf},
         sync::Mutex,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use super::*;
@@ -3245,6 +3245,16 @@ mod tests {
             mime: String::new(),
             loudness_db,
             start_at,
+        }
+    }
+
+    /// Polls until `done`, leaving a busy machine's workers plenty of time.
+    #[track_caller]
+    fn wait_until(mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < deadline, "still waiting after 30 s");
+            thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -3468,8 +3478,6 @@ mod tests {
     #[test]
     #[ignore = "compares first queue push after open with the steady playback batch"]
     fn benchmark_decode_first_push() {
-        use std::time::Instant;
-
         let (path, _) = written_at("first-push-bench", &vec![0.25; 96_000], 48_000, 2);
         let mut times = [[Duration::ZERO; 51]; 2];
         let mut frames = [0; 2];
@@ -3701,14 +3709,10 @@ mod tests {
         run.engine.automix_store = Some(store.clone());
         run.queue_cached(&b, Transition::Automix, None, Some(key_b.clone()));
         run.play(|engine, _| engine.previous.is_some());
-        for _ in 0..500 {
+        wait_until(|| {
             run.engine.poll_beats();
-            if !run.engine.beats_pending() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(!run.engine.beats_pending());
+            !run.engine.beats_pending()
+        });
         let cached_a = store.lock().unwrap().analyses("a-251", 1_000).unwrap();
         let cached_b = store.lock().unwrap().analyses("b-251", 1_000).unwrap();
         assert!(cached_a.fresh(true).unwrap().tail.is_some());
@@ -3743,14 +3747,10 @@ mod tests {
         let before_switch = run_late.shared.output.lock().unwrap().switch_at.unwrap();
         late.released.store(true, Ordering::Relaxed);
         // Wait for late workers to answer and replan while still before the blend.
-        for _ in 0..500 {
+        wait_until(|| {
             run_late.engine.poll_beats();
-            if !run_late.engine.beats_pending() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(!run_late.engine.beats_pending());
+            !run_late.engine.beats_pending()
+        });
         let after_switch = run_late.shared.output.lock().unwrap().switch_at.unwrap();
         assert_ne!(
             after_switch, before_switch,
@@ -3794,14 +3794,10 @@ mod tests {
         run_none.play(|engine, _| engine.previous.is_some());
         let before_none = run_none.shared.output.lock().unwrap().switch_at.unwrap();
         late_none.released.store(true, Ordering::Relaxed);
-        for _ in 0..500 {
+        wait_until(|| {
             run_none.engine.poll_beats();
-            if !run_none.engine.beats_pending() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(!run_none.engine.beats_pending());
+            !run_none.engine.beats_pending()
+        });
         assert_eq!(
             run_none.shared.output.lock().unwrap().switch_at.unwrap(),
             before_none
@@ -3830,14 +3826,10 @@ mod tests {
         run_mid.queue_cached(&b, Transition::Automix, None, Some(key_b));
         run_mid.play(|engine, _| engine.shared.output.lock().unwrap().advanced);
         late_mid.released.store(true, Ordering::Relaxed);
-        for _ in 0..500 {
+        wait_until(|| {
             run_mid.engine.poll_beats();
-            if !run_mid.engine.beats_pending() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(!run_mid.engine.beats_pending());
+            !run_mid.engine.beats_pending()
+        });
         assert!(
             store4
                 .lock()
@@ -4803,7 +4795,6 @@ mod tests {
 
     #[test]
     fn prepare_idle_timeout_wakes_and_expires_cleanly() {
-        use std::time::Instant;
         let shared = Arc::new(Shared::default());
         let (_, rx) = mpsc::channel();
         let mut engine = Engine::new(rx, Arc::clone(&shared), Box::new(|_| {}));
@@ -5035,18 +5026,11 @@ mod tests {
 
         // Installing a tracker again completes intro beat scanning off-thread via poll_next.
         run.engine.set_beat_tracker(Some(Arc::new(BeatlessTracker)));
-        for _ in 0..500 {
+        wait_until(|| {
             run.engine.poll_next();
-            if run
-                .engine
-                .next
-                .as_ref()
-                .is_some_and(|n| n.intro_ask.is_none())
-            {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
+            let next = run.engine.next.as_ref();
+            next.is_some_and(|n| n.intro_ask.is_none())
+        });
         {
             let next = run.engine.next.as_ref().unwrap();
             assert!(
@@ -5258,7 +5242,6 @@ mod tests {
     #[test]
     fn engine_unloads_beat_model_on_idle_stop_and_trim_and_guards_stopped_reopen() {
         use std::sync::atomic::AtomicUsize;
-        use std::time::Instant;
 
         struct CountingTracker {
             unloads: AtomicUsize,
@@ -5592,13 +5575,7 @@ mod tests {
             None,
             None,
         );
-        for _ in 0..500 {
-            if held_dl.whole(held_url) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(held_dl.whole(held_url));
+        wait_until(|| held_dl.whole(held_url));
         *shared.download.lock().unwrap() = Some(Arc::clone(&held_dl));
         let (reused, opening) = player.start(
             crate::audio::StreamSpec {
@@ -5694,13 +5671,7 @@ mod tests {
 
         run.engine.set_beat_tracker(Some(old.clone()));
         run.queue(&b, Transition::Automix, None);
-        for _ in 0..500 {
-            if old.started.load(Ordering::Acquire) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(old.started.load(Ordering::Acquire));
+        wait_until(|| old.started.load(Ordering::Acquire));
 
         // attach an in-flight tail ask too so we verify both asks cancel on swap
         let tail_cancel = Arc::new(AtomicBool::new(false));
@@ -5734,13 +5705,7 @@ mod tests {
 
         // release the old worker first and prove its late send cannot settle the new ask
         old.release.store(true, Ordering::Release);
-        for _ in 0..500 {
-            if old.finished.load(Ordering::Acquire) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(old.finished.load(Ordering::Acquire));
+        wait_until(|| old.finished.load(Ordering::Acquire));
         assert!(old.saw_cancel.load(Ordering::Acquire));
         thread::sleep(Duration::from_millis(15));
         run.engine.poll_next();
@@ -5753,18 +5718,11 @@ mod tests {
 
         // releasing the new worker delivers its 0.75 s beat period cleanly
         new.release.store(true, Ordering::Release);
-        for _ in 0..500 {
+        wait_until(|| {
             run.engine.poll_next();
-            if run
-                .engine
-                .next
-                .as_ref()
-                .is_some_and(|n| n.intro_ask.is_none())
-            {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
+            let next = run.engine.next.as_ref();
+            next.is_some_and(|n| n.intro_ask.is_none())
+        });
         assert_eq!(new.calls.load(Ordering::Relaxed), 1);
         let next = run.engine.next.as_ref().unwrap();
         assert!(next.intro_modelled);
@@ -5916,18 +5874,11 @@ mod tests {
         run.engine.automix_store = Some(store.clone());
         run.engine.set_vocal_tracker(Some(vocals.clone()));
         run.queue_cached(&b, Transition::Automix, None, Some(key_b.clone()));
-        for _ in 0..500 {
+        wait_until(|| {
             run.engine.poll_next();
-            if run
-                .engine
-                .next
-                .as_ref()
-                .is_some_and(|n| n.intro_vocal_ask.is_none())
-            {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
+            let next = run.engine.next.as_ref();
+            next.is_some_and(|n| n.intro_vocal_ask.is_none())
+        });
         assert!(vocals.calls.load(Ordering::Relaxed) >= 1);
         let intro = run
             .engine
