@@ -123,7 +123,8 @@ impl State {
 
     /// Detaches a window's blocks away from the read position so callers can free them outside the lock.
     pub(super) fn evict(&mut self, freed: &mut Vec<Block>) {
-        if !self.window {
+        // Once the worker exits there's nobody to fetch evicted blocks again.
+        if !self.window || self.done {
             return;
         }
         let keep = self.window_blocks();
@@ -134,9 +135,12 @@ impl State {
         );
     }
 
-    /// Whether block `b` is within the window around the read position.
-    pub(super) fn kept(&self, b: u64) -> bool {
-        !self.window || self.window_blocks().contains(&b)
+    /// A seek away and back can evict the start of an in-flight reply.
+    pub(super) fn accepts(&self, at: u64) -> bool {
+        let b = at / CHUNK;
+        !self.cancelled
+            && (!self.window
+                || (self.window_blocks().contains(&b) && self.held(b) == (at % CHUNK) as usize))
     }
 
     fn window_blocks(&self) -> std::ops::Range<u64> {

@@ -243,7 +243,7 @@ impl<'a> Sink<'a> {
         match self {
             Sink::Memory(dl) => {
                 let mut state = dl.lock();
-                if state.cancelled || !state.kept(at / CHUNK) {
+                if !state.accepts(at) {
                     return true;
                 }
                 state.put(at, slice);
@@ -352,7 +352,7 @@ impl<'a> Sink<'a> {
         match self {
             Sink::Memory(dl) => {
                 let mut state = dl.lock();
-                if state.cancelled || !state.kept(at / CHUNK) {
+                if !state.accepts(at) {
                     return None;
                 }
                 state.put(at, slice);
@@ -2130,6 +2130,24 @@ mod tests {
             Some(201),
             None,
         ));
+    }
+
+    #[test]
+    fn returning_to_an_evicted_block_discards_in_flight_suffixes() {
+        let dl = Download::sized(8 * MB);
+        let mut sink = Sink::Memory(&dl);
+        {
+            let mut state = dl.lock();
+            state.window = true;
+            state.put(0, &[1; 1024]);
+            state.follow_reader(5 * MB, &mut Vec::new());
+            state.follow_reader(0, &mut Vec::new());
+        }
+        assert!(sink.put_http(1024, &[2; 64], 0, MB, 8 * MB));
+        assert_eq!(sink.put_sabr(1024, &[2; 64], MB, 8 * MB), None);
+        assert_eq!(dl.lock().next_range(), Some(0));
+        assert!(!sink.put_http(0, &[3; 64], 0, MB, 8 * MB));
+        assert_eq!(dl.lock().next_range(), Some(64));
     }
 
     #[test]

@@ -868,9 +868,6 @@ impl Read for StreamReader {
         // Drop any blocks displaced by a seek after unlocking, even on errors.
         let mut evicted = Vec::new();
         let mut state = self.download.lock();
-        if state.follow_reader(self.pos, &mut evicted) {
-            self.download.changed.notify_all();
-        }
         loop {
             if state.cancelled {
                 // Not `Interrupted`, which Symphonia's exact reads retry
@@ -884,6 +881,13 @@ impl Read for StreamReader {
                 let n = file.seek_read(buf, self.pos)?;
                 self.pos += n as u64;
                 return Ok(n);
+            }
+            // A probe past EOF mustn't move the window beyond the last fetchable block.
+            if state.total > 0 && self.pos >= state.total {
+                return Ok(0);
+            }
+            if state.follow_reader(self.pos, &mut evicted) {
+                self.download.changed.notify_all();
             }
             let mut n = state.read_ram(self.pos, buf);
             if n == 0
@@ -907,9 +911,6 @@ impl Read for StreamReader {
                 }
                 return Ok(n);
             }
-            if state.total > 0 && self.pos >= state.total {
-                return Ok(0);
-            }
             if let Some(e) = &state.error {
                 return Err(io::Error::other(e.clone()));
             }
@@ -922,9 +923,8 @@ impl Read for StreamReader {
             // Always raise demand before blocking so moov-at-end seeks and
             // Automix intro/tail reads never deadlock under pacing.
             let need = self.pos.saturating_add(1);
-            if state.pacing.needed_byte < need || state.pos != self.pos {
-                state.pos = self.pos;
-                state.pacing.needed_byte = state.pacing.needed_byte.max(need);
+            if state.pacing.needed_byte < need {
+                state.pacing.needed_byte = need;
                 self.download.changed.notify_all();
             }
             state = self
@@ -1346,6 +1346,40 @@ mod tests {
             !s.blocks.contains_key(&0) && !s.blocks.contains_key(&1) && !s.blocks.contains_key(&2)
         );
         assert!(s.blocks.contains_key(&3) && s.blocks.contains_key(&4));
+    }
+
+    #[test]
+    fn probing_beyond_eof_leaves_the_download_window_in_place() {
+        let download = Arc::new(Download::sized(8 * MB));
+        {
+            let mut state = download.lock();
+            state.window = true;
+            state.put(0, &[7; 8]);
+        }
+        let mut reader = download.reader();
+        for pos in [8 * MB, 9 * MB, u64::MAX] {
+            reader.seek(SeekFrom::Start(pos)).unwrap();
+            assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+            let state = download.lock();
+            assert_eq!(state.pos, 0);
+            assert_eq!(state.next_range(), Some(8));
+            assert!(state.accepts(8));
+        }
+        download.cancel();
+        assert!(reader.read(&mut [0; 1]).is_err());
+    }
+
+    #[test]
+    fn a_completed_window_keeps_bytes_for_a_seek_back() {
+        let download = Download::sized(4 * MB);
+        let mut state = download.lock();
+        state.window = true;
+        for block in 0..4 {
+            fill(&mut state, block);
+        }
+        state.done = true;
+        state.follow_reader(3 * MB, &mut Vec::new());
+        assert_eq!(state.run_end(0), state.total);
     }
 
     #[test]
