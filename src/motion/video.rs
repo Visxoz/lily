@@ -154,6 +154,8 @@ fn decode(
                 pixels: pixels(&sample, &layout, recycle)?,
                 at: base + ticks(since),
             };
+            // The pixels now own their storage. A paused UI can block this send.
+            drop(sample);
             if frames.send(frame).is_err() {
                 return Ok(());
             }
@@ -526,7 +528,7 @@ mod simd {
     /// 16-bit fixed-point YUV coefficients for Q5 `mulhrs_epi16` arithmetic
     /// (zero 16-bit overflow across all Y,U,V in 0..=255 and <= +-1 vs Q16 scalar).
     #[derive(Clone, Copy)]
-    struct Coeffs {
+    pub(super) struct Coeffs {
         y_offset: i16,
         y_scale: i16, // Q14
         cr_r: i16,    // Q13
@@ -536,7 +538,7 @@ mod simd {
     }
 
     impl Coeffs {
-        const fn from_matrix(c: ColorMatrix) -> Self {
+        pub(super) const fn from_matrix(c: ColorMatrix) -> Self {
             const fn round_shift(v: i32, shift: u32) -> i16 {
                 let half = 1 << (shift - 1);
                 let rounded = if v >= 0 {
@@ -555,6 +557,14 @@ mod simd {
                 cb_b: round_shift(c.cb_b, 3),
             }
         }
+    }
+
+    fn pair_width(y0: &[u8], y1: &[u8], uv: &[u8], o0: &[u8], o1: &[u8]) -> usize {
+        y0.len()
+            .min(y1.len())
+            .min(uv.len())
+            .min(o0.len() / 4)
+            .min(o1.len() / 4)
     }
 
     /// Packs 16 signed i16 R/G/B lanes + alpha 255 into 64 RGBA bytes at `dst`.
@@ -616,15 +626,9 @@ mod simd {
         uv: &[u8],
         o0: &mut [u8],
         o1: &mut [u8],
-        color: ColorMatrix,
+        c: Coeffs,
     ) -> usize {
-        let w = y0
-            .len()
-            .min(y1.len())
-            .min(uv.len())
-            .min(o0.len() / 4)
-            .min(o1.len() / 4);
-        let c = Coeffs::from_matrix(color);
+        let w = pair_width(y0, y1, uv, o0, o1);
         let y0_ptr = y0.as_ptr();
         let y1_ptr = y1.as_ptr();
         let uv_ptr = uv.as_ptr();
@@ -706,6 +710,9 @@ mod simd {
                 x += 16;
             }
         }
+        if w - x < 8 {
+            return x;
+        }
         // SAFETY: AVX2 implies SSSE3; the 8-px tail runs on the same rows from `x`.
         let tail = unsafe {
             convert_pair_ssse3(
@@ -714,7 +721,7 @@ mod simd {
                 &uv[x..],
                 &mut o0[x * 4..],
                 &mut o1[x * 4..],
-                color,
+                c,
             )
         };
         x + tail
@@ -729,15 +736,9 @@ mod simd {
         uv: &[u8],
         o0: &mut [u8],
         o1: &mut [u8],
-        color: ColorMatrix,
+        c: Coeffs,
     ) -> usize {
-        let w = y0
-            .len()
-            .min(y1.len())
-            .min(uv.len())
-            .min(o0.len() / 4)
-            .min(o1.len() / 4);
-        let c = Coeffs::from_matrix(color);
+        let w = pair_width(y0, y1, uv, o0, o1);
         let y0_ptr = y0.as_ptr();
         let y1_ptr = y1.as_ptr();
         let uv_ptr = uv.as_ptr();
@@ -825,7 +826,7 @@ fn nv12_to_rgba(
     let (y_plane, uv_plane) = bytes.split_at(uv_offset);
     let color = layout.color;
     #[cfg(target_arch = "x86_64")]
-    let simd_level = simd::detect();
+    let (simd_level, coeffs) = (simd::detect(), simd::Coeffs::from_matrix(color));
 
     let mut out = recycle
         .map(|rx| take_recycled(rx, layout.width, layout.height))
@@ -848,11 +849,11 @@ fn nv12_to_rgba(
             let done = match simd_level {
                 simd::Level::Avx2 => {
                     // SAFETY: `simd::detect()` verified AVX2 support.
-                    unsafe { simd::convert_pair_avx2(y0, y1, uv, o0, o1, color) }
+                    unsafe { simd::convert_pair_avx2(y0, y1, uv, o0, o1, coeffs) }
                 }
                 simd::Level::Ssse3 => {
                     // SAFETY: `simd::detect()` verified SSSE3 support.
-                    unsafe { simd::convert_pair_ssse3(y0, y1, uv, o0, o1, color) }
+                    unsafe { simd::convert_pair_ssse3(y0, y1, uv, o0, o1, coeffs) }
                 }
                 simd::Level::Scalar => 0,
             };
@@ -1124,8 +1125,14 @@ mod tests {
             ColorMatrix::BT2020_LIMITED,
             ColorMatrix::BT2020_FULL,
         ];
-        // Odd width exercising 16-px AVX2 loop, 8-px tail, and odd scalar remainder.
-        let w = 51usize;
+        // Exercise full vectors, the 8-pixel tail and scalar leftovers.
+        for w in [7usize, 8, 15, 16, 51, 59, 64] {
+            compare_pairs(w, &matrices);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn compare_pairs(w: usize, matrices: &[ColorMatrix]) {
         let uv_len = w.div_ceil(2) * 2;
         let mut y0 = vec![0u8; w];
         let mut y1 = vec![0u8; w];
@@ -1174,33 +1181,37 @@ mod tests {
             }
         };
 
-        for color in matrices {
+        for &color in matrices {
             let mut ref0 = vec![0u8; w * 4];
             let mut ref1 = vec![0u8; w * 4];
             convert_pair_scalar(&y0, &y1, &uv, &mut ref0, &mut ref1, 0, color);
-
-            if std::arch::is_x86_feature_detected!("avx2") {
+            let coeffs = simd::Coeffs::from_matrix(color);
+            let avx2 = std::arch::is_x86_feature_detected!("avx2").then(|| {
                 let mut o0 = vec![0u8; w * 4];
                 let mut o1 = vec![0u8; w * 4];
                 // SAFETY: AVX2 verified immediately above.
                 let done =
-                    unsafe { simd::convert_pair_avx2(&y0, &y1, &uv, &mut o0, &mut o1, color) };
-                assert_eq!(done, 48);
+                    unsafe { simd::convert_pair_avx2(&y0, &y1, &uv, &mut o0, &mut o1, coeffs) };
+                assert_eq!(done, w / 8 * 8);
                 convert_pair_scalar(&y0, &y1, &uv, &mut o0, &mut o1, done, color);
                 assert_near_bytes(&o0, &ref0, "avx2 row0");
                 assert_near_bytes(&o1, &ref1, "avx2 row1");
-            }
+                (o0, o1)
+            });
 
             if std::arch::is_x86_feature_detected!("ssse3") {
                 let mut o0 = vec![0u8; w * 4];
                 let mut o1 = vec![0u8; w * 4];
                 // SAFETY: SSSE3 verified immediately above.
                 let done =
-                    unsafe { simd::convert_pair_ssse3(&y0, &y1, &uv, &mut o0, &mut o1, color) };
-                assert_eq!(done, 48);
+                    unsafe { simd::convert_pair_ssse3(&y0, &y1, &uv, &mut o0, &mut o1, coeffs) };
+                assert_eq!(done, w / 8 * 8);
                 convert_pair_scalar(&y0, &y1, &uv, &mut o0, &mut o1, done, color);
                 assert_near_bytes(&o0, &ref0, "ssse3 row0");
                 assert_near_bytes(&o1, &ref1, "ssse3 row1");
+                if let Some(avx2) = avx2 {
+                    assert_eq!(avx2, (o0, o1), "SIMD mismatch at width {w}");
+                }
             }
         }
     }
