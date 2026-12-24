@@ -8,14 +8,18 @@ use std::{
 
 use super::{CHUNK, INITIAL_RANGE_LEN, KEEP_AHEAD, KEEP_BEHIND, SECOND_RANGE_LEN};
 
+pub(super) type Block = Arc<Vec<u8>>;
+
 #[derive(Default)]
 pub(super) struct State {
     /// Sparse block map keyed by 1 MiB block index so seeking on huge totals never OOMs.
-    pub(super) blocks: BTreeMap<u64, Arc<Vec<u8>>>,
+    pub(super) blocks: BTreeMap<u64, Block>,
     /// Complete blocks spilled to the temporary spill file and freed from `blocks`.
     pub(super) spilled: BTreeSet<u64>,
     /// Block currently being written to the spill file off-lock.
     pub(super) spilling: Option<u64>,
+    /// Only non-windowed streams keep every byte from zero to this offset.
+    pub(super) prefix_end: u64,
     pub(super) total: u64,
     /// Where the reader last read, which the download serves first.
     pub(super) pos: u64,
@@ -58,14 +62,20 @@ impl State {
 
     /// The end of the bytes held unbroken from `pos`, or `pos` if its byte is missing.
     pub(super) fn run_end(&self, pos: u64) -> u64 {
-        let mut block = pos / CHUNK;
-        while self.held(block) == CHUNK as usize {
-            block = block.saturating_add(1);
+        if !self.window && pos <= self.prefix_end {
+            return self.prefix_end;
         }
-        block
-            .saturating_mul(CHUNK)
-            .saturating_add(self.held(block) as u64)
-            .max(pos)
+        let mut block = pos / CHUNK;
+        loop {
+            let held = self.held(block);
+            if held < CHUNK as usize {
+                return block
+                    .saturating_mul(CHUNK)
+                    .saturating_add(held as u64)
+                    .max(pos);
+            }
+            block += 1;
+        }
     }
 
     /// Where the next range starts: the read position's block and on from it,
@@ -112,50 +122,39 @@ impl State {
     }
 
     /// Detaches a window's blocks away from the read position so callers can free them outside the lock.
-    pub(super) fn take_evicted(&mut self) -> Vec<Arc<Vec<u8>>> {
-        let mut freed = Vec::new();
+    pub(super) fn evict(&mut self, freed: &mut Vec<Block>) {
         if !self.window {
-            return freed;
+            return;
         }
-        let keys: Vec<u64> = self
-            .blocks
-            .keys()
-            .copied()
-            .filter(|&b| !self.kept(b))
-            .collect();
-        for b in keys {
-            if let Some(block) = self.blocks.remove(&b)
-                && !block.is_empty()
-            {
-                freed.push(block);
-            }
-        }
-        freed
-    }
-
-    /// Drops a window's blocks away from the read position, to be fetched again if read.
-    #[cfg(test)]
-    pub(super) fn evict(&mut self) {
-        drop(self.take_evicted());
+        let keep = self.window_blocks();
+        freed.extend(
+            self.blocks
+                .extract_if(.., |b, _| !keep.contains(b))
+                .map(|(_, block)| block),
+        );
     }
 
     /// Whether block `b` is within the window around the read position.
     pub(super) fn kept(&self, b: u64) -> bool {
+        !self.window || self.window_blocks().contains(&b)
+    }
+
+    fn window_blocks(&self) -> std::ops::Range<u64> {
         let from = self.pos / CHUNK;
-        !self.window
-            || (b.saturating_add(KEEP_BEHIND as u64) >= from
-                && b < from.saturating_add(KEEP_AHEAD as u64))
+        from.saturating_sub(KEEP_BEHIND as u64)..from + KEEP_AHEAD as u64
     }
 
     /// Adds `bytes` at `at`, which follows what its block holds.
     pub(super) fn put(&mut self, mut at: u64, mut bytes: &[u8]) {
+        let start = at;
         while !bytes.is_empty() {
             let b = at / CHUNK;
             let size = self.block_size(b);
             if self.is_spilled(b) || self.spilling == Some(b) {
                 let skip = bytes.len().min(CHUNK as usize - (at % CHUNK) as usize);
                 bytes = &bytes[skip..];
-                at += skip as u64;
+                // The entire block is held even if the incoming slice ends partway through it.
+                at = (b * CHUNK).saturating_add(size as u64);
                 continue;
             }
             let entry = self.blocks.entry(b).or_default();
@@ -181,6 +180,14 @@ impl State {
             block.extend_from_slice(&bytes[..n]);
             bytes = &bytes[n..];
             at += n as u64;
+        }
+        // Only a block boundary can join a run fetched after a seek.
+        if !self.window && start <= self.prefix_end && at > self.prefix_end {
+            self.prefix_end = if at.is_multiple_of(CHUNK) {
+                self.run_end(at)
+            } else {
+                at
+            };
         }
     }
 }
@@ -233,6 +240,40 @@ mod tests {
     }
 
     #[test]
+    fn prefix_joins_a_partial_tail_and_stops_counting_evicted_bytes() {
+        let mut state = sized(6 * MB);
+        state.put(0, &[1; 17]);
+        state.put(3 * MB, &[2; 23]);
+        fill(&mut state, 2);
+        fill(&mut state, 0);
+        assert_eq!(state.run_end(0), MB, "the gap is still open");
+        assert_eq!(state.run_end(2 * MB + 5), 3 * MB + 23);
+
+        fill(&mut state, 1);
+        assert_eq!(state.run_end(0), 3 * MB + 23, "joined the tail");
+        state.put(3 * MB + 23, &[3; 13]);
+        assert_eq!(state.run_end(MB), 3 * MB + 36);
+
+        // Spill failure on an eager stream can turn a growing prefix into a window.
+        state.window = true;
+        state.pos = 3 * MB;
+        state.evict(&mut Vec::new());
+        assert_eq!(state.run_end(0), 0);
+        assert_eq!(state.run_end(state.pos), 3 * MB + 36);
+    }
+
+    #[test]
+    fn prefix_counts_the_whole_spilled_block_after_an_overlap() {
+        let mut state = sized(3 * MB + 17);
+        state.mark_spilled(1);
+        state.mark_spilled(3);
+        state.put(0, &vec![0; MB as usize + 1]);
+        assert_eq!(state.run_end(0), 2 * MB);
+        state.put(2 * MB, &vec![1; MB as usize + 1]);
+        assert_eq!(state.run_end(0), state.total);
+    }
+
+    #[test]
     fn a_window_holds_only_blocks_around_the_reader() {
         let mut state = State {
             window: true,
@@ -243,7 +284,7 @@ mod tests {
             fill(&mut state, block);
         }
         state.pos = at as u64 * MB;
-        state.evict();
+        state.evict(&mut Vec::new());
         let held: Vec<_> = (0..100u64).filter(|&b| state.held(b) > 0).collect();
         assert_eq!(
             held,
@@ -259,7 +300,7 @@ mod tests {
         }
         assert_eq!(state.next_range(), None, "far enough ahead");
         state.pos = 5 * MB;
-        state.evict();
+        state.evict(&mut Vec::new());
         assert!(
             state
                 .blocks

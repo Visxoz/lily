@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blocks::State;
+use blocks::{Block, State};
 pub use download::FetchFileError;
 use symphonia::core::io::MediaSource;
 
@@ -170,21 +170,73 @@ impl DownloadState {
 
     /// Updates the reader position and reports whether the download thread should wake.
     fn advance_pos(&mut self, pos: u64) -> bool {
-        if self.inner.done || self.inner.pos == pos {
-            self.inner.pos = pos;
-            if pos >= self.pacing.needed_byte {
-                self.pacing.needed_byte = 0;
-            }
+        let prev = self.inner.pos;
+        if prev == pos && self.pacing.needed_byte == 0 {
             return false;
         }
-        let prev_block = self.inner.pos / CHUNK;
-        let was_ready = self.next_range().is_some_and(|off| !self.should_wait(off));
+        let old_end = self.allowed_end();
         self.inner.pos = pos;
         if pos >= self.pacing.needed_byte {
             self.pacing.needed_byte = 0;
         }
-        self.inner.pos / CHUNK != prev_block
-            || (!was_ready && self.next_range().is_some_and(|off| !self.should_wait(off)))
+        if self.inner.done {
+            return false;
+        }
+        if prev / CHUNK != pos / CHUNK {
+            return true;
+        }
+        // Within a block only a higher pacing limit can unblock the pending range.
+        old_end < self.allowed_end()
+            && self
+                .next_range()
+                .is_some_and(|off| off >= old_end && !self.should_wait(off))
+    }
+
+    fn follow_reader(&mut self, pos: u64, evicted: &mut Vec<Block>) -> bool {
+        let moved_block = self.inner.pos / CHUNK != pos / CHUNK;
+        let wake = self.advance_pos(pos);
+        if moved_block {
+            self.evict(evicted);
+        }
+        wake
+    }
+
+    fn read_ram(&self, offset: u64, dst: &mut [u8]) -> usize {
+        let Some(held) = self
+            .inner
+            .blocks
+            .get(&(offset / CHUNK))
+            .and_then(|bytes| bytes.get((offset % CHUNK) as usize..))
+        else {
+            return 0;
+        };
+        let n = dst.len().min(held.len());
+        dst[..n].copy_from_slice(&held[..n]);
+        n
+    }
+
+    // Read outside the lock, stopping at the next block in case it's still in RAM.
+    fn spill_read(&self, offset: u64, len: usize) -> Option<(Arc<File>, usize)> {
+        let file = self.spill.as_ref()?;
+        let block = offset / CHUNK;
+        if !self.inner.is_spilled(block) {
+            return None;
+        }
+        let avail = self
+            .inner
+            .block_size(block)
+            .saturating_sub((offset % CHUNK) as usize);
+        (avail > 0).then(|| (Arc::clone(file), len.min(avail)))
+    }
+
+    /// Release potentially large buffers and the spill file outside the lock.
+    fn release_storage(mut state: MutexGuard<'_, Self>) {
+        state.prefix_end = 0;
+        let blocks = std::mem::take(&mut state.blocks);
+        let spilled = std::mem::take(&mut state.spilled);
+        let spill = state.spill.take();
+        drop(state);
+        drop((blocks, spilled, spill));
     }
 }
 
@@ -584,6 +636,7 @@ impl Download {
         // for refreshes all song long.
         let head = std::mem::take(&mut source.head);
         if !head.is_empty() && head.len() <= CHUNK as usize {
+            state.prefix_end = head.len() as u64;
             state.blocks.insert(0, Arc::new(head));
         } else {
             state.put(0, &head);
@@ -723,25 +776,15 @@ impl Download {
             drop(state);
             return file.seek_read(dst, offset).unwrap_or(0);
         }
-        let b = offset / CHUNK;
-        if state.is_spilled(b)
-            && let Some(spill) = state.spill.clone()
-        {
-            let block_end = (b + 1).saturating_mul(CHUNK).min(state.total);
-            let avail = usize::try_from(block_end.saturating_sub(offset)).unwrap_or(usize::MAX);
-            let to_read = dst.len().min(avail);
-            drop(state);
-            return spill.seek_read(&mut dst[..to_read], offset).unwrap_or(0);
+        let n = state.read_ram(offset, dst);
+        if n > 0 {
+            return n;
         }
-        let Some(block) = state.blocks.get(&b) else {
+        let Some((spill, len)) = state.spill_read(offset, dst.len()) else {
             return 0;
         };
-        let Some(held) = block.get((offset % CHUNK) as usize..) else {
-            return 0;
-        };
-        let n = dst.len().min(held.len());
-        dst[..n].copy_from_slice(&held[..n]);
-        n
+        drop(state);
+        spill.seek_read(&mut dst[..len], offset).unwrap_or(0)
     }
 
     /// Stops the download and fails any blocked read.
@@ -750,13 +793,7 @@ impl Download {
         state.cancelled = true;
         // Nothing reads a cancelled download, though a slot or a thread
         // waiting on the network may hold it a while yet.
-        let blocks = std::mem::take(&mut state.blocks);
-        let spilled = std::mem::take(&mut state.spilled);
-        let spill = state.spill.take();
-        drop(state);
-        drop(blocks);
-        drop(spilled);
-        drop(spill);
+        DownloadState::release_storage(state);
         self.cancel.cancel();
         self.changed.notify_all();
     }
@@ -774,11 +811,15 @@ impl Download {
         }
     }
 
-    /// Whether all of `url` is held in memory, so it can play again from
-    /// there. A cancelled download is emptied, even one that was done.
-    pub fn whole(&self, url: &str) -> bool {
+    /// All bytes are ready in memory or on disk, without further network I/O.
+    pub(super) fn is_complete(&self) -> bool {
         let state = self.lock();
-        !self.url.is_empty() && self.url == url && state.done && !state.cancelled
+        state.done && !state.cancelled
+    }
+
+    /// Whether all of `url` is available for replay.
+    pub fn whole(&self, url: &str) -> bool {
+        !self.url.is_empty() && self.url == url && self.is_complete()
     }
 
     /// Whether this live (non-cancelled, non-failed, non-abandoned) download is fetching `url`.
@@ -824,71 +865,42 @@ impl Read for StreamReader {
         if buf.is_empty() {
             return Ok(0);
         }
+        // Drop any blocks displaced by a seek after unlocking, even on errors.
+        let mut evicted = Vec::new();
         let mut state = self.download.lock();
-        // The download follows the reader, waking only on block changes or unblocked pacing.
-        let prev_block = state.pos / CHUNK;
-        let wake = state.advance_pos(self.pos);
-        let mut initial_evicted = if state.window && state.pos / CHUNK != prev_block {
-            state.take_evicted()
-        } else {
-            Vec::new()
-        };
-        if wake {
+        if state.follow_reader(self.pos, &mut evicted) {
             self.download.changed.notify_all();
         }
         loop {
             if state.cancelled {
-                drop(state);
-                drop(initial_evicted);
                 // Not `Interrupted`, which Symphonia's exact reads retry
                 // for ever, hanging the engine on a skip.
                 return Err(io::Error::other("download cancelled"));
             }
             if let Some(file) = self.download.file.get() {
                 drop(state);
-                drop(initial_evicted);
+                drop(evicted);
                 // Positional, as seeking moves only `pos`.
                 let n = file.seek_read(buf, self.pos)?;
                 self.pos += n as u64;
                 return Ok(n);
             }
-            let b = self.pos / CHUNK;
-            if state.is_spilled(b)
-                && let Some(spill) = state.spill.clone()
+            let mut n = state.read_ram(self.pos, buf);
+            if n == 0
+                && let Some((spill, len)) = state.spill_read(self.pos, buf.len())
             {
-                let block_end = (b + 1).saturating_mul(CHUNK).min(state.total);
-                let avail =
-                    usize::try_from(block_end.saturating_sub(self.pos)).unwrap_or(usize::MAX);
-                let to_read = buf.len().min(avail);
-                if to_read > 0 {
-                    drop(state);
-                    drop(initial_evicted);
-                    let n = spill.seek_read(&mut buf[..to_read], self.pos)?;
-                    self.pos += n as u64;
-                    let mut state = self.download.lock();
-                    let wake = state.advance_pos(self.pos);
-                    drop(state);
-                    if wake {
-                        self.download.changed.notify_all();
-                    }
-                    return Ok(n);
-                }
-            }
-            let block = state.blocks.get(&b);
-            let held = block.and_then(|b| b.get((self.pos % CHUNK) as usize..));
-            if let Some(held) = held.filter(|h| !h.is_empty()) {
-                let n = buf.len().min(held.len());
-                buf[..n].copy_from_slice(&held[..n]);
-                self.pos += n as u64;
-                let prev_block = state.pos / CHUNK;
-                let wake = state.advance_pos(self.pos);
-                let evicted = if state.window && state.pos / CHUNK != prev_block {
-                    state.take_evicted()
-                } else {
-                    Vec::new()
-                };
                 drop(state);
-                drop(initial_evicted);
+                evicted.clear();
+                n = spill.seek_read(&mut buf[..len], self.pos)?;
+                if n == 0 {
+                    return Ok(0);
+                }
+                state = self.download.lock();
+            }
+            if n > 0 {
+                self.pos += n as u64;
+                let wake = state.follow_reader(self.pos, &mut evicted);
+                drop(state);
                 drop(evicted);
                 if wake {
                     self.download.changed.notify_all();
@@ -896,20 +908,14 @@ impl Read for StreamReader {
                 return Ok(n);
             }
             if state.total > 0 && self.pos >= state.total {
-                drop(state);
-                drop(initial_evicted);
                 return Ok(0);
             }
             if let Some(e) = &state.error {
-                let err = io::Error::other(e.clone());
-                drop(state);
-                drop(initial_evicted);
-                return Err(err);
+                return Err(io::Error::other(e.clone()));
             }
-            if !initial_evicted.is_empty() {
+            if !evicted.is_empty() {
                 drop(state);
-                initial_evicted.clear();
-                initial_evicted.shrink_to_fit();
+                evicted.clear();
                 state = self.download.lock();
                 continue;
             }
@@ -944,11 +950,10 @@ impl Drop for StreamReader {
 
 impl Seek for StreamReader {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        let total = self.download.lock().total;
         let target = match from {
             SeekFrom::Start(n) => Some(n),
             SeekFrom::Current(n) => self.pos.checked_add_signed(n),
-            SeekFrom::End(n) => total.checked_add_signed(n),
+            SeekFrom::End(n) => self.download.total().checked_add_signed(n),
         };
         self.pos = target
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek out of range"))?;
@@ -962,7 +967,7 @@ impl MediaSource for StreamReader {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        let total = self.download.lock().total;
+        let total = self.download.total();
         (total > 0).then_some(total)
     }
 }
@@ -1285,8 +1290,17 @@ mod tests {
         reader.seek(SeekFrom::Start(MB + 123)).unwrap();
         assert_eq!(reader.read(&mut buf).unwrap(), 8);
         assert_eq!(buf, [1u8; 8], "reads spilled block back verbatim");
+        let boundary = 2 * MB - 3;
+        assert_eq!(download.read_held(boundary, &mut buf), 3);
+        assert_eq!(download.read_held(2 * MB, &mut buf[3..]), 5);
+        assert_eq!(buf, [1, 1, 1, 2, 2, 2, 2, 2]);
+        reader.seek(SeekFrom::Start(boundary)).unwrap();
+        buf.fill(0);
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, [1, 1, 1, 2, 2, 2, 2, 2], "spill to RAM");
         download.cancel();
         assert!(download.lock().spill.is_none());
+        assert_eq!(download.lock().run_end(0), 0);
     }
 
     #[test]
@@ -1409,6 +1423,82 @@ mod tests {
         assert!(state.advance_pos(3 * MB));
         state.done = true;
         assert!(!state.advance_pos(4 * MB));
+    }
+
+    #[test]
+    fn pacing_wakes_match_range_readiness_across_seeks_and_demand() {
+        let mut state = paced_state(16 * MB, false, None);
+        for b in [0, 1, 2, 3, 15] {
+            fill(&mut state, b);
+        }
+        let ready = |s: &DownloadState| s.next_range().is_some_and(|off| !s.should_wait(off));
+        let positions = [
+            0,
+            START_THRESHOLD,
+            2 * MB,
+            2 * MB + SECOND_RANGE_LEN,
+            4 * MB - 1,
+            15 * MB,
+        ];
+        for paused in [false, true] {
+            state.pacing.paused = paused;
+            for cap in [None, Some(UPCOMING_LIMIT)] {
+                state.pacing.upcoming_cap = cap;
+                for demand in [0, 3 * MB, 5 * MB] {
+                    for prev in positions {
+                        for pos in positions {
+                            state.pos = prev;
+                            state.pacing.needed_byte = demand;
+                            let was_ready = ready(&state);
+                            let wake = state.advance_pos(pos);
+                            let expected = prev / MB != pos / MB || (!was_ready && ready(&state));
+                            assert_eq!(
+                                wake, expected,
+                                "{prev} -> {pos}, {paused}, {cap:?}, {demand}"
+                            );
+                            assert_eq!(state.pos, pos);
+                            assert_eq!(
+                                state.pacing.needed_byte,
+                                if pos >= demand { 0 } else { demand }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "offline StreamReader throughput"]
+    fn benchmark_stream_reader() {
+        let mut buf = [0; 32 * 1024]; // Symphonia's maximum sequential read-ahead.
+        for blocks in [4, 48] {
+            let download = Arc::new(Download::sized((blocks + 1) * MB));
+            {
+                let mut state = download.lock();
+                state.pacing.paced = true;
+                state.pacing.eager = blocks > 4;
+                for b in 0..blocks {
+                    fill(&mut state, b);
+                }
+            }
+            let mut reader = download.reader();
+            let mut times = [Duration::ZERO; 9];
+            for time in &mut times {
+                let start = Instant::now();
+                for _ in 0..96 / blocks {
+                    reader.rewind().unwrap();
+                    for _ in 0..blocks * MB / buf.len() as u64 {
+                        reader.read_exact(&mut buf).unwrap();
+                        std::hint::black_box(&buf);
+                    }
+                }
+                *time = start.elapsed();
+            }
+            assert_eq!(buf[0], (blocks - 1) as u8);
+            times.sort_unstable();
+            eprintln!("{blocks} MiB held, 96 MiB of 32 KiB reads: {:?}", times[4]);
+        }
     }
 
     #[test]
@@ -1540,6 +1630,10 @@ mod tests {
         let mut buf = [0u8; 4];
         assert_eq!(download.reader().read(&mut buf).unwrap(), 4);
         assert_eq!(download.total(), data.len() as u64);
+        assert!(download.is_complete());
+        download.cancel();
+        assert!(!download.is_complete());
+        assert!(download.reader().read(&mut buf).is_err());
         drop(download);
         let _ = std::fs::remove_file(&path);
     }

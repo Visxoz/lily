@@ -124,7 +124,8 @@ impl<'a> Sink<'a> {
                         }
                         return None;
                     }
-                    let evicted = state.take_evicted();
+                    let mut evicted = Vec::new();
+                    state.evict(&mut evicted);
                     if !evicted.is_empty() {
                         drop(state);
                         drop(evicted);
@@ -708,8 +709,8 @@ fn drive_download(
     let mut redirected_url =
         initial_redirect.or_else(|| shared.and_then(LiveTransfer::redirected_url));
     let mut ahead: Option<AheadRange> = None;
-    let mut cold = sink.available_prefix() == 0;
     let mut last_published = sink.available_prefix();
+    let mut cold = last_published == 0;
     let mut wait_until: Option<Instant> = None;
     if let (Some(dl), Some(shared)) = (publisher, shared)
         && last_published > 0
@@ -1273,18 +1274,12 @@ impl Download {
         let Ok(meta) = file.metadata() else {
             return;
         };
-        let mut state = self.lock();
+        let state = self.lock();
         if state.cancelled || state.total == 0 || meta.len() != state.total {
             return;
         }
         let _ = self.file.set(file);
-        let blocks = std::mem::take(&mut state.blocks);
-        let spilled = std::mem::take(&mut state.spilled);
-        let spill = state.spill.take();
-        drop(state);
-        drop(blocks);
-        drop(spilled);
-        drop(spill);
+        DownloadState::release_storage(state);
     }
 
     /// Sleeps for `delay`, or until cancelled; returns `false` if cancelled.
