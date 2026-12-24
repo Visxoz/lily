@@ -50,7 +50,7 @@ jobs:
           tags=$(git tag --points-at HEAD 'v*')
           [[ -z $tags ]] || skip "HEAD already has a release or nightly: $tags"
           previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
-          git diff --quiet "$previous" HEAD -- src ui icons installer patches build.rs Cargo.toml Cargo.lock \
+          git diff --quiet "$previous" HEAD -- src ui lang icons installer patches build.rs Cargo.toml Cargo.lock \
             scripts/vendor-patched.ps1 .github/actions/patched-crates \
             && skip "Nothing in the app changed since $previous."
 
