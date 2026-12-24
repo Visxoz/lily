@@ -60,7 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{app::App, settings::WindowGeometry};
 
-slint::include_modules!();
+use lily_ui::*;
 
 /// The main window's class, by which a second launch finds it; its title
 /// alone would match an Explorer window on a folder named Lily.

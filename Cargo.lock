@@ -2951,6 +2951,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "image",
+ "lily-ui",
  "log",
  "md-5",
  "native-tls",
@@ -2970,7 +2971,6 @@ dependencies = [
  "sha1",
  "sha2",
  "slint",
- "slint-build",
  "socket2",
  "symphonia",
  "time",
@@ -2986,6 +2986,14 @@ dependencies = [
  "winresource",
  "wry",
  "x25519-dalek",
+]
+
+[[package]]
+name = "lily-ui"
+version = "0.0.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

@@ -259,13 +259,6 @@ fn main() {
         }
     }
 
-    let config = slint_build::CompilerConfiguration::new()
-        .with_style("fluent".into())
-        // One catalogue serves Slint and Rust, so its entries carry no context.
-        .with_default_translation_context(slint_build::DefaultTranslationContext::None)
-        .with_bundled_translations("lang");
-    slint_build::compile_with_config("ui/app.slint", config).expect("Slint UI compiles");
-
     // winresource doesn't tell Cargo to watch the icon.
     println!("cargo:rerun-if-changed=icons/icon.ico");
     let mut res = winresource::WindowsResource::new();

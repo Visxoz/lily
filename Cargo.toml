@@ -7,8 +7,15 @@ repository = "https://github.com/Visxoz/lily"
 edition = "2024"
 publish = false
 
+[workspace]
+members = ["ui"]
+exclude = ["vendor"]
+
+# Shared with the UI crate, which has to build against the same Slint.
+[workspace.dependencies]
+slint = { version = "1.19.0", default-features = false, features = ["std", "backend-winit", "renderer-skia", "accessibility", "compat-1-2", "raw-window-handle-06", "unstable-winit-030"] }
+
 [build-dependencies]
-slint-build = "1.19.0"
 winresource = "0.1.34"
 
 [dependencies]
@@ -40,6 +47,8 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # Already built for url; finds the unseen characters in names from a Jam.
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# The Slint UI, a crate of its own so a change to Rust alone doesn't recompile it.
+lily-ui = { path = "ui" }
 log = "0.4.34"
 # Last.fm signs its API calls with MD5.
 md-5 = "0.10"
@@ -64,7 +73,7 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
-slint = { version = "1.19.0", default-features = false, features = ["std", "backend-winit", "renderer-skia", "accessibility", "compat-1-2", "raw-window-handle-06", "unstable-winit-030"] }
+slint = { workspace = true }
 # Already built for tokio; multicast UDP sockets to find Cast devices over mDNS.
 socket2 = "0.6"
 # Local files bring the other formats. Never `id3v1` or `ape`: their readers
