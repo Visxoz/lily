@@ -2473,7 +2473,7 @@ fn centres(onsets: &[f32], grid: (f64, f64)) -> Vec<Tooth> {
                 let o = f64::from(onsets[i]);
                 (mass + o, moment + o * i as f64)
             });
-            (mass > 0.0).then(|| Tooth {
+            (mass > 0.0).then_some(Tooth {
                 k,
                 at: moment / mass,
                 mass,
