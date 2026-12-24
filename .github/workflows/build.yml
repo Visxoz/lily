@@ -31,6 +31,10 @@ jobs:
           # tag; a build run on demand on main warms the next release's.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - uses: ./.github/actions/ui-crate
+        with:
+          build: release
+
       - name: Build
         # Built into the exe; without them Last.fm scrobbling is hidden.
         env:

@@ -35,6 +35,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - uses: ./.github/actions/ui-crate
+        with:
+          build: lint
+
       - name: Clippy
         run: cargo clippy --profile ci --all-targets --locked -- -D warnings
 
@@ -60,6 +64,10 @@ jobs:
           # The canary builds the same tests, so it reads this cache.
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/ui-crate
+        with:
+          build: test
 
       - name: Test
         run: cargo test --profile ci --locked

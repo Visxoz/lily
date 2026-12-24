@@ -1,0 +1,55 @@
+name: UI crate
+description: >
+  Restores the UI crate's build while ui/, lang/ and the build's setup are as
+  they were, so the half a million lines Slint generates compile only then.
+  rust-cache drops the builds of crates inside the repo, and cargo, which
+  goes by file times, would rebuild after a checkout anyway. Use after
+  patched-crates and rust-cache.
+
+inputs:
+  build:
+    description: Which build, lint, test or release, as each compiles it differently.
+    required: true
+  save:
+    description: Whether a green run on main saves the build. Off where rust-cache saves nothing.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    # Dated before any build, as with the patched crates: folders too, as cargo goes
+    # by theirs, and Cargo.toml, which Clippy reads. Only what the key covers.
+    - name: Date the UI's sources back and key its build
+      id: sources
+      shell: pwsh
+      env:
+        BUILD: ${{ inputs.build }}
+        PROFILE: ${{ inputs.build == 'release' && 'release' || 'ci' }}
+      run: |
+        @(Get-Item ui, lang, Cargo.toml) + (Get-ChildItem ui, lang -Recurse) |
+          ForEach-Object { $_.LastWriteTimeUtc = [datetime]'2000-01-01' }
+        # Keyed on all cargo goes by, file names and CI's commands too, as a build
+        # it turns down stays put. Not the app's version: a bump keeps the build.
+        $toml = ([regex]'(?m)^version = .*').Replace((Get-Content Cargo.toml -Raw), '', 1)
+        $lock = (Get-Content Cargo.lock -Raw) -replace '(?<=name = "lily"\r?\nversion = ).*'
+        $trees = git rev-parse HEAD:ui HEAD:lang HEAD:.github
+        if ($LASTEXITCODE) { throw 'could not read the trees' }
+        $text = "$toml$lock$(Get-Content .cargo/config.toml -Raw)$trees"
+        $hash = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($text)))).Hash.Substring(0, 16)
+        $rustc = ((rustc --version) -replace '\W+', '-').Trim('-')
+        "path=target/$env:PROFILE/build/lily-ui", "key=ui-crate-$env:BUILD-$rustc-$hash" >> $env:GITHUB_OUTPUT
+
+    # Saved once the whole job is green, as rust-cache's is: it was built against that.
+    - name: Restore the UI crate's build, to save a new one
+      if: inputs.save == 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.sources.outputs.path }}
+        key: ${{ steps.sources.outputs.key }}
+
+    - name: Restore the UI crate's build
+      if: inputs.save != 'true' || github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.sources.outputs.path }}
+        key: ${{ steps.sources.outputs.key }}

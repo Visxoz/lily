@@ -37,6 +37,11 @@ jobs:
           shared-key: test
           save-if: false
 
+      - uses: ./.github/actions/ui-crate
+        with:
+          build: test
+          save: false
+
       - name: Ask YouTube
         run: cargo test --profile ci --locked canary -- --ignored --nocapture
 
