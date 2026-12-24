@@ -482,6 +482,8 @@ pub(super) struct State {
     pub(super) downloading: Option<(String, Arc<Cancel>)>,
     /// Songs queued since the queue was last empty, for "n of m".
     pub(super) download_total: usize,
+    /// Whether the user asked for any of those, so hears once they're done.
+    pub(super) download_asked: bool,
     /// The album or playlist page the latest batch was started from.
     pub(super) download_page: Option<Route>,
     /// Batch deletes under way; downloads wait so a late delete can't take a fresh file.
@@ -617,6 +619,7 @@ impl State {
             download_queue: VecDeque::new(),
             downloading: None,
             download_total: 0,
+            download_asked: false,
             download_page: None,
             removing_downloads: 0,
             download_failed: HashMap::new(),

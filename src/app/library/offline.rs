@@ -728,8 +728,10 @@ impl App {
             let added = state.download_queue.len() - before;
             if before == 0 {
                 state.download_total = 0;
+                state.download_asked = false;
             }
             state.download_total += added;
+            state.download_asked |= !quiet;
             if added > 0 && page.is_some() {
                 state.download_page = page;
             }
@@ -1019,7 +1021,7 @@ impl App {
                     if finished {
                         state.download_page = None;
                     }
-                    finished
+                    finished && state.download_asked
                 };
                 self.downloads_changed_with(immediate_save);
                 self.keep_download_lyrics(track.clone());
