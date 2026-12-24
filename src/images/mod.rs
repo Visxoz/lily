@@ -699,12 +699,7 @@ fn read_cached_in(dir: &Path, url: &str) -> Option<Vec<u8>> {
                     .filter(|b| !b.is_empty())
             }
         })?;
-    valid_image_dimensions(&bytes)?;
-    if is_webp(&bytes) {
-        webp_to_jpeg(&bytes)
-    } else {
-        Some(bytes)
-    }
+    normalise_cover_bytes(Cow::Owned(bytes))
 }
 
 fn wait_in_flight_blocking(mut rx: watch::Receiver<InFlightPayload>) -> Option<Arc<Downloaded>> {
@@ -729,12 +724,12 @@ fn wait_in_flight_blocking(mut rx: watch::Receiver<InFlightPayload>) -> Option<A
     }
 }
 
-fn normalise_cover_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
-    valid_image_dimensions(bytes)?;
-    if is_webp(bytes) {
-        webp_to_jpeg(bytes)
+fn normalise_cover_bytes(bytes: Cow<'_, [u8]>) -> Option<Vec<u8>> {
+    if is_webp(&bytes) {
+        webp_to_jpeg(&bytes)
     } else {
-        Some(bytes.to_vec())
+        valid_image_dimensions(&bytes)?;
+        Some(bytes.into_owned())
     }
 }
 
@@ -748,7 +743,7 @@ pub(crate) fn fetch_or_join_bytes(url: &str) -> Option<Vec<u8>> {
     let (flight_key, flight_tier) = flight_key_and_tier(url, &canon, COVER, TOP_TIER);
     if let Some(rx) = subscribe_in_flight(&flight_key, flight_tier)
         && let Some(image) = wait_in_flight_blocking(rx)
-        && let Some(bytes) = normalise_cover_bytes(&image.bytes)
+        && let Some(bytes) = normalise_cover_bytes(Cow::Borrowed(&image.bytes))
     {
         return Some(bytes);
     }
@@ -782,7 +777,7 @@ pub(crate) fn fetch_or_join_bytes(url: &str) -> Option<Vec<u8>> {
     if bytes.len() > COVER_LIMIT {
         return None;
     }
-    normalise_cover_bytes(&bytes)
+    normalise_cover_bytes(Cow::Owned(bytes))
 }
 
 /// Removes duplicate artwork cache entries once a download owns the cover file on disk.
@@ -2678,6 +2673,15 @@ mod tests {
             Some(b"hq-webp".as_slice())
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalising_an_owned_png_keeps_its_allocation() {
+        let png = crate::local::tests::tiny_png([30, 50, 90]);
+        let ptr = png.as_ptr();
+        let cover = normalise_cover_bytes(Cow::Owned(png)).unwrap();
+        assert_eq!(cover.as_ptr(), ptr);
+        assert!(normalise_cover_bytes(Cow::Borrowed(&cover[..20])).is_none());
     }
 
     #[test]

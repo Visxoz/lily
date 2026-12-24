@@ -637,6 +637,32 @@ pub(crate) mod tests {
         out
     }
 
+    pub(crate) fn tiny_png(color: [u8; 3]) -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(4, 4, image::Rgb(color));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    pub(super) fn flac_with_pictures(pictures: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut bytes = flac(&[0; FLAC_BLOCK], &[]);
+        bytes[4] &= 0x7f; // STREAMINFO is no longer the last block.
+        let mut blocks = Vec::new();
+        for (i, &(kind, data)) in pictures.iter().enumerate() {
+            let mut body = kind.to_be_bytes().to_vec();
+            body.extend(9u32.to_be_bytes());
+            body.extend(b"image/png");
+            body.extend([0; 20]); // Empty description and unspecified dimensions.
+            body.extend((data.len() as u32).to_be_bytes());
+            body.extend(data);
+            blocks.push(if i + 1 == pictures.len() { 0x86 } else { 6 });
+            blocks.extend(&(body.len() as u32).to_be_bytes()[1..]);
+            blocks.extend(body);
+        }
+        bytes.splice(FLAC_HEAD..FLAC_HEAD, blocks);
+        bytes
+    }
+
     /// The file's length to the second, as its tags are read.
     pub(crate) fn secs(path: &Path) -> Option<u32> {
         read_song(path).ok()??.track.duration

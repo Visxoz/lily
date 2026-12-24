@@ -81,6 +81,9 @@ fn is_complete_image(bytes: &[u8]) -> bool {
 /// Transcodes WebP artwork bytes into JPEG for Windows WIC consumers (SMTC and Toasts),
 /// which fail on WebP when the optional Store WebP extension is absent.
 pub(super) fn webp_to_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !is_complete_image(bytes) {
+        return None;
+    }
     let rgb = decode_image(bytes)?.into_rgb8();
     let mut out = Vec::with_capacity(bytes.len().saturating_mul(2).max(4096));
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
@@ -217,23 +220,10 @@ fn scale_image(image: image::DynamicImage, pixels: u32, edge: u32) -> image::Dyn
     };
     let (rw, rh) = fit_dimensions(w, h, nw, nh);
     let filter = image::imageops::FilterType::CatmullRom;
-    match image {
-        image::DynamicImage::ImageRgb8(rgb) => {
-            image::DynamicImage::ImageRgb8(resize_halving::<3, _>(rgb, rw, rh, filter))
-        }
-        image::DynamicImage::ImageRgba8(rgba) => {
-            let (w, h) = rgba.dimensions();
-            image::DynamicImage::ImageRgba8(resize_rgba_raw(rgba.as_raw(), w, h, rw, rh))
-        }
-        other if !other.color().has_alpha() => {
-            let rgb = other.into_rgb8();
-            image::DynamicImage::ImageRgb8(resize_halving::<3, _>(rgb, rw, rh, filter))
-        }
-        other => {
-            let rgba = other.into_rgba8();
-            let (w, h) = rgba.dimensions();
-            image::DynamicImage::ImageRgba8(resize_rgba_raw(rgba.as_raw(), w, h, rw, rh))
-        }
+    if image.color().has_alpha() {
+        image::DynamicImage::ImageRgba8(resize_halving::<4, _>(image.into_rgba8(), rw, rh, filter))
+    } else {
+        image::DynamicImage::ImageRgb8(resize_halving::<3, _>(image.into_rgb8(), rw, rh, filter))
     }
 }
 
@@ -1238,6 +1228,20 @@ mod tests {
     }
 
     #[test]
+    fn owned_and_cached_rgba_resize_to_identical_pixels() {
+        for (w, h, size) in [(641, 639, 64), (384, 384, 192), (57, 42, 32)] {
+            let rgba = image::RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba([x as u8, y as u8, (x ^ y) as u8, (x + y) as u8])
+            });
+            let (nw, nh) = scale_dims(w, h, size, PLAYER).unwrap();
+            let (rw, rh) = fit_dimensions(w, h, nw, nh);
+            let cached = resize_rgba_raw(rgba.as_raw(), w, h, rw, rh);
+            let owned = scale_image(rgba.into(), size, PLAYER);
+            assert_eq!(owned.as_rgba8(), Some(&cached));
+        }
+    }
+
+    #[test]
     fn box_halve_averages_a_crop_and_drops_alpha() {
         // 6x2 RGBA where each byte is x*10 + y*40 + channel.
         let src: Vec<u8> = (0..2u8)
@@ -1259,7 +1263,7 @@ mod tests {
         ));
         let mut webp = Cursor::new(Vec::new());
         img.write_to(&mut webp, image::ImageFormat::WebP).unwrap();
-        let webp = webp.into_inner();
+        let mut webp = webp.into_inner();
         assert!(is_webp(&webp));
         assert!(!is_webp(&encode_png(&img)));
 
@@ -1268,6 +1272,8 @@ mod tests {
         assert!(!is_webp(&jpeg));
         assert_eq!(valid_image_dimensions(&jpeg), Some((16, 16)));
         assert!(webp_to_jpeg(b"RIFF\x00\x00\x00\x00WEBPbad").is_none());
+        webp[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(webp_to_jpeg(&webp).is_none());
     }
 
     #[test]

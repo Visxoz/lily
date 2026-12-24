@@ -783,20 +783,25 @@ pub(super) fn picture(path: &Path) -> Option<Vec<u8>> {
 /// rejecting oversized or bomb-dimensioned images before decoding. Blocking.
 pub fn cover(path: &Path) -> Option<Vec<u8>> {
     let mut format = probe(path).ok().flatten()?;
-    let mut found: Option<Vec<u8>> = None;
+    let mut found = None;
     let mut front = false;
     revisions(format.as_mut(), |revision| {
-        for visual in visuals(revision) {
-            if visual.data.len() > MAX_COVER_BYTES
-                || crate::images::valid_image_dimensions(&visual.data).is_none()
-            {
-                continue;
-            }
-            let is_front = visual.usage == Some(StandardVisualKey::FrontCover);
-            if found.is_none() || (is_front && !front) {
-                found = Some(visual.data.to_vec());
-                front = is_front;
-            }
+        if front {
+            return;
+        }
+        // Header checks can copy a whole JPEG, so only try covers that could win.
+        let pick = |want_front| {
+            visuals(revision).find(|v| {
+                (v.usage == Some(StandardVisualKey::FrontCover)) == want_front
+                    && v.data.len() <= MAX_COVER_BYTES
+                    && crate::images::valid_image_dimensions(&v.data).is_some()
+            })
+        };
+        if let Some(visual) = pick(true) {
+            front = true;
+            found = Some(visual.data.to_vec());
+        } else if found.is_none() {
+            found = pick(false).map(|v| v.data.to_vec());
         }
     });
     if found.is_none() && is_m4a(path) {
@@ -994,6 +999,7 @@ pub fn lyrics(path: &Path) -> Option<Lyrics> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::tests::{flac_with_pictures, tiny_png};
     use crate::mp4::mp4_box;
 
     #[test]
@@ -1084,17 +1090,6 @@ mod tests {
         data.extend(0u32.to_be_bytes());
         data.extend_from_slice(png);
         mp4_box(b"covr", &mp4_box(b"data", &data))
-    }
-
-    fn tiny_png() -> Vec<u8> {
-        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
-            4,
-            4,
-            image::Rgb([40, 120, 200]),
-        ));
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
     }
 
     fn mp4_freeform(mean: &str, name: &str, value: &str) -> Vec<u8> {
@@ -1304,7 +1299,7 @@ mod tests {
         assert_eq!(aac_lyrics.source, crate::api::lyrics::FROM_FILE);
 
         // 1b. QuickTime unversioned `meta` works end-to-end through `read_song`, `cover` and `lyrics`.
-        let png = tiny_png();
+        let png = tiny_png([40, 120, 200]);
         // UTF-16BE lyrics preceded by an empty UTF-8 `data` atom to exercise item_text fallback.
         let mut empty_data = 1u32.to_be_bytes().to_vec();
         empty_data.extend(0u32.to_be_bytes());
@@ -1593,36 +1588,31 @@ mod tests {
     }
 
     #[test]
-    fn cover_rejects_bomb_dimensions_before_decoding() {
-        use crate::local::tests::{FLAC_BLOCK, FLAC_HEAD, flac};
-
-        let mut bomb_png = vec![137, 80, 78, 71, 13, 10, 26, 10];
-        bomb_png.extend(13u32.to_be_bytes());
-        bomb_png.extend(b"IHDR");
-        bomb_png.extend(10_000u32.to_be_bytes());
-        bomb_png.extend(10_000u32.to_be_bytes());
-        bomb_png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
-
-        let mut bytes = flac(&[0; FLAC_BLOCK], &[]);
-        bytes[4] &= 0x7F;
-        let mime = b"image/png";
-        let mut body = Vec::new();
-        body.extend(3u32.to_be_bytes());
-        body.extend((mime.len() as u32).to_be_bytes());
-        body.extend(mime);
-        body.extend(0u32.to_be_bytes());
-        body.extend([0u8; 16]);
-        body.extend((bomb_png.len() as u32).to_be_bytes());
-        body.extend(&bomb_png);
-        let mut block = vec![0x86];
-        block.extend(&(body.len() as u32).to_be_bytes()[1..]);
-        block.extend(body);
-        bytes.splice(FLAC_HEAD..FLAC_HEAD, block);
+    fn cover_prefers_the_first_valid_front_and_rejects_bomb_dimensions() {
+        let mut bomb_png = tiny_png([0; 3]);
+        bomb_png[16..24].copy_from_slice(&10_000u32.to_be_bytes().repeat(2));
+        bomb_png[29..33].copy_from_slice(&0x352c_f570u32.to_be_bytes()); // CRC of the new RGB IHDR.
+        let reader = image::ImageReader::with_format(
+            std::io::Cursor::new(&bomb_png),
+            image::ImageFormat::Png,
+        );
+        assert_eq!(reader.into_dimensions().unwrap(), (10_000, 10_000));
 
         let path =
             std::env::temp_dir().join(format!("lily-bomb-cover-{}.flac", std::process::id()));
-        std::fs::write(&path, bytes).unwrap();
-        assert_eq!(cover(&path), None, "100M-pixel embedded cover is rejected");
+        let fallback = tiny_png([30, 50, 70]);
+        let front = tiny_png([90, 80, 40]);
+        let pictures: [(u32, &[u8]); 5] = [
+            (3, &bomb_png),
+            (4, &fallback),
+            (3, b"broken"),
+            (3, &front),
+            (3, &fallback),
+        ];
+        for (count, expected) in [(1, None), (3, Some(&fallback)), (5, Some(&front))] {
+            std::fs::write(&path, flac_with_pictures(&pictures[..count])).unwrap();
+            assert_eq!(cover(&path).as_ref(), expected);
+        }
         std::fs::remove_file(&path).unwrap();
     }
 }

@@ -121,40 +121,7 @@ impl LocalCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tiny_png() -> Vec<u8> {
-        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
-            8,
-            8,
-            image::Rgb([20, 120, 220]),
-        ));
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
-    }
-
-    fn flac_with_picture(picture: &[u8]) -> Vec<u8> {
-        let mut bytes = crate::local::tests::flac(&[0; crate::local::tests::FLAC_BLOCK], &[]);
-        // Clear last-metadata-block bit on STREAMINFO and splice a PICTURE block before frames.
-        bytes[4] &= 0x7F;
-        let mime = b"image/png";
-        let mut body = Vec::new();
-        body.extend(3u32.to_be_bytes()); // FrontCover
-        body.extend((mime.len() as u32).to_be_bytes());
-        body.extend(mime);
-        body.extend(0u32.to_be_bytes()); // description
-        body.extend([0u8; 16]); // width, height, depth, colours
-        body.extend((picture.len() as u32).to_be_bytes());
-        body.extend(picture);
-        let mut block = vec![0x86]; // last + PICTURE (6)
-        block.extend(&(body.len() as u32).to_be_bytes()[1..]);
-        block.extend(body);
-        bytes.splice(
-            crate::local::tests::FLAC_HEAD..crate::local::tests::FLAC_HEAD,
-            block,
-        );
-        bytes
-    }
+    use crate::local::tests::{flac_with_pictures, tiny_png};
 
     #[test]
     fn caches_cover_and_lyrics_and_falls_back_to_embedded_cover() {
@@ -163,9 +130,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let cache = LocalCache::new(dir.join("cache"));
-        let png = tiny_png();
+        let png = tiny_png([20, 120, 220]);
         let flac_path = dir.join("song.flac");
-        std::fs::write(&flac_path, flac_with_picture(&png)).unwrap();
+        std::fs::write(&flac_path, flac_with_pictures(&[(3, &png)])).unwrap();
 
         let id = "dQw4w9WgXcQ";
         assert!(!cache.keep_cover("../bad", &png));
