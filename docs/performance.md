@@ -49,6 +49,24 @@ For a separate playback check, FFmpeg supplied 12 seconds of 48 kHz stereo PCM s
 
 The range replay uses 45 local audio lengths. It models direct streams discarded after warming, before promotion and without further decoder demand. Requested payload including the 32 KiB heads fell from 46,405,196 to 23,439,622 bytes. Follow-up ranges fell from 89 to 45. **This is a simulation.** Tracks played to completion still need their audio. Decoder probes and Automix can request more, and SABR has its own transfer behaviour. The 512 KiB cap matches normal startup. Reducing it to 256 KiB would save another 11.6 MB in this discard scenario but add a round trip on the usual path to playback.
 
+## Decoding
+
+An offline comparison against `e69f5629` opened and decoded four seconds of generated audio from memory on one logical processor. These are medians of 13 paired runs with both decoders optimised and their order alternating. The timings exclude network access, output devices and effects.
+
+| Input at 48 kHz | Before | After |
+| --- | ---: | ---: |
+| Stereo 16-bit WAV | 269 µs | 49 µs |
+| Stereo 16-bit WAV at 1.25× speed | 719 µs | 508 µs |
+| Stereo 24-bit WAV | 412 µs | 135 µs |
+| Six-channel FLAC | 3.32 ms | 3.04 ms |
+| Stereo AAC in M4A | 1.77 ms | 1.72 ms |
+| Stereo Opus in WebM, 128 kb/s target | 5.04 ms | 4.68 ms |
+| Stereo Opus in WebM, 256 kb/s target | 7.18 ms | 6.59 ms |
+
+Across 22 files, all 31,675,556 output samples matched bit for bit, including seeks and speed changes. Reading the AAC file through its first decoded packet took 4 reads and 3 seeks, down from 20 and 18. In a separate allocation check, the warmed Opus decoder went from an average of 138 and 224 temporary allocations per 20 ms stereo CELT packet to zero at the two bitrates above. Other Opus modes and the container can still allocate.
+
+The benchmark script includes two unoptimised CI checks. Across seven paired runs with 48 MiB buffered, median time to read 96 MiB in 32 KiB chunks fell from 7.20 ms to 1.63 ms. For a local stereo WAV, the first batch after opening took 85.5 µs for 3,456 frames versus 386 µs for the full 17,280-frame batch. The smaller batch lets the output queue start filling sooner. Later batches and downloads still in progress keep their normal buffering.
+
 ## Regression checks
 
 The default Rust tests cover lazy row construction, selection and artwork after edits, multilingual search equivalence, stale search generations, cover expiry, concurrent artwork requests, limiter peaks and non-finite samples, queued stream demand and promotion, and snapshot recovery. They check behaviour and work limits without timing thresholds. Timing tests are explicitly opt-in because scheduler load and disk latency vary.
