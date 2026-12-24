@@ -9,6 +9,7 @@ pub mod eq;
 mod limiter;
 mod opus;
 mod output;
+mod pcm;
 mod reverb;
 mod source;
 mod stereo;

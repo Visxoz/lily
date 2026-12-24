@@ -1,9 +1,12 @@
-//! Demuxes WebM or MP4 audio with Symphonia and decodes it to interleaved
-//! f32 samples: AAC through Symphonia, Opus through libopus.
+//! Decode streams and local files to interleaved f32 for playback and analysis.
 
-use super::{opus::OpusDecoder, stretch::Stretch};
+use super::{
+    opus::{OpusDecoder, RATE as OPUS_RATE},
+    pcm::{InterleavedPcm, append_audio},
+    stretch::Stretch,
+};
 use crate::mp4;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 use symphonia::core::{
     codecs::audio::{
         AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
@@ -14,22 +17,20 @@ use symphonia::core::{
     },
     errors::Error as SymphoniaError,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
-    io::{MediaSource, MediaSourceStream},
+    io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered},
     meta::{MetadataOptions, RawValue},
     units::Time,
 };
 
-/// Opus always decodes at 48 kHz.
-const OPUS_RATE: u32 = 48_000;
 /// Decoded and dropped ahead of an Opus seek's target, as a fresh decoder
 /// takes this long to settle (RFC 7845's recommended pre-roll); the WebM
 /// reader lands on the frame holding the target, with none.
 const OPUS_PRE_ROLL_SECS: f64 = 0.08;
 
 enum Codec {
+    Pcm(InterleavedPcm),
     Symphonia {
         decoder: Box<dyn AudioDecoder>,
-        buf: Vec<f32>,
         /// Real audio as packet timestamps `start..end`, past AAC's priming and
         /// padding, when the file states them; the AAC decoder never trims.
         keep: Option<(u64, u64)>,
@@ -59,20 +60,12 @@ pub enum Decoded {
 }
 
 impl Decoder {
-    pub fn open(mut reader: impl MediaSource + 'static, mime: &str) -> Result<Self, String> {
-        // Symphonia's MP4 reader ignores edit lists, so read the head first ourselves.
-        let edit = if reader.is_seekable() && !mime.contains("webm") {
-            let edit = edit_list(&mut reader);
-            reader
-                .seek(SeekFrom::Start(0))
-                .map_err(|e| format!("unreadable stream: {e}"))?;
-            edit
-        } else {
-            None
-        };
+    pub fn open(reader: impl MediaSource + 'static, mime: &str) -> Result<Self, String> {
+        let mut mss = MediaSourceStream::new(Box::new(reader), Default::default());
+        let mime = mime.split(';').next().unwrap_or(mime).trim();
+        let edit = probe_edit(&mut mss, mime).map_err(|e| format!("unreadable stream: {e}"))?;
         let mut hint = Hint::new();
-        hint.mime_type(mime.split(';').next().unwrap_or(mime).trim());
-        let mss = MediaSourceStream::new(Box::new(reader), Default::default());
+        hint.mime_type(mime);
         let mut format = symphonia::default::get_probe()
             .probe(
                 &hint,
@@ -91,61 +84,57 @@ impl Decoder {
             .codec_params
             .as_ref()
             .and_then(|p| p.audio())
-            .ok_or("stream has no audio parameters")?
-            .clone();
+            .ok_or("stream has no audio parameters")?;
         let channels = params
             .channels
             .as_ref()
             .map_or(2, |c| c.count())
             .clamp(1, 2);
 
-        let (codec, rate, bit_depth) = if params.codec == CODEC_ID_OPUS {
-            let decoder = OpusDecoder::new(OPUS_RATE, channels)?;
+        let rate = if params.codec == CODEC_ID_OPUS {
+            OPUS_RATE
+        } else {
+            params.sample_rate.ok_or("stream has no sample rate")?
+        };
+        // Validate before constructing any buffers sized from the file's rate.
+        if !(8_000..=384_000).contains(&rate) {
+            return Err(format!("unsupported sample rate: {rate} Hz"));
+        }
+
+        let (codec, bit_depth) = if params.codec == CODEC_ID_OPUS {
+            let decoder = OpusDecoder::new(channels)?;
             let pre_skip = params
                 .extra_data
                 .as_deref()
                 .and_then(opus_pre_skip)
                 .unwrap_or(0);
-            let codec = Codec::Opus { decoder, pre_skip };
-            (codec, OPUS_RATE, None)
+            (Codec::Opus { decoder, pre_skip }, None)
+        } else if let Some(pcm) = InterleavedPcm::new(params) {
+            (Codec::Pcm(pcm), lossless_bit_depth(params))
         } else {
             let decoder = symphonia::default::get_codecs()
-                .make_audio_decoder(&params, &AudioDecoderOptions::default())
+                .make_audio_decoder(params, &AudioDecoderOptions::default())
                 .map_err(|e| format!("unsupported codec: {e}"))?;
-            let rate = params.sample_rate.ok_or("stream has no sample rate")?;
-            // A file's own rate sizes buffers, so a crafted one could ask for gigabytes.
-            if !(8_000..=384_000).contains(&rate) {
-                return Err(format!("unsupported sample rate: {rate} Hz"));
-            }
             // Only AAC: MP3 and Vorbis decoders trim themselves. `num_frames` is
             // only set when timestamps count frames, as the edit's timescale must.
-            let keep = (params.codec == CODEC_ID_AAC)
-                .then(|| {
-                    let stated = delay
-                        .zip(padding)
-                        .map(|(d, p)| (u64::from(d), u64::from(p)));
-                    num_frames
-                        .and_then(|total| {
-                            stated
-                                .or_else(|| itunes_gap(&mut *format, total))
-                                .and_then(|(delay, padding)| real_span(delay, padding, total))
-                        })
-                        .or_else(|| {
-                            edit.filter(|e| e.track == track_id && e.timescale == rate)?
-                                .span(num_frames)
-                        })
-                })
-                .flatten();
+            let keep = if params.codec == CODEC_ID_AAC {
+                num_frames
+                    .and_then(|total| {
+                        let (delay, padding) = delay
+                            .zip(padding)
+                            .map(|(d, p)| (u64::from(d), u64::from(p)))
+                            .or_else(|| itunes_gap(&mut *format, total))?;
+                        real_span(delay, padding, total)
+                    })
+                    .or_else(|| {
+                        edit.filter(|e| e.track == track_id && e.timescale == rate)?
+                            .span(num_frames)
+                    })
+            } else {
+                None
+            };
             let bit_depth = lossless_bit_depth(decoder.codec_params());
-            (
-                Codec::Symphonia {
-                    decoder,
-                    buf: Vec::new(),
-                    keep,
-                },
-                rate,
-                bit_depth,
-            )
+            (Codec::Symphonia { decoder, keep }, bit_depth)
         };
 
         Ok(Self {
@@ -167,28 +156,18 @@ impl Decoder {
     /// Appends the next packet's sound to `out`, stretched to the speed, so
     /// there may be none yet; the stretch's last comes with `EndOfStream`.
     pub fn decode_next(&mut self, out: &mut Vec<f32>) -> Result<Decoded, String> {
-        let Some(mut stretch) = self.stretch.take() else {
-            return self.decode_packet(out);
+        let dst = match &mut self.stretch {
+            Some(stretch) => stretch.input(),
+            None => &mut *out,
         };
-        let decoded = self.decode_packet(stretch.input());
-        match decoded {
-            Ok(Decoded::Samples) => stretch.run(out),
-            Ok(Decoded::EndOfStream) => stretch.flush(out),
-            Err(_) => {}
-        }
-        self.stretch = Some(stretch);
-        decoded
-    }
-
-    fn decode_packet(&mut self, out: &mut Vec<f32>) -> Result<Decoded, String> {
-        loop {
-            let packet = match self.format.next_packet() {
+        let result = loop {
+            let mut packet = match self.format.next_packet() {
                 Ok(Some(packet)) => packet,
-                Ok(None) => return Ok(Decoded::EndOfStream),
+                Ok(None) => break Decoded::EndOfStream,
                 Err(SymphoniaError::IoError(e))
                     if e.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    return Ok(Decoded::EndOfStream);
+                    break Decoded::EndOfStream;
                 }
                 Err(e) => return Err(format!("demux failed: {e}")),
             };
@@ -196,10 +175,10 @@ impl Decoder {
                 continue;
             }
             match &mut self.codec {
-                Codec::Symphonia { decoder, buf, keep } => match decoder.decode(&packet) {
+                Codec::Pcm(pcm) => pcm.append(&packet.data, dst),
+                Codec::Symphonia { decoder, keep } => match decoder.decode(&packet) {
                     Ok(decoded) => {
                         let frames = decoded.frames();
-                        let channels = decoded.spec().channels().count().max(1);
                         // A packet that decodes to other than its stated length stays whole.
                         let (from, to) = keep
                             .filter(|_| frames as u64 == packet.dur.get())
@@ -207,16 +186,7 @@ impl Decoder {
                                 kept(packet.pts.get(), frames, start, end)
                             });
                         if from < to {
-                            if channels == self.channels {
-                                let old_len = out.len();
-                                out.resize(old_len + (to - from) * channels, 0.0);
-                                decoded
-                                    .slice(from..to)
-                                    .copy_to_slice_interleaved::<f32, _>(&mut out[old_len..]);
-                            } else {
-                                decoded.slice(from..to).copy_to_vec_interleaved::<f32>(buf);
-                                push_channels(out, buf, channels, self.channels);
-                            }
+                            append_audio(dst, decoded.slice(from..to), self.channels);
                         }
                     }
                     Err(SymphoniaError::DecodeError(e)) => {
@@ -229,14 +199,21 @@ impl Decoder {
                     // End padding (Ogg's, or WebM's via the patched demuxer), in
                     // 48 kHz frames like every Opus length.
                     let trim_end = packet.trim_end.get() as usize;
-                    if let Err(e) = decoder.decode_into(&packet.data, out, pre_skip, trim_end) {
-                        log::debug!("skipped undecodable Opus packet: {e}");
+                    if let Err(e) = decoder.decode_into(&mut packet.data, dst, pre_skip, trim_end) {
+                        log::debug!("skipped undecodable Opus packet: libopus error {e}");
                         continue;
                     }
                 }
             }
-            return Ok(Decoded::Samples);
+            break Decoded::Samples;
+        };
+        if let Some(stretch) = &mut self.stretch {
+            match result {
+                Decoded::Samples => stretch.run(out),
+                Decoded::EndOfStream => stretch.flush(out),
+            }
         }
+        Ok(result)
     }
 
     /// Seeks to `secs` and returns the position actually reached.
@@ -252,7 +229,7 @@ impl Decoder {
         };
         let target = match self.codec {
             Codec::Opus { .. } => (secs - OPUS_PRE_ROLL_SECS).max(0.0),
-            Codec::Symphonia { .. } => secs + lead,
+            _ => secs + lead,
         };
         let time = Time::try_from_secs_f64(target).ok_or("invalid seek time")?;
         let seeked = self
@@ -277,6 +254,7 @@ impl Decoder {
             stretch.reset();
         }
         match &mut self.codec {
+            Codec::Pcm(_) => Ok(reached.max(0.0)),
             Codec::Symphonia { decoder, .. } => {
                 decoder.reset();
                 Ok((reached - lead).max(0.0))
@@ -342,12 +320,12 @@ fn itunes_gap(format: &mut dyn FormatReader, total: u64) -> Option<(u64, u64)> {
             (revision.media.tags.iter())
                 .chain(revision.per_track.iter().flat_map(|t| &t.metadata.tags))
                 .find_map(|tag| match &tag.raw.value {
-                    RawValue::String(s) if tag.raw.key.ends_with(":iTunSMPB") => Some(s.clone()),
+                    RawValue::String(s) if tag.raw.key.ends_with(":iTunSMPB") => Some(s.as_ref()),
                     _ => None,
                 })
         });
         if let Some(smpb) = smpb {
-            return parse_smpb(&smpb, total);
+            return parse_smpb(smpb, total);
         }
         metadata.pop()?;
     }
@@ -383,6 +361,23 @@ impl Edit {
     }
 }
 
+/// Symphonia ignores MP4 edits. Use its buffer to inspect headers before probing.
+fn probe_edit(mss: &mut MediaSourceStream<'_>, mime: &str) -> std::io::Result<Option<Edit>> {
+    if matches!(
+        mime,
+        "audio/webm" | "video/webm" | "audio/ogg" | "audio/flac" | "audio/mpeg" | "audio/wav"
+    ) || !mss.is_seekable()
+    {
+        return Ok(None);
+    }
+    let edit = edit_list(mss);
+    mss.seek_buffered_rev(mss.read_buffer_len());
+    if mss.pos() != 0 {
+        mss.rewind()?;
+    }
+    Ok(edit)
+}
+
 /// The first track's edit from an MP4's head, stopping at its media so this
 /// never reads further than the demuxer is about to anyway.
 fn edit_list(r: &mut (impl Read + Seek)) -> Option<Edit> {
@@ -409,9 +404,12 @@ fn edit_list(r: &mut (impl Read + Seek)) -> Option<Edit> {
             break;
         };
         match &kind {
-            b"mvhd" => movie_scale = after_times(&leaf(r, end)?),
+            b"mvhd" => movie_scale = leaf(r, end, after_times),
             b"trak" if trak.is_none() => trak = track_edit(r, body, end),
             _ => {}
+        }
+        if movie_scale.is_some() && trak.is_some() {
+            break;
         }
         at = end;
     }
@@ -442,46 +440,56 @@ fn track_edit(r: &mut (impl Read + Seek), mut at: u64, end: u64) -> Option<(u32,
         };
         let found = |r: &mut _, kind| mp4::find_child(r, body, child, kind).map(|(_, end)| end);
         match &kind {
-            b"tkhd" => id = after_times(&leaf(r, child)?),
-            b"edts" => edit = found(r, *b"elst").and_then(|e| first_edit(&leaf(r, e)?)),
-            b"mdia" => timescale = found(r, *b"mdhd").and_then(|e| after_times(&leaf(r, e)?)),
+            b"tkhd" => id = leaf(r, child, after_times),
+            b"edts" => edit = found(r, *b"elst").and_then(|e| leaf(r, e, first_edit)),
+            b"mdia" => timescale = found(r, *b"mdhd").and_then(|e| leaf(r, e, after_times)),
             _ => {}
+        }
+        if let (Some(id), Some(timescale), Some((start, duration))) = (id, timescale, edit) {
+            return Some((id, timescale, start, duration));
         }
         at = child;
     }
-    let (start, duration) = edit?;
-    Some((id?, timescale?, start, duration))
+    None
 }
 
-/// A small box's body up to `end`; none past 4 KB, far more than a header box needs.
-fn leaf(r: &mut (impl Read + Seek), end: u64) -> Option<Vec<u8>> {
+/// Parse a small box without allocating based on a size from the file.
+fn leaf<T>(r: &mut (impl Read + Seek), end: u64, parse: fn(&[u8]) -> Option<T>) -> Option<T> {
     let len = end.checked_sub(r.stream_position().ok()?)?;
-    let mut body = vec![0; usize::try_from(len).ok().filter(|&n| n <= 4_096)?];
-    r.read_exact(&mut body).ok()?;
-    Some(body)
+    let mut buf = [0; 4_096];
+    let body = buf.get_mut(..usize::try_from(len).ok()?)?;
+    r.read_exact(body).ok()?;
+    parse(body)
 }
 
 fn be<const N: usize>(b: &[u8], at: usize) -> Option<[u8; N]> {
     b.get(at..at.checked_add(N)?)?.try_into().ok()
 }
 
+/// Two time fields and four bytes of flags or rate, in either MP4 version.
+fn timed_size(b: &[u8]) -> Option<usize> {
+    match *b.first()? {
+        0 => Some(12),
+        1 => Some(20),
+        _ => None,
+    }
+}
+
 /// The u32 after a full box's creation and modification times: mvhd's and
 /// mdhd's timescale, or tkhd's track id.
 fn after_times(b: &[u8]) -> Option<u32> {
-    let at = if *b.first()? == 1 { 20 } else { 12 };
-    Some(u32::from_be_bytes(be(b, at)?))
+    Some(u32::from_be_bytes(be(b, timed_size(b)?)?))
 }
 
 /// An elst's one real edit as (media start, movie-time duration), past any
 /// empty ones; none for several, or a rate other than 1, which aren't a trim.
 fn first_edit(b: &[u8]) -> Option<(u64, u64)> {
-    let wide = *b.first()? == 1;
-    let size = if wide { 20 } else { 12 };
+    let size = timed_size(b)?;
     let count = u32::from_be_bytes(be(b, 4)?) as usize;
+    let entries = b.get(8..)?.get(..count.checked_mul(size)?)?;
     let mut found = None;
-    for i in 0..count {
-        let entry = b.get(8 + i * size..8 + (i + 1) * size)?;
-        let (duration, time) = if wide {
+    for entry in entries.chunks_exact(size) {
+        let (duration, time) = if size == 20 {
             (
                 u64::from_be_bytes(be(entry, 0)?),
                 i64::from_be_bytes(be(entry, 8)?),
@@ -511,41 +519,11 @@ fn kept(pts: i64, frames: usize, start: u64, end: u64) -> (usize, usize) {
     (from, at(end).max(from))
 }
 
-/// Appends `samples` (interleaved, `from` channels) as `to` channels.
-fn push_channels(out: &mut Vec<f32>, samples: &[f32], from: usize, to: usize) {
-    if from == to {
-        out.extend_from_slice(samples);
-        return;
-    }
-    let from = from.max(1);
-    let frames = samples.len() / from;
-    out.reserve(frames * if to == 1 { 1 } else { 2 });
-    match to {
-        1 => {
-            let inv = 1.0 / from as f32;
-            for frame in samples.chunks_exact(from) {
-                out.push(frame.iter().sum::<f32>() * inv);
-            }
-        }
-        2 if from == 1 => {
-            for &s in samples {
-                out.extend_from_slice(&[s, s]);
-            }
-        }
-        _ => {
-            for frame in samples.chunks_exact(from) {
-                let left = frame[0];
-                let right = *frame.get(1).unwrap_or(&left);
-                out.extend_from_slice(&[left, right]);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mp4::mp4_box;
+    use std::io::SeekFrom;
 
     #[test]
     fn reads_opus_pre_skip() {
@@ -623,6 +601,40 @@ mod tests {
 
     fn read_edit(bytes: &[u8]) -> Option<Edit> {
         edit_list(&mut std::io::Cursor::new(bytes))
+    }
+
+    #[test]
+    fn edit_probe_restores_short_and_large_headers_and_skips_other_formats() {
+        let short = mp4(true, &[(1_000, 312, 1)]);
+        let free = mp4_box(b"free", &vec![0; 72 * 1024]);
+        let large = [&short[..16], &free, &short[16..]].concat();
+        for (bytes, mime) in [(&short, ""), (&large, "audio/mp4")] {
+            let mut mss = MediaSourceStream::new(
+                Box::new(std::io::Cursor::new(bytes.as_slice())),
+                Default::default(),
+            );
+            assert_eq!(probe_edit(&mut mss, mime).unwrap().unwrap().start, 312);
+            assert_eq!(mss.pos(), 0);
+            assert_eq!(mss.unread_buffer_len() > 0, bytes == &short);
+            let mut restored = Vec::new();
+            mss.read_to_end(&mut restored).unwrap();
+            assert_eq!(&restored, bytes);
+        }
+        let mut mss =
+            MediaSourceStream::new(Box::new(std::io::Cursor::new(short)), Default::default());
+        assert_eq!(probe_edit(&mut mss, "audio/webm").unwrap(), None);
+        assert_eq!(mss.unread_buffer_len(), 0);
+    }
+
+    #[test]
+    fn invalid_edit_versions_and_counts_are_ignored() {
+        let mut body = elst(false, &[(1_000, 312, 1)])[8..].to_vec();
+        body[0] = 2;
+        assert_eq!(first_edit(&body), None);
+        assert_eq!(after_times(&body), None);
+        body[0] = 0;
+        body[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(first_edit(&body), None);
     }
 
     #[test]
@@ -865,17 +877,6 @@ mod tests {
             ));
             while let Decoded::Samples = decoder.decode_next(&mut out).unwrap() {}
         }
-    }
-
-    #[test]
-    fn remaps_channels() {
-        let mut out = Vec::new();
-        push_channels(&mut out, &[0.5, 1.0], 1, 2);
-        assert_eq!(out, [0.5, 0.5, 1.0, 1.0]);
-
-        out.clear();
-        push_channels(&mut out, &[0.2, 0.4, 0.6, 0.8], 2, 1);
-        assert!((out[0] - 0.3).abs() < 1e-6 && (out[1] - 0.7).abs() < 1e-6);
     }
 
     // build a minimal PCM WAV container with the requested bit depth
