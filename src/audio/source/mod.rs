@@ -1371,15 +1371,21 @@ mod tests {
 
     #[test]
     fn a_completed_window_keeps_bytes_for_a_seek_back() {
-        let download = Download::sized(4 * MB);
-        let mut state = download.lock();
-        state.window = true;
-        for block in 0..4 {
-            fill(&mut state, block);
+        for failed in [false, true] {
+            let download = Download::sized(4 * MB);
+            let mut state = download.lock();
+            state.window = true;
+            for block in 0..4 {
+                fill(&mut state, block);
+            }
+            if failed {
+                state.error = Some("connection lost".into());
+            } else {
+                state.done = true;
+            }
+            state.follow_reader(3 * MB, &mut Vec::new());
+            assert_eq!(state.run_end(0), state.total, "failed: {failed}");
         }
-        state.done = true;
-        state.follow_reader(3 * MB, &mut Vec::new());
-        assert_eq!(state.run_end(0), state.total);
     }
 
     #[test]

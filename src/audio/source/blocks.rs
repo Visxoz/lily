@@ -124,7 +124,7 @@ impl State {
     /// Detaches a window's blocks away from the read position so callers can free them outside the lock.
     pub(super) fn evict(&mut self, freed: &mut Vec<Block>) {
         // Once the worker exits there's nobody to fetch evicted blocks again.
-        if !self.window || self.done {
+        if !self.window || self.done || self.error.is_some() {
             return;
         }
         let keep = self.window_blocks();
