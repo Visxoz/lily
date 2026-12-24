@@ -779,13 +779,19 @@ impl App {
 
     /// The song played through, so on to the next without waiting to hear from the host.
     pub(in crate::app) fn jam_song_ended(self: &Rc<Self>) {
-        let next = {
+        // A seek held back till now, so the host is likely still on the song.
+        let late = self.jam_work.align.running();
+        let (again, next) = {
             let state = self.state.borrow();
             let Some(jam) = &state.jam else { return };
             let Some(guest) = jam.guest() else { return };
-            let follows = jam.connected() && !guest.predicted && state.jam_wants_sound();
+            // With less left than this it's not worth starting again.
+            let again = (state.jam_song_goes_on(SEEK_EVERY.as_secs_f64()))
+                .filter(|_| late && !jam.paused_here);
+            let follows =
+                again.is_none() && jam.connected() && !guest.predicted && state.jam_wants_sound();
             let next = guest.next_entry().filter(|_| follows);
-            next.zip(guest.revision).zip(jam.link.relay_now_ms()).map(
+            let next = next.zip(guest.revision).zip(jam.link.relay_now_ms()).map(
                 |((entry, queue_rev), at_relay_ms)| jam::State {
                     queue_rev,
                     entry_id: entry.entry_id,
@@ -793,7 +799,8 @@ impl App {
                     at_relay_ms,
                     playing: true,
                 },
-            )
+            );
+            (again, next)
         };
         if let Some(next) = next {
             return self.follow_jam(next, true);
@@ -802,6 +809,9 @@ impl App {
             guest.ended = true;
         }
         self.stop();
+        if let Some(state) = again {
+            self.follow_jam(state, false);
+        }
     }
 
     /// Takes newly blocked songs out of both queues, leaving the user's own paused one.
@@ -1073,22 +1083,16 @@ impl App {
     /// Plays on as the user pressed play themselves, whatever the limits on seeks and resumes.
     pub(super) fn resume_jam_song(self: &Rc<Self>) {
         let (empty, again) = {
-            let mut guard = self.state.borrow_mut();
-            let state = &mut *guard;
-            let now = (state.jam.as_ref()).and_then(|jam| jam.link.relay_now_ms());
-            let duration = state.playback.duration;
+            let state = &mut *self.state.borrow_mut();
             let empty = state.queue.is_empty();
+            let again = state.jam_song_goes_on(0.0);
             let Some(guest) = state.jam_guest_mut() else {
                 return;
             };
             guest.last_correction = None;
             guest.last_resume = None;
             // Ended here, but the host may be on it again.
-            let again = guest.state.filter(|to| {
-                let at = now.and_then(|now| to.target(now, duration));
-                guest.ended && at.is_some_and(|at| at < duration)
-            });
-            (empty, again)
+            (empty, again.filter(|_| guest.ended))
         };
         if let Some(state) = again {
             self.follow_jam(state, false);

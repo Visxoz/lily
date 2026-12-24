@@ -25,8 +25,8 @@ use crate::{
     app::{App, State, playback::stash::SavedPlayback, s},
     i18n::tr,
     jam::{
-        Close, Command, Event, Invite, Jam, Member, Message, NAME_LEN, Permissions, clean_name,
-        is_private_text,
+        self, Close, Command, Event, Invite, Jam, Member, Message, NAME_LEN, Permissions,
+        clean_name, is_private_text,
     },
     settings::Blocked,
 };
@@ -218,6 +218,15 @@ impl State {
             Role::Waiting => true,
             Role::Guest(guest) => !jam.paused_here && guest.host_plays(),
         }
+    }
+
+    /// The host's last word, should it put them over `left` seconds from the song's end.
+    fn jam_song_goes_on(&self, left: f64) -> Option<jam::State> {
+        let jam = self.jam.as_ref()?;
+        let to = jam.guest()?.state?;
+        let duration = self.playback.duration;
+        let at = to.target(jam.link.relay_now_ms()?, duration)?;
+        (at + left < duration).then_some(to)
     }
 
     /// The user started something themselves, so their guests may too, and a pause
