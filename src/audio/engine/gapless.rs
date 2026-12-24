@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    BUFFER_AHEAD_SECS, Engine, SILENCE, Skip, Track,
+    BUFFER_AHEAD_SECS, DECODE_BATCH_FRAMES, Engine, LeadTrim, SILENCE, Skip, Track,
     automix::{
         self, Analysis, AutomixAnalyses, BeatTracking, Meter, Mixer, Seed, Style, TailAnalysis,
         Voice, Voices, Window, equal_power,
@@ -21,6 +21,7 @@ use super::{
     downmix_mono,
     music_cues::{MusicCues, MusicSamples, VocalAudio},
     resample::PlaybackResampler,
+    skip_packet_frames,
     stretch::{self, Stretch},
     tone::{Tone, ToneMeter},
     vocal_spectrum::{SingingReader, VocalError, VocalTracking},
@@ -1020,12 +1021,7 @@ fn scan_intro_worker(
         }
         scratch.clear();
         let decoded = decoder.decode_next(&mut scratch)?;
-        let produced = scratch.len() / ch;
-        let drop_n = produced.min(rem_skip);
-        if drop_n > 0 {
-            scratch.drain(..drop_n * ch);
-            rem_skip -= drop_n;
-        }
+        skip_packet_frames(&mut scratch, 0, ch, &mut rem_skip);
         if matches!(decoded, Decoded::EndOfStream) {
             eof = true;
         }
@@ -1540,45 +1536,19 @@ fn trim_lead(
     speed: f64,
 ) -> Result<(usize, f64, bool, bool), String> {
     let (rate, channels) = (decoder.rate, decoder.channels);
-    let limit = samples_in(SILENCE_TRIM_SECS / speed, rate, 1);
-    let mut skipped = 0;
+    let mut trim = LeadTrim::new(speed, rate);
     let mut ended = false;
-    let mut saw_samples = false;
-    while lead.is_empty() && skipped < limit {
-        let decoded = decoder.decode_next(lead)?;
-        if !lead.is_empty() {
-            saw_samples = true;
-        }
-        let silent = lead
-            .chunks_exact(channels)
-            .take(limit - skipped)
-            .take_while(|f| is_silent(f))
-            .count();
-        lead.drain(..silent * channels);
-        skipped += silent;
-        if matches!(decoded, Decoded::EndOfStream) {
-            ended = true;
-            break;
-        }
-    }
+    // At the exact limit, keep reading until we see another frame or EOF.
     while lead.is_empty() && !ended {
-        let decoded = decoder.decode_next(lead)?;
-        if !lead.is_empty() {
-            saw_samples = true;
-        }
-        if matches!(decoded, Decoded::EndOfStream) {
-            ended = true;
-        }
+        ended = matches!(decoder.decode_next(lead)?, Decoded::EndOfStream);
+        trim.trim_packet(lead, channels);
     }
-    let skipped_secs = skipped as f64 * speed / f64::from(rate);
-    if ended && lead.is_empty() && saw_samples {
-        if let Ok(reached) = decoder.seek(0.0) {
-            return Ok((0, reached, true, false));
-        }
-        lead.resize(channels, 0.0);
-        return Ok((skipped, skipped_secs, true, true));
+    let all_silent = ended && lead.is_empty() && trim.saw_samples;
+    if all_silent && let Some(reached) = trim.restore_silence(decoder, lead) {
+        return Ok((0, reached, true, false));
     }
-    Ok((skipped, skipped_secs, false, ended))
+    let skipped_secs = trim.skipped as f64 * speed / f64::from(rate);
+    Ok((trim.skipped, skipped_secs, all_silent, ended))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1600,38 +1570,13 @@ fn open_next(
     let (rate, channels) = (decoder.rate, decoder.channels);
     let need_intro = transition == Transition::Automix && cached_intro.is_none();
     let do_trim = transition != Transition::Gapless || skip_silence;
-    if !do_trim && !need_intro {
-        let (intro, intro_modelled) = match cached_intro {
-            Some((cached, modelled)) if transition == Transition::Automix => {
-                (Some(cached), modelled)
-            }
-            _ => (None, false),
-        };
-        return Ok(Opened {
-            decoder,
-            skipped_frames: 0,
-            skip_frames: 0,
-            lead: Vec::new(),
-            lead_eof: false,
-            skipped_secs: 0.0,
-            all_silent: false,
-            intro,
-            intro_modelled,
-            intro_ask: None,
-            intro_vocal_ask: None,
-            intro_complete: false,
-        });
-    }
-    let mut scratch = Vec::with_capacity(4_096 * channels.max(1));
-    let (mut skipped_frames, mut skipped_secs, all_silent, scan_eof) = if do_trim {
+    let mut scratch = Vec::new();
+    let (skipped_frames, skipped_secs, all_silent, scan_eof) = if do_trim {
+        scratch.reserve(4_096 * channels);
         trim_lead(&mut decoder, &mut scratch, speed)?
     } else {
         (0, 0.0, false, false)
     };
-    if all_silent && scan_eof {
-        skipped_frames = skipped_frames.saturating_sub(1);
-        skipped_secs = skipped_frames as f64 * speed / f64::from(rate);
-    }
     let (intro, intro_ask, intro_vocal_ask, intro_modelled, intro_complete) =
         if transition == Transition::Automix {
             if let Some((cached, modelled)) = cached_intro {
@@ -2893,7 +2838,7 @@ impl Engine {
 
     pub(super) fn push_with_trim(
         &mut self,
-        samples: &mut [f32],
+        samples: &mut Vec<f32>,
         channels: usize,
         trim: Option<usize>,
     ) {
@@ -2918,16 +2863,23 @@ impl Engine {
         self.mix_fade(samples);
         let hold = self.hold();
         if trim.is_none() && self.held.is_empty() && hold == 0 {
+            if samples.is_empty() {
+                return;
+            }
             let mut output = self
                 .shared
                 .output
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            output.samples.extend(samples.iter());
-            drop(output);
-            if !samples.is_empty() {
-                self.note_spilled();
+            // A short first batch would outgrow its allocation on the next decode.
+            if output.samples.capacity() == 0 && samples.capacity() < DECODE_BATCH_FRAMES * channels
+            {
+                output.samples = std::mem::take(samples).into();
+            } else {
+                output.samples.extend(samples.iter());
             }
+            drop(output);
+            self.note_spilled();
         } else if trim.is_none() && self.held.is_empty() && self.next_hold() == 0 {
             let (direct, past_switch) = {
                 let mut output = self
@@ -3468,6 +3420,82 @@ mod tests {
     #[test]
     fn runs_gapless_straight_on() {
         plays_through("gapless", Transition::Gapless, 15.0, 0);
+    }
+
+    #[test]
+    fn first_local_batch_feeds_the_device_early_then_resumes_full_batches() {
+        use super::super::FIRST_BATCH_SECS;
+
+        let mut noise = super::super::automix::tests::white(73);
+        let input: Vec<_> = (0..96_000).map(|_| noise()).collect();
+        let (path, pcm) = written_at("first-batch", &input, 48_000, 2);
+        let mut run = Run::new(&path);
+        let first = samples_in(FIRST_BATCH_SECS, 48_000, 1);
+        let track = run.engine.track.as_mut().unwrap();
+        let complete = std::mem::replace(&mut track.download, Arc::new(Download::default()));
+        assert!(run.engine.decode_budget() >= DECODE_BATCH_FRAMES);
+        run.engine.track.as_mut().unwrap().download = complete;
+        assert_eq!(run.engine.decode_budget(), first);
+        run.engine.decode_some();
+        let frames = run.shared.output.lock().unwrap().samples.len() / 2;
+        assert!((first..DECODE_BATCH_FRAMES).contains(&frames));
+        assert_eq!(run.engine.scratch.capacity(), 0, "first allocation moved");
+        assert_eq!(run.events(), ["Started"]);
+        run.engine.decode_some();
+        let queued = run.shared.output.lock().unwrap().samples.len() / 2;
+        assert!(queued >= frames + DECODE_BATCH_FRAMES);
+        assert!(run.engine.scratch.capacity() >= 2 * DECODE_BATCH_FRAMES);
+        run.play(|_, _| false);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(run.heard, pcm);
+        assert_eq!(run.events(), ["Started", "Ended"]);
+    }
+
+    #[test]
+    fn scratch_keeps_large_packets_until_they_get_smaller() {
+        let (path, _) = track("large-packets", 1, 1.0);
+        let mut run = Run::new(&path);
+        for _ in 0..2 {
+            run.engine.track.as_mut().unwrap().lead = vec![0.25; 65_535];
+            run.engine.decode_some_with_budget(1);
+            assert!(run.engine.scratch.capacity() >= 65_535);
+        }
+        run.engine.decode_some_with_budget(1);
+        assert!(run.engine.scratch.capacity() < 65_535);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    #[ignore = "compares first queue push after open with the steady playback batch"]
+    fn benchmark_decode_first_push() {
+        use std::time::Instant;
+
+        let (path, _) = written_at("first-push-bench", &vec![0.25; 96_000], 48_000, 2);
+        let mut times = [[Duration::ZERO; 51]; 2];
+        let mut frames = [0; 2];
+        for i in 0..times[0].len() {
+            for mode in [i % 2, 1 - i % 2] {
+                let mut run = Run::new(&path);
+                let budget = if mode == 0 {
+                    DECODE_BATCH_FRAMES
+                } else {
+                    run.engine.decode_budget()
+                };
+                let now = Instant::now();
+                run.engine.decode_some_with_budget(budget);
+                times[mode][i] = now.elapsed();
+                frames[mode] = run.shared.output.lock().unwrap().samples.len() / 2;
+            }
+        }
+        let _ = std::fs::remove_file(path);
+        let [full, first] = times.map(|mut t| {
+            t.sort_unstable();
+            t[t.len() / 2]
+        });
+        eprintln!(
+            "48 kHz stereo WAV first push, {} -> {} frames, {full:?} -> {first:?}",
+            frames[0], frames[1]
+        );
     }
 
     #[test]

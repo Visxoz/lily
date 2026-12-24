@@ -50,6 +50,8 @@ const BUFFER_AHEAD_SECS: f64 = 2.5;
 const REFILL_SECS: f64 = 1.5;
 /// Decoded frames batched into `scratch` per `shared.output` push during steady playback.
 const DECODE_BATCH_FRAMES: usize = 16_384;
+/// Give the device several callbacks' worth of audio before the first full batch.
+const FIRST_BATCH_SECS: f64 = 0.05;
 const IDLE_POLL: Duration = Duration::from_millis(20);
 /// Drop a prepared silent stream if nothing loads in time.
 const PREPARE_IDLE: Duration = Duration::from_secs(8);
@@ -99,6 +101,62 @@ impl LeadTrim {
             limit: gapless::samples_in(crate::audio::SILENCE_TRIM_SECS / speed, rate, 1),
             saw_samples: false,
         }
+    }
+
+    /// Leaves the first sounding frame or the first frame beyond the trim limit.
+    fn trim_packet(&mut self, samples: &mut Vec<f32>, channels: usize) {
+        self.saw_samples |= !samples.is_empty();
+        let silent = samples
+            .chunks_exact(channels)
+            .take(self.limit - self.skipped)
+            .take_while(|frame| gapless::is_silent(frame))
+            .count();
+        if silent > 0 {
+            samples.drain(..silent * channels);
+            self.skipped += silent;
+        }
+    }
+
+    /// A silent, non-seekable track needs one frame to start and end on time.
+    fn restore_silence(&mut self, decoder: &mut Decoder, samples: &mut Vec<f32>) -> Option<f64> {
+        if let Ok(reached) = decoder.seek(0.0) {
+            return Some(reached);
+        }
+        samples.resize(decoder.channels, 0.0);
+        None
+    }
+
+    fn advance_clock(self, track: &Track, shared: &Shared, skip: &mut Option<Skip>) {
+        if self.skipped == 0 {
+            return;
+        }
+        let seconds = self.skipped as f64 * track.speed / f64::from(track.output_rate());
+        if let Some(Skip::Into(start, _)) = skip {
+            *start += seconds;
+        } else {
+            shared
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .base_secs += seconds;
+        }
+    }
+}
+
+/// Skips whole frames in the newly decoded packet while preserving any earlier batch.
+fn skip_packet_frames(
+    samples: &mut Vec<f32>,
+    start: usize,
+    channels: usize,
+    remaining: &mut usize,
+) {
+    let frames = (samples.len() - start) / channels;
+    if frames <= *remaining {
+        samples.truncate(start);
+        *remaining -= frames;
+    } else {
+        samples.drain(start..start + *remaining * channels);
+        *remaining = 0;
     }
 }
 
@@ -189,41 +247,38 @@ impl Track {
         }
     }
 
-    // Pulls raw unstretched samples from `decoder`, draining any `lead` packet or skipping trimmed leading frames.
+    /// Appends a packet at the native rate, accounting for predecoded or skipped frames.
     fn pull_raw(&mut self, out: &mut Vec<f32>) -> Result<Decoded, String> {
         let channels = self.decoder.channels.max(1);
-        if !self.lead.is_empty() || self.lead_eof {
-            let before = out.len();
-            out.extend_from_slice(&self.lead);
-            self.lead = Vec::new();
-            if let Some(n) = &mut self.decoded_frames {
-                *n += ((out.len() - before) / channels) as u64;
-            }
-            return if std::mem::take(&mut self.lead_eof) {
-                Ok(Decoded::EndOfStream)
+        let before = out.len();
+        let decoded = if !self.lead.is_empty() || self.lead_eof {
+            let lead = std::mem::take(&mut self.lead);
+            if before == 0 && out.capacity() < lead.len() {
+                *out = lead;
             } else {
-                Ok(Decoded::Samples)
-            };
-        }
-        loop {
-            let before = out.len();
-            let decoded = self.decoder.decode_next(out)?;
-            if self.skip_frames > 0 {
-                let produced = (out.len() - before) / channels;
-                let drop_frames = produced.min(self.skip_frames);
-                if drop_frames > 0 {
-                    out.drain(before..before + drop_frames * channels);
-                    self.skip_frames -= drop_frames;
-                }
-                if out.len() == before && !matches!(decoded, Decoded::EndOfStream) {
-                    continue;
-                }
+                out.extend_from_slice(&lead);
             }
-            if let Some(n) = &mut self.decoded_frames {
-                *n += ((out.len() - before) / channels) as u64;
+            if std::mem::take(&mut self.lead_eof) {
+                Decoded::EndOfStream
+            } else {
+                Decoded::Samples
             }
-            return Ok(decoded);
+        } else {
+            loop {
+                let decoded = self.decoder.decode_next(out)?;
+                if self.skip_frames > 0 {
+                    skip_packet_frames(out, before, channels, &mut self.skip_frames);
+                    if out.len() == before && matches!(decoded, Decoded::Samples) {
+                        continue;
+                    }
+                }
+                break decoded;
+            }
+        };
+        if let Some(n) = &mut self.decoded_frames {
+            *n += ((out.len() - before) / channels) as u64;
         }
+        Ok(decoded)
     }
 
     /// Pulls samples at `output_rate()`, resampling lazily when cross-rate matched.
@@ -958,7 +1013,15 @@ impl Engine {
             let target_out = gapless::samples_in(BUFFER_AHEAD_SECS, rate, 1);
             let need_out = target_out.saturating_sub(output.samples.len() / channels);
             let need_hold = hold.saturating_sub(self.held.len()) / channels;
-            need_out.max(need_hold).max(1)
+            let budget = need_out.max(need_hold).max(1);
+            // Keep the full cushion for downloads that can stall.
+            if !track.spilled && hold == 0 && self.held.is_empty() && output.samples.is_empty() {
+                drop(output);
+                if track.download.is_complete() {
+                    return budget.min(gapless::samples_in(FIRST_BATCH_SECS, rate, 1));
+                }
+            }
+            budget
         } else {
             0
         }
@@ -1020,16 +1083,7 @@ impl Engine {
             if let Some(track) = &mut self.track
                 && let Some(lt) = track.lead_trim.take()
             {
-                let skipped_secs = lt.skipped as f64 * track.speed / f64::from(track.output_rate());
-                if let Some(Skip::Into(start, _)) = &mut self.skip {
-                    *start += skipped_secs;
-                } else {
-                    self.shared
-                        .output
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .base_secs += skipped_secs;
-                }
+                lt.advance_clock(track, &self.shared, &mut self.skip);
             }
             self.spill();
         }
@@ -1321,8 +1375,6 @@ impl Engine {
             return;
         };
         let mut scratch = std::mem::take(&mut self.scratch);
-        let mut raw_scratch = std::mem::take(&mut self.raw_scratch);
-        let mut resample_scratch = std::mem::take(&mut self.resample_scratch);
         scratch.clear();
         let channels = track.decoder.channels.max(1);
         // Cap deck reads to the blend end so the incoming deck hands back right on the boundary.
@@ -1339,104 +1391,68 @@ impl Engine {
             && self.skip.is_none()
             && self.ab_loop.is_none()
             && !pre_blend_replan;
-        let batch_limit = budget.min(DECODE_BATCH_FRAMES);
+        let batch_samples = if can_batch {
+            let samples = budget.min(DECODE_BATCH_FRAMES) * channels;
+            // Leave room for the packet crossing the batch boundary.
+            if scratch.capacity() < samples {
+                scratch.reserve_exact(samples + MAX_FRAME * channels);
+            }
+            samples
+        } else {
+            0
+        };
         let decoded = loop {
             let before = scratch.len();
-            let call_max = fade_cap.map(|cap| cap.saturating_sub(before / channels));
-            if call_max == Some(0) {
-                break Ok(Decoded::Samples);
-            }
-            match track.next_samples(
+            let step = track.next_samples(
                 &mut scratch,
-                call_max,
-                &mut raw_scratch,
-                &mut resample_scratch,
-            ) {
-                Ok(Decoded::Samples) => {
-                    if !can_batch
-                        || scratch.len() == before
-                        || scratch.len() / channels >= batch_limit
-                    {
-                        break Ok(Decoded::Samples);
-                    }
-                }
-                other => break other,
+                fade_cap,
+                &mut self.raw_scratch,
+                &mut self.resample_scratch,
+            );
+            if scratch.len() >= batch_samples
+                || scratch.len() == before
+                || !matches!(step, Ok(Decoded::Samples))
+            {
+                break step;
             }
         };
+        if track.resampler.is_none() {
+            self.raw_scratch = Vec::new();
+        }
+        if track.deck.is_none() {
+            self.resample_scratch = Vec::new();
+        }
         match decoded {
             Ok(decoded) => {
-                let mut ended = matches!(decoded, Decoded::EndOfStream);
-                let mut rewound = false;
-                if let Some(lt) = &mut track.lead_trim {
-                    if !scratch.is_empty() {
-                        lt.saw_samples = true;
-                    }
-                    let silent = scratch
-                        .chunks_exact(channels)
-                        .take(lt.limit - lt.skipped)
-                        .take_while(|f| gapless::is_silent(f))
-                        .count();
-                    scratch.drain(..silent * channels);
-                    lt.skipped += silent;
-                    if !scratch.is_empty() {
-                        let skipped_secs =
-                            lt.skipped as f64 * track.speed / f64::from(track.output_rate());
-                        track.lead_trim = None;
-                        if let Some(Skip::Into(start, _)) = &mut self.skip {
-                            *start += skipped_secs;
-                        } else {
-                            self.shared
-                                .output
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .base_secs += skipped_secs;
-                        }
-                    } else if ended {
-                        let lt = track.lead_trim.take().unwrap();
-                        if lt.saw_samples {
-                            track.all_silent = true;
-                            if let Ok(reached) = track.decoder.seek(0.0) {
-                                if let Some(resampler) = &mut track.resampler {
-                                    resampler.reset();
-                                }
-                                ended = false;
-                                rewound = true;
-                                track.decoded_frames = Some(0);
-                                if let Some(Skip::Into(start, _)) = &mut self.skip {
-                                    *start = reached;
-                                } else {
-                                    self.shared
-                                        .output
-                                        .lock()
-                                        .unwrap_or_else(PoisonError::into_inner)
-                                        .base_secs = reached;
-                                }
-                            } else {
-                                let skipped_secs = lt.skipped as f64 * track.speed
-                                    / f64::from(track.output_rate());
-                                if let Some(Skip::Into(start, _)) = &mut self.skip {
-                                    *start += skipped_secs;
-                                } else {
-                                    self.shared
-                                        .output
-                                        .lock()
-                                        .unwrap_or_else(PoisonError::into_inner)
-                                        .base_secs += skipped_secs;
-                                }
-                                scratch.resize(channels, 0.0);
+                let ended = matches!(decoded, Decoded::EndOfStream);
+                if let Some(mut lt) = track.lead_trim.take() {
+                    lt.trim_packet(&mut scratch, channels);
+                    if scratch.is_empty() && !ended {
+                        track.lead_trim = Some(lt);
+                    } else {
+                        track.all_silent = scratch.is_empty() && lt.saw_samples;
+                        if track.all_silent
+                            && let Some(reached) =
+                                lt.restore_silence(&mut track.decoder, &mut scratch)
+                        {
+                            if let Some(resampler) = &mut track.resampler {
+                                resampler.reset();
                             }
+                            track.decoded_frames = Some(0);
+                            if let Some(Skip::Into(start, _)) = &mut self.skip {
+                                *start = reached;
+                            } else {
+                                self.shared
+                                    .output
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .base_secs = reached;
+                            }
+                            self.scratch = scratch;
+                            return;
                         }
+                        lt.advance_clock(track, &self.shared, &mut self.skip);
                     }
-                }
-                if rewound {
-                    self.scratch = scratch;
-                    if track.resampler.is_some() {
-                        self.raw_scratch = raw_scratch;
-                    }
-                    if track.deck.is_some() {
-                        self.resample_scratch = resample_scratch;
-                    }
-                    return;
                 }
                 let trim = if ended {
                     track.finished = true;
@@ -1462,49 +1478,31 @@ impl Engine {
                 } else if ended {
                     self.spill();
                 }
-                let cap = MAX_FRAME * channels;
-                if ended {
-                    scratch.clear();
-                    scratch.shrink_to(cap);
-                    raw_scratch.clear();
-                    raw_scratch.shrink_to(cap);
-                    resample_scratch.clear();
-                    resample_scratch.shrink_to(cap);
-                } else {
-                    let limit = cap * 4;
-                    if scratch.capacity() > limit {
-                        scratch.clear();
-                        scratch.shrink_to(cap * 2);
-                    }
-                    if raw_scratch.capacity() > limit {
-                        raw_scratch.clear();
-                        raw_scratch.shrink_to(cap * 2);
-                    }
-                    if resample_scratch.capacity() > limit {
-                        resample_scratch.clear();
-                        resample_scratch.shrink_to(cap * 2);
+                let batch = (DECODE_BATCH_FRAMES + MAX_FRAME) * channels;
+                for buf in [
+                    &mut scratch,
+                    &mut self.raw_scratch,
+                    &mut self.resample_scratch,
+                ] {
+                    // A large FLAC block can be followed by another just as big.
+                    if ended || (buf.capacity() > batch * 2 && buf.len() <= batch) {
+                        buf.clear();
+                        buf.shrink_to(if ended { MAX_FRAME * channels } else { batch });
                     }
                 }
+                self.scratch = scratch;
             }
             Err(e) => {
                 track.finished = true;
                 let download = Arc::clone(&track.download);
                 if self.is_current(&download) {
                     self.track = None;
+                    self.free_scratch();
                     self.set_loaded(false);
                     self.sync_formats();
                     self.arm_stop_stream_close();
                     (self.on_event)(failed(&download, e));
                 }
-            }
-        }
-        if let Some(track) = &self.track {
-            self.scratch = scratch;
-            if track.resampler.is_some() {
-                self.raw_scratch = raw_scratch;
-            }
-            if track.deck.is_some() {
-                self.resample_scratch = resample_scratch;
             }
         }
     }
