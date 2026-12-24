@@ -43,9 +43,28 @@ jobs:
       - if: matrix.language == 'rust'
         uses: ./.github/actions/patched-crates
 
-      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      - id: init
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
 
+      # Where the extractor builds the build scripts and proc macros. Beside the
+      # checkout, as inside it CodeQL would scan the generated code as source.
+      - name: Name the extractor's build folder
+        if: matrix.language == 'rust'
+        run: |
+          "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR=$(Split-Path $env:GITHUB_WORKSPACE)\codeql-target" >> $env:GITHUB_ENV
+
+      # Keyed on CodeQL's version, as each one builds with its own pinned toolchain.
+      - if: matrix.language == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: codeql-${{ steps.init.outputs.codeql-version }}
+          workspaces: . -> ../codeql-target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          # The alerts don't need the stored database, and zipping it takes over a minute.
+          upload-database: false
