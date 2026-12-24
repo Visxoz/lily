@@ -251,7 +251,7 @@ impl App {
         let me = self.api.active_account();
         let (checks, account) = {
             let state = self.state.borrow();
-            let checks = (state.downloads).checks(me.as_ref(), true, SystemTime::now());
+            let checks = (state.downloads).checks(me.as_ref(), SystemTime::now());
             (checks, state.account)
         };
         if checks.is_empty() {

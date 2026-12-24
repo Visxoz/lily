@@ -299,14 +299,14 @@ impl Downloads {
         held.map(|c| title.clone_into(&mut c.card.title)).is_some()
     }
 
-    /// The playlists due a whole load, and with `checking` every one a stamp can tell of.
-    pub fn checks(&self, account: Option<&Account>, checking: bool, now: SystemTime) -> Vec<Check> {
+    /// The playlists due a whole load, and every other a stamp can tell of.
+    pub fn checks(&self, account: Option<&Account>, now: SystemTime) -> Vec<Check> {
         (self.collections.iter())
             .filter(|c| c.card.kind == CardKind::Playlist && c.follows(account))
             .filter(|c| c.edited.is_none_or(|at| at.elapsed() >= EDIT_SETTLES))
             .filter_map(|c| {
                 let due = c.is_due(now);
-                (due || checking && is_stamped(&c.card.id)).then(|| Check {
+                (due || is_stamped(&c.card.id)).then(|| Check {
                     id: c.card.id.clone(),
                     due,
                     stamp: c.stamp.clone(),
@@ -333,12 +333,7 @@ impl Downloads {
         if held.edited != check.edited || !held.tracks.iter().map(|t| &t.id).eq(&check.held) {
             return None;
         }
-        if matches!(answer, Answer::Failed) {
-            // Only this one tries again so soon.
-            held.synced = now.checked_sub(REFRESH_EVERY.saturating_sub(RETRY_AFTER));
-            return Some(Vec::new());
-        }
-        if is_per_account(&held.card) {
+        if !matches!(answer, Answer::Failed) && is_per_account(&held.card) {
             held.owner = account.cloned();
         }
         match answer {
@@ -354,7 +349,11 @@ impl Downloads {
                 held.synced = Some(now);
                 Some(self.unwanted(&before))
             }
-            Answer::Failed => None,
+            Answer::Failed => {
+                // Only this one tries again so soon.
+                held.synced = now.checked_sub(REFRESH_EVERY.saturating_sub(RETRY_AFTER));
+                Some(Vec::new())
+            }
         }
     }
 
@@ -485,7 +484,7 @@ mod tests {
     }
 
     fn check(downloads: &Downloads, id: &str, account: Option<&Account>) -> Check {
-        let checks = downloads.checks(account, true, SystemTime::now());
+        let checks = downloads.checks(account, SystemTime::now());
         checks.into_iter().find(|c| c.id == id).unwrap()
     }
 
@@ -524,7 +523,10 @@ mod tests {
         assert_eq!(read.remove_collection("PL"), ["c"], "a was there first");
 
         // A list that won't read leaves its songs downloaded, and the rest of the index whole.
-        json["collections"] = serde_json::json!([{"card": 1}, playlist("PL", &["a"])]);
+        let mut broken = serde_json::to_value(playlist("BAD", &["b"])).unwrap();
+        broken["card"] = 1.into();
+        json["collections"] = serde_json::json!([broken, playlist("PL", &["a"])]);
+        json["singles"] = serde_json::json!([]);
         let mut read: Downloads = serde_json::from_str(&json.to_string()).unwrap();
         read.claim_strays();
         assert_eq!(read.collections.len(), 1);
@@ -550,16 +552,15 @@ mod tests {
         ];
         let downloads = downloads(lists, &[]);
         let now = SystemTime::now();
-        let asked = |checking, now| {
-            (downloads.checks(None, checking, now).iter())
+        let asked = |now| {
+            (downloads.checks(None, now).iter())
                 .map(|c| (c.id.clone(), c.due))
                 .collect::<Vec<_>>()
         };
-        assert!(asked(false, now).is_empty());
-        assert_eq!(asked(true, now), [("PL".to_owned(), false)]);
+        assert_eq!(asked(now), [("PL".to_owned(), false)]);
         let tomorrow = now + REFRESH_EVERY + RETRY_AFTER;
         assert_eq!(
-            asked(false, tomorrow),
+            asked(tomorrow),
             [("PL".to_owned(), true), ("RDmix".to_owned(), true)],
             "never an album"
         );
@@ -578,9 +579,10 @@ mod tests {
             Some(Vec::new())
         );
         assert_eq!(held(&downloads, "PL"), ["a", "b"]);
-        let soon = downloads.checks(None, false, now + RETRY_AFTER);
+        let mut soon = downloads.checks(None, now + RETRY_AFTER);
+        soon.retain(|check| check.due);
         assert_eq!(soon.len(), 1, "it alone tries again in an hour");
-        assert!(soon[0].due && soon[0].id == "PL");
+        assert_eq!(soon[0].id, "PL");
 
         let asked = check(&downloads, "PL", None);
         let answer = Answer::Loaded(Some(stamp(&["a", "c"], 2)), songs(&["a", "c"]));
@@ -609,7 +611,7 @@ mod tests {
         let old = Answer::Loaded(None, songs(&["a", "b"]));
         assert_eq!(downloads.land(&asked, old, None, now), None);
         assert_eq!(held(&downloads, "PL"), ["b", "c"]);
-        assert!(downloads.checks(None, true, now).is_empty(), "just edited");
+        assert!(downloads.checks(None, now).is_empty(), "just edited");
         assert_eq!(downloads.edit("PL", None, |_| {}), None);
         assert_eq!(downloads.edit("other", None, Vec::clear), None);
     }
@@ -659,12 +661,12 @@ mod tests {
         let (mine, theirs) = (account("@mine"), account("@theirs"));
         // Downloaded before its account was known.
         let mut downloads = downloads(vec![playlist("LM", &["a"])], &["a"]);
-        assert!(downloads.checks(None, true, now).is_empty(), "signed out");
+        assert!(downloads.checks(None, now).is_empty(), "signed out");
         let asked = check(&downloads, "LM", Some(&mine));
         let answer = Answer::Loaded(None, songs(&["c", "a"]));
         assert!(downloads.land(&asked, answer, Some(&mine), now).is_some());
 
-        assert!(downloads.checks(Some(&theirs), true, now).is_empty());
+        assert!(downloads.checks(Some(&theirs), now).is_empty());
         for other in [Some(&theirs), None] {
             assert_eq!(downloads.edit("LM", other, Vec::clear), None);
         }
