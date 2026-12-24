@@ -3826,9 +3826,6 @@ msgstr "按流量计费的连接下不查询"
 msgid "Not asked offline"
 msgstr "离线时不查询"
 
-msgid "Jam is unavailable in this build."
-msgstr "此版本暂不支持 Jam。"
-
 msgid "Your Jam name"
 msgstr "你在 Jam 中的名称"
 

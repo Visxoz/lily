@@ -3870,9 +3870,6 @@ msgstr "Bei getakteten Verbindungen nicht angefragt"
 msgid "Not asked offline"
 msgstr "Offline nicht angefragt"
 
-msgid "Jam is unavailable in this build."
-msgstr "Jam ist in dieser Version nicht verfügbar."
-
 msgid "Your Jam name"
 msgstr "Dein Name im Jam"
 

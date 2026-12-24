@@ -38,7 +38,8 @@ pub use frame::Close;
 pub use host::GUEST_LIMIT;
 pub use invite::{Invite, is_private_text};
 pub use message::{
-    Action, DAY_S, Entry, Member, Message, Permissions, QUEUE_LIMIT, Refusal, State, clean_name,
+    Action, DAY_S, Entry, Member, Message, NAME_LEN, Permissions, QUEUE_LIMIT, Refusal, State,
+    clean_name,
 };
 pub use session::{Command, Event};
 

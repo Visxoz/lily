@@ -3870,9 +3870,6 @@ msgstr "Pas demandé sur les connexions limitées"
 msgid "Not asked offline"
 msgstr "Pas demandé hors ligne"
 
-msgid "Jam is unavailable in this build."
-msgstr "Jam n’est pas disponible dans cette version."
-
 msgid "Your Jam name"
 msgstr "Votre nom dans la Jam"
 

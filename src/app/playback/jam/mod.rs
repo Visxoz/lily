@@ -25,7 +25,7 @@ use crate::{
     app::{App, State, playback::stash::SavedPlayback, s},
     i18n::tr,
     jam::{
-        Close, Command, Event, Invite, Jam, Member, Message, Permissions, clean_name,
+        Close, Command, Event, Invite, Jam, Member, Message, NAME_LEN, Permissions, clean_name,
         is_private_text,
     },
     settings::Blocked,
@@ -292,12 +292,11 @@ impl App {
     pub(in crate::app) fn bind_jam(self: &Rc<Self>) {
         let ui = self.ui();
         let view = ui.global::<JamView>();
-        view.set_available(true);
         view.on_check_invite(|link| {
             link.len() <= LONGEST_INVITE && Invite::from_link(&link).is_some()
         });
         view.on_clean_name(|name| {
-            if name.len() > 64 || is_private_text(&name) {
+            if name.len() > NAME_LEN || is_private_text(&name) {
                 s(clean_name(&name))
             } else {
                 name

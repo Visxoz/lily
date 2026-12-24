@@ -90,9 +90,8 @@ pub async fn translate(lines: &[String], want_romanise: bool) -> Translated {
     found
 }
 
-/// The lines asked apart by script, as a service takes all it is sent for one language and
-/// leaves the others' lines as they are. Latin ones go with the script most lines are in,
-/// as theirs alone is often only "la la la".
+/// The lines asked apart by script, as a service takes all it is sent for one language.
+/// Latin ones go with the script most lines are in, as alone they're often only "la la la".
 fn by_script<'a>(asked: &[&'a str]) -> Vec<Vec<&'a str>> {
     let scripts: Vec<Script> = asked.iter().map(|line| Script::of(line)).collect();
     let main = (Script::ALL.into_iter())

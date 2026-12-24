@@ -646,7 +646,7 @@ export component PlayerBar inherits Rectangle {
             clicked => { sleep-menu.show(); }
         }
 
-        if JamView.available: JamButton { }
+        JamButton { }
 
         MinorButton {
             icon: CastState.connected ? Icons.cast-connected : Icons.cast;

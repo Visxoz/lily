@@ -135,9 +135,8 @@ impl App {
         }
     }
 
-    /// Sound the user starts in a Jam plays wherever it would now, so only that device
-    /// being unplugged later stops it. A guest's requests, a host's, and starts nobody
-    /// asked for say nothing of it.
+    /// Sound the user starts in a Jam plays wherever it would now, so only unplugging that
+    /// stops it. Requests, and starts nobody asked for, say nothing of it.
     pub(in crate::app) fn note_jam_output(&self) {
         let own = {
             let mut state = self.state.borrow_mut();

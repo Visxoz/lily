@@ -27,7 +27,7 @@ component JamSetup inherits VerticalLayout {
     property <string> link;
     property <bool> link-ok;
     property <bool> joining: JamView.invited || root.link != "";
-    property <bool> can-go: JamView.available && (JamView.invited || root.link == "" || root.link-ok);
+    property <bool> can-go: JamView.invited || root.link == "" || root.link-ok;
 
     function submit() {
         if !root.ready || !root.can-go {
@@ -52,9 +52,6 @@ component JamSetup inherits VerticalLayout {
     changed link => { root.link-ok = JamView.check-invite(root.link); }
 
     spacing: 18px;
-    if !JamView.available: JamNote {
-        text: @tr("Jam is unavailable in this build.");
-    }
 
     VerticalLayout {
         spacing: 8px;

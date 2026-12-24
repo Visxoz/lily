@@ -3870,9 +3870,6 @@ msgstr "Nessuna richiesta su connessioni a consumo"
 msgid "Not asked offline"
 msgstr "Nessuna richiesta offline"
 
-msgid "Jam is unavailable in this build."
-msgstr "Jam non è disponibile in questa versione."
-
 msgid "Your Jam name"
 msgstr "Il tuo nome nella Jam"
 

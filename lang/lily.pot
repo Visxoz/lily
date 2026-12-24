@@ -5148,10 +5148,6 @@ msgid "Not asked offline"
 msgstr ""
 
 #: ui/dialogs/jam.slint
-msgid "Jam is unavailable in this build."
-msgstr ""
-
-#: ui/dialogs/jam.slint
 msgid "Your Jam name"
 msgstr ""
 

@@ -3870,9 +3870,6 @@ msgstr "Ölçülü bağlantılarda sorulmaz"
 msgid "Not asked offline"
 msgstr "Çevrimdışıyken sorulmaz"
 
-msgid "Jam is unavailable in this build."
-msgstr "Bu sürümde Jam kullanılamıyor."
-
 msgid "Your Jam name"
 msgstr "Jam’deki adınız"
 

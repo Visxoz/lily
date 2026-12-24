@@ -3914,9 +3914,6 @@ msgstr "При лимитном подключении не запрашивае
 msgid "Not asked offline"
 msgstr "Без сети не запрашивается"
 
-msgid "Jam is unavailable in this build."
-msgstr "В этой версии функция Jam недоступна."
-
 msgid "Your Jam name"
 msgstr "Ваше имя в Jam"
 

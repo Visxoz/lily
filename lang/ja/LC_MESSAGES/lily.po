@@ -3826,9 +3826,6 @@ msgstr "従量制課金接続では問い合わせません"
 msgid "Not asked offline"
 msgstr "オフラインでは問い合わせません"
 
-msgid "Jam is unavailable in this build."
-msgstr "このバージョンではJamを利用できません。"
-
 msgid "Your Jam name"
 msgstr "Jamでの表示名"
 

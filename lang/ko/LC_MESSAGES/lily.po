@@ -3826,9 +3826,6 @@ msgstr "데이터 통신 연결에서는 요청하지 않음"
 msgid "Not asked offline"
 msgstr "오프라인에서는 요청하지 않음"
 
-msgid "Jam is unavailable in this build."
-msgstr "이 버전에서는 Jam을 사용할 수 없습니다."
-
 msgid "Your Jam name"
 msgstr "Jam에서 사용할 이름"
 

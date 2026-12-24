@@ -22,7 +22,7 @@ pub const QUEUE_LIMIT: usize = 21;
 const MEMBER_LIMIT: usize = 8;
 /// The most a message may hold unsealed, in bytes.
 const MAX_LEN: usize = 8_000;
-const NAME_LEN: usize = 64;
+pub const NAME_LEN: usize = 64;
 /// The longest a song or a position in one may be, in seconds.
 pub const DAY_S: u32 = 86_400;
 const DAY_MS: u32 = DAY_S * 1_000;
