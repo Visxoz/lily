@@ -1,0 +1,359 @@
+import { Icons, Theme } from "../../theme.slint";
+import { Icon } from "../../widgets/buttons.slint";
+import { StoryArtSlot, StoryCard, StoryKicker, StoryPill, StoryRankRow, StorySlide, StoryTitle } from "parts.slint";
+import { ReplayStory, StoryRow } from "state.slint";
+
+export component CoverSlide inherits StorySlide {
+    /// The backdrop's own violet, nearly black.
+    property <color> deep: ReplayStory.secondary-accent.darker(4);
+
+    // The wall drifts for as long as another slide would show.
+    seconds: 7;
+
+    // Well past the slide, so no window shape, tilt or drift shows an end.
+    if ReplayStory.cover-art.length > 0: Rectangle {
+        x: 560px;
+        y: -567px;
+        width: 1426px;
+        height: 1854px;
+        transform-rotation: -9deg;
+        for column in 7: Rectangle {
+            x: column * 206px;
+            y: (mod(column, 2) == 0 ? 1 : -1) * (root.drift() - 0.5) * 120px;
+            width: 190px;
+            height: 100%;
+            opacity: root.reveal(column);
+            for row in 9: StoryArtSlot {
+                y: row * 206px;
+                width: 190px;
+                height: 190px;
+                // 19 keeps a cover off its own row, however few there are.
+                source: ReplayStory.cover-art[mod(column * 19 + row, ReplayStory.cover-art.length)];
+            }
+        }
+    }
+    // As far past it, dark under the words and dimmed all over.
+    if ReplayStory.cover-art.length > 0: Rectangle {
+        x: -1280px;
+        y: -1440px;
+        width: 3840px;
+        height: 3600px;
+        background: @linear-gradient(90deg, root.deep.with-alpha(0.85) 46%, root.deep.with-alpha(0.55) 53%, root.deep.with-alpha(0.15) 65%);
+    }
+
+    StoryKicker {
+        x: 104px;
+        y: 185px + root.rise(0);
+        text: @tr("Lily Replay").to-uppercase();
+        font-size: 20px;
+        opacity: root.reveal(0);
+    }
+    Text {
+        x: 96px;
+        y: 165px + root.rise(1);
+        text: ReplayStory.year;
+        font-size: 190px;
+        font-weight: 800;
+        font-family: Theme.display-font;
+        letter-spacing: -4px;
+        color: @linear-gradient(120deg, ReplayStory.accent 0%, ReplayStory.secondary-accent 100%);
+        opacity: root.reveal(1);
+    }
+    Text {
+        x: 104px;
+        y: 400px + root.rise(2);
+        text: @tr("A year of your music");
+        font-size: 28px;
+        font-weight: 600;
+        color: ReplayStory.text-colour;
+        opacity: root.reveal(2);
+    }
+    if !root.still: Rectangle {
+        x: 104px;
+        y: 475px + root.rise(3);
+        width: start-words.preferred-width;
+        height: 60px;
+        border-radius: 30px;
+        background: @linear-gradient(120deg, ReplayStory.accent 0%, ReplayStory.secondary-accent 100%);
+        opacity: root.reveal(3);
+        Rectangle {
+            border-radius: 30px;
+            background: Theme.on-colour.with-alpha(start-touch.has-hover ? 0.28 : 0);
+        }
+        start-words := HorizontalLayout {
+            padding-left: 26px;
+            padding-right: 32px;
+            spacing: 10px;
+            Icon {
+                y: (parent.height - self.height) / 2;
+                path: Icons.play;
+                size: 26px;
+                color: root.deep;
+            }
+            Text {
+                text: @tr("Start Replay");
+                font-size: 20px;
+                font-weight: 700;
+                color: root.deep;
+                vertical-alignment: center;
+            }
+        }
+        start-touch := TouchArea {
+            mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: @tr("Start Replay");
+            accessible-action-default => { ReplayStory.start(); }
+            clicked => { ReplayStory.start(); }
+        }
+    }
+}
+
+/// Number one large on the left, places 2 to 5 down the right.
+component TopListSlide inherits StorySlide {
+    in property <string> kicker;
+    in property <string> title;
+    in property <[StoryRow]> rows;
+    in property <[string]> plays;
+    in property <[string]> minutes;
+    in property <[float]> shares;
+    in property <[string]> initials;
+    /// A last line under number one.
+    in property <string> note;
+    /// Round portraits, and rows that hold their plays as the subtitle.
+    in property <bool> people;
+    /// An empty sleeve peeks out behind number one.
+    in property <bool> sleeve;
+
+    // With nobody else to list, number one takes the middle.
+    property <bool> alone: root.rows.length < 2;
+    property <length> left: root.alone ? 372px : 104px;
+
+    pure function plays-of(i: int) -> string {
+        return root.people ? root.rows[i].subtitle : i < root.plays.length ? root.plays[i] : "";
+    }
+    pure function minutes-of(i: int) -> string {
+        return i < root.minutes.length ? root.minutes[i] : "";
+    }
+    pure function initial-of(i: int) -> string {
+        return i < root.initials.length ? root.initials[i] : "";
+    }
+
+    rings-x: root.alone ? 640px : 920px;
+
+    StoryKicker {
+        x: root.left;
+        y: title.y - 24px;
+        width: 536px;
+        text: root.kicker.to-uppercase();
+        opacity: root.reveal(0);
+    }
+    title := StoryTitle {
+        x: root.left;
+        // Some languages need a second line, which grows upwards.
+        y: 276px - self.height + root.rise(1);
+        width: 536px;
+        height: min(self.preferred-height, 162px);
+        text: root.title;
+        wrap: word-wrap;
+        opacity: root.reveal(1);
+    }
+
+    if root.rows.length > 0: Rectangle {
+        x: root.left;
+        y: 312px;
+        width: 536px;
+        height: 230px;
+
+        Rectangle {
+            x: 0px;
+            width: 230px;
+            height: 230px;
+            transform-scale: 0.84 + 0.16 * root.reveal(2);
+            opacity: root.reveal(2);
+            // It would show through the see-through initial.
+            if root.sleeve && root.rows[0].art.width > 0: StoryCard {
+                x: 26px;
+                y: 18px;
+                width: 218px;
+                height: 218px;
+                accent-rim: true;
+            }
+            StoryArtSlot {
+                width: 100%;
+                height: 100%;
+                source: root.rows[0].art;
+                initial: root.initial-of(0);
+                circular: root.people;
+                radius: 14px;
+                rim: ReplayStory.accent.with-alpha(root.people ? 1 : 0.45);
+                rim-width: root.people ? 4px : 1px;
+            }
+        }
+
+        Rectangle {
+            x: 268px;
+            y: root.rise(3);
+            width: 268px;
+            height: 100%;
+            opacity: root.reveal(3);
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                StoryKicker { text: "01"; }
+                Text {
+                    // Two lines at most.
+                    height: min(self.preferred-height, 92px);
+                    text: root.rows[0].title;
+                    font-size: 34px;
+                    font-weight: 800;
+                    font-family: Theme.display-font;
+                    color: ReplayStory.text-colour;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+                if !root.people && root.rows[0].subtitle != "": Text {
+                    text: root.rows[0].subtitle;
+                    font-size: 20px;
+                    color: ReplayStory.text-secondary;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Text {
+                        text: root.plays-of(0);
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: ReplayStory.accent;
+                    }
+                    if root.minutes-of(0) != "": Text {
+                        text: " · " + root.minutes-of(0);
+                        font-size: 18px;
+                        color: ReplayStory.text-secondary;
+                        overflow: elide;
+                    }
+                }
+                if root.note != "": Text {
+                    text: root.note;
+                    font-size: 18px;
+                    color: ReplayStory.text-secondary;
+                }
+            }
+        }
+    }
+
+    for row[i] in root.rows: StoryRankRow {
+        visible: i > 0;
+        x: 676px;
+        // 96px cards 14px apart, centred on the slide however many there are.
+        y: 370px - (root.rows.length - 1) * 55px + (i - 1) * 110px + root.rise(i + 1);
+        width: 500px;
+        rank: i + 1;
+        art: row.art;
+        initial: root.initial-of(i);
+        circular: root.people;
+        title: row.title;
+        detail: root.people ? root.minutes-of(i) : row.subtitle;
+        plays: root.plays-of(i);
+        share: (i < root.shares.length ? root.shares[i] : 0) * root.grow(i + 1);
+        opacity: root.reveal(i + 1);
+    }
+}
+
+export component TopSongsSlide inherits TopListSlide {
+    kicker: @tr("Heavy rotation");
+    title: @tr("Top songs");
+    rows: ReplayStory.songs;
+    plays: ReplayStory.song-plays;
+    minutes: ReplayStory.song-minutes;
+    shares: ReplayStory.song-shares;
+    initials: ReplayStory.song-initials;
+}
+
+export component TopArtistsSlide inherits TopListSlide {
+    kicker: @tr("Headliners");
+    title: @tr("Top artists");
+    rows: ReplayStory.artists;
+    minutes: ReplayStory.artist-minutes;
+    shares: ReplayStory.artist-shares;
+    initials: ReplayStory.artist-initials;
+    people: true;
+}
+
+export component TopAlbumsSlide inherits TopListSlide {
+    kicker: @tr("Albums");
+    title: @tr("Top albums");
+    rows: ReplayStory.albums;
+    plays: ReplayStory.album-plays;
+    minutes: ReplayStory.album-minutes;
+    shares: ReplayStory.album-shares;
+    initials: ReplayStory.album-initials;
+    note: ReplayStory.album-songs.length > 0 ? ReplayStory.album-songs[0] : "";
+    sleeve: true;
+}
+
+export component FirstPlaySlide inherits StorySlide {
+    /// Where the title starts; the rest hangs off it, so long titles stay centred.
+    property <length> title-y: 360px - title.height / 2;
+
+    rings-x: 314px;
+    rings-y: 360px;
+
+    StoryArtSlot {
+        x: 104px;
+        y: 150px;
+        width: 420px;
+        height: 420px;
+        source: ReplayStory.first-play-art;
+        initial: ReplayStory.first-play-initial;
+        radius: 22px;
+        rim: ReplayStory.accent.with-alpha(0.45);
+        transform-scale: 0.84 + 0.16 * root.reveal(0);
+        opacity: root.reveal(0);
+    }
+
+    if ReplayStory.first-play-date != "": StoryPill {
+        x: 596px;
+        y: root.title-y - 88px + root.rise(1);
+        icon: Icons.calendar;
+        text: ReplayStory.first-play-date;
+        opacity: root.reveal(1);
+    }
+    StoryKicker {
+        x: 596px;
+        y: root.title-y - 28px + root.rise(2);
+        width: 580px;
+        text: @tr("First spin").to-uppercase();
+        opacity: root.reveal(2);
+    }
+    title := StoryTitle {
+        x: 596px;
+        y: root.title-y + root.rise(3);
+        width: 580px;
+        // Three lines at most.
+        height: min(self.preferred-height, 242px);
+        text: ReplayStory.first-play-title;
+        wrap: word-wrap;
+        opacity: root.reveal(3);
+    }
+    if ReplayStory.first-play-artist != "": Text {
+        x: 596px;
+        y: root.title-y + title.height + 6px + root.rise(4);
+        width: 580px;
+        text: ReplayStory.first-play-artist;
+        font-size: 26px;
+        color: ReplayStory.text-secondary;
+        overflow: elide;
+        opacity: root.reveal(4);
+    }
+    Text {
+        x: 596px;
+        y: root.title-y + title.height + (ReplayStory.first-play-artist == "" ? 14px : 58px) + root.rise(5);
+        width: 580px;
+        text: ReplayStory.first-play-note;
+        font-size: 20px;
+        font-weight: 600;
+        color: ReplayStory.accent;
+        overflow: elide;
+        opacity: root.reveal(5);
+    }
+}

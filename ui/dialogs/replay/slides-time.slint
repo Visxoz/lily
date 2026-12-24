@@ -1,0 +1,692 @@
+import { Icons, Theme } from "../../theme.slint";
+import { Icon } from "../../widgets/buttons.slint";
+import { StoryArtSlot, StoryCard, StoryCount, StoryKicker, StoryPill, StorySlide, StoryTitle } from "parts.slint";
+import { ReplayStory } from "state.slint";
+
+/// A title free to take a second line, as tall as its words.
+component WrappedTitle inherits StoryTitle {
+    wrap: word-wrap;
+    height: min(self.preferred-height, 164px);
+}
+
+/// A full-height slot with a bar on its floor, a stub when there is nothing to show.
+component ChartBar inherits Rectangle {
+    in property <float> share;
+    in property <float> grown;
+    in property <color> tint: ReplayStory.accent;
+    in property <bool> bright;
+    /// Fades the bar alone, as an opacity round a slot would cost a layer each.
+    in property <float> shown: 1;
+
+    Rectangle {
+        opacity: root.shown;
+        y: parent.height - self.height;
+        height: max(6px, parent.height * clamp(root.share, 0, 1) * root.grown);
+        border-radius: min(self.width / 2, 8px);
+        background: root.share <= 0
+            ? ReplayStory.hairline
+            : @linear-gradient(180deg, root.tint.with-alpha(root.bright ? 1 : 0.62) 0%, root.tint.with-alpha(root.bright ? 0.8 : 0.3) 100%);
+    }
+}
+
+/// The months' initials spread under a year's chart, the `lit` ones in accent.
+component MonthLetters inherits Rectangle {
+    pure callback lit(month: int) -> bool;
+
+    height: 26px;
+    for letter[i] in [
+        @tr("January" => "J"),
+        @tr("February" => "F"),
+        @tr("March" => "M"),
+        @tr("April" => "A"),
+        @tr("May" => "M"),
+        @tr("June" => "J"),
+        @tr("July" => "J"),
+        @tr("August" => "A"),
+        @tr("September" => "S"),
+        @tr("October" => "O"),
+        @tr("November" => "N"),
+        @tr("December" => "D"),
+    ]: Text {
+        property <bool> marked: root.lit(i);
+        x: i * self.width;
+        width: root.width / 12;
+        height: 100%;
+        text: letter;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 18px;
+        font-weight: self.marked ? 800 : 600;
+        color: self.marked ? ReplayStory.accent : ReplayStory.text-secondary;
+    }
+}
+
+/// One figure under its icon and label; without an icon the tint shows as a dot.
+component FigureCard inherits StoryCard {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> value;
+    in property <color> tint: ReplayStory.accent;
+    in property <color> value-colour: ReplayStory.text-colour;
+    property <length> top: (root.height - 92px) / 2;
+
+    if root.icon != "": Icon {
+        x: 24px;
+        y: root.top + 2px;
+        path: root.icon;
+        size: 20px;
+        color: root.tint;
+    }
+    if root.icon == "": Rectangle {
+        x: 24px;
+        y: root.top + 6px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.tint;
+    }
+    Text {
+        x: root.icon == "" ? 46px : 54px;
+        y: root.top;
+        width: parent.width - self.x - 16px;
+        height: 24px;
+        text: root.label;
+        font-size: 18px;
+        font-weight: 600;
+        color: ReplayStory.text-secondary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 24px;
+        y: root.top + 32px;
+        width: parent.width - 40px;
+        text: root.value;
+        font-size: 44px;
+        font-weight: 800;
+        font-family: Theme.display-font;
+        color: root.value-colour;
+        overflow: elide;
+    }
+}
+
+/// A count of days with its unit and a note under it.
+component DaysCard inherits StoryCard {
+    in property <int> value;
+    in property <string> settled;
+    in property <float> grown: 1;
+    in property <length> figure-size: 64px;
+    in property <string> unit;
+    in property <string> note;
+
+    width: 280px;
+    height: 160px;
+    StoryCount {
+        x: 24px;
+        y: 10px;
+        width: parent.width - 40px;
+        height: 86px;
+        value: root.value;
+        settled: root.settled;
+        grown: root.grown;
+        font-size: root.figure-size;
+        color: root.accent-rim ? ReplayStory.accent : ReplayStory.text-colour;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 24px;
+        y: 96px;
+        width: parent.width - 40px;
+        text: root.unit;
+        font-size: 18px;
+        font-weight: 600;
+        color: ReplayStory.text-colour;
+        overflow: elide;
+    }
+    Text {
+        x: 24px;
+        y: 122px;
+        width: parent.width - 40px;
+        text: root.note;
+        font-size: 16px;
+        color: ReplayStory.text-secondary;
+        overflow: elide;
+    }
+}
+
+/// Slide 2: the year's minutes, with the other totals beside them.
+export component TotalsSlide inherits StorySlide {
+    property <int> cards: ReplayStory.totals-metrics.length;
+    property <length> cards-top: 363px - (ceil(root.cards / 2) * 176px - 16px) / 2;
+
+    StoryKicker {
+        x: 104px;
+        y: 124px + root.rise(0);
+        width: 572px;
+        opacity: root.reveal(0);
+        text: @tr("Replay {}", ReplayStory.year).to-uppercase();
+    }
+    StoryTitle {
+        x: 104px;
+        y: 146px + root.rise(1);
+        width: 572px;
+        opacity: root.reveal(1);
+        text: @tr("Time listened");
+        // Small enough for the longest languages.
+        font-size: 52px;
+    }
+    StoryCount {
+        x: 104px;
+        y: 226px + root.rise(2);
+        width: 572px;
+        opacity: root.reveal(2);
+        value: ReplayStory.totals-minutes;
+        settled: ReplayStory.totals-minutes-text;
+        grown: root.grow(1);
+        font-size: 132px;
+        letter-spacing: -3px;
+        color: ReplayStory.accent;
+        overflow: elide;
+    }
+    Text {
+        x: 104px;
+        y: 398px + root.rise(3);
+        width: 572px;
+        opacity: root.reveal(3);
+        text: ReplayStory.totals-minutes-unit;
+        font-size: 28px;
+        font-weight: 600;
+        color: ReplayStory.text-secondary;
+        overflow: elide;
+    }
+    commentary := Text {
+        x: 104px;
+        y: 456px + root.rise(4);
+        width: 572px;
+        height: min(self.preferred-height, 76px);
+        opacity: root.reveal(4);
+        text: ReplayStory.totals-commentary;
+        font-size: 28px;
+        font-weight: 700;
+        font-family: Theme.display-font;
+        color: ReplayStory.text-colour;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    if ReplayStory.totals-yoy != "": Rectangle {
+        x: 104px;
+        y: 480px + commentary.height + root.rise(5);
+        width: 572px;
+        height: 38px;
+        opacity: root.reveal(5);
+        Icon {
+            x: 0px;
+            y: 5px;
+            path: Icons.trending-up;
+            size: 28px;
+            color: ReplayStory.accent;
+            // Flipped to point down on a decline.
+            transform-scale-y: ReplayStory.totals-yoy-negative ? -1 : 1;
+        }
+        StoryPill {
+            x: 40px;
+            y: 0px;
+            text: ReplayStory.totals-yoy;
+        }
+    }
+
+    for metric[i] in ReplayStory.totals-metrics: FigureCard {
+        x: 700px + mod(i, 2) * 246px;
+        y: root.cards-top + floor(i / 2) * 176px + root.rise(i + 2);
+        // An odd one out fills its row.
+        width: i == root.cards - 1 && mod(i, 2) == 0 ? 476px : 230px;
+        height: 160px;
+        opacity: root.reveal(i + 2);
+        accent-rim: i == 0;
+        icon: metric.icon;
+        label: metric.label;
+        value: metric.value;
+    }
+}
+
+/// Slide 7: the best month beside the whole year, with its eras below.
+export component MonthlyArcSlide inherits StorySlide {
+    property <int> era-count: min(ReplayStory.eras.length, 4);
+    property <length> era-width: min(340px, (1072px - (root.era-count - 1) * 16px) / max(root.era-count, 1));
+    // Without eras the bars get their room.
+    property <length> bars-height: root.era-count > 0 ? 356px : 456px;
+
+    StoryKicker {
+        x: 104px;
+        y: 136px + root.rise(0);
+        width: 392px;
+        opacity: root.reveal(0);
+        text: @tr("Month by month").to-uppercase();
+    }
+    StoryTitle {
+        x: 104px;
+        y: 158px + root.rise(1);
+        width: 392px;
+        opacity: root.reveal(1);
+        text: ReplayStory.best-name;
+        color: ReplayStory.accent;
+    }
+    Text {
+        x: 104px;
+        y: 242px + root.rise(2);
+        width: 392px;
+        opacity: root.reveal(2);
+        text: ReplayStory.best-minutes;
+        font-size: 22px;
+        font-weight: 600;
+        color: ReplayStory.text-colour;
+        overflow: elide;
+    }
+    if ReplayStory.month-peak-song != "": Rectangle {
+        x: 104px;
+        y: 320px + root.rise(3);
+        width: 392px;
+        height: 120px;
+        opacity: root.reveal(3);
+        StoryArtSlot {
+            x: 0px;
+            width: 120px;
+            height: 120px;
+            source: ReplayStory.month-peak-art;
+            initial: ReplayStory.month-peak-initial;
+        }
+        VerticalLayout {
+            x: 140px;
+            width: parent.width - self.x;
+            height: 100%;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: @tr("Most played that month");
+                font-size: 16px;
+                font-weight: 600;
+                color: ReplayStory.accent;
+                overflow: elide;
+            }
+            Text {
+                max-height: 66px;
+                text: ReplayStory.month-peak-song;
+                font-size: 24px;
+                font-weight: 700;
+                color: ReplayStory.text-colour;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+        }
+    }
+
+    for level[i] in ReplayStory.month-shares: ChartBar {
+        x: 520px + i * 656px / 12 + 7px;
+        y: 108px;
+        width: 40px;
+        height: root.bars-height;
+        shown: root.reveal(i * 0.6);
+        share: level;
+        grown: root.grow(i);
+        tint: i < ReplayStory.month-tints.length ? ReplayStory.month-tints[i] : ReplayStory.accent;
+        bright: i == ReplayStory.best-month;
+    }
+    MonthLetters {
+        x: 520px;
+        y: 116px + root.bars-height;
+        width: 656px;
+        opacity: root.reveal(3);
+        lit(month) => { return month == ReplayStory.best-month; }
+    }
+
+    for era[i] in ReplayStory.eras: StoryCard {
+        x: 104px + i * (root.era-width + 16px);
+        y: 534px + root.rise(i + 6);
+        width: root.era-width;
+        height: 88px;
+        opacity: root.reveal(i + 6);
+        Rectangle {
+            x: 20px;
+            y: 22px;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: era.tint;
+        }
+        Text {
+            x: 42px;
+            y: 17px;
+            width: parent.width - self.x - 16px;
+            text: era.span;
+            font-size: 16px;
+            font-weight: 800;
+            color: era.tint;
+            overflow: elide;
+        }
+        Text {
+            x: 20px;
+            y: 44px;
+            width: parent.width - 36px;
+            text: era.title;
+            font-size: 20px;
+            font-weight: 650;
+            color: ReplayStory.text-colour;
+            overflow: elide;
+        }
+    }
+}
+
+/// Slide 8: the longest day, with its song on a ticket.
+export component BiggestDaySlide inherits StorySlide {
+    property <bool> ticket: ReplayStory.binge-song-title != "";
+    property <length> left: root.ticket ? 104px : 320px;
+    property <TextHorizontalAlignment> side: root.ticket ? TextHorizontalAlignment.left : TextHorizontalAlignment.center;
+    property <length> top: 363px - (headline.height + 288px) / 2;
+    property <length> under: root.top + 22px + headline.height;
+
+    rings-x: root.ticket ? 992px : 640px;
+
+    StoryKicker {
+        x: root.left;
+        y: root.top + root.rise(0);
+        width: 640px;
+        opacity: root.reveal(0);
+        text: @tr("Longest session").to-uppercase();
+        horizontal-alignment: root.side;
+    }
+    headline := WrappedTitle {
+        x: root.left;
+        y: root.top + 22px + root.rise(1);
+        width: 640px;
+        opacity: root.reveal(1);
+        text: @tr("Couldn't hit pause.");
+        horizontal-alignment: root.side;
+    }
+    StoryCount {
+        x: root.left;
+        y: root.under + root.rise(2);
+        width: 640px;
+        opacity: root.reveal(2);
+        value: ReplayStory.binge-minutes;
+        settled: ReplayStory.binge-minutes-text;
+        grown: root.grow(1);
+        font-size: 132px;
+        letter-spacing: -3px;
+        color: ReplayStory.accent;
+        horizontal-alignment: root.side;
+        overflow: elide;
+    }
+    Text {
+        x: root.left;
+        y: root.under + 172px + root.rise(3);
+        width: 640px;
+        opacity: root.reveal(3);
+        text: ReplayStory.binge-minutes-unit;
+        font-size: 26px;
+        font-weight: 600;
+        color: ReplayStory.text-secondary;
+        horizontal-alignment: root.side;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: root.left;
+        y: root.under + 228px + root.rise(4);
+        width: 640px;
+        height: 38px;
+        opacity: root.reveal(4);
+        spacing: 12px;
+        alignment: root.ticket ? start : center;
+        if ReplayStory.binge-date != "": StoryPill {
+            icon: Icons.calendar;
+            text: ReplayStory.binge-date;
+        }
+        if ReplayStory.binge-hours != "": StoryPill {
+            icon: Icons.clock;
+            text: ReplayStory.binge-hours;
+        }
+        if ReplayStory.binge-plays != "": StoryPill {
+            icon: Icons.play;
+            text: ReplayStory.binge-plays;
+        }
+    }
+
+    // Two cards meeting at a dashed tear line, their round corners making the notches.
+    if root.ticket: Rectangle {
+        x: 808px;
+        y: 108px + root.rise(3);
+        width: 368px;
+        height: 510px;
+        opacity: root.reveal(3);
+        transform-rotation: (1 - root.reveal(3)) * 5deg;
+        StoryCard {
+            y: 0px;
+            height: 368px;
+            radius: 20px;
+            accent-rim: true;
+            StoryArtSlot {
+                x: 24px;
+                y: 24px;
+                width: 320px;
+                height: 320px;
+                source: ReplayStory.binge-song-art;
+                initial: ReplayStory.binge-song-initial;
+            }
+        }
+        for dash in 20: Rectangle {
+            x: 26px + dash * 16px;
+            y: 370px;
+            width: 10px;
+            height: 2px;
+            border-radius: 1px;
+            background: ReplayStory.accent.with-alpha(0.6);
+        }
+        StoryCard {
+            y: 374px;
+            height: 136px;
+            radius: 20px;
+            accent-rim: true;
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                alignment: center;
+                spacing: 4px;
+                if ReplayStory.binge-scope != "": Text {
+                    text: ReplayStory.binge-scope;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: ReplayStory.accent;
+                    overflow: elide;
+                }
+                Text {
+                    text: ReplayStory.binge-song-title;
+                    font-size: 26px;
+                    font-weight: 750;
+                    font-family: Theme.display-font;
+                    color: ReplayStory.text-colour;
+                    overflow: elide;
+                }
+                if ReplayStory.binge-song-artist != "": Text {
+                    text: ReplayStory.binge-song-artist;
+                    font-size: 18px;
+                    color: ReplayStory.text-secondary;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+/// Slide 9: the day's hours around a clock, with its four parts beside it.
+export component RhythmSlide inherits StorySlide {
+    property <length> dial: 460px;
+    property <length> top: 363px - (headline.height + 314px) / 2;
+
+    rings-x: 880px;
+    rings-y: 363px;
+
+    StoryKicker {
+        x: 104px;
+        y: root.top + root.rise(0);
+        width: 456px;
+        opacity: root.reveal(0);
+        text: @tr("Listening clock").to-uppercase();
+    }
+    headline := WrappedTitle {
+        x: 104px;
+        y: root.top + 22px + root.rise(1);
+        width: 456px;
+        opacity: root.reveal(1);
+        text: ReplayStory.rhythm-headline;
+    }
+    for part[i] in ReplayStory.dayparts: FigureCard {
+        x: 104px + mod(i, 2) * 236px;
+        y: root.top + 42px + headline.height + floor(i / 2) * 144px + root.rise(i + 2);
+        width: 220px;
+        height: 128px;
+        opacity: root.reveal(i + 2);
+        accent-rim: part.dominant;
+        tint: part.tint;
+        label: part.label;
+        value: part.percent;
+        value-colour: part.dominant ? part.tint : ReplayStory.text-colour;
+    }
+
+    // A dial-sized square per hour, turned about its middle: midnight on top, then clockwise.
+    for level[hour] in ReplayStory.hour-shares: Rectangle {
+        x: root.rings-x - self.width / 2;
+        y: root.rings-y - self.height / 2;
+        width: root.dial;
+        height: root.dial;
+        transform-rotation: hour * 15deg;
+        ChartBar {
+            x: (parent.width - self.width) / 2;
+            y: 12px;
+            width: 14px;
+            height: 134px;
+            share: level;
+            grown: root.grow(hour);
+            shown: root.reveal(hour * 0.4);
+            tint: hour < ReplayStory.hour-tints.length ? ReplayStory.hour-tints[hour] : ReplayStory.accent;
+            bright: hour == ReplayStory.rhythm-peak-index;
+        }
+    }
+    for time[quarter] in ["00:00", "06:00", "12:00", "18:00"]: Text {
+        property <bool> peak: ReplayStory.rhythm-peak-index == quarter * 6;
+        x: root.rings-x + sin(quarter * 90deg) * 266px - self.width / 2;
+        y: root.rings-y - cos(quarter * 90deg) * 250px - self.height / 2;
+        opacity: root.reveal(quarter + 3);
+        text: time;
+        font-size: 18px;
+        font-weight: self.peak ? 800 : 600;
+        color: self.peak ? ReplayStory.accent : ReplayStory.text-secondary;
+    }
+    Rectangle {
+        x: root.rings-x - self.width / 2;
+        y: root.rings-y - self.height / 2;
+        width: 148px;
+        height: 148px;
+        border-radius: 74px;
+        background: ReplayStory.accent.with-alpha(0.16);
+        border-width: 1px;
+        border-color: ReplayStory.accent.with-alpha(0.55);
+        opacity: root.reveal(2);
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: ReplayStory.rhythm-peak-hour;
+                horizontal-alignment: center;
+                font-size: 38px;
+                font-weight: 800;
+                font-family: Theme.display-font;
+                color: ReplayStory.accent;
+                overflow: elide;
+            }
+            Text {
+                text: @tr("Peak");
+                horizontal-alignment: center;
+                font-size: 18px;
+                font-weight: 600;
+                color: ReplayStory.text-secondary;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+/// Slide 10: the days with music, over the year's weeks.
+export component ConsistencySlide inherits StorySlide {
+    property <length> week-width: 1072px / max(ReplayStory.weeks.length, 1);
+
+    StoryKicker {
+        x: 104px;
+        y: 104px + root.rise(0);
+        width: 472px;
+        opacity: root.reveal(0);
+        text: @tr("Consistency").to-uppercase();
+    }
+    WrappedTitle {
+        x: 104px;
+        y: 124px + root.rise(1);
+        width: 472px;
+        opacity: root.reveal(1);
+        text: @tr("Day after day.");
+    }
+    DaysCard {
+        x: 600px;
+        y: 104px + root.rise(2);
+        opacity: root.reveal(2);
+        value: ReplayStory.active-days;
+        settled: ReplayStory.active-days-text;
+        grown: root.grow(1);
+        unit: ReplayStory.active-days-unit;
+        note: ReplayStory.elapsed-days-text;
+    }
+    // Without a streak, the best weekday takes its card.
+    if ReplayStory.has-streak || ReplayStory.best-weekday != "": DaysCard {
+        x: 896px;
+        y: 104px + root.rise(3);
+        opacity: root.reveal(3);
+        accent-rim: true;
+        value: ReplayStory.streak-days;
+        settled: ReplayStory.has-streak ? ReplayStory.streak-text : ReplayStory.best-weekday;
+        grown: ReplayStory.has-streak ? root.grow(3) : 1;
+        figure-size: ReplayStory.has-streak ? 64px : 38px;
+        unit: ReplayStory.has-streak ? ReplayStory.streak-unit : @tr("top weekday");
+        note: ReplayStory.has-streak ? @tr("longest run") : "";
+    }
+
+    if ReplayStory.streak-first-week >= 0: Rectangle {
+        x: 104px + ReplayStory.streak-first-week * root.week-width;
+        y: 300px;
+        width: (ReplayStory.streak-last-week - ReplayStory.streak-first-week + 1) * root.week-width;
+        height: 212px;
+        border-radius: min(self.width / 2, 10px);
+        background: ReplayStory.accent.with-alpha(0.14);
+        opacity: root.reveal(8);
+    }
+    for level[week] in ReplayStory.weeks: ChartBar {
+        x: 104px + (week + 0.18) * root.week-width;
+        y: 308px;
+        width: root.week-width * 0.64;
+        height: 200px;
+        shown: root.reveal(week * 0.2);
+        share: level;
+        grown: root.grow(week * 0.4);
+        bright: week >= ReplayStory.streak-first-week && week <= ReplayStory.streak-last-week;
+    }
+    MonthLetters {
+        x: 104px;
+        y: 520px;
+        width: 1072px;
+        opacity: root.reveal(4);
+        lit(month) => { return month < ReplayStory.streak-months.length && ReplayStory.streak-months[month]; }
+    }
+    if ReplayStory.consistency-footer != "": StoryPill {
+        x: 104px;
+        y: 574px + root.rise(6);
+        opacity: root.reveal(6);
+        icon: Icons.clock;
+        text: ReplayStory.consistency-footer;
+    }
+}

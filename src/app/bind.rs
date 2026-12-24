@@ -2,7 +2,10 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
-use super::{App, library::replay::this_month};
+use super::{
+    App,
+    library::replay::{format_grouped, this_month},
+};
 use crate::{
     AboutTextState, Api as ApiGlobal, AppWindow, CastState, CommandPalette, ConfirmDedupState,
     CreditsDialogState, FolderDialogState, HistoryImport, JamView, LocalMatchState, LocalePicker,
@@ -329,13 +332,12 @@ impl App {
         on!(import.on_close, |app| app.close_import());
         on!(import.on_closed, |app| app.import_closed());
         let story = ui.global::<ReplayStory>();
+        story.on_grouped(|count| format_grouped(u64::try_from(count).unwrap_or(0)).into());
         on!(story.on_step, |app, delta| app.step_replay_story(delta));
         on!(story.on_jump, |app, index| app.jump_replay_story(index));
         on!(story.on_start, |app| app.start_replay_story());
         on!(story.on_toggle_pause, |app| app.toggle_replay_story_pause());
         on!(story.on_toggle_mute, |app| app.toggle_replay_story_mute());
-        on!(story.on_set_held, |app, held| app
-            .set_replay_story_held(held));
         on!(story.on_close, |app| app.close_replay_story());
         on!(story.on_save, |app| app.save_replay_card());
         on!(story.on_copy, |app| app.copy_replay_card());

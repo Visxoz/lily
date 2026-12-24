@@ -1155,6 +1155,7 @@ export component AppWindow inherits Window {
         // The full player hides the top bar, sidebar and page, keeping their
         // state; the panel becomes its queue's drawer.
         VerticalLayout {
+            visible: !ReplayStory.covering;
             padding-left: Theme.gap;
             padding-right: Theme.gap;
 

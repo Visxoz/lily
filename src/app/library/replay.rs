@@ -13,16 +13,15 @@ use std::{
 };
 
 use slint::{
-    ComponentHandle, Image, Model, ModelRc, PhysicalSize, SharedString, Timer, TimerMode, VecModel,
+    Color, ComponentHandle, Image, Model, ModelRc, PhysicalSize, SharedString, Timer, TimerMode,
+    VecModel,
 };
 use tokio::task::AbortHandle;
 
 pub(in crate::app) use history_import::HistoryImportState;
 use story_render::{
-    EXPORT_H, EXPORT_W, LIVE_BACKDROP_H, LIVE_BACKDROP_W, LIVE_COVER_H, LIVE_COVER_W, Rgb,
-    StoryPalette, StoryPaletteCache, extract_vivid_from_rgba, render_backdrop,
-    render_consistency_pulse, render_cover_backdrop, render_monthly_spectrum, render_rhythm_dial,
-    render_vu_meter,
+    EXPORT_H, EXPORT_SCALE, EXPORT_W, LIVE_BACKDROP_H, LIVE_BACKDROP_W, Rgb, StoryPalette,
+    StoryPaletteCache, extract_vivid_from_rgba, render_backdrop,
 };
 
 use crate::app::{
@@ -45,9 +44,9 @@ use crate::{
     lru::LruCache,
     platform::{file_dialog::Pick, network},
     settings::{
-        BingeTrackScope, Daypart, Episodes, EraKind, EraPhase, Milestones, OpeningPrecision,
-        PersonaEvidence, PersonaKind, Replay, ReplayArtist, ReplayStorySlide, ReplayYearStory,
-        Summary, oldest_kept_date,
+        BingeTrackScope, Daypart, Episodes, EraKind, EraPhase, ListeningEra, Milestones,
+        OpeningPrecision, PersonaEvidence, PersonaKind, Replay, ReplayArtist, ReplayStorySlide,
+        ReplayYearStory, Summary, oldest_kept_date,
     },
 };
 
@@ -56,6 +55,8 @@ const SAVE_AFTER: Duration = Duration::from_secs(15 * 60);
 const TOP: usize = 10;
 /// Of each in the story.
 const LISTED: usize = 5;
+/// Pictures on the cover's wall.
+const COVER_WALL: usize = 16;
 /// Top milestone songs shown as tiles.
 const MILESTONE_SONGS: usize = 5;
 /// Top songs on an artist's page.
@@ -67,7 +68,8 @@ const STORY_SLIDE_SECS: f32 = 7.0;
 const STORY_TICK: Duration = Duration::from_millis(50);
 /// A year's days by December; a younger one is up against the last one's end, not all of it.
 const WHOLE_YEAR_DAYS: u32 = 334;
-const HOLD_DIM_DELAY: Duration = Duration::from_millis(250);
+/// How long a slide takes to fade out, as `leaving` does in `replay-story.slint`.
+const SLIDE_LEAVE: Duration = Duration::from_millis(120);
 const PREFETCH_NEXT_DELAY: Duration = Duration::from_millis(80);
 const PREFETCH_NEXT2_DELAY: Duration = Duration::from_millis(150);
 
@@ -712,11 +714,10 @@ impl ReplayViewCache {
 #[derive(Default)]
 pub(in crate::app) struct StoryRuntime {
     story_timer: Timer,
-    hold_dim_timer: Timer,
+    /// Runs while a slide fades out; the session is already on the next one.
+    leave_timer: Timer,
     prefetch_timer_1: Timer,
     prefetch_timer_2: Timer,
-    /// Coalesces cover tiles arriving together into one mosaic redraw.
-    cover_timer: Timer,
     prefetch_handles: RefCell<Vec<AbortHandle>>,
     session: RefCell<Option<StorySession>>,
     /// Never reset, so a closed story's late callbacks can't match a reopened one.
@@ -731,8 +732,7 @@ impl StoryRuntime {
 
     fn stop_timers(&self) {
         self.story_timer.stop();
-        self.hold_dim_timer.stop();
-        self.cover_timer.stop();
+        self.leave_timer.stop();
         self.prefetch_timer_1.stop();
         self.prefetch_timer_2.stop();
         for handle in self.prefetch_handles.borrow_mut().drain(..) {
@@ -760,13 +760,10 @@ struct StorySession {
     elapsed_secs: f32,
     last_tick: Option<Instant>,
     paused: bool,
-    held: bool,
     hidden_paused: bool,
     exporting: bool,
     fallback_accent: Rgb,
     palette_cache: StoryPaletteCache,
-    /// Decoded cover bitmaps for the angled Cover crate mosaic, in `collage_thumbnails` order.
-    cover_art: Vec<Option<Picture>>,
 }
 
 impl StorySession {
@@ -783,7 +780,6 @@ impl StorySession {
             && slide != ReplayStorySlide::Finale
             && self.page + 1 < self.slides.len()
             && !self.paused
-            && !self.held
             && !self.hidden_paused
             && !self.exporting
     }
@@ -823,7 +819,7 @@ fn slide_menu_title(slide: ReplayStorySlide) -> &'static str {
     }
 }
 
-fn format_grouped(n: u64) -> String {
+pub(in crate::app) fn format_grouped(n: u64) -> String {
     let raw = n.to_string();
     if raw.len() <= 3 {
         return raw;
@@ -1048,77 +1044,138 @@ fn persona_evidence_text(evidence: &PersonaEvidence) -> String {
     }
 }
 
-fn slide_artwork_urls(slide: ReplayStorySlide, story: &ReplayYearStory) -> Vec<String> {
-    let mut urls = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push = |url: Option<&str>| {
-        if let Some(u) = url.filter(|u| !u.is_empty())
-            && seen.insert(api::canonical_key(u))
-        {
-            urls.push(u.to_owned());
-        }
-    };
-    match slide {
-        ReplayStorySlide::Cover => {
-            for u in story.collage_thumbnails.iter().take(16) {
-                push(Some(u.as_str()));
-            }
-        }
+/// A picture a slide needs: the size it's drawn at and its places on the slide.
+struct SlideArt {
+    url: String,
+    edge: u32,
+    places: Vec<usize>,
+    /// The slide takes its colours from this one.
+    anchor: bool,
+}
+
+/// Each picture of `slide` once, though it may show in several places or none.
+fn slide_art(slide: ReplayStorySlide, story: &ReplayYearStory) -> Vec<SlideArt> {
+    let shown: Vec<Option<&str>> = match slide {
+        ReplayStorySlide::Cover => (story.collage_thumbnails.iter().take(COVER_WALL))
+            .map(|url| Some(url.as_str()))
+            .collect(),
         ReplayStorySlide::FirstPlay => {
-            push(
-                story
-                    .opening_track
-                    .as_ref()
-                    .and_then(|o| o.thumbnail.as_deref()),
-            );
+            vec![(story.opening_track.as_ref()).and_then(|opening| opening.thumbnail.as_deref())]
         }
-        ReplayStorySlide::TopSongs => {
-            for s in story.top_songs.iter().take(LISTED) {
-                push(s.thumbnail.as_deref());
-            }
-        }
-        ReplayStorySlide::TopArtists => {
-            for a in story.top_artists.iter().take(LISTED) {
-                push(a.thumbnail.as_deref());
-            }
-        }
-        ReplayStorySlide::TopAlbums => {
-            for a in story.top_albums.iter().take(LISTED) {
-                push(a.thumbnail.as_deref());
-            }
-        }
-        ReplayStorySlide::MonthlyArc => {
-            if let Some(idx) = story.busiest_month_index {
-                push(
-                    story
-                        .months
-                        .get(idx)
-                        .and_then(|m| m.top_track.as_ref())
-                        .and_then(|t| t.thumbnail.as_deref()),
-                );
-            }
-        }
-        ReplayStorySlide::BiggestDay => {
-            push(
-                story
-                    .biggest_day
-                    .as_ref()
-                    .and_then(|b| b.top_track.as_ref())
-                    .and_then(|t| t.thumbnail.as_deref()),
-            );
-        }
-        ReplayStorySlide::Finale => {
-            for u in story.finale_thumbnails.iter().take(LISTED) {
-                push(Some(u.as_str()));
-            }
-        }
+        ReplayStorySlide::TopSongs => (story.top_songs.iter().take(LISTED))
+            .map(|song| song.thumbnail.as_deref())
+            .collect(),
+        ReplayStorySlide::TopArtists => (story.top_artists.iter().take(LISTED))
+            .map(|artist| artist.thumbnail.as_deref())
+            .collect(),
+        ReplayStorySlide::TopAlbums => (story.top_albums.iter().take(LISTED))
+            .map(|album| album.thumbnail.as_deref())
+            .collect(),
+        ReplayStorySlide::MonthlyArc => vec![
+            (story.busiest_month_index)
+                .and_then(|i| story.months.get(i))
+                .and_then(|month| month.top_track.as_ref())
+                .and_then(|song| song.thumbnail.as_deref()),
+        ],
+        ReplayStorySlide::BiggestDay => vec![
+            (story.biggest_day.as_ref())
+                .and_then(|day| day.top_track.as_ref())
+                .and_then(|song| song.thumbnail.as_deref()),
+        ],
+        ReplayStorySlide::Finale => (story.finale_thumbnails.iter().take(LISTED))
+            .map(|url| Some(url.as_str()))
+            .collect(),
+        ReplayStorySlide::Totals
+        | ReplayStorySlide::Rhythm
+        | ReplayStorySlide::Consistency
+        | ReplayStorySlide::Persona => Vec::new(),
+    };
+    let first_is_big = matches!(
+        slide,
+        ReplayStorySlide::FirstPlay
+            | ReplayStorySlide::TopSongs
+            | ReplayStorySlide::TopArtists
+            | ReplayStorySlide::TopAlbums
+            | ReplayStorySlide::BiggestDay
+            | ReplayStorySlide::Finale
+    );
+    let anchor = (None, StoryPalette::anchor_artwork_url(slide, story));
+    let shown = shown.into_iter().enumerate();
+    let mut found = HashMap::new();
+    let mut art: Vec<SlideArt> = Vec::new();
+    // The big one comes first, so a picture shown again small loads just once, at its size.
+    for (place, url) in shown.map(|(i, url)| (Some(i), url)).chain([anchor]) {
+        let Some(url) = url.filter(|url| !url.is_empty()) else {
+            continue;
+        };
+        let at = *found.entry(api::canonical_key(url)).or_insert_with(|| {
+            let big = first_is_big && place == Some(0);
+            art.push(SlideArt {
+                url: url.to_owned(),
+                edge: if big { images::COVER } else { images::CARD },
+                places: Vec::new(),
+                anchor: false,
+            });
+            art.len() - 1
+        });
+        art[at].places.extend(place);
+        art[at].anchor |= place.is_none();
+    }
+    art
+}
+
+/// Puts `art` in one of the places on `slide`.
+fn set_slide_art(story: &ReplayStory<'_>, slide: ReplayStorySlide, place: usize, art: Image) {
+    match slide {
+        ReplayStorySlide::Cover => story.get_cover_art().set_row_data(place, art),
+        ReplayStorySlide::FirstPlay => story.set_first_play_art(art),
+        ReplayStorySlide::TopSongs => set_row_art(&story.get_songs(), place, art),
+        ReplayStorySlide::TopArtists => set_row_art(&story.get_artists(), place, art),
+        ReplayStorySlide::TopAlbums => set_row_art(&story.get_albums(), place, art),
+        ReplayStorySlide::MonthlyArc => story.set_month_peak_art(art),
+        ReplayStorySlide::BiggestDay => story.set_binge_song_art(art),
+        ReplayStorySlide::Finale => story.get_finale_art().set_row_data(place, art),
         ReplayStorySlide::Totals
         | ReplayStorySlide::Rhythm
         | ReplayStorySlide::Consistency
         | ReplayStorySlide::Persona => {}
     }
-    push(StoryPalette::anchor_artwork_url(slide, story));
-    urls
+}
+
+fn set_row_art(rows: &ModelRc<StoryRow>, i: usize, art: Image) {
+    if let Some(mut row) = rows.row_data(i) {
+        row.art = art;
+        rows.set_row_data(i, row);
+    }
+}
+
+/// Each row's plays against the first's, never too short to see.
+fn play_shares(plays: impl Iterator<Item = u32>) -> ModelRc<f32> {
+    let plays: Vec<u32> = plays.take(LISTED).collect();
+    let most = plays.first().map_or(1, |&p| p.max(1)) as f32;
+    let shares = plays.iter().map(|&p| (p as f32 / most).clamp(0.08, 1.0));
+    ModelRc::new(shares.collect::<VecModel<_>>())
+}
+
+fn era_tint(era: &ListeningEra) -> Color {
+    let ramp = StoryPalette::ramp_for(ReplayStorySlide::MonthlyArc);
+    ramp[era.id % ramp.len()].to_color()
+}
+
+/// Each month in its era's colour, or `accent` outside them all.
+fn month_tints(eras: &[ListeningEra], accent: Color) -> [Color; 12] {
+    std::array::from_fn(|i| {
+        let month = i as u8 + 1;
+        eras.iter()
+            .find(|era| (era.start_month..=era.end_month).contains(&month))
+            .map_or(accent, era_tint)
+    })
+}
+
+/// Each hour in the colour of its part of the day, six hours to a part from midnight.
+fn hour_tints() -> [Color; 24] {
+    let ramp = StoryPalette::ramp_for(ReplayStorySlide::Rhythm);
+    std::array::from_fn(|hour| ramp[hour / 6].to_color())
 }
 
 /// Scans in-memory cached pages in priority order for validated artist portraits.
@@ -1182,15 +1239,6 @@ fn busiest(minutes: &[u64]) -> (usize, u64) {
 
 fn month_name(month: u8) -> String {
     time::Month::try_from(month).map_or_else(|_| month.to_string(), |m| i18n::month(m).to_owned())
-}
-
-/// Puts `art` in row `i` while it still shows `title`, as a story
-/// reopened may have been read afresh.
-fn set_art(rows: &ModelRc<StoryRow>, i: usize, title: &str, art: Image) {
-    if let Some(mut row) = rows.row_data(i).filter(|row| row.title == title) {
-        row.art = art;
-        rows.set_row_data(i, row);
-    }
 }
 
 fn page(period: ReplayPeriod, today: time::Date, summary: Summary) -> Page {
@@ -1262,6 +1310,7 @@ impl App {
     pub(in crate::app) fn forget_replay_state(&self) {
         self.replay_timer.stop();
         self.story_runtime.stop_timers();
+        self.ui().global::<ReplayStory>().set_leaving(false);
         self.sync_keep_screen_on();
         *self.story_runtime.session.borrow_mut() = None;
         clear_artist_replay_cache();
@@ -1887,23 +1936,13 @@ impl App {
             }
         }
 
-        // Also patch an open Replay Story session in place if any top artist gained a portrait.
-        let mut story_updates = Vec::new();
-        if let Some(session) = self.story_runtime.session.borrow_mut().as_mut()
-            && session.story.applying_artist_thumbnails(&found)
-        {
-            for (i, artist) in session.story.top_artists.iter().take(LISTED).enumerate() {
-                if let Some(cid) = artist.channel_id.as_deref()
-                    && let Some(url) = found.get(cid)
-                {
-                    story_updates.push((session.generation, i, artist.name.clone(), url.clone()));
-                }
-            }
-        }
-        for (generation, i, name, url) in story_updates {
-            self.load_story_art(generation, Some(url), move |story, art| {
-                set_art(&story.get_artists(), i, &name, art);
-            });
+        // An open story takes them too, its artists at once if they're on show.
+        let patched = (self.story_runtime.session.borrow_mut().as_mut()).and_then(|session| {
+            (session.story.applying_artist_thumbnails(&found))
+                .then(|| (session.generation, session.active_slide()))
+        });
+        if let Some((generation, slide @ ReplayStorySlide::TopArtists)) = patched {
+            self.load_story_slide_art(generation, slide);
         }
     }
 
@@ -1922,7 +1961,6 @@ impl App {
             story.available_slides.clone()
         };
         let fallback_accent = Rgb::from_color(self.ui().global::<Theme>().get_accent());
-        let cover_len = story.collage_thumbnails.len().min(16);
         let generation = self.story_runtime.generation.get() + 1;
         self.story_runtime.generation.set(generation);
 
@@ -1936,19 +1974,21 @@ impl App {
             elapsed_secs: 0.0,
             last_tick: None,
             paused: false,
-            held: false,
             hidden_paused: false,
             exporting: false,
             fallback_accent,
             palette_cache: StoryPaletteCache::default(),
-            cover_art: vec![None; cover_len],
         });
 
-        self.populate_story_static(&story, &slides);
+        let ui = self.ui();
+        let ui_story = ui.global::<ReplayStory>();
+        Self::populate_story_static(&ui_story, &ui.global::<Icons>(), &story, &slides);
+        ui_story.set_paused(false);
+        ui_story.set_exporting(false);
         let _ = self.begin_story_soundtrack(soundtrack_tracks);
         self.sync_story_soundtrack_ui();
-        self.apply_story_page(0);
-        self.ui().global::<ReplayStory>().set_open(true);
+        self.show_story_slide();
+        ui_story.set_open(true);
         self.resolve_replay_artist_art();
     }
 
@@ -1961,11 +2001,12 @@ impl App {
     }
 
     /// Populates all per-year slide data onto `ReplayStory` once on open.
-    fn populate_story_static(&self, story: &ReplayYearStory, slides: &[ReplayStorySlide]) {
-        let ui = self.ui();
-        let icons = ui.global::<Icons>();
-        let ui_story = ui.global::<ReplayStory>();
-
+    fn populate_story_static(
+        ui_story: &ReplayStory<'_>,
+        icons: &Icons<'_>,
+        story: &ReplayYearStory,
+        slides: &[ReplayStorySlide],
+    ) {
         ui_story.set_year(story.year);
         ui_story.set_pages(ModelRc::new(VecModel::from(
             slides
@@ -1979,11 +2020,13 @@ impl App {
                 .map(|&s| SharedString::from(slide_menu_title(s)))
                 .collect::<Vec<_>>(),
         )));
-        ui_story.set_paused(false);
-        ui_story.set_chrome_dimmed(false);
-        ui_story.set_exporting(false);
+
+        // Slide 1: Cover.
+        let wall = story.collage_thumbnails.len().min(COVER_WALL);
+        ui_story.set_cover_art(ModelRc::new(VecModel::from(vec![Image::default(); wall])));
 
         // Slide 2: Totals.
+        ui_story.set_totals_minutes(i32::try_from(story.total_minutes).unwrap_or(i32::MAX));
         ui_story.set_totals_commentary(totals_commentary(story.total_minutes).into());
         ui_story.set_totals_minutes_text(format_grouped(story.total_minutes).into());
         ui_story.set_totals_minutes_unit(trn!("minute", "minutes", story.total_minutes).into());
@@ -2051,10 +2094,9 @@ impl App {
             ui_story.set_first_play_note(SharedString::new());
             ui_story.set_first_play_initial(SharedString::new());
         }
-        ui_story.set_cover(Image::default());
+        ui_story.set_first_play_art(Image::default());
 
         // Slide 4: Top songs.
-        let top_song_plays = story.top_songs.first().map_or(1, |s| s.plays.max(1));
         ui_story.set_songs(ModelRc::new(VecModel::from(
             story
                 .top_songs
@@ -2089,14 +2131,7 @@ impl App {
                 })
                 .collect::<Vec<_>>(),
         )));
-        ui_story.set_song_shares(ModelRc::new(VecModel::from(
-            story
-                .top_songs
-                .iter()
-                .take(LISTED)
-                .map(|s| (s.plays as f32 / top_song_plays as f32).clamp(0.08, 1.0))
-                .collect::<Vec<_>>(),
-        )));
+        ui_story.set_song_shares(play_shares(story.top_songs.iter().map(|s| s.plays)));
         ui_story.set_song_initials(ModelRc::new(VecModel::from(
             story
                 .top_songs
@@ -2133,6 +2168,7 @@ impl App {
                 })
                 .collect::<Vec<_>>(),
         )));
+        ui_story.set_artist_shares(play_shares(story.top_artists.iter().map(|a| a.plays)));
         ui_story.set_artist_initials(ModelRc::new(VecModel::from(
             story
                 .top_artists
@@ -2191,6 +2227,7 @@ impl App {
                 })
                 .collect::<Vec<_>>(),
         )));
+        ui_story.set_album_shares(play_shares(story.top_albums.iter().map(|a| a.plays)));
         ui_story.set_album_initials(ModelRc::new(VecModel::from(
             story
                 .top_albums
@@ -2214,14 +2251,10 @@ impl App {
             ui_story.set_month_peak_initial(SharedString::new());
         }
         ui_story.set_month_peak_art(Image::default());
-        ui_story.set_month_active(ModelRc::new(VecModel::from(
-            story
-                .months
-                .iter()
-                .map(|m| m.minutes > 0)
-                .collect::<Vec<_>>(),
-        )));
-        let ramp = StoryPalette::ramp_for(ReplayStorySlide::MonthlyArc);
+        let most = best_month.minutes.max(1) as f32;
+        ui_story.set_month_shares(ModelRc::new(
+            (story.months.iter().map(|m| m.minutes as f32 / most)).collect::<VecModel<_>>(),
+        ));
         ui_story.set_eras(ModelRc::new(VecModel::from(
             story
                 .eras
@@ -2230,7 +2263,7 @@ impl App {
                 .map(|e| StoryEra {
                     span: era_span(e.start_month, e.end_month).into(),
                     title: era_title(&e.kind).into(),
-                    tint: ramp[e.id % ramp.len()].to_color(),
+                    tint: era_tint(e),
                 })
                 .collect::<Vec<_>>(),
         )));
@@ -2238,6 +2271,7 @@ impl App {
         // Slide 8: Biggest day.
         if let Some(binge) = story.biggest_day.as_ref() {
             ui_story.set_binge_date(format_short_date(binge.date).into());
+            ui_story.set_binge_minutes(i32::try_from(binge.minutes).unwrap_or(i32::MAX));
             ui_story.set_binge_minutes_text(format_grouped(binge.minutes).into());
             ui_story.set_binge_minutes_unit(
                 trn!("minute in one day", "minutes in one day", binge.minutes).into(),
@@ -2271,6 +2305,7 @@ impl App {
             }
         } else {
             ui_story.set_binge_date(SharedString::new());
+            ui_story.set_binge_minutes(0);
             ui_story.set_binge_minutes_text(SharedString::new());
             ui_story.set_binge_minutes_unit(SharedString::new());
             ui_story.set_binge_hours(SharedString::new());
@@ -2287,6 +2322,8 @@ impl App {
             ui_story.set_rhythm_headline(rhythm_headline(rhythm.dominant_daypart).into());
             ui_story.set_rhythm_peak_hour(format_hour(usize::from(rhythm.peak_hour)).into());
             ui_story.set_rhythm_peak_index(i32::from(rhythm.peak_hour));
+            ui_story.set_hour_shares(ModelRc::from(rhythm.normalised_hours.map(|h| h as f32)));
+            ui_story.set_hour_tints(ModelRc::from(hour_tints()));
             let entries = [
                 (
                     Daypart::LateNight,
@@ -2325,6 +2362,8 @@ impl App {
             ui_story.set_rhythm_headline(SharedString::new());
             ui_story.set_rhythm_peak_hour(SharedString::new());
             ui_story.set_rhythm_peak_index(-1);
+            ui_story.set_hour_shares(ModelRc::default());
+            ui_story.set_hour_tints(ModelRc::default());
             ui_story.set_dayparts(ModelRc::default());
         }
 
@@ -2333,6 +2372,16 @@ impl App {
             let weekday_name = i18n::weekday(time::Weekday::Monday.nth_next(c.best_weekday));
             let has_streak = c.longest_streak >= 2;
             let streak_months = c.streak_month_range.as_ref();
+            let streak_weeks = (c.streak_week_range.as_ref()).map_or((-1, -1), |weeks| {
+                (*weeks.start() as i32, *weeks.end() as i32)
+            });
+            ui_story.set_weeks(ModelRc::new(
+                (c.weekly_intensity.iter().map(|&w| w as f32)).collect::<VecModel<_>>(),
+            ));
+            ui_story.set_streak_first_week(streak_weeks.0);
+            ui_story.set_streak_last_week(streak_weeks.1);
+            ui_story.set_active_days(i32::try_from(c.active_days).unwrap_or(i32::MAX));
+            ui_story.set_streak_days(i32::try_from(c.longest_streak).unwrap_or(i32::MAX));
             ui_story.set_active_days_text(format_grouped(u64::from(c.active_days)).into());
             ui_story.set_active_days_unit(
                 trn!("active day", "active days", u64::from(c.active_days)).into(),
@@ -2357,6 +2406,11 @@ impl App {
                     .collect::<Vec<_>>(),
             )));
         } else {
+            ui_story.set_weeks(ModelRc::default());
+            ui_story.set_streak_first_week(-1);
+            ui_story.set_streak_last_week(-1);
+            ui_story.set_active_days(0);
+            ui_story.set_streak_days(0);
             ui_story.set_active_days_text(SharedString::new());
             ui_story.set_active_days_unit(SharedString::new());
             ui_story.set_elapsed_days_text(SharedString::new());
@@ -2370,7 +2424,7 @@ impl App {
 
         // Slide 11: Persona.
         if let Some(persona) = story.persona.as_ref() {
-            ui_story.set_persona_icon(persona_icon(&icons, persona.primary.kind));
+            ui_story.set_persona_icon(persona_icon(icons, persona.primary.kind));
             ui_story.set_persona_title(persona_title(persona.primary.kind).into());
             ui_story.set_persona_evidence(persona_evidence_text(&persona.primary.evidence).into());
             ui_story.set_persona_traits(ModelRc::new(VecModel::from(
@@ -2380,7 +2434,7 @@ impl App {
                     .take(2)
                     .zip(StoryPalette::ramp_for(ReplayStorySlide::Persona))
                     .map(|(t, tint)| StoryTrait {
-                        icon: persona_icon(&icons, t.kind),
+                        icon: persona_icon(icons, t.kind),
                         title: persona_title(t.kind).into(),
                         evidence: persona_evidence_text(&t.evidence).into(),
                         tint: tint.to_color(),
@@ -2426,7 +2480,7 @@ impl App {
                 .collect::<Vec<_>>(),
         )));
         if let Some(persona) = story.persona.as_ref() {
-            ui_story.set_finale_persona_icon(persona_icon(&icons, persona.primary.kind));
+            ui_story.set_finale_persona_icon(persona_icon(icons, persona.primary.kind));
             ui_story.set_finale_persona_title(persona_title(persona.primary.kind).into());
             ui_story.set_finale_catalogue(SharedString::new());
         } else {
@@ -2505,26 +2559,41 @@ impl App {
         ui_story.set_finale_metrics(ModelRc::new(VecModel::from(f_metrics)));
     }
 
+    /// Turns to slide `index` once the one on show has faded out. Presses while it
+    /// fades only change which comes next, so fast ones never pile up.
     fn apply_story_page(self: &Rc<Self>, index: usize) {
-        let (slide, page, generation, palette, anchor_url) = {
+        {
             let mut guard = self.story_runtime.session.borrow_mut();
             // Held while a card renders, so the picked save path gets this slide's picture.
             let Some(session) = guard.as_mut().filter(|s| !s.exporting) else {
                 return;
             };
-            let clamped = index.min(session.slides.len().saturating_sub(1));
-            session.page = clamped;
+            session.page = index.min(session.slides.len().saturating_sub(1));
             session.elapsed_secs = 0.0;
-            session.last_tick = None;
-            let slide = session.active_slide();
-            let palette =
-                session
-                    .palette_cache
-                    .palette(slide, &session.story, session.fallback_accent);
-            let anchor = StoryPalette::anchor_artwork_url(slide, &session.story).map(str::to_owned);
-            (slide, clamped, session.generation, palette, anchor)
-        };
+        }
+        self.story_runtime.story_timer.stop();
+        let timer = &self.story_runtime.leave_timer;
+        if !timer.running() {
+            self.ui().global::<ReplayStory>().set_leaving(true);
+            self.after(timer, SLIDE_LEAVE, |app| app.show_story_slide());
+        }
+    }
 
+    /// Shows the slide due next right away if the last one is still fading out.
+    fn finish_story_leave(self: &Rc<Self>) {
+        if self.story_runtime.leave_timer.running() {
+            self.show_story_slide();
+        }
+    }
+
+    /// Puts the session's slide on show and starts its clock.
+    fn show_story_slide(self: &Rc<Self>) {
+        self.story_runtime.leave_timer.stop();
+        let Some((slide, page, generation)) = (self.story_runtime.session.borrow().as_ref())
+            .map(|s| (s.active_slide(), s.page, s.generation))
+        else {
+            return;
+        };
         let ui = self.ui();
         let ui_story = ui.global::<ReplayStory>();
         ui_story.set_page(page as i32);
@@ -2533,235 +2602,80 @@ impl App {
         } else {
             0.0
         });
-        self.apply_story_palette_and_visuals(&ui_story, slide, &palette);
+        self.refresh_story_visuals(slide, true);
+        ui_story.set_leaving(false);
         self.sync_story_timer();
-        self.load_active_story_slide_art(generation, slide, anchor_url);
+        self.load_story_slide_art(generation, slide);
         self.schedule_story_lookahead(generation, page);
     }
 
-    fn apply_story_palette_and_visuals(
-        &self,
-        ui_story: &ReplayStory<'_>,
-        slide: ReplayStorySlide,
-        palette: &StoryPalette,
-    ) {
-        ui_story.set_is_light_chrome(palette.is_light_chrome);
-        ui_story.set_accent(palette.accent_color());
-        ui_story.set_secondary_accent(palette.secondary_accent_color());
-        ui_story.set_text_colour(palette.text_color());
-        ui_story.set_text_secondary(palette.text_secondary_color());
-        ui_story.set_hairline(palette.hairline_color());
-        ui_story.set_card_surface(palette.card_surface_color());
-
-        let guard = self.story_runtime.session.borrow();
-        let Some(session) = guard.as_ref() else {
+    /// Recolours `slide` if it is still the one showing. A new slide fades in on the layer behind;
+    /// one already up is recoloured in place, as swapping layers mid-fade would cut it short.
+    fn refresh_story_visuals(&self, slide: ReplayStorySlide, new: bool) {
+        // One fading out keeps its colours, and the next gets its own as it shows.
+        if self.story_runtime.leave_timer.running() {
+            return;
+        }
+        let mut guard = self.story_runtime.session.borrow_mut();
+        let Some(session) = guard.as_mut().filter(|s| s.active_slide() == slide) else {
             return;
         };
-        let (backdrop, chart) =
-            render_slide_visuals(slide, &session.story, palette, &session.cover_art, false);
-        ui_story.set_backdrop(Image::from_rgba8(backdrop));
-        ui_story.set_chart_image(chart_image(chart));
-    }
-
-    /// Redraws `slide`'s palette and visuals if it is still the one showing.
-    fn refresh_story_visuals(&self, slide: ReplayStorySlide) {
-        let palette = {
-            let mut guard = self.story_runtime.session.borrow_mut();
-            let Some(session) = guard.as_mut().filter(|s| s.active_slide() == slide) else {
-                return;
-            };
-            session
-                .palette_cache
-                .palette(slide, &session.story, session.fallback_accent)
-        };
+        let palette = session
+            .palette_cache
+            .palette(slide, &session.story, session.fallback_accent);
         let ui = self.ui();
-        self.apply_story_palette_and_visuals(&ui.global::<ReplayStory>(), slide, &palette);
+        let ui_story = ui.global::<ReplayStory>();
+        set_story_colours(&ui_story, &session.story, &palette);
+        let backdrop =
+            Image::from_rgba8(render_backdrop(&palette, LIVE_BACKDROP_W, LIVE_BACKDROP_H));
+        let to_b = ui_story.get_backdrop_b_front() != new;
+        if to_b {
+            ui_story.set_backdrop_b(backdrop);
+        } else {
+            ui_story.set_backdrop_a(backdrop);
+        }
+        ui_story.set_backdrop_b_front(to_b);
     }
 
-    /// Loads active slide artwork at the single budgeted `images::CARD` tier and warms its palette.
-    fn load_active_story_slide_art(
-        self: &Rc<Self>,
-        generation: u64,
-        slide: ReplayStorySlide,
-        anchor_url: Option<String>,
-    ) {
+    /// Loads `slide`'s pictures, each at the size it's drawn, and the colours it takes from one.
+    fn load_story_slide_art(self: &Rc<Self>, generation: u64, slide: ReplayStorySlide) {
         if self.art_hidden.get() {
             return;
         }
-        let guard = self.story_runtime.session.borrow();
-        let Some(session) = guard.as_ref().filter(|s| s.generation == generation) else {
-            return;
+        let art = match self.story_runtime.session.borrow().as_ref() {
+            Some(session) if session.generation == generation => slide_art(slide, &session.story),
+            _ => return,
         };
-        let story = &session.story;
-        match slide {
-            ReplayStorySlide::Cover => {
-                drop(guard);
-                self.load_story_cover_mosaic_tiles(generation);
-            }
-            ReplayStorySlide::FirstPlay => {
-                let url = story
-                    .opening_track
-                    .as_ref()
-                    .and_then(|o| o.thumbnail.clone());
-                drop(guard);
-                self.load_story_art(generation, url, |story, image| {
-                    story.set_cover(image);
-                });
-            }
-            ReplayStorySlide::TopSongs => {
-                let rows: Vec<(usize, String, Option<String>)> = story
-                    .top_songs
-                    .iter()
-                    .take(LISTED)
-                    .enumerate()
-                    .map(|(i, s)| (i, s.track.title.clone(), s.thumbnail.clone()))
-                    .collect();
-                drop(guard);
-                for (i, title, url) in rows {
-                    self.load_story_art(generation, url, move |story, art| {
-                        if i == 0 {
-                            story.set_cover(art.clone());
-                        }
-                        set_art(&story.get_songs(), i, &title, art);
-                    });
-                }
-            }
-            ReplayStorySlide::TopArtists => {
-                let rows: Vec<(usize, String, Option<String>)> = story
-                    .top_artists
-                    .iter()
-                    .take(LISTED)
-                    .enumerate()
-                    .map(|(i, a)| (i, a.name.clone(), a.thumbnail.clone()))
-                    .collect();
-                drop(guard);
-                for (i, name, url) in rows {
-                    self.load_story_art(generation, url, move |story, art| {
-                        set_art(&story.get_artists(), i, &name, art);
-                    });
-                }
-            }
-            ReplayStorySlide::TopAlbums => {
-                let rows: Vec<(usize, String, Option<String>)> = story
-                    .top_albums
-                    .iter()
-                    .take(LISTED)
-                    .enumerate()
-                    .map(|(i, a)| (i, a.name.clone(), a.thumbnail.clone()))
-                    .collect();
-                drop(guard);
-                for (i, name, url) in rows {
-                    self.load_story_art(generation, url, move |story, art| {
-                        set_art(&story.get_albums(), i, &name, art);
-                    });
-                }
-            }
-            ReplayStorySlide::MonthlyArc => {
-                let url = story
-                    .busiest_month_index
-                    .and_then(|i| story.months.get(i))
-                    .and_then(|m| m.top_track.as_ref())
-                    .and_then(|t| t.thumbnail.clone());
-                drop(guard);
-                self.load_story_art(generation, url, |story, art| {
-                    story.set_month_peak_art(art);
-                });
-            }
-            ReplayStorySlide::BiggestDay => {
-                let url = story
-                    .biggest_day
-                    .as_ref()
-                    .and_then(|b| b.top_track.as_ref())
-                    .and_then(|t| t.thumbnail.clone());
-                drop(guard);
-                self.load_story_art(generation, url, |story, art| {
-                    story.set_binge_song_art(art);
-                });
-            }
-            ReplayStorySlide::Finale => {
-                let urls: Vec<(usize, String)> = story
-                    .finale_thumbnails
-                    .iter()
-                    .take(LISTED)
-                    .enumerate()
-                    .map(|(i, u)| (i, u.clone()))
-                    .collect();
-                drop(guard);
-                for (i, url) in urls {
-                    self.load_story_art(generation, Some(url), move |story, art| {
-                        let model = story.get_finale_art();
-                        if i < model.row_count() {
-                            model.set_row_data(i, art);
-                        }
-                    });
-                }
-            }
-            ReplayStorySlide::Totals
-            | ReplayStorySlide::Rhythm
-            | ReplayStorySlide::Consistency
-            | ReplayStorySlide::Persona => {
-                drop(guard);
-            }
-        }
-
-        if let Some(url) = anchor_url {
-            self.warm_story_palette(generation, slide, url);
-        }
-    }
-
-    fn load_story_cover_mosaic_tiles(self: &Rc<Self>, generation: u64) {
-        let urls: Vec<(usize, String)> = {
-            let guard = self.story_runtime.session.borrow();
-            let Some(session) = guard.as_ref().filter(|s| s.generation == generation) else {
-                return;
-            };
-            session
-                .story
-                .collage_thumbnails
-                .iter()
-                .take(16)
-                .enumerate()
-                .filter(|(i, _)| session.cover_art.get(*i).is_none_or(Option::is_none))
-                .map(|(i, u)| (i, u.clone()))
-                .collect()
-        };
-        for (i, url) in urls {
-            let open = move |app: &Rc<Self>| {
-                !app.art_hidden.get()
-                    && app
-                        .story_runtime
-                        .session
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|s| s.generation == generation)
-            };
-            self.load_image_while(Some(url), images::CARD, open, move |app, image| {
-                let Some(rgba) = image.to_rgba8_premultiplied() else {
-                    return;
-                };
-                let showing = {
-                    let mut guard = app.story_runtime.session.borrow_mut();
-                    let Some(session) = guard.as_mut().filter(|s| s.generation == generation)
-                    else {
-                        return;
-                    };
-                    if let Some(slot) = session.cover_art.get_mut(i) {
-                        *slot = Some(rgba);
+        for SlideArt {
+            url,
+            edge,
+            places,
+            anchor,
+        } in art
+        {
+            if !places.is_empty() {
+                self.load_story_image(generation, url.clone(), edge, move |app, image| {
+                    let ui = app.ui();
+                    let ui_story = ui.global::<ReplayStory>();
+                    for place in places {
+                        set_slide_art(&ui_story, slide, place, image.clone());
                     }
-                    session.active_slide() == ReplayStorySlide::Cover
-                };
-                // Cached tiles land in one go, so the mosaic is drawn once after them.
-                let timer = &app.story_runtime.cover_timer;
-                if showing && !timer.running() {
-                    app.after(timer, Duration::ZERO, |app| {
-                        app.refresh_story_visuals(ReplayStorySlide::Cover);
-                    });
-                }
-            });
+                });
+            }
+            if anchor {
+                self.warm_story_palette(generation, slide, url, edge);
+            }
         }
     }
 
-    fn warm_story_palette(self: &Rc<Self>, generation: u64, slide: ReplayStorySlide, url: String) {
+    /// Reads `slide`'s colours off its picture, loaded at the size the slide shows it.
+    fn warm_story_palette(
+        self: &Rc<Self>,
+        generation: u64,
+        slide: ReplayStorySlide,
+        url: String,
+        edge: u32,
+    ) {
         let already = self
             .story_runtime
             .session
@@ -2771,16 +2685,7 @@ impl App {
         if already {
             return;
         }
-        let open = move |app: &Rc<Self>| {
-            !app.art_hidden.get()
-                && app
-                    .story_runtime
-                    .session
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|s| s.generation == generation)
-        };
-        self.load_image_while(Some(url.clone()), images::CARD, open, move |app, image| {
+        self.load_story_image(generation, url.clone(), edge, move |app, image| {
             let Some(rgba) = image.to_rgba8_premultiplied() else {
                 return;
             };
@@ -2799,7 +2704,7 @@ impl App {
                     .filter(|s| s.generation == generation)
                     .is_some_and(|s| s.palette_cache.insert(&url, vivid));
                 if changed {
-                    app.refresh_story_visuals(slide);
+                    app.refresh_story_visuals(slide, false);
                 }
             });
         });
@@ -2837,11 +2742,11 @@ impl App {
         );
     }
 
-    fn prefetch_story_slide(&self, generation: u64, target_page: usize) {
+    fn prefetch_story_slide(self: &Rc<Self>, generation: u64, target_page: usize) {
         if self.skips_prefetch() || network::offline() || self.art_hidden.get() {
             return;
         }
-        let urls = {
+        let (slide, art) = {
             let guard = self.story_runtime.session.borrow();
             let Some(session) = guard.as_ref().filter(|s| s.generation == generation) else {
                 return;
@@ -2849,48 +2754,40 @@ impl App {
             let Some(&slide) = session.slides.get(target_page) else {
                 return;
             };
-            slide_artwork_urls(slide, &session.story)
+            (slide, slide_art(slide, &session.story))
         };
-        let mut handles = self.story_runtime.prefetch_handles.borrow_mut();
-        for url in urls {
-            if let Some(h) = images::prefetch(&self.rt, &url, images::CARD) {
-                handles.push(h);
+        for SlideArt {
+            url, edge, anchor, ..
+        } in art
+        {
+            // Its colours too, so the slide comes in wearing them.
+            if anchor {
+                self.warm_story_palette(generation, slide, url, edge);
+            } else if let Some(h) = images::prefetch(&self.rt, &url, edge) {
+                (self.story_runtime.prefetch_handles.borrow_mut()).push(h);
             }
         }
     }
 
-    /// Reloads active story artwork after the window comes back from hidden.
+    /// Loads an open story's slide again as the window comes back from hidden.
     pub(in crate::app) fn load_replay_story_art(self: &Rc<Self>) {
-        if self.art_hidden.get() {
-            return;
+        let showing = (self.story_runtime.session.borrow().as_ref())
+            .map(|session| (session.generation, session.active_slide()));
+        if let Some((generation, slide)) = showing {
+            self.load_story_slide_art(generation, slide);
         }
-        let info = {
-            let guard = self.story_runtime.session.borrow();
-            guard.as_ref().map(|s| {
-                let slide = s.active_slide();
-                (
-                    s.generation,
-                    slide,
-                    StoryPalette::anchor_artwork_url(slide, &s.story).map(str::to_owned),
-                )
-            })
-        };
-        let Some((generation, slide, anchor)) = info else {
-            return;
-        };
-        self.refresh_story_visuals(slide);
-        self.load_active_story_slide_art(generation, slide, anchor);
     }
 
-    fn load_story_art(
+    /// Loads a picture for the story of `generation`, dropping it once that story is gone.
+    fn load_story_image(
         self: &Rc<Self>,
         generation: u64,
-        url: Option<String>,
-        apply: impl FnOnce(&ReplayStory<'_>, Image) + 'static,
+        url: String,
+        edge: u32,
+        apply: impl FnOnce(&Rc<Self>, Image) + 'static,
     ) {
-        let open = move |app: &Rc<Self>| {
+        let wanted = move |app: &Rc<Self>| {
             !app.art_hidden.get()
-                && app.ui().global::<ReplayStory>().get_open()
                 && app
                     .story_runtime
                     .session
@@ -2898,16 +2795,18 @@ impl App {
                     .as_ref()
                     .is_some_and(|s| s.generation == generation)
         };
-        self.load_image_while(url, images::CARD, open, move |app, image| {
-            if open(app) {
-                apply(&app.ui().global::<ReplayStory>(), image);
+        self.load_image_while(Some(url), edge, wanted, move |app, image| {
+            if wanted(app) {
+                apply(app, image);
             }
         });
     }
 
     fn sync_story_timer(self: &Rc<Self>) {
+        // The clock waits for the next slide to show.
+        let leaving = self.story_runtime.leave_timer.running();
         let run = (self.story_runtime.session.borrow_mut().as_mut()).is_some_and(|session| {
-            let run = session.can_run();
+            let run = !leaving && session.can_run();
             session.last_tick = run.then(Instant::now);
             run
         });
@@ -2979,6 +2878,9 @@ impl App {
         let Ok(idx) = usize::try_from(index) else {
             return;
         };
+        if (self.story_runtime.session.borrow().as_ref()).is_some_and(|s| s.page == idx) {
+            return;
+        }
         self.apply_story_page(idx);
     }
 
@@ -3029,57 +2931,17 @@ impl App {
         self.toggle_story_soundtrack_mute();
     }
 
-    pub(in crate::app) fn set_replay_story_held(self: &Rc<Self>, held: bool) {
-        {
-            let mut guard = self.story_runtime.session.borrow_mut();
-            let Some(session) = guard.as_mut() else {
-                return;
-            };
-            session.held = held;
+    /// Pauses or resumes the Replay Story countdown when the main window hides or restores.
+    pub(in crate::app) fn pause_story_hidden(self: &Rc<Self>, hidden: bool) {
+        match self.story_runtime.session.borrow_mut().as_mut() {
+            Some(session) => session.hidden_paused = hidden,
+            None => return,
         }
-        if held {
-            let weak = Rc::downgrade(self);
-            self.story_runtime.hold_dim_timer.start(
-                TimerMode::SingleShot,
-                HOLD_DIM_DELAY,
-                move || {
-                    if let Some(app) = weak.upgrade()
-                        && app
-                            .story_runtime
-                            .session
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|s| s.held)
-                    {
-                        app.ui().global::<ReplayStory>().set_chrome_dimmed(true);
-                    }
-                },
-            );
-        } else {
-            self.story_runtime.hold_dim_timer.stop();
-            self.ui().global::<ReplayStory>().set_chrome_dimmed(false);
+        if hidden {
+            self.finish_story_leave();
+            self.story_runtime.stop_timers();
         }
         self.sync_story_timer();
-    }
-
-    /// Pauses or resumes the Replay Story countdown when the main window hides or restores.
-    pub(in crate::app) fn pause_story_hidden(&self, hidden: bool) {
-        let mut guard = self.story_runtime.session.borrow_mut();
-        let Some(session) = guard.as_mut() else {
-            return;
-        };
-        session.hidden_paused = hidden;
-        if hidden {
-            session.last_tick = None;
-            self.story_runtime.story_timer.stop();
-            self.story_runtime.hold_dim_timer.stop();
-            self.story_runtime.prefetch_timer_1.stop();
-            self.story_runtime.prefetch_timer_2.stop();
-        } else if session.can_run() {
-            session.last_tick = Some(Instant::now());
-            self.story_runtime.story_timer.restart();
-            self.sync_keep_screen_on();
-        }
     }
 
     pub(in crate::app) fn close_replay_story(self: &Rc<Self>) {
@@ -3141,8 +3003,8 @@ impl App {
         }
     }
 
-    /// Renders the active slide at opaque 9:16 (1080x1920) for `then`: backdrop and chart on a
-    /// worker, the card itself here.
+    /// Renders the active slide opaque at 1920x1080 for `then`: the backdrop on a worker, the
+    /// card itself here.
     fn render_replay_card(
         self: &Rc<Self>,
         then: impl FnOnce(&Rc<Self>, Option<Picture>) + 'static,
@@ -3150,7 +3012,9 @@ impl App {
         if !self.ui().global::<ReplayStory>().get_open() {
             return;
         }
-        let (generation, page, slide, palette, story, cover_art) = {
+        // The picture copies the colours on show, so they have to be this slide's.
+        self.finish_story_leave();
+        let (generation, page, slide, palette) = {
             let mut guard = self.story_runtime.session.borrow_mut();
             let Some(session) = guard.as_mut().filter(|s| !s.exporting) else {
                 return;
@@ -3161,21 +3025,14 @@ impl App {
                 session
                     .palette_cache
                     .palette(slide, &session.story, session.fallback_accent);
-            (
-                session.generation,
-                session.page,
-                slide,
-                palette,
-                session.story.clone(),
-                session.cover_art.clone(),
-            )
+            (session.generation, session.page, slide, palette)
         };
         self.ui().global::<ReplayStory>().set_exporting(true);
         self.sync_story_timer();
-        let work = self.rt.spawn_blocking(move || {
-            render_slide_visuals(slide, &story, &palette, &cover_art, true)
-        });
-        self.spawn(work, move |app, visuals| {
+        let work = self
+            .rt
+            .spawn_blocking(move || render_backdrop(&palette, EXPORT_W, EXPORT_H));
+        self.spawn(work, move |app, backdrop| {
             let same_page = {
                 let mut guard = app.story_runtime.session.borrow_mut();
                 let Some(session) = guard.as_mut().filter(|s| s.generation == generation) else {
@@ -3188,9 +3045,9 @@ impl App {
             let src = ui.global::<ReplayStory>();
             src.set_exporting(false);
             app.sync_story_timer();
-            let picture = match visuals {
-                Ok((backdrop, chart)) if same_page && src.get_open() => {
-                    app.draw_replay_card(slide, backdrop, chart)
+            let picture = match backdrop {
+                Ok(backdrop) if same_page && src.get_open() => {
+                    app.draw_replay_card(slide, backdrop)
                 }
                 // The story closed while it rendered.
                 Ok(_) => None,
@@ -3208,7 +3065,6 @@ impl App {
         self: &Rc<Self>,
         slide: ReplayStorySlide,
         backdrop: Picture,
-        chart: Option<Picture>,
     ) -> Option<Picture> {
         let ui = self.ui();
         let snapshot = {
@@ -3227,9 +3083,8 @@ impl App {
                 &ui.global::<ReplayStory>(),
                 &card.global::<ReplayStory>(),
                 Image::from_rgba8(backdrop),
-                chart_image(chart),
             );
-            lyric_card::draw(&card, PhysicalSize::new(EXPORT_W, EXPORT_H))
+            lyric_card::draw(&card, PhysicalSize::new(EXPORT_W, EXPORT_H), EXPORT_SCALE)
         };
         // Offscreen ReplayCardWindow and temporary export textures are already dropped here.
         let mut picture = match snapshot {
@@ -3254,9 +3109,13 @@ impl App {
             return;
         }
         self.story_runtime.stop_timers();
+        // A click while it faded out may have set it going again.
+        self.sync_keep_screen_on();
         *self.story_runtime.session.borrow_mut() = None;
+        story.set_leaving(false);
         story.set_pages(ModelRc::default());
         story.set_chapter_titles(ModelRc::default());
+        story.set_cover_art(ModelRc::default());
         story.set_songs(ModelRc::default());
         story.set_song_plays(ModelRc::default());
         story.set_song_minutes(ModelRc::default());
@@ -3264,24 +3123,31 @@ impl App {
         story.set_song_initials(ModelRc::default());
         story.set_artists(ModelRc::default());
         story.set_artist_minutes(ModelRc::default());
+        story.set_artist_shares(ModelRc::default());
         story.set_artist_initials(ModelRc::default());
         story.set_albums(ModelRc::default());
         story.set_album_plays(ModelRc::default());
         story.set_album_minutes(ModelRc::default());
         story.set_album_songs(ModelRc::default());
+        story.set_album_shares(ModelRc::default());
         story.set_album_initials(ModelRc::default());
         story.set_totals_metrics(ModelRc::default());
-        story.set_month_active(ModelRc::default());
+        story.set_month_shares(ModelRc::default());
+        story.set_month_tints(ModelRc::default());
         story.set_eras(ModelRc::default());
+        story.set_hour_shares(ModelRc::default());
+        story.set_hour_tints(ModelRc::default());
         story.set_dayparts(ModelRc::default());
         story.set_streak_months(ModelRc::default());
+        story.set_weeks(ModelRc::default());
         story.set_persona_traits(ModelRc::default());
         story.set_finale_art(ModelRc::default());
         story.set_finale_initials(ModelRc::default());
         story.set_finale_metrics(ModelRc::default());
-        story.set_cover(Image::default());
-        story.set_backdrop(Image::default());
-        story.set_chart_image(Image::default());
+        story.set_first_play_art(Image::default());
+        story.set_backdrop_a(Image::default());
+        story.set_backdrop_b(Image::default());
+        story.set_backdrop_b_front(false);
         story.set_month_peak_art(Image::default());
         story.set_binge_song_art(Image::default());
     }
@@ -3345,69 +3211,21 @@ impl App {
     }
 }
 
-/// Renders a slide's backdrop and chart (premultiplied, if it has one), live or at export size.
-fn render_slide_visuals(
-    slide: ReplayStorySlide,
-    story: &ReplayYearStory,
-    palette: &StoryPalette,
-    cover_art: &[Option<Picture>],
-    export: bool,
-) -> (Picture, Option<Picture>) {
-    let backdrop = match (slide == ReplayStorySlide::Cover, export) {
-        (true, false) => render_cover_backdrop(palette, cover_art, LIVE_COVER_W, LIVE_COVER_H),
-        (true, true) => render_cover_backdrop(palette, cover_art, EXPORT_W, EXPORT_H),
-        (false, false) => render_backdrop(palette, LIVE_BACKDROP_W, LIVE_BACKDROP_H, true),
-        (false, true) => render_backdrop(palette, EXPORT_W, EXPORT_H, true),
-    };
-    let mul = if export { 3 } else { 2 };
-    let chart = match slide {
-        ReplayStorySlide::Totals => Some(render_vu_meter(
-            story.total_minutes,
-            palette,
-            312 * mul,
-            38 * mul,
-        )),
-        ReplayStorySlide::MonthlyArc => {
-            let mins: [u64; 12] = std::array::from_fn(|i| story.months[i].minutes);
-            let best = story.busiest_month_index.unwrap_or(0).min(11);
-            Some(render_monthly_spectrum(
-                &mins,
-                best,
-                &story.eras,
-                palette,
-                312 * mul,
-                152 * mul,
-            ))
-        }
-        ReplayStorySlide::Rhythm => story.rhythm.as_ref().map(|r| {
-            render_rhythm_dial(
-                &r.normalised_hours,
-                r.peak_hour,
-                r.dominant_daypart,
-                palette,
-                220 * mul,
-            )
-        }),
-        ReplayStorySlide::Consistency => story.consistency.as_ref().map(|c| {
-            let range = c.streak_week_range.as_ref().map(|r| (*r.start(), *r.end()));
-            render_consistency_pulse(&c.weekly_intensity, range, palette, 312 * mul, 104 * mul)
-        }),
-        _ => None,
-    };
-    (backdrop, chart)
-}
-
-fn chart_image(chart: Option<Picture>) -> Image {
-    chart.map_or_else(Image::default, Image::from_rgba8_premultiplied)
+/// Colours the slide on show, its months in step as those outside an era take the accent.
+fn set_story_colours(ui_story: &ReplayStory<'_>, story: &ReplayYearStory, palette: &StoryPalette) {
+    ui_story.set_is_light_chrome(palette.is_light_chrome);
+    ui_story.set_accent(palette.accent_color());
+    ui_story.set_secondary_accent(palette.secondary_accent_color());
+    ui_story.set_text_colour(palette.text_color());
+    ui_story.set_text_secondary(palette.text_secondary_color());
+    ui_story.set_hairline(palette.hairline_color());
+    ui_story.set_card_surface(palette.card_surface_color());
+    let tints = month_tints(&story.eras, palette.accent_color());
+    ui_story.set_month_tints(ModelRc::from(tints));
 }
 
 /// Copies the open story's properties onto an offscreen `ReplayCardWindow`'s `ReplayStory` global.
-fn copy_story_global(
-    src: &ReplayStory<'_>,
-    dst: &ReplayStory<'_>,
-    export_backdrop: Image,
-    export_chart: Image,
-) {
+fn copy_story_global(src: &ReplayStory<'_>, dst: &ReplayStory<'_>, backdrop: Image) {
     dst.set_year(src.get_year());
     dst.set_is_light_chrome(src.get_is_light_chrome());
     dst.set_accent(src.get_accent());
@@ -3416,15 +3234,16 @@ fn copy_story_global(
     dst.set_text_secondary(src.get_text_secondary());
     dst.set_hairline(src.get_hairline());
     dst.set_card_surface(src.get_card_surface());
-    dst.set_backdrop(export_backdrop);
-    dst.set_cover(src.get_cover());
-    dst.set_chart_image(export_chart);
+    dst.set_backdrop_a(backdrop);
+    dst.set_cover_art(src.get_cover_art());
     dst.set_totals_commentary(src.get_totals_commentary());
+    dst.set_totals_minutes(src.get_totals_minutes());
     dst.set_totals_minutes_text(src.get_totals_minutes_text());
     dst.set_totals_minutes_unit(src.get_totals_minutes_unit());
     dst.set_totals_metrics(src.get_totals_metrics());
     dst.set_totals_yoy(src.get_totals_yoy());
     dst.set_totals_yoy_negative(src.get_totals_yoy_negative());
+    dst.set_first_play_art(src.get_first_play_art());
     dst.set_first_play_date(src.get_first_play_date());
     dst.set_first_play_title(src.get_first_play_title());
     dst.set_first_play_artist(src.get_first_play_artist());
@@ -3437,11 +3256,13 @@ fn copy_story_global(
     dst.set_song_initials(src.get_song_initials());
     dst.set_artists(src.get_artists());
     dst.set_artist_minutes(src.get_artist_minutes());
+    dst.set_artist_shares(src.get_artist_shares());
     dst.set_artist_initials(src.get_artist_initials());
     dst.set_albums(src.get_albums());
     dst.set_album_plays(src.get_album_plays());
     dst.set_album_minutes(src.get_album_minutes());
     dst.set_album_songs(src.get_album_songs());
+    dst.set_album_shares(src.get_album_shares());
     dst.set_album_initials(src.get_album_initials());
     dst.set_best_name(src.get_best_name());
     dst.set_best_minutes(src.get_best_minutes());
@@ -3449,9 +3270,11 @@ fn copy_story_global(
     dst.set_month_peak_song(src.get_month_peak_song());
     dst.set_month_peak_art(src.get_month_peak_art());
     dst.set_month_peak_initial(src.get_month_peak_initial());
-    dst.set_month_active(src.get_month_active());
+    dst.set_month_shares(src.get_month_shares());
+    dst.set_month_tints(src.get_month_tints());
     dst.set_eras(src.get_eras());
     dst.set_binge_date(src.get_binge_date());
+    dst.set_binge_minutes(src.get_binge_minutes());
     dst.set_binge_minutes_text(src.get_binge_minutes_text());
     dst.set_binge_minutes_unit(src.get_binge_minutes_unit());
     dst.set_binge_hours(src.get_binge_hours());
@@ -3464,16 +3287,23 @@ fn copy_story_global(
     dst.set_rhythm_headline(src.get_rhythm_headline());
     dst.set_rhythm_peak_hour(src.get_rhythm_peak_hour());
     dst.set_rhythm_peak_index(src.get_rhythm_peak_index());
+    dst.set_hour_shares(src.get_hour_shares());
+    dst.set_hour_tints(src.get_hour_tints());
     dst.set_dayparts(src.get_dayparts());
+    dst.set_active_days(src.get_active_days());
     dst.set_active_days_text(src.get_active_days_text());
     dst.set_active_days_unit(src.get_active_days_unit());
     dst.set_elapsed_days_text(src.get_elapsed_days_text());
     dst.set_has_streak(src.get_has_streak());
+    dst.set_streak_days(src.get_streak_days());
     dst.set_streak_text(src.get_streak_text());
     dst.set_streak_unit(src.get_streak_unit());
     dst.set_best_weekday(src.get_best_weekday());
     dst.set_consistency_footer(src.get_consistency_footer());
     dst.set_streak_months(src.get_streak_months());
+    dst.set_weeks(src.get_weeks());
+    dst.set_streak_first_week(src.get_streak_first_week());
+    dst.set_streak_last_week(src.get_streak_last_week());
     dst.set_persona_icon(src.get_persona_icon());
     dst.set_persona_title(src.get_persona_title());
     dst.set_persona_evidence(src.get_persona_evidence());
@@ -4295,5 +4125,184 @@ mod tests {
         assert_eq!(tile.label, "Against the 30 days before");
         assert_eq!(change_tile((-0.083, 14)).value, "-8%");
         assert_eq!(change_tile((-0.004, 7)).value, "+0%");
+    }
+
+    fn moment(day: u16, hour: u8) -> time::OffsetDateTime {
+        (time::Date::from_ordinal_date(2026, day).unwrap())
+            .with_hms(hour, 0, 0)
+            .unwrap()
+            .assume_utc()
+    }
+
+    fn made_up_track(id: usize, title: &str, artist: &str, album: &str, art: bool) -> api::Track {
+        api::Track {
+            id: format!("vid{id}"),
+            title: title.into(),
+            artists: vec![api::ArtistRef {
+                name: artist.into(),
+                id: Some(format!("UC{id}")),
+            }],
+            album: Some((format!("album{id}"), album.into())),
+            thumb: art
+                .then(|| format!("https://lh3.googleusercontent.com/art{id}=w120-h120-l80-rj")),
+            ..Default::default()
+        }
+    }
+
+    /// A made-up year with music at every hour, long names, a streak and a few covers missing.
+    fn full_story() -> ReplayYearStory {
+        let mut tracks = vec![
+            made_up_track(
+                0,
+                "A song whose title runs on well past the end of any line it is given",
+                "An artist with a long name & the Extended Chamber Orchestra",
+                "An album with a title as long as its songs (Deluxe Anniversary Edition)",
+                true,
+            ),
+            made_up_track(1, "Paper Lanterns", "Harbour Street", "Low Tide", false),
+            made_up_track(2, "The Long Way Round the Mountain", "June", "Notes", true),
+            made_up_track(3, "Glass", "The Night Ferry Company", "Crossings", false),
+            made_up_track(
+                4,
+                "Everything We Left on the Shore Before the Rain",
+                "Marlow",
+                "Shoreline",
+                true,
+            ),
+        ];
+        tracks.extend((5..20).map(|i| {
+            let [title, artist, album] = ["Song", "Artist", "Album"].map(|s| format!("{s} {i}"));
+            made_up_track(i, &title, &artist, &album, true)
+        }));
+        let mut replay = Replay::default();
+        for day in 1..=365u16 {
+            // Every fifth day off, but for one long run.
+            if day % 5 == 0 && !(100..=140).contains(&day) {
+                continue;
+            }
+            let hour = (day * 7 % 24) as u8;
+            let when = moment(day, hour);
+            // An artist to each quarter, so each has its era.
+            let quarter = usize::from(u8::from(when.month()) - 1) / 3;
+            let plays = 8 - quarter as u32;
+            let secs = 90 + 10 * u64::from(hour) + 40 * u64::from(day % 7);
+            let heard = Duration::from_secs(u64::from(plays) * secs);
+            replay.record_at(&tracks[quarter], plays, heard, when);
+            let other = if day % 3 == 0 {
+                4
+            } else {
+                5 + usize::from(day % 15)
+            };
+            replay.record_at(&tracks[other], 1, Duration::from_secs(200), when);
+        }
+        (replay.year_story(2026, moment(365, 23), Some(Some(0.24)))).unwrap()
+    }
+
+    /// The least a story can show: one song on two days, no art, streak, eras or lesser traits.
+    fn sparse_story() -> ReplayYearStory {
+        let track = made_up_track(0, "Glass", "June", "Notes", false);
+        let mut replay = Replay::default();
+        for day in [40, 50] {
+            replay.record_at(&track, 3, Duration::from_secs(600), moment(day, 12));
+        }
+        let mut story = (replay.year_story(2026, moment(365, 23), Some(None))).unwrap();
+        story.eras.clear();
+        if let Some(persona) = &mut story.persona {
+            persona.secondary.clear();
+        }
+        story
+    }
+
+    #[test]
+    fn slide_art_loads_each_picture_once_and_only_the_first_big() {
+        let mut story = full_story();
+        // The same cover as the first song's, asked for at another size.
+        story.top_songs[2].thumbnail =
+            Some("https://lh3.googleusercontent.com/art0=w60-h60-l80-rj".into());
+        let art = slide_art(ReplayStorySlide::TopSongs, &story);
+        let shown: Vec<_> = (art.iter())
+            .map(|a| (a.edge, a.places.as_slice(), a.anchor))
+            .collect();
+        // The second and fourth songs have none.
+        assert_eq!(
+            shown,
+            [
+                (images::COVER, &[0, 2][..], true),
+                (images::CARD, &[4][..], false)
+            ]
+        );
+        // Totals shows none, and only takes its colours from one.
+        let art = slide_art(ReplayStorySlide::Totals, &story);
+        assert_eq!(art.len(), 1);
+        assert!(art[0].places.is_empty() && art[0].anchor);
+        assert_eq!(art[0].edge, images::CARD);
+        assert_eq!(
+            slide_art(ReplayStorySlide::Cover, &story)
+                .iter()
+                .map(|a| a.places.len())
+                .sum::<usize>(),
+            story.collage_thumbnails.len().min(COVER_WALL)
+        );
+    }
+
+    #[test]
+    fn months_and_hours_take_their_era_and_daypart_colours() {
+        let era = |id, start_month, end_month| ListeningEra {
+            id,
+            start_month,
+            end_month,
+            kind: EraKind::Phase(EraPhase::Exploration),
+        };
+        let accent = Color::from_rgb_u8(1, 2, 3);
+        let eras = [era(0, 2, 3), era(1, 4, 12)];
+        let months = month_tints(&eras, accent);
+        assert_eq!(months[0], accent, "January is in no era");
+        assert_eq!(months[1..3], [era_tint(&eras[0]); 2]);
+        assert_eq!(months[3..], [era_tint(&eras[1]); 9]);
+
+        let ramp = StoryPalette::ramp_for(ReplayStorySlide::Rhythm).map(Rgb::to_color);
+        let hours = hour_tints();
+        assert_eq!([hours[0], hours[5]], [ramp[0]; 2]);
+        assert_eq!([hours[6], hours[11]], [ramp[1]; 2]);
+        assert_eq!([hours[12], hours[17]], [ramp[2]; 2]);
+        assert_eq!([hours[18], hours[23]], [ramp[3]; 2]);
+    }
+
+    /// `cargo test --locked draws_a_replay_card -- --ignored --test-threads=1`
+    /// writes every slide to the temp folder to look at, full and sparse.
+    #[test]
+    #[ignore = "draws through the window system"]
+    fn draws_a_replay_card() {
+        draw_story(&full_story(), "lily replay");
+        draw_story(&sparse_story(), "lily replay sparse");
+    }
+
+    fn draw_story(story: &ReplayYearStory, name: &str) {
+        assert_eq!(story.available_slides, ReplayStorySlide::ALL);
+        let card = ReplayCardWindow::new().unwrap();
+        let ui_story = card.global::<ReplayStory>();
+        let icons = card.global::<Icons>();
+        App::populate_story_static(&ui_story, &icons, story, &story.available_slides);
+        for slide in ReplayStorySlide::ALL {
+            for (i, art) in slide_art(slide, story).into_iter().enumerate() {
+                let mut cover = Picture::new(2, 2);
+                let shade = (i * 40 % 200) as u8;
+                (cover.make_mut_slice()).fill(slint::Rgba8Pixel::new(220 - shade, 90, shade, 255));
+                for place in art.places {
+                    set_slide_art(&ui_story, slide, place, Image::from_rgba8(cover.clone()));
+                }
+            }
+            let palette = StoryPalette::resolved(slide, None, Rgb::LILY_FALLBACK);
+            set_story_colours(&ui_story, story, &palette);
+            let backdrop = render_backdrop(&palette, EXPORT_W, EXPORT_H);
+            ui_story.set_backdrop_a(Image::from_rgba8(backdrop));
+            card.set_export_kind(slide_id(slide).into());
+            lyric_card::draw_to_temp(
+                &card,
+                PhysicalSize::new(EXPORT_W, EXPORT_H),
+                EXPORT_SCALE,
+                &format!("{name} {}.png", slide_id(slide)),
+            );
+        }
     }
 }

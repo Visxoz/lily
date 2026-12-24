@@ -1,0 +1,340 @@
+import { Icons, Theme } from "../../theme.slint";
+import { Icon } from "../../widgets/buttons.slint";
+import { ReplayStory } from "state.slint";
+
+/// One story slide, drawn on a 1280x720 canvas the stage scales to the window or the picture.
+/// Everything on it moves by `clock`, which runs once and stops, so a settled slide costs nothing.
+export component StorySlide inherits Rectangle {
+    /// Drawn settled, for the saved picture.
+    in property <bool> still;
+    in property <length> rings-x: 920px;
+    in property <length> rings-y: 330px;
+    /// How long the slide keeps moving.
+    in property <float> seconds: 2.5;
+    /// Seconds since the slide came in.
+    property <float> clock: root.still ? root.seconds : 0;
+    animate clock { duration: root.seconds * 1s; }
+
+    /// 0 to 1 as the `step`th thing on the slide comes in.
+    public pure function reveal(step: float) -> float {
+        return 1 - pow(1 - clamp((root.clock - 0.1 - step * 0.07) / 0.5, 0, 1), 3);
+    }
+    /// How far below its place it still is.
+    public pure function rise(step: float) -> length {
+        return (1 - root.reveal(step)) * 28px;
+    }
+    /// As `reveal`, slower and later, for bars and counts.
+    public pure function grow(step: float) -> float {
+        return 1 - pow(1 - clamp((root.clock - 0.3 - step * 0.05) / 0.9, 0, 1), 3);
+    }
+    /// 0 to 1 over all of it, slowing to a stop.
+    public pure function drift() -> float {
+        return 1 - pow(1 - root.clock / root.seconds, 2);
+    }
+
+    width: 1280px;
+    height: 720px;
+    init => {
+        if !root.still {
+            root.clock = root.seconds;
+        }
+    }
+
+    // Rings behind it all, slowly opening.
+    for size[i] in [300px, 470px, 660px, 880px, 1120px]: Rectangle {
+        width: size * (0.94 + 0.1 * root.drift());
+        height: self.width;
+        x: root.rings-x - self.width / 2;
+        y: root.rings-y - self.height / 2;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: (i == 1 ? ReplayStory.accent : ReplayStory.text-colour).with-alpha(i == 1 ? 0.18 : 0.08);
+        opacity: root.reveal(i);
+    }
+}
+
+/// The small line over a slide's title.
+export component StoryKicker inherits Text {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: ReplayStory.accent;
+    overflow: elide;
+}
+
+/// A slide's title.
+export component StoryTitle inherits Text {
+    font-size: 60px;
+    font-weight: 800;
+    font-family: Theme.display-font;
+    letter-spacing: -1px;
+    color: ReplayStory.text-colour;
+    overflow: elide;
+}
+
+/// A number that counts up to `value` and settles on `settled`, its exact wording.
+export component StoryCount inherits Text {
+    in property <int> value;
+    in property <string> settled;
+    in property <float> grown: 1;
+
+    text: root.grown >= 1 ? root.settled : ReplayStory.grouped(round(root.value * root.grown));
+    font-weight: 800;
+    font-family: Theme.display-font;
+    color: ReplayStory.text-colour;
+}
+
+/// A rounded track filled to `share`.
+export component StoryBar inherits Rectangle {
+    in property <float> share;
+    height: 5px;
+    border-radius: 2.5px;
+    background: ReplayStory.hairline;
+    Rectangle {
+        x: 0px;
+        width: max(parent.height, parent.width * clamp(root.share, 0, 1));
+        border-radius: 2.5px;
+        background: @linear-gradient(90deg, ReplayStory.secondary-accent 0%, ReplayStory.accent 100%);
+    }
+}
+
+/// A small capsule as wide as its words.
+export component StoryPill inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+
+    width: words.preferred-width;
+    height: 38px;
+    border-radius: 19px;
+    background: ReplayStory.accent.with-alpha(0.18);
+    border-width: 1px;
+    border-color: ReplayStory.accent.with-alpha(0.45);
+    words := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        if root.icon != "": Icon {
+            y: (parent.height - self.height) / 2;
+            path: root.icon;
+            size: 16px;
+            color: ReplayStory.accent;
+        }
+        Text {
+            text: root.text;
+            font-size: 16px;
+            font-weight: 600;
+            color: ReplayStory.text-colour;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// Frosted tinted surface panel tuned for both dark jewel and light pearl slides.
+export component StoryCard inherits Rectangle {
+    in property <length> radius: 16px;
+    in property <bool> accent-rim;
+
+    border-radius: root.radius;
+    background: ReplayStory.is-light-chrome
+        ? @linear-gradient(135deg, Theme.on-colour.with-alpha(0.84) 0%, Theme.on-colour.with-alpha(0.64) 100%)
+        : @linear-gradient(135deg, (root.accent-rim ? ReplayStory.accent.with-alpha(0.15) : Theme.on-colour.with-alpha(0.14)) 0%, Theme.on-colour.with-alpha(0.06) 100%);
+    border-width: 1px;
+    border-color: root.accent-rim
+        ? ReplayStory.accent.with-alpha(ReplayStory.is-light-chrome ? 0.42 : 0.52)
+        : (ReplayStory.is-light-chrome ? Theme.on-colour.with-alpha(0.92) : Theme.on-colour.with-alpha(0.22));
+}
+
+/// Offline-safe cover or portrait frame with theme-tinted monogram fallback.
+export component StoryArtSlot inherits Rectangle {
+    in property <image> source;
+    in property <string> initial;
+    in property <length> radius: 12px;
+    in property <bool> circular;
+    in property <color> rim: ReplayStory.hairline;
+    in property <length> rim-width: 1px;
+
+    border-radius: root.circular ? min(self.width, self.height) / 2 : root.radius;
+    clip: true;
+    background: @linear-gradient(135deg, ReplayStory.accent.with-alpha(0.55) 0%, ReplayStory.card-surface 100%);
+    border-width: root.rim-width;
+    border-color: root.rim;
+
+    if root.source.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: ImageFit.cover;
+    }
+
+    if root.source.width == 0 && root.initial != "": Text {
+        text: root.initial;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: min(parent.width, parent.height) * 0.40;
+        font-weight: 800;
+        font-family: Theme.display-font;
+        color: Theme.on-colour.with-alpha(0.92);
+    }
+
+    if root.source.width == 0 && root.initial == "": Icon {
+        path: Icons.note;
+        size: min(parent.width, parent.height) * 0.36;
+        color: Theme.on-colour.with-alpha(0.85);
+    }
+}
+
+/// Translucent circular chrome button adapting to dark jewel and light pearl slides.
+export component StoryChromeCircle inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    /// Points the icon the other way.
+    in property <bool> mirrored;
+    callback clicked();
+
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    background: touch.has-hover
+        ? (ReplayStory.is-light-chrome ? ReplayStory.text-colour.with-alpha(0.16) : Theme.on-colour.with-alpha(0.24))
+        : (ReplayStory.is-light-chrome ? Theme.on-colour.with-alpha(0.68) : Theme.on-colour.with-alpha(0.14));
+    border-width: 1px;
+    border-color: ReplayStory.is-light-chrome ? ReplayStory.text-colour.with-alpha(0.12) : Theme.on-colour.with-alpha(0.22);
+    animate background { duration: Theme.fast; }
+
+    Icon {
+        path: root.icon;
+        size: 18px;
+        color: ReplayStory.text-colour;
+        transform-scale-x: root.mirrored ? -1 : 1;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-action-default => { root.clicked(); }
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Translucent action capsule for Copy and Save.
+export component StoryActionPill inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 38px;
+    border-radius: 19px;
+    background: !root.enabled
+        ? ReplayStory.card-surface
+        : touch.has-hover
+            ? (ReplayStory.is-light-chrome ? Theme.on-colour.with-alpha(0.92) : Theme.on-colour.with-alpha(0.24))
+            : (ReplayStory.is-light-chrome ? Theme.on-colour.with-alpha(0.76) : Theme.on-colour.with-alpha(0.14));
+    border-width: 1px;
+    border-color: ReplayStory.is-light-chrome ? ReplayStory.text-colour.with-alpha(0.14) : Theme.on-colour.with-alpha(0.24);
+    opacity: root.enabled ? 1.0 : 0.5;
+    animate background { duration: Theme.fast; }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 7px;
+        alignment: center;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            path: root.icon;
+            size: 15px;
+            color: ReplayStory.text-colour;
+        }
+
+        Text {
+            text: root.text;
+            font-size: 13px;
+            font-weight: 600;
+            color: ReplayStory.text-colour;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if root.enabled { root.clicked(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Places 2 to 5 of a top list, one card each.
+export component StoryRankRow inherits Rectangle {
+    in property <int> rank;
+    in property <image> art;
+    in property <string> initial;
+    in property <bool> circular;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> plays;
+    in property <float> share;
+
+    height: 96px;
+    StoryCard {
+        width: 100%;
+        height: 100%;
+    }
+    Text {
+        x: 20px;
+        width: 30px;
+        height: 100%;
+        text: "0" + root.rank;
+        font-size: 16px;
+        font-weight: 800;
+        color: ReplayStory.accent;
+        vertical-alignment: center;
+    }
+    StoryArtSlot {
+        x: 58px;
+        y: (parent.height - self.height) / 2;
+        width: 64px;
+        height: 64px;
+        source: root.art;
+        initial: root.initial;
+        circular: root.circular;
+        radius: 9px;
+    }
+    Text {
+        x: 142px;
+        y: root.detail == "" ? 25px : 14px;
+        width: plays-text.x - self.x - 16px;
+        text: root.title;
+        font-size: 20px;
+        font-weight: 650;
+        color: ReplayStory.text-colour;
+        overflow: elide;
+    }
+    Text {
+        x: 142px;
+        y: 42px;
+        width: parent.width - self.x - 20px;
+        text: root.detail;
+        font-size: 16px;
+        color: ReplayStory.text-secondary;
+        overflow: elide;
+    }
+    plays-text := Text {
+        x: parent.width - self.width - 20px;
+        y: root.detail == "" ? 28px : 17px;
+        text: root.plays;
+        font-size: 16px;
+        font-weight: 600;
+        color: ReplayStory.text-colour;
+    }
+    StoryBar {
+        x: 142px;
+        y: parent.height - 20px;
+        width: parent.width - self.x - 20px;
+        share: root.share;
+    }
+}

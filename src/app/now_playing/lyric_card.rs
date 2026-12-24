@@ -680,7 +680,7 @@ impl App {
         card.set_show_brand(share.get_show_brand());
         card.set_timed(timed);
         card.set_layer(0);
-        size_card(&card, size);
+        size_card(&card, size, SCALE);
         Ok(card)
     }
 
@@ -849,20 +849,44 @@ fn picked_count(lyrics: &Lyrics, run: RangeInclusive<usize>) -> usize {
         .count()
 }
 
-/// Never shown, so drawn by the CPU rather than the GPU.
+/// Never shown, so drawn by the CPU rather than the GPU. `scale` is the picture's
+/// pixels to the card's points.
 pub(in crate::app) fn draw(
     card: &impl ComponentHandle,
     size: PhysicalSize,
+    scale: f32,
 ) -> Result<Picture, String> {
-    size_card(card, size);
+    size_card(card, size, scale);
     card.window().take_snapshot().map_err(|e| e.to_string())
 }
 
+/// Draws `card` to a PNG in the temp folder, for looking at.
+#[cfg(test)]
+pub(in crate::app) fn draw_to_temp(
+    card: &impl ComponentHandle,
+    size: PhysicalSize,
+    scale: f32,
+    name: &str,
+) {
+    let picture = draw(card, size, scale).unwrap();
+    assert_eq!(
+        (picture.width(), picture.height()),
+        (size.width, size.height)
+    );
+    let path = std::env::temp_dir().join(name);
+    png(
+        &picture,
+        PngEncoder::new(std::fs::File::create(&path).unwrap()),
+    )
+    .unwrap();
+    println!("{}", path.display());
+}
+
 /// Lays an offscreen card out at the export scale and size.
-fn size_card(card: &impl ComponentHandle, size: PhysicalSize) {
+fn size_card(card: &impl ComponentHandle, size: PhysicalSize, scale: f32) {
     let window = card.window();
     window.dispatch_event(WindowEvent::ScaleFactorChanged {
-        scale_factor: SCALE,
+        scale_factor: scale,
     });
     window.set_size(size);
 }
@@ -1081,7 +1105,7 @@ mod tests {
         );
         card.set_backdrop(image([red, green, blue, grey]));
         card.set_cover(image([grey, red, green, blue]));
-        draw_to_temp(&card, CARD_SIZE, "lily lyric card.png");
+        draw_to_temp(&card, CARD_SIZE, SCALE, "lily lyric card.png");
     }
 
     /// `cargo test --locked draws_a_lyric_video_layers -- --ignored --test-threads=1`
@@ -1138,12 +1162,12 @@ mod tests {
         card.set_time(2.4);
 
         card.set_layer(1);
-        let still = draw(&card, STORY_SIZE).unwrap();
+        let still = draw(&card, STORY_SIZE, SCALE).unwrap();
         assert_eq!((still.width(), still.height()), (1080, 1920));
         assert_eq!(still.as_slice()[0].a, 255, "still layer is opaque");
 
         card.set_layer(2);
-        let overlay = draw(&card, STORY_SIZE).unwrap();
+        let overlay = draw(&card, STORY_SIZE, SCALE).unwrap();
         assert_eq!((overlay.width(), overlay.height()), (1080, 1920));
         assert_eq!(
             overlay.as_slice()[0].a,
@@ -1163,40 +1187,6 @@ mod tests {
         );
 
         card.set_layer(0);
-        draw_to_temp(&card, STORY_SIZE, "lily lyric story frost.png");
-    }
-
-    /// `cargo test --locked draws_a_replay_card -- --ignored --test-threads=1`
-    /// writes it to the temp folder to look at.
-    #[test]
-    #[ignore = "draws through the window system"]
-    fn draws_a_replay_card() {
-        let card = crate::ReplayCardWindow::new().unwrap();
-        let story = card.global::<crate::ReplayStory>();
-        story.set_year(2026);
-        story.set_finale_top_song("A song with a long title that runs past the card's edge".into());
-        story.set_finale_top_song_artist("Its artist".into());
-        story.set_finale_top_artist("The artist played most".into());
-        let mut backdrop = Picture::new(2, 2);
-        backdrop
-            .make_mut_slice()
-            .fill(Rgba8Pixel::new(60, 60, 60, 255));
-        story.set_backdrop(Image::from_rgba8(backdrop));
-        draw_to_temp(&card, STORY_SIZE, "lily replay card.png");
-    }
-
-    fn draw_to_temp(card: &impl ComponentHandle, size: PhysicalSize, name: &str) {
-        let picture = draw(card, size).unwrap();
-        assert_eq!(
-            (picture.width(), picture.height()),
-            (size.width, size.height)
-        );
-        let path = std::env::temp_dir().join(name);
-        png(
-            &picture,
-            PngEncoder::new(std::fs::File::create(&path).unwrap()),
-        )
-        .unwrap();
-        println!("{}", path.display());
+        draw_to_temp(&card, STORY_SIZE, SCALE, "lily lyric story frost.png");
     }
 }

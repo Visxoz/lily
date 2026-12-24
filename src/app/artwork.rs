@@ -8,12 +8,12 @@ use std::{
     time::Duration,
 };
 
-use slint::{ComponentHandle, Image, Model, ModelRc, Timer, TimerMode};
+use slint::{ComponentHandle, Image, Model, Timer, TimerMode};
 use tokio::task::AbortHandle;
 
 use super::App;
 use crate::{
-    AppWindow, LyricShare, ReplayStory, StoryRow,
+    AppWindow, LyricShare, ReplayStory,
     api::{self, Page, Section, Track},
     images,
 };
@@ -37,26 +37,6 @@ thread_local! {
 
 fn should_prefetch_home(skips_prefetch: bool, art_hidden: bool) -> bool {
     !skips_prefetch && !art_hidden
-}
-
-fn clear_story_row_art(rows: &ModelRc<StoryRow>) {
-    for i in 0..rows.row_count() {
-        if let Some(mut row) = rows.row_data(i).filter(|r| has(&r.art)) {
-            row.art = Image::default();
-            rows.set_row_data(i, row);
-        }
-    }
-}
-
-fn story_rows_missing_art(rows: &ModelRc<StoryRow>) -> bool {
-    (0..rows.row_count()).any(|i| rows.row_data(i).is_some_and(|r| !has(&r.art)))
-}
-
-fn story_missing_art(story: &ReplayStory<'_>) -> bool {
-    !has(&story.get_cover())
-        || !has(&story.get_backdrop())
-        || story_rows_missing_art(&story.get_songs())
-        || story_rows_missing_art(&story.get_albums())
 }
 
 /// Collects bounded first-viewport artwork URLs and logical edges from Home sections,
@@ -379,17 +359,8 @@ impl App {
             if !share.get_open() && has(&share.get_cover()) {
                 share.set_cover(Image::default());
             }
-            let story = ui.global::<ReplayStory>();
-            if !story.get_open() {
-                if has(&story.get_cover()) {
-                    story.set_cover(Image::default());
-                }
-                if has(&story.get_backdrop()) {
-                    story.set_backdrop(Image::default());
-                }
-                clear_story_row_art(&story.get_songs());
-                clear_story_row_art(&story.get_albums());
-            }
+            // Shut but not yet let go of, as its fade stops with the window.
+            self.replay_story_closed();
             images::set_hidden(true);
         } else {
             images::set_hidden(false);
@@ -413,8 +384,7 @@ impl App {
             if self.accounts_tab_shown() {
                 self.show_accounts();
             }
-            let story = ui.global::<ReplayStory>();
-            if story.get_open() && story_missing_art(&story) {
+            if ui.global::<ReplayStory>().get_open() {
                 self.load_replay_story_art();
             }
             if ui.get_full_player() {
@@ -673,41 +643,5 @@ mod tests {
         assert!(card_urls.iter().any(|u| u.contains("/s2_0=")));
         assert!(!card_urls.iter().any(|u| u.contains("skip_card")));
         assert!(!track_urls.iter().any(|u| u.contains("skip_track")));
-    }
-
-    #[test]
-    fn clear_story_row_art_drops_bitmaps_and_keeps_labels() {
-        use slint::{Rgba8Pixel, SharedPixelBuffer, VecModel};
-
-        let bitmap = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(2, 2));
-        let model = ModelRc::new(VecModel::from(vec![
-            StoryRow {
-                title: "Song A".into(),
-                subtitle: "Artist A".into(),
-                art: bitmap.clone(),
-            },
-            StoryRow {
-                title: "Song B".into(),
-                subtitle: "Artist B".into(),
-                art: Image::default(),
-            },
-        ]));
-        assert!(has(&model.row_data(0).unwrap().art));
-        assert!(story_rows_missing_art(&model));
-        clear_story_row_art(&model);
-        let first = model.row_data(0).unwrap();
-        let second = model.row_data(1).unwrap();
-        assert!(!has(&first.art));
-        assert_eq!(first.title, "Song A");
-        assert_eq!(first.subtitle, "Artist A");
-        assert!(!has(&second.art));
-        assert_eq!(second.title, "Song B");
-
-        let full = ModelRc::new(VecModel::from(vec![StoryRow {
-            title: "Song A".into(),
-            subtitle: "Artist A".into(),
-            art: bitmap,
-        }]));
-        assert!(!story_rows_missing_art(&full));
     }
 }

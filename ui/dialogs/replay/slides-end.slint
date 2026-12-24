@@ -1,0 +1,352 @@
+import { Icons, Theme } from "../../theme.slint";
+import { Icon } from "../../widgets/buttons.slint";
+import { StoryArtSlot, StoryCard, StoryKicker, StoryPill, StorySlide, StoryTitle } from "parts.slint";
+import { ReplayStory } from "state.slint";
+
+/// A large title as wide as its words up to `limit`, on two lines at most.
+component BigTitle inherits StoryTitle {
+    in property <length> limit;
+    width: min(self.preferred-width, root.limit);
+    height: min(self.preferred-height, 182px);
+    font-size: 68px;
+    wrap: word-wrap;
+}
+
+/// The listener profile, on the one light slide.
+export component PersonaSlide inherits StorySlide {
+    property <length> column-x: 540px;
+    property <length> column: 636px;
+    property <int> traits: ReplayStory.persona-traits.length;
+    // The words sit in the middle however many lines they take.
+    property <length> top: 363px - (42px + title.height + evidence.height + (root.traits > 0 ? 206px : 0px)) / 2;
+    property <length> mix-y: root.top + 66px + title.height + evidence.height;
+
+    rings-x: 292px;
+    rings-y: 363px;
+
+    Rectangle {
+        x: root.rings-x - self.width / 2;
+        y: root.rings-y - self.height / 2;
+        width: 360px;
+        height: 360px;
+        opacity: root.reveal(0);
+        transform-scale: 0.85 + 0.15 * root.reveal(0);
+
+        for size[i] in [360px, 296px]: Rectangle {
+            width: size * (0.92 + 0.08 * root.drift());
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: @linear-gradient(135deg, ReplayStory.accent.with-alpha(0.5) 0%, ReplayStory.secondary-accent.with-alpha(0.15) 100%);
+            opacity: root.reveal(3 - i);
+        }
+        StoryCard {
+            width: 240px;
+            height: 240px;
+            radius: 120px;
+            accent-rim: true;
+        }
+        Rectangle {
+            width: 188px;
+            height: 188px;
+            border-radius: 94px;
+            background: @linear-gradient(135deg, ReplayStory.accent 0%, ReplayStory.secondary-accent 100%);
+            Icon {
+                path: ReplayStory.persona-icon;
+                size: 96px;
+                color: Theme.on-colour;
+            }
+        }
+    }
+
+    kicker := StoryKicker {
+        x: root.column-x;
+        y: root.top + root.rise(1);
+        text: @tr("Listener profile").to-uppercase();
+        opacity: root.reveal(1);
+    }
+    StoryKicker {
+        x: kicker.x + kicker.width + 12px;
+        y: kicker.y;
+        text: "·  " + @tr("{} edition", ReplayStory.year).to-uppercase();
+        color: ReplayStory.text-secondary;
+        opacity: root.reveal(1);
+    }
+    title := BigTitle {
+        x: root.column-x;
+        y: root.top + 30px + root.rise(2);
+        limit: root.column;
+        text: ReplayStory.persona-title;
+        color: @linear-gradient(135deg, ReplayStory.accent 10%, ReplayStory.secondary-accent 90%);
+        opacity: root.reveal(2);
+    }
+    evidence := Text {
+        x: root.column-x;
+        y: root.top + 42px + title.height + root.rise(3);
+        width: root.column;
+        height: min(self.preferred-height, 90px);
+        text: ReplayStory.persona-evidence;
+        font-size: 22px;
+        font-weight: 500;
+        color: ReplayStory.text-colour.with-alpha(0.9);
+        wrap: word-wrap;
+        overflow: elide;
+        opacity: root.reveal(3);
+    }
+
+    if root.traits > 0: StoryKicker {
+        x: root.column-x;
+        y: root.mix-y + root.rise(4);
+        text: @tr("Also in your mix").to-uppercase();
+        color: ReplayStory.text-secondary;
+        opacity: root.reveal(4);
+    }
+    for item[i] in ReplayStory.persona-traits: StoryCard {
+        x: root.column-x + i * (self.width + 16px);
+        y: root.mix-y + 36px + root.rise(5 + i);
+        width: root.traits == 1 ? root.column : (root.column - 16px) / 2;
+        height: 146px;
+        opacity: root.reveal(5 + i);
+
+        Rectangle {
+            x: 16px;
+            y: 16px;
+            width: 40px;
+            height: 40px;
+            border-radius: 20px;
+            background: item.tint.with-alpha(0.16);
+            border-width: 1px;
+            border-color: item.tint.with-alpha(0.38);
+            Icon {
+                path: item.icon;
+                size: 20px;
+                color: item.tint;
+            }
+        }
+        Text {
+            x: 68px;
+            y: 16px;
+            width: parent.width - self.x - 16px;
+            height: 40px;
+            text: item.title;
+            font-size: 18px;
+            font-weight: 700;
+            color: ReplayStory.text-colour;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: 16px;
+            y: 66px;
+            width: parent.width - 32px;
+            height: 66px;
+            text: item.evidence;
+            font-size: 16px;
+            color: ReplayStory.text-secondary;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+/// One favourite on the closing card: what it is, its name and a line under it.
+component TopPick inherits Rectangle {
+    in property <string> label;
+    in property <string> name;
+    in property <string> detail;
+    in property <color> detail-colour: ReplayStory.text-secondary;
+
+    height: 124px;
+    StoryKicker {
+        x: 20px;
+        y: 18px;
+        width: parent.width - 40px;
+        text: root.label.to-uppercase();
+        letter-spacing: 1px;
+        color: ReplayStory.text-secondary;
+    }
+    Text {
+        x: 20px;
+        y: 45px;
+        width: parent.width - 40px;
+        text: root.name;
+        font-size: 24px;
+        font-weight: 700;
+        color: ReplayStory.text-colour;
+        overflow: elide;
+    }
+    Text {
+        x: 20px;
+        y: 82px;
+        width: parent.width - 40px;
+        text: root.detail;
+        font-size: 16px;
+        font-weight: 600;
+        color: root.detail-colour;
+        overflow: elide;
+    }
+}
+
+/// The year in one picture: its covers, favourites and figures.
+export component FinaleSlide inherits StorySlide {
+    property <int> covers: ReplayStory.finale-art.length;
+    property <length> wall-y: 363px - (root.covers == 2 || root.covers == 3 ? 150px : 228px);
+
+    property <length> column: 560px;
+    property <bool> has-song: ReplayStory.finale-top-song != "";
+    property <bool> has-artist: ReplayStory.finale-top-artist != "";
+    property <int> metrics: ReplayStory.finale-metrics.length;
+    property <length> pick-width: root.has-song && root.has-artist ? root.column / 2 : root.column;
+    property <length> picks-height: root.has-song || root.has-artist ? 124px : 0px;
+    property <length> card-height: root.picks-height + (root.metrics > 0 ? 108px : 0px);
+    property <length> top: 363px - (title.height + 76px + root.card-height) / 2;
+
+    /// Where the `i`th cell of the wall sits: a big one, two beside it, three below.
+    pure function cell-x(i: int) -> length {
+        return i == 1 || i == 2 ? 312px : i > 3 ? (i - 3) * 156px : 0px;
+    }
+    pure function cell-y(i: int) -> length {
+        return i > 2 ? 312px : i == 2 ? 156px : 0px;
+    }
+    /// The left edge of something in the right column, centred when there's no wall.
+    pure function column-x(wide: length) -> length {
+        return root.covers == 0 ? (1280px - wide) / 2 : 616px;
+    }
+
+    for art[i] in ReplayStory.finale-art: StoryArtSlot {
+        x: 104px + root.cell-x(i);
+        y: root.wall-y + root.cell-y(i) + root.rise(i);
+        width: i > 0 ? 144px : root.covers == 1 ? 456px : 300px;
+        height: self.width;
+        source: art;
+        initial: i < ReplayStory.finale-initials.length ? ReplayStory.finale-initials[i] : "";
+        radius: i == 0 ? 18px : 12px;
+        rim: Theme.on-colour.with-alpha(0.3);
+        opacity: root.reveal(i);
+        transform-scale: 0.85 + 0.15 * root.reveal(i);
+    }
+    // The year fills the gap those covers leave.
+    if root.covers == 2 || root.covers > 3: StoryCard {
+        x: 104px + root.cell-x(root.covers);
+        y: root.wall-y + root.cell-y(root.covers) + root.rise(root.covers);
+        width: root.covers == 4 ? 300px : 144px;
+        height: 144px;
+        radius: 12px;
+        accent-rim: true;
+        opacity: root.reveal(root.covers);
+        transform-scale: 0.85 + 0.15 * root.reveal(root.covers);
+        Icon {
+            y: 34px;
+            path: Icons.album;
+            size: 36px;
+            color: ReplayStory.accent;
+        }
+        Text {
+            y: 80px;
+            text: ReplayStory.year;
+            font-size: 24px;
+            font-weight: 800;
+            font-family: Theme.display-font;
+            color: ReplayStory.text-colour;
+        }
+    }
+
+    title := BigTitle {
+        x: root.column-x(self.width);
+        y: root.top + root.rise(2);
+        limit: root.column;
+        text: @tr("Replay {}", ReplayStory.year);
+        color: @linear-gradient(90deg, ReplayStory.text-colour 42%, ReplayStory.accent 100%);
+        horizontal-alignment: root.covers == 0 ? center : left;
+        opacity: root.reveal(2);
+    }
+    if ReplayStory.finale-persona-title != "": StoryPill {
+        x: root.column-x(self.width);
+        y: root.top + title.height + 10px + root.rise(3);
+        icon: ReplayStory.finale-persona-icon;
+        text: ReplayStory.finale-persona-title;
+        opacity: root.reveal(3);
+    }
+    if ReplayStory.finale-persona-title == "": Text {
+        x: root.column-x(self.width);
+        y: root.top + title.height + 10px + root.rise(3);
+        width: min(self.preferred-width, root.column);
+        height: 38px;
+        text: ReplayStory.finale-catalogue;
+        font-size: 20px;
+        font-weight: 600;
+        color: ReplayStory.text-secondary;
+        vertical-alignment: center;
+        overflow: elide;
+        opacity: root.reveal(3);
+    }
+
+    if root.card-height > 0px: StoryCard {
+        x: root.column-x(self.width);
+        y: root.top + title.height + 76px + root.rise(4);
+        width: root.column;
+        height: root.card-height;
+        accent-rim: true;
+        opacity: root.reveal(4);
+
+        if root.has-song: TopPick {
+            x: 0px;
+            y: root.rise(5);
+            width: root.pick-width;
+            label: @tr("Top song");
+            name: ReplayStory.finale-top-song;
+            detail: ReplayStory.finale-top-song-artist;
+            opacity: root.reveal(5);
+        }
+        if root.has-artist: TopPick {
+            x: parent.width - self.width;
+            y: root.rise(6);
+            width: root.pick-width;
+            label: @tr("Top artist");
+            name: ReplayStory.finale-top-artist;
+            detail: ReplayStory.finale-top-artist-meta;
+            detail-colour: ReplayStory.accent;
+            opacity: root.reveal(6);
+        }
+        if root.has-song && root.has-artist: Rectangle {
+            y: 0px;
+            width: 1px;
+            height: root.picks-height;
+            background: ReplayStory.hairline;
+        }
+        if root.picks-height > 0px && root.metrics > 0: Rectangle {
+            x: 0px;
+            y: root.picks-height;
+            height: 1px;
+            background: ReplayStory.hairline;
+        }
+        for metric[i] in ReplayStory.finale-metrics: Rectangle {
+            x: i * self.width;
+            y: root.picks-height + root.rise(7 + i);
+            width: root.column / root.metrics;
+            height: 108px;
+            opacity: root.reveal(7 + i);
+            Text {
+                x: 20px;
+                y: 14px;
+                width: parent.width - 28px;
+                text: metric.value;
+                font-size: 38px;
+                font-weight: 800;
+                font-family: Theme.display-font;
+                color: i == 0 ? ReplayStory.accent : ReplayStory.text-colour;
+                overflow: elide;
+            }
+            Text {
+                x: 20px;
+                y: 68px;
+                width: parent.width - 28px;
+                text: metric.label;
+                font-size: 16px;
+                font-weight: 600;
+                color: ReplayStory.text-secondary;
+                overflow: elide;
+            }
+        }
+    }
+}

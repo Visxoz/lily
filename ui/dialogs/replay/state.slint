@@ -1,0 +1,194 @@
+import { Theme } from "../../theme.slint";
+
+/// A song, artist or album row in the story (fields kept stable for artwork cache).
+export struct StoryRow {
+    title: string,
+    subtitle: string,
+    art: image,
+}
+
+/// One figure on Totals and the summary.
+export struct StoryMetric {
+    icon: string,
+    value: string,
+    label: string,
+}
+
+/// A run of months with one sound, under the monthly bars.
+export struct StoryEra {
+    span: string,
+    title: string,
+    tint: color,
+}
+
+/// A part of the day on the listening clock.
+export struct StoryDaypart {
+    label: string,
+    percent: string,
+    tint: color,
+    dominant: bool,
+}
+
+/// A lesser trait on the listener profile.
+export struct StoryTrait {
+    icon: string,
+    title: string,
+    evidence: string,
+    tint: color,
+}
+
+/// Replay Story state, set from `src/app/library/replay.rs`.
+export global ReplayStory {
+    in-out property <bool> open;
+    /// Fully over the window, so the app beneath isn't drawn for nothing.
+    in-out property <bool> covering;
+    in property <int> year;
+    /// Available slide IDs: "cover", "totals", "first-play", "top-songs", "top-artists",
+    /// "top-albums", "monthly-arc", "biggest-day", "rhythm", "consistency", "persona", "finale".
+    in property <[string]> pages;
+    in property <[string]> chapter-titles;
+    in property <int> page;
+    in property <float> progress;
+    in property <bool> paused;
+    /// The slide on show fades out before the next one takes over.
+    in property <bool> leaving;
+    in property <bool> exporting;
+    in property <bool> soundtrack-available;
+    in property <bool> soundtrack-muted;
+
+    /// Active slide jewel-tone or iridescent pearl palette resolved by `story_render`.
+    in property <bool> is-light-chrome;
+    in property <color> accent: Theme.accent;
+    in property <color> secondary-accent: Theme.home-glow;
+    in property <color> text-colour: Theme.on-colour;
+    in property <color> text-secondary: Theme.on-colour.with-alpha(0.76);
+    in property <color> hairline: Theme.on-colour.with-alpha(0.18);
+    in property <color> card-surface: Theme.on-colour.with-alpha(0.09);
+
+    /// Two layers that take turns, so one slide's colours fade into the next's.
+    in property <image> backdrop-a;
+    in property <image> backdrop-b;
+    in property <bool> backdrop-b-front;
+
+    // Slide 1: Cover
+    in property <[image]> cover-art;
+
+    // Slide 2: Totals
+    in property <string> totals-commentary;
+    in property <int> totals-minutes;
+    in property <string> totals-minutes-text;
+    in property <string> totals-minutes-unit;
+    in property <[StoryMetric]> totals-metrics;
+    in property <string> totals-yoy;
+    in property <bool> totals-yoy-negative;
+
+    // Slide 3: First play
+    in property <image> first-play-art;
+    in property <string> first-play-date;
+    in property <string> first-play-title;
+    in property <string> first-play-artist;
+    in property <string> first-play-note;
+    in property <string> first-play-initial;
+
+    // Slide 4: Top songs
+    in property <[StoryRow]> songs;
+    in property <[string]> song-plays;
+    in property <[string]> song-minutes;
+    in property <[float]> song-shares;
+    in property <[string]> song-initials;
+
+    // Slide 5: Top artists
+    in property <[StoryRow]> artists;
+    in property <[string]> artist-minutes;
+    in property <[float]> artist-shares;
+    in property <[string]> artist-initials;
+
+    // Slide 6: Top albums
+    in property <[StoryRow]> albums;
+    in property <[string]> album-plays;
+    in property <[string]> album-minutes;
+    in property <[string]> album-songs;
+    in property <[float]> album-shares;
+    in property <[string]> album-initials;
+
+    // Slide 7: Monthly arc
+    in property <string> best-name;
+    in property <string> best-minutes;
+    in property <int> best-month;
+    in property <string> month-peak-song;
+    in property <image> month-peak-art;
+    in property <string> month-peak-initial;
+    /// Each month against the best one, 0 to 1, in its era's colour.
+    in property <[float]> month-shares;
+    in property <[color]> month-tints;
+    in property <[StoryEra]> eras;
+
+    // Slide 8: Biggest day
+    in property <string> binge-date;
+    in property <int> binge-minutes;
+    in property <string> binge-minutes-text;
+    in property <string> binge-minutes-unit;
+    in property <string> binge-hours;
+    in property <string> binge-plays;
+    in property <string> binge-scope;
+    in property <string> binge-song-title;
+    in property <string> binge-song-artist;
+    in property <image> binge-song-art;
+    in property <string> binge-song-initial;
+
+    // Slide 9: Rhythm
+    in property <string> rhythm-headline;
+    in property <string> rhythm-peak-hour;
+    in property <int> rhythm-peak-index;
+    /// Each hour against the busiest, 0 to 1, in its part of the day's colour.
+    in property <[float]> hour-shares;
+    in property <[color]> hour-tints;
+    in property <[StoryDaypart]> dayparts;
+
+    // Slide 10: Consistency
+    in property <int> active-days;
+    in property <string> active-days-text;
+    in property <string> active-days-unit;
+    in property <string> elapsed-days-text;
+    in property <bool> has-streak;
+    in property <int> streak-days;
+    in property <string> streak-text;
+    in property <string> streak-unit;
+    in property <string> best-weekday;
+    in property <string> consistency-footer;
+    in property <[bool]> streak-months;
+    /// Each week against the busiest, 0 to 1; the streak's weeks are -1 without one.
+    in property <[float]> weeks;
+    in property <int> streak-first-week: -1;
+    in property <int> streak-last-week: -1;
+
+    // Slide 11: Persona
+    in property <string> persona-icon;
+    in property <string> persona-title;
+    in property <string> persona-evidence;
+    in property <[StoryTrait]> persona-traits;
+
+    // Slide 12: Finale
+    in property <[image]> finale-art;
+    in property <[string]> finale-initials;
+    in property <string> finale-persona-icon;
+    in property <string> finale-persona-title;
+    in property <string> finale-catalogue;
+    in property <string> finale-top-song;
+    in property <string> finale-top-song-artist;
+    in property <string> finale-top-artist;
+    in property <string> finale-top-artist-meta;
+    in property <[StoryMetric]> finale-metrics;
+
+    /// A count with its thousands apart, as the language writes them.
+    pure callback grouped(count: int) -> string;
+    callback step(delta: int);
+    callback jump(index: int);
+    callback start();
+    callback toggle-pause();
+    callback toggle-mute();
+    callback save();
+    callback copy();
+    callback close();
+    callback closed();
+}
