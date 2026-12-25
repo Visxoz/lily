@@ -116,6 +116,11 @@ impl App {
         self.load_related_inner(false);
     }
 
+    /// For a click on the tab, which isn't a skip to settle.
+    pub(in crate::app) fn open_related(self: &Rc<Self>) {
+        self.load_related_inner(true);
+    }
+
     fn load_related_inner(self: &Rc<Self>, immediate: bool) {
         let ui = self.ui();
         if !self.related_visible(&ui) {

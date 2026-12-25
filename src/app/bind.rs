@@ -85,7 +85,7 @@ impl App {
         on!(on_queue_save, |app| app.save_queue_as_playlist());
         on!(on_panel_tab_changed, |app, tab| match tab {
             1 => app.load_lyrics(),
-            2 => app.load_related(),
+            2 => app.open_related(),
             _ => {}
         });
         on!(on_toggle_mini_player, |app| app.toggle_mini_player());
