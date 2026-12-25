@@ -3,18 +3,35 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    os::windows::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
-    sync::{
-        PoisonError, RwLock,
-        atomic::{AtomicU64, Ordering},
+    mem::offset_of,
+    num::NonZero,
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
     },
+    path::{Component, Path, PathBuf, Prefix},
+    sync::{
+        OnceLock, PoisonError, RwLock,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    thread,
     time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
+use windows_sys::Win32::System::{
+    IO::DeviceIoControl,
+    Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    },
+};
 
-use crate::api::{ArtistRef, Track};
+use crate::{
+    api::{ArtistRef, Track},
+    logger::REQUEST_THREAD,
+    platform::lower_thread_priority,
+};
 
 pub mod cache;
 mod matches;
@@ -90,6 +107,95 @@ fn roots(folders: &[PathBuf]) -> Vec<PathBuf> {
     roots.sort();
     roots.dedup_by(|inner, outer| inner.starts_with(outer));
     roots
+}
+
+/// How many files are read at once: half the CPU's threads, so what's playing
+/// keeps the rest, and no more than a drive gains from.
+fn readers() -> usize {
+    (thread::available_parallelism().map_or(1, NonZero::get) / 2).clamp(1, 8)
+}
+
+/// Whether `folder` is on a drive that says it has no head to move, so files can be read at once.
+/// shortcut: a drive mounted in a folder answers as the one around it; look the
+/// volume up if its slower scans matter.
+fn seekless(folder: &Path) -> bool {
+    let Ok(real) = folder.canonicalize() else {
+        return false;
+    };
+    let Some(Component::Prefix(prefix)) = real.components().next() else {
+        return false;
+    };
+    let Prefix::VerbatimDisk(letter) = prefix.kind() else {
+        return false;
+    };
+    // Opened for no access, which needs no administrator.
+    let Ok(volume) = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .open(format!(r"\\.\{}:", char::from(letter)))
+    else {
+        return false;
+    };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    // Bytes, as a driver may answer what isn't a `bool`; all set, as a short
+    // answer isn't a yes.
+    let mut answer = [1u8; size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()];
+    let mut written = 0;
+    // SAFETY: `volume` stays open and isn't overlapped, and both buffers are
+    // as long as is said.
+    let asked = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            size_of_val(&query) as u32,
+            answer.as_mut_ptr().cast(),
+            size_of_val(&answer) as u32,
+            &mut written,
+            std::ptr::null_mut(),
+        )
+    };
+    asked != 0 && answer[offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty)] == 0
+}
+
+/// What `read` makes of each of `items`, in their order, on this thread and
+/// `readers - 1` more.
+fn in_parallel<I: Sync, T: Send + Sync>(
+    readers: usize,
+    items: &[I],
+    read: impl Fn(&I) -> T + Sync,
+) -> Vec<T> {
+    let done: Vec<OnceLock<T>> = items.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let i = next.fetch_add(1, Ordering::Relaxed)
+            && let Some(item) = items.get(i)
+        {
+            let _ = done[i].set(read(item));
+        }
+    };
+    thread::scope(|scope| {
+        for _ in 1..readers.min(items.len()) {
+            // Named and sized as the runtime's own, so a broken file's panic
+            // fails only the scan; `scope` passes it on to this thread.
+            let helper = thread::Builder::new()
+                .name(REQUEST_THREAD.into())
+                .stack_size(8 << 20)
+                .spawn_scoped(scope, || {
+                    lower_thread_priority();
+                    work();
+                });
+            // The threads there are read the rest.
+            if helper.is_err() {
+                break;
+            }
+        }
+        work();
+    });
+    done.into_iter().filter_map(OnceLock::into_inner).collect()
 }
 
 fn library_path() -> PathBuf {
@@ -499,9 +605,13 @@ impl Library {
             surviving.contains(path) || away.iter().any(|dir| path.starts_with(dir))
         });
         changed |= self.files.len() != before_len;
-        // Read on this thread, as the panic hook aborts on any unnamed thread.
-        for (path, modified) in to_read {
-            match read_song(&path) {
+        let at_once = roots
+            .iter()
+            .all(|root| !to_read.iter().any(|(p, _)| p.starts_with(root)) || seekless(root));
+        let readers = if at_once { readers() } else { 1 };
+        let read = in_parallel(readers, &to_read, |(path, _)| read_song(path));
+        for ((path, modified), song) in to_read.into_iter().zip(read) {
+            match song {
                 Ok(song) => {
                     changed = true;
                     self.files.insert(path, (modified, song));
@@ -807,6 +917,63 @@ pub(crate) mod tests {
             ..library
         };
         assert_eq!(again.upgraded().files.len(), 2, "read once");
+    }
+
+    #[test]
+    fn reads_at_once_in_order_and_passes_a_panic_on() {
+        // Each waits for four to be reading, and gives up if they never are.
+        let reading = AtomicUsize::new(0);
+        let all_in = || {
+            reading.fetch_add(1, Ordering::Relaxed);
+            let since = std::time::Instant::now();
+            while reading.load(Ordering::Relaxed) < 4 {
+                assert!(since.elapsed() < Duration::from_secs(10), "read in turn");
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let here = thread::current().id();
+        let read = in_parallel(4, &[0, 1, 2, 3], |&i| {
+            all_in();
+            let on = thread::current();
+            // The panic hook ends the app for a thread of any other name.
+            assert!(on.id() == here || on.name() == Some(REQUEST_THREAD));
+            i * 10
+        });
+        assert_eq!(read, [0, 10, 20, 30]);
+        reading.store(0, Ordering::Relaxed);
+        let broken = std::panic::catch_unwind(|| {
+            in_parallel(4, &[0, 1, 2, 3], |_| {
+                all_in();
+                assert!(thread::current().id() == here, "a test panic");
+            })
+        });
+        assert!(broken.is_err(), "a panic on another thread fails the scan");
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_is_not_called_seekless() {
+        assert!(!seekless(&std::env::temp_dir().join("lily-no-such-folder")));
+    }
+
+    #[test]
+    fn each_file_keeps_its_own_tags() {
+        let dir = std::env::temp_dir().join(format!("lily-many-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for secs in 1..=30 {
+            let path = dir.join(format!("{secs:02}.wav"));
+            write_wav(&path, &vec![0.0; secs * 100], 100, 1);
+        }
+        std::fs::write(dir.join("broken.mp3"), b"not audio").unwrap();
+        let mut library = Library::default();
+        let (tracks, _) = library.scan(std::slice::from_ref(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(library.files.len(), 31, "one that isn't audio is kept too");
+        let read: Vec<_> = tracks
+            .iter()
+            .map(|t| (t.title.clone(), t.duration))
+            .collect();
+        let written: Vec<_> = (1..=30).map(|s| (format!("{s:02}"), Some(s))).collect();
+        assert_eq!(read, written);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use super::{
 };
 #[cfg(target_arch = "x86_64")]
 use crate::audio::hsum_f32x8_avx2;
+use crate::platform::lower_thread_priority;
 use simd::Avx2Fma;
 
 const HEAD_DIM: usize = 32;
@@ -876,16 +877,6 @@ pub(super) fn worker_count() -> usize {
         .or_else(|| thread::available_parallelism().ok().map(usize::from))
         .unwrap_or(4)
         .clamp(1, 8)
-}
-
-fn lower_thread_priority() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
-    // SAFETY: GetCurrentThread returns a valid pseudo-handle for this thread.
-    unsafe {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
 }
 
 // Walled off so nothing else in this file can forge the token.

@@ -29,8 +29,8 @@ const DEFAULT_LEVEL: LevelFilter = if cfg!(debug_assertions) {
     LevelFilter::Warn
 };
 
-/// The Tokio runtime's threads. A panic there fails only its request, as the
-/// task's `JoinHandle` reports it; anywhere else it ends the app.
+/// The Tokio runtime's threads, and any a task waits on to help it. A panic there
+/// fails only its request, which the task's `JoinHandle` reports; elsewhere it ends the app.
 pub const REQUEST_THREAD: &str = "lily-request";
 
 /// Past this the log starts afresh, keeping the one before as `lily.old.log`.

@@ -36,6 +36,7 @@ use windows_sys::{
                 ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, GetSystemPowerStatus,
                 SYSTEM_POWER_STATUS, SetThreadExecutionState,
             },
+            Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL},
         },
         UI::{
             Shell::{
@@ -147,6 +148,14 @@ pub fn battery_saver() -> bool {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: `status` is valid for writes and outlives the call.
     unsafe { GetSystemPowerStatus(&mut status) != 0 && status.SystemStatusFlag == 1 }
+}
+
+/// Lets the UI and what's playing go ahead of this thread, for good.
+pub fn lower_thread_priority() {
+    // SAFETY: GetCurrentThread returns a valid pseudo-handle for this thread.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 }
 
 // Decommits free SegmentHeap spans across Rust, Skia, and QuickJS heaps.
