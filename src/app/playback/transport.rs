@@ -39,6 +39,7 @@ impl App {
             state.resume_jam_sound();
         }
         self.next(true);
+        self.resolve_after_skip();
     }
 
     /// Skips a song disliked or blocked, with autoplay's radio from it; with

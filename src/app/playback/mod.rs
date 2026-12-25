@@ -38,7 +38,11 @@ use crate::{
     images,
     platform::network::Online,
     queue::Repeat,
-    streams::{ResolvedStream, monochrome::Outcome, premium},
+    streams::{
+        ResolvedStream,
+        monochrome::{self, Outcome},
+        premium,
+    },
 };
 use premium_state::{PREMIUM_NO, PREMIUM_YES, premium_dry_run};
 
@@ -48,6 +52,9 @@ const INITIAL_DEFERRED_FALLBACK: Duration = Duration::from_millis(800);
 pub(super) const DEFERRED_FALLBACK: Duration = Duration::from_millis(300);
 /// Settle delay before prefetching the next track so rapid skips stay quiet.
 const PREFETCH_DELAY: Duration = Duration::from_secs(4);
+/// After a skip the next stream alone goes sooner, as another skip is likely. Quicker skips
+/// than this, or a song still not sounding by then, leave it to the rest of the prefetch.
+const SKIP_RESOLVE_DELAY: Duration = Duration::from_secs(1);
 /// Tracks with this much time left or less prefetch straight away for gapless hand-off.
 const PREFETCH_NEAR_END_SECS: f64 = 12.0;
 /// Autoplay radio starts once past halfway, within 45 s of the end, or 30 s heard if unmeasured.
@@ -251,6 +258,19 @@ const CARRY_ON_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// Idle ticks before the tick stops, so a seek or pause the engine applies
 /// a moment later still shows.
 const IDLE_TICKS: u8 = 4;
+
+impl State {
+    /// The next song, should it be the one `waiting` to be prefetched and nothing left to look
+    /// up could put another in its place.
+    fn settled_next(&self, waiting: Option<&str>) -> Option<&Track> {
+        self.queue.peek_next().filter(|next| {
+            waiting == Some(next.id.as_str())
+                && !next.video
+                && !self.settings.block_ai
+                && self.versions.version(&next.id).is_none()
+        })
+    }
+}
 
 impl App {
     pub(super) fn start_current(self: &Rc<Self>) {
@@ -1420,23 +1440,52 @@ impl App {
         if skips {
             return;
         }
-        let should_resolve = {
-            let state = self.state.borrow();
-            !state.queue.current().is_some_and(|t| t.id == next.id)
-                && (!state.playback.has_prefetched(&next.id)
-                    || state.playback.unasked(&next.id).is_some())
-                && !state.playback.prefetching.contains(&next.id)
-                && (state.is_jam_selection(&next.id) || !self.has_own_flac(&next))
-                && !state.downloads.contains(&next.id)
-                && !next.is_local()
-        };
-        if should_resolve {
-            self.resolve_ahead(&next);
+        if self.wants_resolving(&next) {
+            self.resolve_ahead(&next, false);
         }
     }
 
-    /// Resolves `track`'s stream and warms its first bytes ahead of gapless hand-off.
-    fn resolve_ahead(self: &Rc<Self>, track: &Track) {
+    fn wants_resolving(&self, next: &Track) -> bool {
+        let state = self.state.borrow();
+        state.queue.current().is_none_or(|t| t.id != next.id)
+            && (!state.playback.has_prefetched(&next.id)
+                || state.playback.unasked(&next.id).is_some())
+            && !state.playback.prefetching.contains(&next.id)
+            && !state.playback.failed_early(&next.id)
+            && (state.is_jam_selection(&next.id) || !self.has_own_flac(next))
+            && !state.downloads.contains(&next.id)
+            && !next.is_local()
+    }
+
+    /// Resolves the song after one just skipped to ahead of the rest of its prefetch, so
+    /// skipping on starts at once.
+    pub(super) fn resolve_after_skip(self: &Rc<Self>) {
+        let generation = self.state.borrow().playback.generation;
+        let weak = Rc::downgrade(self);
+        Timer::single_shot(SKIP_RESOLVE_DELAY, move || {
+            let Some(app) = weak.upgrade() else { return };
+            // Running only while the song sounds and its next one may be prefetched. Monochrome
+            // isn't asked in a burst.
+            if app.state.borrow().playback.generation != generation
+                || !app.prefetch_timer.running()
+                || app.skips_prefetch()
+                || monochrome::allowed()
+            {
+                return;
+            }
+            let next = {
+                let waiting = app.prefetch_pending.borrow();
+                app.state.borrow().settled_next(waiting.as_deref()).cloned()
+            };
+            if let Some(next) = next.filter(|next| app.wants_resolving(next)) {
+                app.resolve_ahead(&next, true);
+            }
+        });
+    }
+
+    /// Resolves `track`'s stream and warms its first bytes ahead of gapless hand-off, `early`
+    /// if before the rest of its prefetch.
+    fn resolve_ahead(self: &Rc<Self>, track: &Track, early: bool) {
         let id = track.id.clone();
         // One hovered went without asking Monochrome, so only that is left to do.
         let kept = {
@@ -1459,12 +1508,20 @@ impl App {
             state.playback.prefetching.remove(&id);
             match result {
                 Ok(stream) => {
-                    app.warm_stream(&stream);
+                    // Skipped to meanwhile, it's downloading already.
+                    if state.queue.current().is_none_or(|t| t.id != id) {
+                        app.warm_stream(&stream);
+                    }
                     let at = kept_at.filter(|_| !stream.is_lossless());
                     let at = at.unwrap_or_else(Instant::now);
                     (state.playback).store_prefetched_at(id, stream, at, None, true);
                 }
-                Err(e) => log::debug!("prefetch failed: {e}"),
+                Err(e) => {
+                    log::debug!("prefetch failed: {e}");
+                    if early {
+                        state.playback.early_failure = Some((state.playback.generation, id));
+                    }
+                }
             }
         });
         task_id.set(Some(handle.id()));
@@ -1899,6 +1956,7 @@ fn toast_reason(error: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::queue::Queue;
 
     fn empty(generation: u64, track_id: &str) -> DeferredStart {
         DeferredStart {
@@ -2033,6 +2091,51 @@ mod tests {
             resolve_serving_client(&unknown, Some(Some("VISIONOS"))),
             Some("VISIONOS")
         );
+    }
+
+    fn queue(songs: usize) -> Queue<Track> {
+        let songs = (0..songs).map(|i| Track {
+            id: format!("song{i}"),
+            ..Track::default()
+        });
+        let mut queue = Queue::with_seed(1);
+        queue.set(songs.collect(), 0, false);
+        queue
+    }
+
+    fn state(queue: Queue<Track>) -> State {
+        State::new(Default::default(), queue, Default::default())
+    }
+
+    #[test]
+    fn only_a_settled_next_song_is_resolved_early() {
+        let mut state = state(queue(3));
+        let early = |state: &State, waiting| state.settled_next(waiting).map(|t| t.id.clone());
+        assert_eq!(early(&state, Some("song1")).as_deref(), Some("song1"));
+        assert_eq!(early(&state, None), None, "nothing waits, as while paused");
+        assert_eq!(early(&state, Some("song2")), None, "the queue changed");
+        state.settings.block_ai = true;
+        assert_eq!(early(&state, Some("song1")), None, "it may be taken out");
+        state.settings.block_ai = false;
+        let mut songs: Vec<Track> = state.queue.items().cloned().collect();
+        songs[1].video = true;
+        state.queue.set(songs, 0, false);
+        assert_eq!(
+            early(&state, Some("song1")),
+            None,
+            "its song may play instead"
+        );
+    }
+
+    #[test]
+    fn a_failed_early_resolve_is_left_until_another_song_starts() {
+        let mut playback = state(queue(3)).playback;
+        assert!(!playback.failed_early("song1"));
+        playback.early_failure = Some((playback.generation, "song1".into()));
+        assert!(playback.failed_early("song1"));
+        assert!(!playback.failed_early("song2"));
+        playback.generation += 1;
+        assert!(!playback.failed_early("song1"));
     }
 
     #[test]

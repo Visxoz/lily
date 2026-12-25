@@ -164,6 +164,8 @@ pub(super) struct Playback {
     /// The track last tried for queueing, so a failure is not retried
     /// every tick; it then loads as usual when the current one ends.
     pub(super) queue_tried: Option<String>,
+    /// The song an early resolve failed for, and the generation playing then.
+    pub(super) early_failure: Option<(u64, String)>,
     /// A dropped song, its reopen tries, and whether it carried on once online.
     pub(super) reopen: Option<(String, u32, bool)>,
     /// Play generation for which deferred autoplay radio has already been requested.
@@ -260,6 +262,12 @@ impl Playback {
             .get(id)
             .filter(|(stream, at)| stream.unasked && is_fresh(stream, *at))
             .cloned()
+    }
+
+    /// Whether `id` failed to resolve early while this song plays. The prefetch then leaves it,
+    /// as asking a refusing YouTube again only draws more; Next and the song's end still ask.
+    pub(super) fn failed_early(&self, id: &str) -> bool {
+        (self.early_failure.as_ref()).is_some_and(|(at, song)| *at == self.generation && song == id)
     }
 
     pub(super) fn take_prefetched(&mut self, id: &str) -> Option<(ResolvedStream, Instant)> {
