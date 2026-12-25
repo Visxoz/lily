@@ -1423,6 +1423,7 @@ impl App {
         let Some(session_id) = self.api.active_account_id() else {
             return;
         };
+        self.forget_carry_on();
         // Any held edit goes while the old cookie still works.
         self.commit_undo_then(move |app| {
             let current_gen = app.state.borrow().account;

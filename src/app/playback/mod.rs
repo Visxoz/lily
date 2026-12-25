@@ -765,7 +765,13 @@ impl App {
         let Some(online) = Online::watch() else {
             return;
         };
-        let generation = self.state.borrow().playback.generation;
+        let (generation, id) = {
+            let state = self.state.borrow();
+            let Some(track) = state.queue.current() else {
+                return;
+            };
+            (state.playback.generation, track.id.clone())
+        };
         // Wall-clock, as the PC may sleep through the wait.
         let armed = SystemTime::now();
         let wait = self.spawn(
@@ -777,17 +783,16 @@ impl App {
             move |app, back| {
                 let due = {
                     let state = app.state.borrow();
-                    let playback = &state.playback;
                     back.is_some()
                         && armed.elapsed().is_ok_and(|e| e < CARRY_ON_WITHIN)
-                        && playback.generation == generation
-                        && (state.queue.current()).is_some_and(|t| playback.reopening(&t.id))
+                        && state.playback.generation == generation
+                        && state.queue.current().is_some_and(|t| t.id == id)
                 };
                 // Taken, as by a pause, after the wait ended.
                 if !due || !app.stopped() || app.network_wait.take().is_none() {
                     return;
                 }
-                app.state.borrow_mut().playback.carry_on();
+                app.state.borrow_mut().playback.carry_on(id);
                 app.toast(tr!("Back online; carrying on"));
                 app.start_current();
             },
@@ -908,8 +913,16 @@ impl App {
             && !self.is_casting()
         {
             let Some(at) = self.next_offline() else {
+                let waits = {
+                    let state = self.state.borrow();
+                    (state.queue.current()).is_some_and(|t| state.playback.may_wait_online(&t.id))
+                };
                 self.stop();
-                self.clear_song_sleep();
+                if waits {
+                    self.carry_on_when_online();
+                } else {
+                    self.clear_song_sleep();
+                }
                 return self.toast(tr!(
                     "You're offline, and nothing else in the queue is downloaded."
                 ));

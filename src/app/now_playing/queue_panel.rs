@@ -229,6 +229,7 @@ impl App {
         if self.refuses_queue_edit() {
             return;
         }
+        self.forget_carry_on();
         let cleared = {
             let mut state = self.state.borrow_mut();
             // So the rest of a playlist, or a radio, still loading isn't added.

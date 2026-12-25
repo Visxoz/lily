@@ -299,12 +299,17 @@ impl Playback {
         self.reopen.as_ref().is_some_and(|(.., carried)| !carried)
     }
 
-    /// A full run of tries again, as the network is back.
-    pub(super) fn carry_on(&mut self) {
-        if let Some((_, tries, carried)) = &mut self.reopen {
-            *tries = 0;
-            *carried = true;
-        }
+    /// Whether `id`, which failed offline before it sounded, may start by itself once online.
+    /// Not one that already did, or that YouTube refused.
+    pub(super) fn may_wait_online(&self, id: &str) -> bool {
+        crate::api::is_video_id(id) && !self.reopening(id) && crate::streams::refusal(id).is_ok()
+    }
+
+    /// A full run of tries for `id`, as the network is back.
+    pub(super) fn carry_on(&mut self, id: String) {
+        // Being offline says nothing against its Premium stream.
+        self.force_free = None;
+        self.reopen = Some((id, 0, true));
     }
 
     /// A song the user chose gets a real try: failures and its refusal are
@@ -978,15 +983,37 @@ mod tests {
             playback.reopen_try("a", 0.0);
         }
         assert!(playback.may_carry_on());
-        playback.carry_on();
+        playback.carry_on("a".into());
         assert_eq!(playback.reopen_try("a", 0.0), 1, "every try again");
         assert!(!playback.may_carry_on(), "dropped again before it sounded");
         playback.reopen = None;
         playback.reopen_try("a", 0.0);
         assert!(playback.may_carry_on(), "it sounded, so a new drop");
-        playback.carry_on();
+        playback.carry_on("a".into());
         playback.reopen_try("b", 0.0);
         assert!(playback.may_carry_on(), "another song");
+    }
+
+    #[test]
+    fn a_song_that_failed_offline_starts_by_itself_once() {
+        let id = "offlinewait";
+        let mut playback = Playback::default();
+        assert!(playback.may_wait_online(id));
+        assert!(!playback.may_wait_online(r"C:\Music\a.flac"), "no network");
+
+        playback.force_free = Some(id.into());
+        playback.carry_on(id.into());
+        assert_eq!(playback.force_free, None, "as good a stream as ever");
+        assert!(!playback.may_wait_online(id), "failed again once online");
+        assert_eq!(playback.reopen_try(id, 0.0), 1, "tries spaced out");
+        assert!(!playback.may_carry_on(), "then left to Play");
+
+        playback.reopen = None;
+        let epoch = crate::streams::refusal(id).unwrap();
+        crate::streams::refuse(id, "gone", epoch);
+        assert!(!playback.may_wait_online(id), "refused");
+        playback.chosen(id);
+        assert!(playback.may_wait_online(id), "chosen again");
     }
 
     #[test]

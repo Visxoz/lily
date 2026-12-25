@@ -686,6 +686,8 @@ impl App {
         };
         let Some((id, uid)) = playing else { return };
         if self.is_paused() || self.stopped() {
+            // Nor does it start by itself once back online.
+            self.forget_carry_on();
             // So its autoplay radio doesn't follow it; a later one leaves it out.
             self.drop_autoplay_radio(&id);
             return;
