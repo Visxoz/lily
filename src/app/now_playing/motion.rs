@@ -10,8 +10,9 @@ use std::{
 };
 
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use tokio::task::AbortHandle;
 
-use super::super::App;
+use super::super::{App, playback::sleep::Sleep};
 use crate::{Api as ApiGlobal, LyricShare, ReplayStory, motion::video, settings};
 
 /// While waiting on the decoder for a frame.
@@ -24,6 +25,8 @@ const MAX_STEP: Duration = Duration::from_millis(100);
 const CLOAKED_POLL: Duration = Duration::from_secs(1);
 /// Settle delay before fetching animated artwork over the network.
 const MOTION_SETTLE: Duration = Duration::from_millis(1500);
+/// How long a song stays next before its clip is fetched, so quick skips and queue edits fetch none.
+const AHEAD_SETTLE: Duration = Duration::from_secs(10);
 
 /// A clip being drawn.
 pub(in crate::app) struct Playing {
@@ -49,6 +52,55 @@ impl Playing {
         self.held = [None, None];
         self.played = Duration::ZERO;
         self.pause_grace = false;
+    }
+}
+
+/// The next song's clip, fetched ahead so it moves from that song's start.
+#[derive(Default)]
+pub(in crate::app) struct Ahead {
+    id: String,
+    /// When it became next, or last came due.
+    since: Option<Instant>,
+    asked: bool,
+    fetch: Option<AbortHandle>,
+}
+
+impl Ahead {
+    /// Whether `next` has stayed next long enough to ask for; until `asked`, due again a wait later.
+    fn due(&mut self, playing: &str, next: &str, now: Instant) -> bool {
+        if self.id != next {
+            // A song that has started joins its own fetch, so that one is let finish.
+            if self.id != playing {
+                self.stop();
+            }
+            *self = Self {
+                id: next.to_owned(),
+                since: Some(now),
+                ..Self::default()
+            };
+        }
+        let due = !self.asked
+            && !next.is_empty()
+            && next != playing
+            && (self.since).is_some_and(|since| now.duration_since(since) >= AHEAD_SETTLE);
+        if due {
+            self.since = Some(now);
+        }
+        due
+    }
+
+    fn fetching(&self) -> bool {
+        self.fetch.as_ref().is_some_and(|f| !f.is_finished())
+    }
+
+    /// Aborts a fetch under way, forgetting it was asked for.
+    fn stop(&mut self) {
+        if self.fetching() {
+            if let Some(fetch) = &self.fetch {
+                fetch.abort();
+            }
+            *self = Self::default();
+        }
     }
 }
 
@@ -80,6 +132,47 @@ impl App {
     /// timer for a network lookup while visibly playing off metered/Battery Saver.
     pub(in crate::app) fn refresh_motion(self: &Rc<Self>) {
         self.refresh_motion_inner(None);
+    }
+
+    /// Fetches the next song's clip once that song has settled as next. Runs each tick while playing.
+    pub(in crate::app) fn fetch_next_motion(self: &Rc<Self>) {
+        let ui = self.ui();
+        let next = {
+            let state = self.state.borrow();
+            let mut ahead = self.motion_ahead.borrow_mut();
+            if !ui.get_full_player()
+                || !state.settings.animated_art
+                || (ahead.fetching() && self.skips_prefetch())
+            {
+                ahead.stop();
+                return;
+            }
+            let playing = state.queue.current().map_or("", |t| t.id.as_str());
+            let next = (state.queue.peek_next()).filter(|_| state.sleep != Some(Sleep::EndOfSong));
+            if !ahead.due(playing, next.map_or("", |t| t.id.as_str()), Instant::now()) {
+                return;
+            }
+            next.cloned()
+        };
+        let Some(next) = next else { return };
+        // The playing song's own clip comes first.
+        if self.has_motion_fetch() || self.skips_prefetch() || self.motion_view_hidden(&ui) {
+            return;
+        }
+        self.motion_ahead.borrow_mut().asked = true;
+        if self.motion.cached_clip(&next).is_some() {
+            return;
+        }
+        let motion = self.motion.clone();
+        let fetch = self.spawn(async move { motion.clip(&next).await }, |app, found| {
+            // Spotify may have taken its sign-in back.
+            app.ui()
+                .set_spotify_signed_in(app.motion.spotify_signed_in());
+            if let Err(e) = found {
+                log::debug!("the next song's clip failed: {e}");
+            }
+        });
+        self.motion_ahead.borrow_mut().fetch = Some(fetch);
     }
 
     /// Like `refresh_motion`, reusing an already-probed disk clip (`Some(None)` = known miss).
@@ -423,5 +516,64 @@ mod tests {
         assert_eq!(playing.played, Duration::ZERO);
         assert!(!playing.pause_grace);
         assert!(playing.shown);
+    }
+
+    #[test]
+    fn fetches_ahead_only_a_song_that_stays_next() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut ahead = Ahead::default();
+        // Skipping on every 5 s never lets one settle.
+        for i in 0..5 {
+            assert!(!ahead.due(&format!("s{i}"), &format!("s{}", i + 1), at(i * 5)));
+        }
+        assert!(!ahead.due("s4", "s5", at(29)));
+        assert!(ahead.due("s4", "s5", at(30)));
+        // Not asked for, as while hidden, so due again a wait later.
+        assert!(!ahead.due("s4", "s5", at(31)));
+        assert!(ahead.due("s4", "s5", at(40)));
+        ahead.asked = true;
+        assert!(!ahead.due("s4", "s5", at(90)));
+        // The end of the queue, and one song on repeat, have none to fetch.
+        for next in ["", "s4"] {
+            assert!(!ahead.due("s4", next, at(100)));
+            assert!(!ahead.due("s4", next, at(200)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_ahead_outlives_its_song_starting_but_not_a_queue_change() {
+        let now = Instant::now();
+        let fetching = || {
+            let task = tokio::spawn(std::future::pending::<()>());
+            let ahead = Ahead {
+                id: "b".to_owned(),
+                since: Some(now),
+                asked: true,
+                fetch: Some(task.abort_handle()),
+            };
+            (task, ahead)
+        };
+        let (task, mut ahead) = fetching();
+        ahead.due("b", "c", now);
+        assert!(ahead.fetch.is_none());
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "b plays and joins it");
+        task.abort();
+
+        let (task, mut ahead) = fetching();
+        ahead.due("a", "c", now);
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        // Stopped half-way, it is asked for again; finished, it isn't.
+        let (task, mut ahead) = fetching();
+        ahead.stop();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!ahead.asked);
+        let (task, mut ahead) = fetching();
+        task.abort();
+        let _ = task.await;
+        ahead.stop();
+        assert!(ahead.asked);
     }
 }

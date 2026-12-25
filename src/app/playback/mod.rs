@@ -1887,6 +1887,9 @@ impl App {
                 self.check_jam_stall(position);
             }
         }
+        if self.is_playing_now() && !self.is_playing_story_soundtrack() {
+            self.fetch_next_motion();
+        }
         let awaiting_lossless = !casting && self.watch_lossless();
         self.maybe_schedule_automix_save();
         if let Some(position) = tick_position {

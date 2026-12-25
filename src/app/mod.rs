@@ -246,6 +246,7 @@ pub struct App {
     motion_delay_timer: Timer,
     /// In-flight animated artwork lookup aborted on hide, skip, or stop.
     motion_fetch: Cell<Option<AbortHandle>>,
+    motion_ahead: RefCell<now_playing::motion::Ahead>,
     update: RefCell<Option<update::Update>>,
     /// The found update's verified installer, waiting for quit.
     update_staged: RefCell<Option<update::Staged>>,
@@ -614,6 +615,7 @@ impl App {
             motion_generation: Cell::new(0),
             motion_delay_timer: Timer::default(),
             motion_fetch: Cell::new(None),
+            motion_ahead: RefCell::default(),
             update: RefCell::new(None),
             update_staged: RefCell::new(None),
             update_download: RefCell::new(None),
