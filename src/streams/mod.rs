@@ -922,7 +922,7 @@ pub(crate) async fn resolve_with(
     itag: Option<u32>,
 ) -> Result<Result<ResolvedStream, FetchError>, FetchError> {
     let req = plain_player_request(client, video_id, visitor_data, response::PLAIN_FIELD_MASK);
-    let text = crate::http::text(req, "player request failed").await?;
+    let text = crate::http::text_asking_again(req, "player request failed").await?;
     Ok(match parse(&text, client.user_agent, max_kbps, itag) {
         Ok(stream) if !is_stream_url(&stream.url) => Err("unexpected stream host".into()),
         Ok(stream) => Ok(ResolvedStream {

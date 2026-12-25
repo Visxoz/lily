@@ -36,6 +36,9 @@ const PING_AFTER: Duration = Duration::from_secs(4);
 // Outlasts Windows' resend 9.3s in, which saves a request from a brief Wi-Fi drop,
 // yet both waits together stay short of a request's own 15s.
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
+// Silence this long may be a connection that died unseen. Connecting afresh and being answered
+// takes about 2s with a 400ms round trip, so slow links aren't asked twice.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(3);
 // Idle pooled media sockets only need probing now and then.
 const TCP_KEEP_ALIVE_EVERY: Duration = Duration::from_secs(60);
 
@@ -320,14 +323,25 @@ fn keep_alive(ping_after: Duration, ping_timeout: Duration) -> reqwest::ClientBu
         .http2_keep_alive_timeout(ping_timeout)
 }
 
+fn youtube_builder() -> reqwest::ClientBuilder {
+    proxied(keep_alive(PING_AFTER, PING_TIMEOUT))
+        .timeout(Duration::from_secs(15))
+        // The sign-in check's page sends ~20 KB of headers; hyper allows 16.
+        .http2_max_header_list_size(64 * 1024)
+        .redirect(redirects(ALLOWED_DOMAINS))
+}
+
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| youtube_builder().build().expect("HTTP client builds"))
+}
+
+/// `client`, but opening a connection for each request.
+fn unpooled_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        proxied(keep_alive(PING_AFTER, PING_TIMEOUT))
-            .timeout(Duration::from_secs(15))
-            // The sign-in check's page sends ~20 KB of headers; hyper allows 16.
-            .http2_max_header_list_size(64 * 1024)
-            .redirect(redirects(ALLOWED_DOMAINS))
+        youtube_builder()
+            .pool_max_idle_per_host(0)
             .build()
             .expect("HTTP client builds")
     })
@@ -1224,13 +1238,61 @@ fn is_offline(error: &reqwest::Error) -> bool {
 /// Sends `request` and reads its answer as text, failing on an error status.
 /// Errors start with `what` and leave out the URL, as premium.log keeps none.
 pub async fn text(request: reqwest::RequestBuilder, what: &str) -> Result<String, FetchError> {
+    answer_text(request.send().await, what).await
+}
+
+/// `text`, for a request that may safely arrive twice: after `ASK_AGAIN_AFTER` of silence it
+/// is sent once more over a new connection, and the first answer counts, a refusal too.
+pub async fn text_asking_again(
+    request: reqwest::RequestBuilder,
+    what: &str,
+) -> Result<String, FetchError> {
+    let answer = ask_again(request, unpooled_client, ASK_AGAIN_AFTER).await;
+    answer_text(answer, what).await
+}
+
+async fn ask_again<'c>(
+    request: reqwest::RequestBuilder,
+    unpooled: impl FnOnce() -> &'c reqwest::Client,
+    after: Duration,
+) -> reqwest::Result<reqwest::Response> {
+    let (client, request) = request.build_split();
+    let request = request?;
+    let again = request.try_clone();
+    let mut first = client.execute(request);
+    if let Ok(answer) = tokio::time::timeout(after, &mut first).await {
+        return answer;
+    }
+    let Some(again) = again else {
+        return first.await;
+    };
+    let mut second = unpooled().execute(again);
+    tokio::select! {
+        answer = &mut first => match answer {
+            Ok(answer) => Ok(answer),
+            Err(_) => second.await,
+        },
+        answer = &mut second => match answer {
+            Ok(answer) => {
+                // Left waiting, as only an open request has its connection pinged and,
+                // if dead, dropped for the requests after it.
+                tokio::spawn(first);
+                Ok(answer)
+            }
+            Err(_) => first.await,
+        },
+    }
+}
+
+async fn answer_text(
+    answer: reqwest::Result<reqwest::Response>,
+    what: &str,
+) -> Result<String, FetchError> {
     let fail = |error: FetchError| FetchError {
         message: format!("{what}: {error}"),
         ..error
     };
-    let response = request
-        .send()
-        .await
+    let response = answer
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| fail(e.into()))?;
     // Roomy for the ~3 MB player JS.
@@ -1730,7 +1792,7 @@ pub fn upload_client() -> reqwest::Client {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
     use super::*;
 
@@ -2429,12 +2491,14 @@ mod tests {
         String::from_utf8(buf).unwrap()
     }
 
-    /// Answers every HTTP/2 request with a 204, counting pings, and goes silent
-    /// on the connections numbered below `dead`.
+    /// Answers every HTTP/2 request with a 204, or a 400 if it `refuses`, counting pings,
+    /// and goes silent on the connections numbered below `dead`.
     #[derive(Default)]
     struct H2Server {
         dead: AtomicUsize,
         opened: AtomicUsize,
+        asked: AtomicUsize,
+        refuses: AtomicBool,
         pings: AtomicUsize,
     }
 
@@ -2470,13 +2534,20 @@ mod tests {
                 let mut payload =
                     vec![0; u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize];
                 socket.read_exact(&mut payload)?;
+                self.asked
+                    .fetch_add(usize::from(head[3] == HEADERS), SeqCst);
                 if n < self.dead.load(SeqCst) {
                     continue;
                 }
                 match (head[3], head[4] & ACK) {
                     (HEADERS, _) => {
-                        // Ends both the headers and the stream; 0x89 is `:status: 204`.
-                        let mut answer = [0, 0, 1, HEADERS, 5, 0, 0, 0, 0, 0x89];
+                        // Ends both the headers and the stream; 0x89 is `:status: 204`, 0x8c 400.
+                        let status = if self.refuses.load(SeqCst) {
+                            0x8c
+                        } else {
+                            0x89
+                        };
+                        let mut answer = [0, 0, 1, HEADERS, 5, 0, 0, 0, 0, status];
                         answer[5..9].copy_from_slice(&head[5..]);
                         socket.write_all(&answer)?;
                     }
@@ -2520,6 +2591,45 @@ mod tests {
         );
         assert_eq!(ask().await.unwrap().status(), 204);
         assert_eq!(server.opened.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn asks_again_past_a_dead_connection_and_never_past_an_answer() {
+        let (server, addr) = H2Server::start();
+        let build = |pool| {
+            keep_alive(Duration::from_millis(100), Duration::from_secs(2))
+                .http2_prior_knowledge()
+                .no_proxy()
+                .timeout(Duration::from_secs(20))
+                .pool_max_idle_per_host(pool)
+                .build()
+                .unwrap()
+        };
+        let (client, unpooled) = (build(2), build(0));
+        let post = || client.post(format!("http://{addr}/")).body("{}");
+        let ask = |after| ask_again(post(), || &unpooled, after);
+        let slow = Duration::from_secs(10);
+        assert_eq!(ask(slow).await.unwrap().status(), 204);
+        server.refuses.store(true, SeqCst);
+        assert_eq!(ask(slow).await.unwrap().status(), 400, "an answer too");
+        server.refuses.store(false, SeqCst);
+        assert_eq!(server.asked.load(SeqCst), 2, "each asked once");
+
+        server.dead.store(1, SeqCst);
+        let after = Duration::from_millis(300);
+        assert_eq!(ask(after).await.unwrap().status(), 204);
+        assert_eq!(server.asked.load(SeqCst), 4);
+        assert_eq!(server.opened.load(SeqCst), 2);
+        // The one that came to the rescue may have died since, so it's never used again.
+        server.dead.store(2, SeqCst);
+        assert_eq!(ask(after).await.unwrap().status(), 204);
+        assert_eq!(server.asked.load(SeqCst), 6);
+        assert_eq!(server.opened.load(SeqCst), 3);
+        // The dead connection is found out meanwhile, so the next request isn't lost to it.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(ask(slow).await.unwrap().status(), 204);
+        assert_eq!(server.asked.load(SeqCst), 7);
+        assert_eq!(server.opened.load(SeqCst), 4);
     }
 
     #[test]
