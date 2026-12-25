@@ -1459,9 +1459,13 @@ impl App {
 
     /// Frees the local library until it is next needed, unless it is in use.
     pub(in crate::app) fn drop_local_library(&self) {
-        if let Ok(_idle) = SCANNING.try_lock()
-            && let Ok(mut library) = self.local.try_write()
-        {
+        let _idle = match SCANNING.try_lock() {
+            Ok(idle) => idle,
+            // A scan that panicked is over all the same.
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if let Ok(mut library) = self.local.try_write() {
             *library = None;
         }
     }

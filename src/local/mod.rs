@@ -627,6 +627,12 @@ impl Library {
             }
         }
 
+        // One lost partway through is away too, or its files not reached would be forgotten.
+        let lost = |root: &&PathBuf| !away.contains(*root) && std::fs::read_dir(root).is_err();
+        let lost: Vec<_> = roots.iter().filter(lost).cloned().collect();
+        away.extend(lost);
+        online.retain(|id| !away.iter().any(|dir| Path::new(id).starts_with(dir)));
+
         Found {
             surviving,
             scanned: roots.into_iter().collect(),
