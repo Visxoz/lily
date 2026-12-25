@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 
 use slint::ComponentHandle;
 
@@ -9,9 +9,9 @@ use super::{
 use crate::{
     AboutTextState, Api as ApiGlobal, AppWindow, CastState, CommandPalette, ConfirmDedupState,
     CreditsDialogState, FolderDialogState, HistoryImport, JamView, LocalMatchState, LocalePicker,
-    LosslessState, LyricShare, LyricsExtras, LyricsSearchState, PageFind, PageSelection,
-    PlaylistImport, PlaylistPickerExtras, ReplayExtras, ReplayRange, ReplayStory, SelfTest,
-    SettingsExtras, StatsDialogState, UploadBanner, VersionsDialogState, WhatsNew,
+    LosslessState, LyricShare, LyricsClock, LyricsExtras, LyricsSearchState, PageFind,
+    PageSelection, PlaylistImport, PlaylistPickerExtras, ReplayExtras, ReplayRange, ReplayStory,
+    SelfTest, SettingsExtras, StatsDialogState, UploadBanner, VersionsDialogState, WhatsNew,
     api::{Rating, ReplayPeriod, Route, Track, UploadList},
     audio::eq,
     audio_cache::AudioCache,
@@ -311,6 +311,9 @@ impl App {
         on!(extras.on_open_search, |app| app.open_lyrics_search());
         on!(extras.on_set_offset, |app, tenths| app
             .set_lyrics_offset(tenths));
+        let began = Instant::now();
+        ui.global::<LyricsClock>()
+            .on_now(move || began.elapsed().as_millis() as i64);
         let share = ui.global::<LyricShare>();
         on!(share.on_toggle_picking, |app| app.toggle_lyric_picking());
         on!(share.on_cancel_picking, |app| app.cancel_lyric_picking());

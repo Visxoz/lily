@@ -216,6 +216,8 @@ export global LyricsClock {
     in property <float> at;
     in property <float> rate;
     in property <float> until;
+    /// Steady time from Rust, as `animation-tick()` asks for one more frame each read.
+    callback now() -> duration;
 }
 
 /// The lyrics, line by line. Synced lyrics light up the line being sung,
@@ -282,15 +284,15 @@ export component Lyrics inherits Rectangle {
     // `changed` misses the values the panel opens with. Both move together,
     // so a new clock never shows time from the old one.
     init => {
-        root.clock-set = animation-tick();
+        root.clock-set = LyricsClock.now();
         root.clock-now = root.clock-set;
     }
     changed clock-at => {
-        root.clock-set = animation-tick();
+        root.clock-set = LyricsClock.now();
         root.clock-now = root.clock-set;
     }
     changed clock-rate => {
-        root.clock-set = animation-tick();
+        root.clock-set = LyricsClock.now();
         root.clock-now = root.clock-set;
     }
     // winit waits on a high-resolution timer, so this fires on time; each
@@ -300,7 +302,7 @@ export component Lyrics inherits Rectangle {
         interval: root.lines[root.current].interlude-end > 0 ? 50ms : 15ms;
         running: root.filling;
         triggered => {
-            root.clock-now = animation-tick();
+            root.clock-now = LyricsClock.now();
         }
     }
     property <float> time: root.filling
