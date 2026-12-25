@@ -16,10 +16,13 @@ use symphonia::core::{
         },
     },
     errors::Error as SymphoniaError,
-    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
+    formats::{
+        FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint,
+        well_known::FORMAT_ID_ISOMP4,
+    },
     io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered},
     meta::{MetadataOptions, RawValue},
-    units::Time,
+    units::{Time, Timestamp},
 };
 
 /// Decoded and dropped ahead of an Opus seek's target, as a fresh decoder
@@ -44,7 +47,11 @@ enum Codec {
 }
 
 pub struct Decoder {
-    format: Box<dyn FormatReader>,
+    /// None if it was lost to a failed read while reopening it.
+    format: Option<Box<dyn FormatReader>>,
+    /// Where the demuxer is, by its own count, and whether that's the end.
+    at: Timestamp,
+    ended: bool,
     codec: Codec,
     track_id: u32,
     pub rate: u32,
@@ -64,16 +71,7 @@ impl Decoder {
         let mut mss = MediaSourceStream::new(Box::new(reader), Default::default());
         let mime = mime.split(';').next().unwrap_or(mime).trim();
         let edit = probe_edit(&mut mss, mime).map_err(|e| format!("unreadable stream: {e}"))?;
-        let mut hint = Hint::new();
-        hint.mime_type(mime);
-        let mut format = symphonia::default::get_probe()
-            .probe(
-                &hint,
-                mss,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
-            .map_err(|e| format!("unsupported stream: {e}"))?;
+        let mut format = probe(mss, mime)?;
 
         let track = format
             .default_track(TrackType::Audio)
@@ -138,7 +136,9 @@ impl Decoder {
         };
 
         Ok(Self {
-            format,
+            format: Some(format),
+            at: Timestamp::new(0),
+            ended: false,
             codec,
             track_id,
             rate,
@@ -161,19 +161,27 @@ impl Decoder {
             None => &mut *out,
         };
         let result = loop {
-            let mut packet = match self.format.next_packet() {
+            if self.ended {
+                break Decoded::EndOfStream;
+            }
+            let mut packet = match demuxer(&mut self.format)?.next_packet() {
                 Ok(Some(packet)) => packet,
-                Ok(None) => break Decoded::EndOfStream,
+                Ok(None) => {
+                    self.ended = true;
+                    continue;
+                }
                 Err(SymphoniaError::IoError(e))
                     if e.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    break Decoded::EndOfStream;
+                    self.ended = true;
+                    continue;
                 }
                 Err(e) => return Err(format!("demux failed: {e}")),
             };
             if packet.track_id != self.track_id {
                 continue;
             }
+            self.at = packet.pts.saturating_add(packet.dur);
             match &mut self.codec {
                 Codec::Pcm(pcm) => pcm.append(&packet.data, dst),
                 Codec::Symphonia { decoder, keep } => match decoder.decode(&packet) {
@@ -216,6 +224,44 @@ impl Decoder {
         Ok(result)
     }
 
+    /// Seeks the demuxer, leaving it where it was if that fails. Symphonia's MP4 one reads
+    /// nothing more after the file's end or a failed seek, so it's opened again then.
+    fn seek_demuxer(&mut self, to: SeekTo) -> Result<Timestamp, String> {
+        let format = demuxer(&mut self.format)?;
+        let mp4 = format.format_info().format == FORMAT_ID_ISOMP4;
+        if self.ended && mp4 {
+            self.reopen()?;
+        }
+        let e = match seek_to(&mut **demuxer(&mut self.format)?, to) {
+            Ok(reached) => {
+                (self.at, self.ended) = (reached, false);
+                return Ok(reached);
+            }
+            Err(e) => e,
+        };
+        if mp4 && !self.ended && self.reopen().is_ok() {
+            let back = SeekTo::Timestamp {
+                ts: self.at,
+                track_id: self.track_id,
+            };
+            match seek_to(&mut **demuxer(&mut self.format)?, back) {
+                Ok(_) => {}
+                // The last packet had been read, so there's nothing there to go back to.
+                Err(SymphoniaError::SeekError(_)) => self.ended = true,
+                Err(_) => self.format = None,
+            }
+        }
+        Err(format!("seek failed: {e}"))
+    }
+
+    fn reopen(&mut self) -> Result<(), String> {
+        let format = self.format.take().ok_or(LOST)?;
+        let mut stream = format.into_inner();
+        stream.rewind().map_err(|e| format!("seek failed: {e}"))?;
+        self.format = Some(probe(stream, "audio/mp4")?);
+        Ok(())
+    }
+
     /// Seeks to `secs` and returns the position actually reached.
     pub fn seek(&mut self, secs: f64) -> Result<f64, String> {
         let secs = secs.max(0.0);
@@ -232,23 +278,12 @@ impl Decoder {
             _ => secs + lead,
         };
         let time = Time::try_from_secs_f64(target).ok_or("invalid seek time")?;
-        let seeked = self
-            .format
-            .seek(
-                SeekMode::Coarse,
-                SeekTo::Time {
-                    time,
-                    track_id: Some(self.track_id),
-                },
-            )
-            .map_err(|e| format!("seek failed: {e}"))?;
-        let reached = self
-            .format
-            .tracks()
-            .iter()
+        let track_id = Some(self.track_id);
+        let reached = self.seek_demuxer(SeekTo::Time { time, track_id })?;
+        let reached = (demuxer(&mut self.format)?.tracks().iter())
             .find(|t| t.id == self.track_id)
             .and_then(|t| t.time_base)
-            .and_then(|tb| tb.calc_time(seeked.actual_ts))
+            .and_then(|tb| tb.calc_time(reached))
             .map_or(target, |t| t.as_secs_f64());
         if let Some(stretch) = &mut self.stretch {
             stretch.reset();
@@ -270,6 +305,32 @@ impl Decoder {
             }
         }
     }
+}
+
+const LOST: &str = "demux failed: the stream could not be read again";
+
+fn demuxer(
+    format: &mut Option<Box<dyn FormatReader>>,
+) -> Result<&mut Box<dyn FormatReader>, &'static str> {
+    format.as_mut().ok_or(LOST)
+}
+
+fn probe(stream: MediaSourceStream<'static>, mime: &str) -> Result<Box<dyn FormatReader>, String> {
+    let mut hint = Hint::new();
+    hint.mime_type(mime);
+    symphonia::default::get_probe()
+        .probe(
+            &hint,
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|e| format!("unsupported stream: {e}"))
+}
+
+fn seek_to(format: &mut dyn FormatReader, to: SeekTo) -> Result<Timestamp, SymphoniaError> {
+    let seeked = format.seek(SeekMode::Coarse, to)?;
+    Ok(seeked.actual_ts)
 }
 
 fn opus_pre_skip(head: &[u8]) -> Option<usize> {
@@ -520,7 +581,7 @@ fn kept(pts: i64, frames: usize, start: u64, end: u64) -> (usize, usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::mp4::mp4_box;
     use std::io::SeekFrom;
@@ -690,6 +751,185 @@ mod tests {
         assert_eq!(edit(Some(9_000)).span(Some(10_000)), Some((2_112, 10_000)));
         assert_eq!(edit(None).span(None), Some((2_112, u64::MAX)));
         assert_eq!(edit(None).span(Some(2_112)), None);
+    }
+
+    pub(in crate::audio) const FRAGMENTS: usize = 24;
+    pub(in crate::audio) const FRAMES: u32 = 43;
+
+    pub(in crate::audio) fn full(kind: &[u8; 4], flags: u32, words: &[u32]) -> Vec<u8> {
+        let words = std::iter::once(&flags).chain(words);
+        mp4_box(
+            kind,
+            &words.flat_map(|w| w.to_be_bytes()).collect::<Vec<_>>(),
+        )
+    }
+
+    /// An AAC-LC frame of one quiet tone, as loud as its number, so no two sound alike.
+    fn frame(n: u32) -> [u8; 6] {
+        let gain = 100 + n * 7 % 97;
+        let bits = format!("0000000{gain:08b}00000000010000100001000010000111");
+        let bits = u64::from_str_radix(&bits, 2).unwrap() << 1;
+        bits.to_be_bytes()[2..].try_into().unwrap()
+    }
+
+    /// 1,000 frames of priming, and as many cut from the end.
+    fn moov(tables: [Vec<u8>; 4], fragmented: bool) -> Vec<u8> {
+        let total = FRAGMENTS as u32 * FRAMES * 1_024;
+        let esds = [
+            0, 0, 0, 0, 3, 25, 0, 1, 0, 4, 17, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2,
+            0x12, 0x08, 6, 1, 2,
+        ];
+        let mut mp4a = vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 16];
+        mp4a.extend([0, 0, 0, 0, 0xAC, 0x44, 0, 0]);
+        mp4a.extend(mp4_box(b"esds", &esds));
+        let stsd = [&[0, 0, 0, 0, 0, 0, 0, 1][..], &mp4_box(b"mp4a", &mp4a)].concat();
+        let stbl = [mp4_box(b"stsd", &stsd), tables.concat()].concat();
+        let mdia = [
+            full(b"mdhd", 0, &[0, 0, 44_100, total, 0]),
+            full(b"hdlr", 0, &[0, u32::from_be_bytes(*b"soun"), 0, 0, 0, 0]),
+            mp4_box(b"minf", &mp4_box(b"stbl", &stbl)),
+        ]
+        .concat();
+        let trak = [
+            full(b"tkhd", 0, &[[0, 0, 1].as_slice(), &[0; 17]].concat()),
+            mp4_box(
+                b"edts",
+                &full(b"elst", 0, &[1, total - 2_000, 1_000, 1 << 16]),
+            ),
+            mp4_box(b"mdia", &mdia),
+        ]
+        .concat();
+        let moov = [
+            full(b"mvhd", 0, &[[0, 0, 44_100].as_slice(), &[0; 21]].concat()),
+            mp4_box(b"trak", &trak),
+            mp4_box(b"mvex", &full(b"trex", 0, &[1, 1, 0, 0, 0])),
+        ];
+        mp4_box(b"moov", &moov[..2 + usize::from(fragmented)].concat())
+    }
+
+    /// A fragmented AAC file with what `index` makes of its fragments before the first.
+    /// With `placed`, fragments say where their data is from the file's start.
+    pub(in crate::audio) fn fragmented(
+        pad: usize,
+        placed: bool,
+        index: impl Fn(&[(u32, u32)]) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let tables = [b"stts", b"stsc", b"stco", b"stsz"];
+        let tables = tables.map(|kind| full(kind, 0, if kind == b"stsz" { &[0, 0] } else { &[0] }));
+        let fragment = |n: u32, at: u64| {
+            let moof = |data: u32| {
+                let base = [0, at as u32];
+                let tfhd: &[u32] = if placed { &base } else { &[] };
+                let flags = if placed { 0x2b } else { 0x2_002a };
+                let traf = [
+                    full(b"tfhd", flags, &[&[1], tfhd, &[1, 1_024, 0]].concat()),
+                    full(b"tfdt", 1 << 24, &[0, n * FRAMES * 1_024]),
+                    full(
+                        b"trun",
+                        0x201,
+                        &[&[FRAMES, data][..], &[6; FRAMES as usize]].concat(),
+                    ),
+                ];
+                let mfhd = full(b"mfhd", 0, &[n + 1]);
+                mp4_box(b"moof", &[mfhd, mp4_box(b"traf", &traf.concat())].concat())
+            };
+            let mut data: Vec<u8> = (0..FRAMES).flat_map(|i| frame(n * FRAMES + i)).collect();
+            data.resize(data.len() + pad, 0);
+            let len = moof(0).len() as u32;
+            [moof(len + 8), mp4_box(b"mdat", &data)].concat()
+        };
+        let size = fragment(0, 0).len() as u32;
+        let mut out = [
+            mp4_box(b"ftyp", b"iso6\0\0\0\0"),
+            moov(tables, true),
+            index(&[(size, FRAMES * 1_024); FRAGMENTS]),
+        ]
+        .concat();
+        for n in 0..FRAGMENTS as u32 {
+            let at = out.len() as u64;
+            out.extend(fragment(n, at));
+        }
+        out
+    }
+
+    /// The same sound as `fragmented` in an ordinary file.
+    fn plain() -> Vec<u8> {
+        let count = FRAGMENTS as u32 * FRAMES;
+        let start = |at: u32| {
+            let tables = [
+                full(b"stts", 0, &[1, count, 1_024]),
+                full(b"stsc", 0, &[1, 1, count, 1]),
+                full(b"stco", 0, &[1, at]),
+                full(b"stsz", 0, &[6, count]),
+            ];
+            [mp4_box(b"ftyp", b"M4A \0\0\0\0"), moov(tables, false)].concat()
+        };
+        let data: Vec<u8> = (0..count).flat_map(frame).collect();
+        let at = start(0).len() as u32 + 8;
+        [start(at), mp4_box(b"mdat", &data)].concat()
+    }
+
+    /// What the next `packets` sound like, or all up to the end.
+    pub(in crate::audio) fn hear(decoder: &mut Decoder, packets: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        for _ in 0..packets {
+            if let Decoded::EndOfStream = decoder.decode_next(&mut out).unwrap() {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_plain_m4a_plays_again_from_its_end() {
+        plays_again_from_its_end(&plain());
+    }
+
+    #[test]
+    fn a_fragmented_m4a_plays_again_from_its_end() {
+        plays_again_from_its_end(&fragmented(0, false, |_| Vec::new()));
+    }
+
+    fn plays_again_from_its_end(bytes: &[u8]) {
+        let open = || Decoder::open(std::io::Cursor::new(bytes.to_vec()), "audio/mp4").unwrap();
+        let mut decoder = open();
+        assert!(hear(&mut decoder, usize::MAX).len() > 20 * 44_100);
+        for secs in [23.9, 9.0, 0.0] {
+            let mut fresh = open();
+            assert_eq!(decoder.seek(secs), fresh.seek(secs));
+            let (again, right) = (hear(&mut decoder, usize::MAX), hear(&mut fresh, usize::MAX));
+            assert!(!right.is_empty() && again == right, "from {secs}");
+            assert!(hear(&mut decoder, 1).is_empty(), "stays at the end");
+        }
+    }
+
+    #[test]
+    fn a_plain_m4a_plays_on_after_a_seek_past_its_end() {
+        plays_on_after_a_seek_past_its_end(&plain());
+    }
+
+    #[test]
+    fn a_fragmented_m4a_plays_on_after_a_seek_past_its_end() {
+        plays_on_after_a_seek_past_its_end(&fragmented(0, false, |_| Vec::new()));
+    }
+
+    fn plays_on_after_a_seek_past_its_end(bytes: &[u8]) {
+        let open = || Decoder::open(std::io::Cursor::new(bytes.to_vec()), "audio/mp4").unwrap();
+        let whole = hear(&mut open(), usize::MAX);
+        // At the start, midway, with the last packet read, and at the end.
+        let packets = FRAGMENTS * FRAMES as usize;
+        for before in [0, 500, packets, usize::MAX] {
+            let mut decoder = open();
+            let mut heard = hear(&mut decoder, before);
+            for _ in 0..2 {
+                assert!(decoder.seek(1_000.0).is_err());
+            }
+            heard.extend(hear(&mut decoder, usize::MAX));
+            assert!(heard == whole, "after {before} packets");
+            // Nor does it stop a later seek.
+            decoder.seek(3.0).unwrap();
+            assert!(!hear(&mut decoder, 5).is_empty());
+        }
     }
 
     #[test]
