@@ -2654,10 +2654,17 @@ impl App {
         // and seeks by it; once real rows are measured, the same seek lands.
         if let Some(scroll) = restore.filter(|&s| !in_place && s != 0.0) {
             let weak = Rc::downgrade(self);
+            let (rows, on) = (self.rows(), route.clone());
             slint::Timer::single_shot(RESEEK_AFTER, move || {
+                // Shown again in place meanwhile, it still has to land.
                 if let Some(app) = weak.upgrade()
-                    && app.state.borrow().page_generation == generation
+                    && Rc::ptr_eq(&app.rows(), &rows)
+                    && app.state.borrow().route == on
                 {
+                    // One still sorting took its scroll before this landed.
+                    if let Some(restore) = &mut app.state.borrow_mut().restore_scroll {
+                        *restore = scroll;
+                    }
                     app.ui().set_page_scroll(scroll);
                 }
             });

@@ -28,7 +28,7 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::{
-        Arc, Mutex, PoisonError, TryLockError,
+        Arc, Mutex, PoisonError, RwLock, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -294,13 +294,15 @@ pub struct App {
     explore_artists_queued: Cell<bool>,
     /// The signed-in Home, asked for as the app starts, for the first visit.
     home_ahead: RefCell<Option<HomeAhead>>,
-    /// The local files as last read, loaded with the first scan.
-    local: Arc<Mutex<Option<local::Library>>>,
+    /// The local files as last read, loaded when first needed.
+    local: Arc<RwLock<Option<local::Library>>>,
     watcher: RefCell<Option<local::Watcher>>,
     /// Set while a check after files changed runs, to whether they changed again since.
     local_check: Cell<Option<bool>>,
-    /// The local library's revision Local files last showed.
-    local_shown: Cell<u64>,
+    /// The same for the check that the queue's local files are still there.
+    gone_check: Cell<Option<bool>>,
+    /// The local library's revision Local files shows, once it is sure of it.
+    local_shown: Cell<Option<u64>>,
     /// The FLAC and M4A files songs play from, with the library revision they were
     /// read from; `None` while `own_flacs` is off.
     own_flacs: RefCell<Option<(u64, Arc<local::Matches>)>>,
@@ -643,7 +645,8 @@ impl App {
             local: Arc::default(),
             watcher: RefCell::new(None),
             local_check: Cell::new(None),
-            local_shown: Cell::new(0),
+            gone_check: Cell::new(None),
+            local_shown: Cell::default(),
             own_flacs: RefCell::default(),
             own_flacs_generation: Cell::new(0),
             own_flacs_failed: RefCell::default(),

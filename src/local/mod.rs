@@ -480,15 +480,28 @@ pub struct Library {
     version: u32,
     #[serde(with = "compact_files")]
     files: HashMap<PathBuf, (Duration, Option<Song>)>,
+    /// The folders `files` covers, those inside another left out.
+    #[serde(default)]
+    scanned: HashSet<PathBuf>,
     /// The online-only files the last scan listed, which `files` leaves out.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     online: HashSet<String>,
     /// The folders the last scan couldn't list, whose files it left out.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     away: HashSet<PathBuf>,
     /// Counts the scans that found a change, so a list shown can tell it's old.
     #[serde(skip)]
     revision: u64,
+}
+
+/// What a look through the folders found, for `Library::apply`.
+pub struct Found {
+    /// The files read before and not changed since.
+    surviving: HashSet<PathBuf>,
+    scanned: HashSet<PathBuf>,
+    read: Vec<(PathBuf, (Duration, Option<Song>))>,
+    online: HashSet<String>,
+    away: HashSet<PathBuf>,
 }
 
 impl Library {
@@ -511,6 +524,8 @@ impl Library {
         }
         if self.version < VERSION {
             self.files.retain(|path, _| !tags::is_m4a(path));
+            // Part of the music is out until it is scanned again.
+            self.scanned.clear();
             self.version = VERSION;
         }
         self
@@ -526,15 +541,14 @@ impl Library {
         self.revision
     }
 
-    /// The tracks in `folders` and below, by album artist, album, disc and
-    /// track number, and whether any file was new, changed or gone. Blocking.
-    pub fn scan(&mut self, folders: &[PathBuf]) -> (Vec<Track>, bool) {
+    /// The files in `folders` and below, reading those new or changed, for
+    /// `apply`. Blocking.
+    pub fn look(&self, folders: &[PathBuf]) -> Found {
         let mut surviving = HashSet::with_capacity(self.files.len());
         let mut to_read = Vec::new();
         let mut away = HashSet::new();
         // Listed by name and not kept, so they're read once downloaded.
-        let mut online = Vec::new();
-        let mut changed = false;
+        let mut online = HashSet::new();
         let roots = roots(folders);
         let mut dirs = roots.clone();
         while let Some(dir) = dirs.pop() {
@@ -544,7 +558,7 @@ impl Library {
                     log::debug!("could not list a music folder: {e}");
                     // An unplugged drive or a sleeping share keeps what was
                     // read of it, so it isn't all read again once it's back.
-                    if roots.contains(&dir) && self.files.keys().any(|p| p.starts_with(&dir)) {
+                    if roots.contains(&dir) {
                         away.insert(dir);
                     }
                     continue;
@@ -576,9 +590,9 @@ impl Library {
                 };
                 let path = entry.path();
                 // Paths that aren't Unicode can't be a track's ID.
-                if path.to_str().is_none() {
+                let Some(id) = path.to_str() else {
                     continue;
-                }
+                };
                 let Ok(modified) = metadata.modified() else {
                     continue;
                 };
@@ -592,51 +606,95 @@ impl Library {
                     continue;
                 }
                 if metadata.file_attributes() & ONLINE_ONLY != 0 {
-                    online.extend(song(&path, Tags::default(), false, false, None));
+                    online.insert(id.to_owned());
                     continue;
                 }
                 to_read.push((path, modified));
             }
         }
 
-        // Update `self.files` in-place: drop gone/replaced entries, then insert newly read ones.
-        let before_len = self.files.len();
-        self.files.retain(|path, _| {
-            surviving.contains(path) || away.iter().any(|dir| path.starts_with(dir))
-        });
-        changed |= self.files.len() != before_len;
         let at_once = roots
             .iter()
             .all(|root| !to_read.iter().any(|(p, _)| p.starts_with(root)) || seekless(root));
         let readers = if at_once { readers() } else { 1 };
-        let read = in_parallel(readers, &to_read, |(path, _)| read_song(path));
-        for ((path, modified), song) in to_read.into_iter().zip(read) {
+        let songs = in_parallel(readers, &to_read, |(path, _)| read_song(path));
+        let mut read = Vec::with_capacity(to_read.len());
+        for ((path, modified), song) in to_read.into_iter().zip(songs) {
             match song {
-                Ok(song) => {
-                    changed = true;
-                    self.files.insert(path, (modified, song));
-                }
+                Ok(song) => read.push((path, (modified, song))),
                 // Not kept, so it's tried again next time.
                 Err(e) => log::debug!("could not read an audio file: {e}"),
             }
         }
 
-        let online_now: HashSet<String> = online.iter().map(|s| s.track.id.clone()).collect();
-        // Their songs aren't listed while they're away, nor kept in `files`.
-        changed |= online_now != self.online || away != self.away;
-        self.online = online_now;
-        self.away = away;
+        Found {
+            surviving,
+            scanned: roots.into_iter().collect(),
+            read,
+            online,
+            away,
+        }
+    }
+
+    /// Takes in what `look` found, and whether any file was new, changed or gone.
+    pub fn apply(&mut self, found: Found) -> bool {
+        // Update `self.files` in-place: drop gone/replaced entries, then insert newly read ones.
+        let before_len = self.files.len();
+        self.files.retain(|path, _| {
+            found.surviving.contains(path) || found.away.iter().any(|dir| path.starts_with(dir))
+        });
+        // Songs away aren't listed, nor are online-only ones kept in `files`.
+        let changed = self.files.len() != before_len
+            || !found.read.is_empty()
+            || found.scanned != self.scanned
+            || found.online != self.online
+            || found.away != self.away;
+        self.files.extend(found.read);
+        self.scanned = found.scanned;
+        self.online = found.online;
+        self.away = found.away;
         if changed {
             self.revision = NEXT_REVISION.fetch_add(1, Ordering::AcqRel) + 1;
         }
+        changed
+    }
+
+    /// The tracks last found, by album artist, album, disc and track number.
+    pub fn tracks(&self) -> Vec<Track> {
+        let online = self.online_songs();
         let songs = self.files.iter().filter_map(|(path, (_, s))| {
             if !self.away.is_empty() && self.away.iter().any(|dir| path.starts_with(dir)) {
                 return None;
             }
             s.as_ref()
         });
+        tracks(songs.chain(&online))
+    }
+
+    /// The online-only files, named by their paths alone.
+    fn online_songs(&self) -> Vec<Song> {
+        (self.online.iter())
+            .filter_map(|id| song(Path::new(id), Tags::default(), false, false, None))
+            .collect()
+    }
+
+    /// The tracks as last scanned in the `folders` that answer now, and the revision
+    /// if that is all of it. `None` with none, or a folder not yet scanned. Blocking.
+    pub fn known(&self, folders: &[PathBuf]) -> Option<(Vec<Track>, Option<u64>)> {
+        let roots = roots(folders);
+        if !(roots.iter()).all(|root| self.scanned.iter().any(|s| root.starts_with(s))) {
+            return None;
+        }
+        let (here, away): (HashSet<_>, HashSet<_>) =
+            (roots.into_iter()).partition(|root| std::fs::read_dir(root).is_ok());
+        let listed = |path: &Path| here.iter().any(|root| path.starts_with(root));
+        let mut online = self.online_songs();
+        online.retain(|s| listed(Path::new(&s.track.id)));
+        let songs = (self.files.iter())
+            .filter(|(path, _)| listed(path))
+            .filter_map(|(_, (_, s))| s.as_ref());
         let tracks = tracks(songs.chain(&online));
-        (tracks, changed)
+        (!tracks.is_empty()).then(|| (tracks, (away == self.away).then_some(self.revision)))
     }
 }
 
@@ -672,6 +730,14 @@ fn tracks<'a>(songs: impl Iterator<Item = &'a Song>) -> Vec<Track> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    impl Library {
+        fn scan(&mut self, folders: &[PathBuf]) -> (Vec<Track>, bool) {
+            let found = self.look(folders);
+            let changed = self.apply(found);
+            (self.tracks(), changed)
+        }
+    }
 
     /// A 16-bit WAV of interleaved `samples`.
     pub(crate) fn write_wav(path: &Path, samples: &[f32], rate: u32, channels: u16) {
@@ -904,6 +970,7 @@ pub(crate) mod tests {
         // Upgrading from v1 keeps already-scanned FLACs and only re-reads .m4a files.
         let v1 = Library {
             version: 1,
+            scanned: HashSet::from([PathBuf::from(r"C:\M")]),
             files: HashMap::from([file(r"C:\M\a.flac"), file(r"C:\M\c.M4A")]),
             ..Default::default()
         }
@@ -912,6 +979,7 @@ pub(crate) mod tests {
             v1.files.keys().collect::<Vec<_>>(),
             [Path::new(r"C:\M\a.flac")]
         );
+        assert!(v1.scanned.is_empty(), "not all of the folder's music");
         let again = Library {
             files: HashMap::from([file(r"C:\M\a.flac"), file(r"C:\M\c.m4a")]),
             ..library
@@ -1003,6 +1071,79 @@ pub(crate) mod tests {
         assert_eq!(library.scan(&folders), (Vec::new(), true));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(library.files.is_empty(), "a file gone is forgotten");
+    }
+
+    #[test]
+    fn known_songs_show_only_from_folders_that_answer() {
+        let dir = std::env::temp_dir().join(format!("lily-known-{}", std::process::id()));
+        let [a, b, c] = ["a", "b", "c"].map(|name| dir.join(name));
+        for folder in [&a, &b] {
+            std::fs::create_dir_all(folder).unwrap();
+            write_wav(&folder.join("song.wav"), &[0.0; 8_000], 8_000, 1);
+        }
+        let both = [a.clone(), b.clone()];
+        let mut library = Library::default().upgraded();
+        assert_eq!(library.known(&both), None, "nothing scanned yet");
+        let (all, _) = library.scan(&both);
+        assert_eq!(
+            library.known(&both),
+            Some((all.clone(), Some(library.revision())))
+        );
+
+        let only = |known: Option<(Vec<Track>, Option<u64>)>, folder: &Path| {
+            let (tracks, revision) = known.unwrap();
+            assert_eq!(tracks.len(), 1);
+            assert!(Path::new(&tracks[0].id).starts_with(folder));
+            revision
+        };
+        only(library.known(std::slice::from_ref(&a)), &a);
+
+        // Unplugged since the scan: left out, and shown again whatever the next scan finds.
+        let hidden = dir.join("hidden");
+        std::fs::rename(&b, &hidden).unwrap();
+        assert_eq!(only(library.known(&both), &a), None);
+        library.scan(&both);
+        assert_eq!(only(library.known(&both), &a), Some(library.revision()));
+        std::fs::rename(&hidden, &b).unwrap();
+        assert_eq!(library.known(&both), Some((all, None)), "back again");
+
+        std::fs::create_dir_all(&c).unwrap();
+        let added = [a, b, c];
+        assert_eq!(library.known(&added), None, "a folder just added");
+        let parent = std::slice::from_ref(&dir);
+        assert_eq!(library.known(parent), None, "or the one they are in");
+        library.scan(&added);
+        assert!(library.known(&added).is_some(), "one may hold nothing");
+        std::fs::remove_dir(&added[2]).unwrap();
+        library.scan(&added);
+        let json = dir.join("local.json");
+        crate::settings::save_json(&json, &library, "test local files");
+        let mut reloaded = Library::load_from(&json);
+        let (_, revision) = reloaded.known(&added).expect("nor answer");
+        assert_eq!(revision, Some(reloaded.revision()));
+        assert!(!reloaded.scan(&added).1, "nothing to save or show again");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(library.known(&added), None, "none answer");
+    }
+
+    #[test]
+    fn online_only_songs_are_known_by_name() {
+        let dir = std::env::temp_dir().join(format!("lily-online-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let library = Library {
+            scanned: HashSet::from([dir.clone()]),
+            online: HashSet::from([dir.join("Some Song.mp3").to_str().unwrap().to_owned()]),
+            ..Default::default()
+        };
+        let json = dir.join("local.json");
+        crate::settings::save_json(&json, &library, "test local files");
+        let known = library.known(std::slice::from_ref(&dir));
+        let reloaded = Library::load_from(&json);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(reloaded.online, library.online, "nor lost by a restart");
+        let (tracks, revision) = known.unwrap();
+        assert_eq!(tracks, library.tracks());
+        assert_eq!((tracks[0].title.as_str(), revision), ("Some Song", Some(0)));
     }
 
     #[test]

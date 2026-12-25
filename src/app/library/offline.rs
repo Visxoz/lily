@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, PoisonError, atomic::Ordering},
+    sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -47,14 +47,48 @@ const DOWNLOADS_SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 /// index or a `remove_all_downloads` empty write.
 static DOWNLOADS_SAVES: Saves = Saves::new();
 
-/// Reads the folders' music, saving what changed, with the library's revision. Blocking;
-/// call it under the library's lock so a waiting scan never lists a folder taken away.
-fn scan_library(library: &mut local::Library) -> (Vec<Track>, u64) {
-    let (tracks, changed) = library.scan(&local::folders());
-    if changed {
-        library.save();
+/// Held through a scan, so one runs at a time and one that waited never lists a folder
+/// taken away. The library itself stays readable, as a slow disk can take minutes.
+static SCANNING: Mutex<()> = Mutex::new(());
+
+/// Runs `read` on the local library, loaded first if need be. Blocking.
+fn with_library<R>(
+    library: &RwLock<Option<local::Library>>,
+    read: impl FnOnce(&local::Library) -> R,
+) -> R {
+    loop {
+        let held = library.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(library) = &*held {
+            return read(library);
+        }
+        drop(held);
+        // Never queued behind a scan: another may have loaded it and begun one.
+        let mut held = match library.try_write() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => continue,
+        };
+        held.get_or_insert_with(local::Library::load);
     }
-    (tracks, library.revision())
+}
+
+/// Reads the music in `folders`, saving what changed, then runs `read` on it. Blocking.
+fn scan_library<R>(
+    library: &RwLock<Option<local::Library>>,
+    folders: impl FnOnce() -> Vec<PathBuf>,
+    read: impl FnOnce(&local::Library) -> R,
+) -> R {
+    let _scanning = SCANNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = with_library(library, |library| library.look(&folders()));
+    let changed = (library.write().unwrap_or_else(PoisonError::into_inner))
+        .get_or_insert_with(local::Library::load)
+        .apply(found);
+    with_library(library, |library| {
+        if changed {
+            library.save();
+        }
+        read(library)
+    })
 }
 
 /// Downloads: lists downloaded whole, every song, those that failed, then cached songs heard
@@ -1374,29 +1408,62 @@ impl App {
         self.show_downloads();
     }
 
-    /// Lists the folders' music, reading only files new since the last time.
+    /// Lists the folders' music as last known, then again should a scan behind it
+    /// find otherwise, reading only files new since the last time.
     pub(in crate::app) fn load_local_files(self: &Rc<Self>, generation: u64) {
         if self.state.borrow().settings.local_folders.is_empty() {
             self.show_or_empty(None, tr!("Add a folder of your music to play it here."));
             return;
         }
         let library = Arc::clone(&self.local);
-        let scan = self.rt.spawn_blocking(move || {
-            let mut library = library.lock().unwrap_or_else(PoisonError::into_inner);
-            scan_library(library.get_or_insert_with(local::Library::load))
+        let known = self.rt.spawn_blocking(move || {
+            with_library(&library, |library| library.known(&local::folders()))
         });
-        self.spawn(scan, move |app, scanned| {
+        self.spawn(known, move |app, known| {
             if app.state.borrow().page_generation == generation {
-                let (tracks, revision) = scanned.unwrap_or_default();
-                app.show_local_files(tracks, revision);
+                match known.ok().flatten() {
+                    Some((tracks, revision)) => app.show_local_files(tracks, revision),
+                    None => app.local_shown.set(None),
+                }
             }
+            // Left or not, as songs may be waiting on their own files too.
+            app.scan_local_files();
         });
     }
 
-    fn show_local_files(self: &Rc<Self>, tracks: Vec<Track>, revision: u64) {
+    /// Shows Local files again where it is scrolled.
+    fn show_scanned_files(self: &Rc<Self>, tracks: Vec<Track>, revision: u64) {
+        let ui = self.ui();
+        {
+            let mut state = self.state.borrow_mut();
+            // A page still loading or sorting takes this as its first list, so
+            // its scroll, as Back gives, stands.
+            if !ui.get_page_loading()
+                && self.rows_route.borrow().as_ref() == Some(&Route::LocalFiles)
+            {
+                (state.restore_scroll).get_or_insert_with(|| ui.get_page_scroll());
+            }
+            // Rows move, so art still on its way to their old places is dropped,
+            // and a shift-click has nowhere to select from.
+            state.page_generation += 1;
+            state.page_select_anchor = None;
+        }
+        self.show_local_files(tracks, Some(revision));
+    }
+
+    fn show_local_files(self: &Rc<Self>, tracks: Vec<Track>, revision: Option<u64>) {
         self.local_shown.set(revision);
         let page = track_list_page(tr!("On this PC"), tr!("Local files"), tracks);
         self.show_or_empty(page, tr!("No music was found in your folders."));
+    }
+
+    /// Frees the local library until it is next needed, unless it is in use.
+    pub(in crate::app) fn drop_local_library(&self) {
+        if let Ok(_idle) = SCANNING.try_lock()
+            && let Ok(mut library) = self.local.try_write()
+        {
+            *library = None;
+        }
     }
 
     fn next_own_flacs_generation(&self) -> u64 {
@@ -1440,12 +1507,14 @@ impl App {
         }
         let library = Arc::clone(&self.local);
         let rebuild = self.rt.spawn_blocking(move || {
-            let mut library = library.lock().unwrap_or_else(PoisonError::into_inner);
-            let library = library.get_or_insert_with(local::Library::load);
-            (
-                library.revision(),
-                Arc::new(local::Matches::with_overrides(library, &overrides)),
-            )
+            // After a scan under way, whose own matches this replaces.
+            let _scanning = SCANNING.lock().unwrap_or_else(PoisonError::into_inner);
+            with_library(&library, |library| {
+                (
+                    library.revision(),
+                    Arc::new(local::Matches::with_overrides(library, &overrides)),
+                )
+            })
         });
         self.spawn(rebuild, move |app, result| {
             if app.own_flacs_generation.get() != matches_gen {
@@ -1458,10 +1527,15 @@ impl App {
     }
 
     /// After files in the folders came, went or changed, as at the start:
-    /// songs whose files have gone leave the queue, and Local files is read
-    /// again should it be open, as are the FLAC files songs play from. One
-    /// check runs at a time, and changes meanwhile bring one more.
+    /// songs whose files have gone leave the queue, and the folders are read again.
     pub(in crate::app) fn local_files_changed(self: &Rc<Self>) {
+        self.check_gone();
+        self.scan_local_files();
+    }
+
+    /// Reads the folders again for Local files, should it be open, and for the FLAC files
+    /// songs play from. One scan runs at a time, and any asked for meanwhile bring one more.
+    fn scan_local_files(self: &Rc<Self>) {
         let matching = {
             let settings = &self.state.borrow().settings;
             settings.own_flacs && !settings.local_folders.is_empty()
@@ -1474,81 +1548,100 @@ impl App {
             self.local_check.set(Some(true));
             return;
         }
-        let (paths, scan, shown, generation, overrides) = {
+        let (shown, generation, overrides) = {
             let state = self.state.borrow();
-            let paths: HashSet<String> = (state.queue.items())
-                .filter(|t| t.is_local())
-                .map(|t| t.id.clone())
-                .collect();
             let shown =
                 state.route == Route::LocalFiles && !state.settings.local_folders.is_empty();
-            let scan = (matching || shown).then(|| Arc::clone(&self.local));
             let overrides = matching.then(|| state.local_matches.clone());
-            (paths, scan, shown, state.page_generation, overrides)
+            (shown, state.page_generation, overrides)
         };
-        if paths.is_empty() && scan.is_none() {
+        if !matching && !shown {
             return;
         }
         let matches_gen = matching.then(|| self.next_own_flacs_generation());
         // Read again only once the library changed.
         let read = (self.own_flacs.borrow().as_ref()).map(|(revision, _)| *revision);
+        let listed = self.local_shown.get();
         self.local_check.set(Some(false));
+        let library = Arc::clone(&self.local);
         let check = self.rt.spawn_blocking(move || {
-            let (scanned, flacs) = if let Some(library) = scan {
-                let mut guard = library.lock().unwrap_or_else(PoisonError::into_inner);
-                let lib = guard.get_or_insert_with(local::Library::load);
-                let (tracks, revision) = scan_library(lib);
-                // Drop discarded track clones immediately off the UI thread when Local files isn't open.
-                let scanned = if shown {
-                    Some((tracks, revision))
-                } else {
-                    drop(tracks);
-                    None
-                };
+            scan_library(&library, local::folders, |library| {
+                let revision = library.revision();
+                let scanned =
+                    (shown && listed != Some(revision)).then(|| (library.tracks(), revision));
                 let flacs = overrides.and_then(|overrides| {
                     (read != Some(revision)).then(|| {
                         (
                             revision,
-                            Arc::new(local::Matches::with_overrides(lib, &overrides)),
+                            Arc::new(local::Matches::with_overrides(library, &overrides)),
                         )
                     })
                 });
                 (scanned, flacs)
-            } else {
-                (None, None)
-            };
-            (local::gone(paths), scanned, flacs)
+            })
         });
         self.spawn(check, move |app, result| {
             let again = app.local_check.take() == Some(true);
-            if let Ok((gone, scanned, flacs)) = result {
+            if let Ok((scanned, flacs)) = result {
                 if matches_gen == Some(app.own_flacs_generation.get()) {
                     app.apply_own_flacs(flacs);
                 }
-                if !gone.is_empty() {
-                    app.remove_gone(&gone);
-                }
+                // The page may have listed this since, or be another by now.
                 if let Some((tracks, revision)) = scanned
-                    && revision != app.local_shown.get()
+                    && app.local_shown.get() != Some(revision)
                     && app.state.borrow().page_generation == generation
                 {
-                    let ui = app.ui();
-                    {
-                        let mut state = app.state.borrow_mut();
-                        // A page still loading takes this as its first list, so its
-                        // scroll, as Back gives, stands.
-                        if !ui.get_page_loading() {
-                            state.restore_scroll = Some(ui.get_page_scroll());
-                        }
-                        // Rows move, so art still on its way to their old places is
-                        // dropped, as is a first list now older than this.
-                        state.page_generation += 1;
-                    }
-                    app.show_local_files(tracks, revision);
+                    app.show_scanned_files(tracks, revision);
                 }
+            } else if shown
+                && app.state.borrow().page_generation == generation
+                && app.ui().get_page_loading()
+            {
+                // The scan failed with nothing listed, so it doesn't load forever.
+                app.show_local_files(Vec::new(), None);
+            }
+            if !again {
+                return;
+            }
+            // Opened during the scan, the page lists what that found before another.
+            if app.state.borrow().route == Route::LocalFiles && app.ui().get_page_loading() {
+                let generation = {
+                    let mut state = app.state.borrow_mut();
+                    state.page_generation += 1;
+                    state.page_generation
+                };
+                app.load_local_files(generation);
+            } else {
+                app.scan_local_files();
+            }
+        });
+    }
+
+    /// Takes the local songs whose files have gone off the queue. Apart from the
+    /// scan, as a share that is away can keep it waiting; one runs at a time too.
+    fn check_gone(self: &Rc<Self>) {
+        if self.gone_check.get().is_some() {
+            self.gone_check.set(Some(true));
+            return;
+        }
+        let paths: HashSet<String> = (self.state.borrow().queue.items())
+            .filter(|t| t.is_local())
+            .map(|t| t.id.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.gone_check.set(Some(false));
+        let check = self.rt.spawn_blocking(move || local::gone(paths));
+        self.spawn(check, |app, gone| {
+            let again = app.gone_check.take() == Some(true);
+            if let Ok(gone) = gone
+                && !gone.is_empty()
+            {
+                app.remove_gone(&gone);
             }
             if again {
-                app.local_files_changed();
+                app.check_gone();
             }
         });
     }
@@ -2000,6 +2093,17 @@ mod tests {
             .expect("the rest ends it");
             assert!(!back);
         });
+    }
+
+    #[test]
+    fn a_scan_leaves_the_library_readable() {
+        let library = RwLock::new(Some(local::Library::default()));
+        let folders = || {
+            assert!(library.try_read().is_ok(), "Local files can list it");
+            assert!(library.try_write().is_err(), "nor is it dropped");
+            Vec::new()
+        };
+        assert!(scan_library(&library, folders, |library| library.tracks()).is_empty());
     }
 
     #[test]

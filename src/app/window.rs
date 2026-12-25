@@ -686,8 +686,8 @@ impl App {
             state.shrink_idle(playing, hidden);
             state.route == Route::LocalFiles || state.settings.own_flacs
         };
-        if !keep_local && let Ok(mut local) = self.local.try_lock() {
-            *local = None;
+        if !keep_local {
+            self.drop_local_library();
         }
         if hidden || !self.ui().get_hp_open() {
             crate::autoeq::trim_cache();
