@@ -376,7 +376,7 @@ pub fn worth_saving(page: &Page) -> bool {
             Section::Cards { .. } => 0,
         })
         .sum();
-    page.more.is_none() && tracks <= MOST_SONGS
+    page.more.is_none() && !page.cut_short && tracks <= MOST_SONGS
 }
 
 // Numbers a save of `route` while holding `ASKED` so `remove_in` can't race it.
@@ -843,6 +843,9 @@ mod tests {
         partial.more = Some(crate::api::More::Search(String::new()));
         save(&dir, &mine, partial);
         assert_eq!(title(&dir, &mine), None, "a partial copy removes it");
+        let mut cut = page("Cut", 1);
+        cut.cut_short = true;
+        assert!(!worth_saving(&cut), "nor is one cut short whole");
         save(&dir, &mine, page("Long", 2000));
         assert_eq!(
             title(&dir, &mine).as_deref(),

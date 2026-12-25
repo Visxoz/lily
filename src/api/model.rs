@@ -491,6 +491,8 @@ pub struct Page {
     /// Library's albums are only part of the list (the rest still coming or
     /// failed), so ordering them would mislead.
     pub albums_cut_short: bool,
+    /// The rest of its songs failed to load, so with no `more` it still isn't the whole list.
+    pub cut_short: bool,
     /// Signed-in Home's mood chips; empty on every other page.
     pub chips: Vec<HomeChip>,
 }

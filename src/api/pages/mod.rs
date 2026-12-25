@@ -470,6 +470,7 @@ impl Api {
                     tracks.extend(extra);
                 }
                 page.more = next.map(More::Tracks);
+                page.cut_short = !whole && page.more.is_none();
                 let meta = playlist_meta(count, page.header_tracks(), whole && page.more.is_none());
                 if let Some(header) = &mut page.header {
                     header.meta = meta;
@@ -1019,6 +1020,31 @@ async fn history(q: &Query) -> Result<Page> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_playlist_whose_rest_fails_is_cut_short() {
+        let dir = std::env::temp_dir().join(format!("lily-cut-{}", std::process::id()));
+        let api = Api::in_dir(&dir, None);
+        let locale = api.query().resolved_locale();
+        let gl = locale.gl().unwrap_or_default();
+        let end = r#"{"onResponseReceivedActions":[{"appendContinuationItemsAction":
+            {"continuationItems":[{"musicResponsiveListItemRenderer":{}}]}}]}"#;
+        for (body, cut) in [(r#"{"responseContext":{}}"#, true), (end, false)] {
+            let page = Page {
+                more: Some(More::Tracks(MoreTracks::test_step("step", &[]))),
+                ..Default::default()
+            };
+            // `complete` joins this request for its token rather than sending its own.
+            let answer = || async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                Ok(body.to_owned())
+            };
+            let asked = (api.cache).coalesce_batch(false, locale.hl(), gl, "step", answer);
+            let (_, (page, whole)) = tokio::join!(biased; asked, api.complete(page));
+            assert!(page.more.is_none());
+            assert_eq!((page.cut_short, whole), (cut, !cut));
+        }
+    }
 
     #[test]
     fn parses_iso_datetime_and_bare_date_publish_dates() {

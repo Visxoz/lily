@@ -389,7 +389,9 @@ enum ExportSource {
 fn export_target(route: &Route, page: &Page) -> Option<(String, ExportSource)> {
     let header = page.header.as_ref()?;
     let source = match route {
-        Route::Playlist(id) if page.more.is_some() => ExportSource::Fetch(id.clone()),
+        Route::Playlist(id) if page.more.is_some() || page.cut_short => {
+            ExportSource::Fetch(id.clone())
+        }
         Route::Playlist(_) | Route::LocalPlaylist(_) => {
             ExportSource::Loaded(page.header_tracks().to_vec())
         }
@@ -976,6 +978,14 @@ mod tests {
         assert_eq!(
             export_target(&Route::LocalPlaylist("local-1".into()), &page),
             Some(("Road Trip".into(), ExportSource::Loaded(vec![track])))
+        );
+
+        // so does one whose rest failed to load
+        page.more = None;
+        page.cut_short = true;
+        assert_eq!(
+            export_target(&Route::Playlist("PL1".into()), &page),
+            Some(("Road Trip".into(), ExportSource::Fetch("PL1".into())))
         );
 
         page.header = None;

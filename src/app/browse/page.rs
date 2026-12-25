@@ -1251,6 +1251,7 @@ fn with_sections(page: &Page, sorted: Vec<(usize, SectionSort, Section)>) -> Pag
         sections,
         more: page.more.clone(),
         albums_cut_short: page.albums_cut_short,
+        cut_short: page.cut_short,
         chips: page.chips.clone(),
     }
 }
@@ -4659,6 +4660,15 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_sorted_copy_is_still_cut_short() {
+        let page = Page {
+            cut_short: true,
+            ..Default::default()
+        };
+        assert!(with_sections(&page, Vec::new()).cut_short);
     }
 
     #[test]
