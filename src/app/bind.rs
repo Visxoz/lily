@@ -92,7 +92,7 @@ impl App {
         on!(on_quit, |app| app.quit());
         on!(on_full_player_changed, |app| {
             app.load_cover();
-            app.refresh_motion();
+            app.refresh_motion_on_open();
             app.sync_eq();
             app.sync_keep_screen_on();
             let ui = app.ui();

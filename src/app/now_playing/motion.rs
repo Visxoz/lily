@@ -131,7 +131,13 @@ impl App {
     /// Stops any clip, plays a disk-cached one straight away, or arms a 1.5 s settle
     /// timer for a network lookup while visibly playing off metered/Battery Saver.
     pub(in crate::app) fn refresh_motion(self: &Rc<Self>) {
-        self.refresh_motion_inner(None);
+        self.refresh_motion_inner(None, MOTION_SETTLE);
+    }
+
+    /// `refresh_motion` as the full player opens or closes.
+    pub(in crate::app) fn refresh_motion_on_open(self: &Rc<Self>) {
+        let started = self.state.borrow().playback.started;
+        self.refresh_motion_inner(None, settle_on_open(started, self.position()));
     }
 
     /// Fetches the next song's clip once that song has settled as next. Runs each tick while playing.
@@ -177,7 +183,7 @@ impl App {
 
     /// Like `refresh_motion`, reusing an already-probed disk clip (`Some(None)` = known miss).
     pub(super) fn refresh_motion_with(self: &Rc<Self>, probed: Option<PathBuf>) {
-        self.refresh_motion_inner(Some(probed));
+        self.refresh_motion_inner(Some(probed), MOTION_SETTLE);
     }
 
     /// True when the full player isn't actually visible to the user (minimised, covered by an
@@ -251,7 +257,7 @@ impl App {
         });
     }
 
-    fn refresh_motion_inner(self: &Rc<Self>, probed: Option<Option<PathBuf>>) {
+    fn refresh_motion_inner(self: &Rc<Self>, probed: Option<Option<PathBuf>>, settle: Duration) {
         self.stop_motion();
         let ui = self.ui();
         if !ui.get_full_player() {
@@ -285,7 +291,7 @@ impl App {
         if !playing || self.skips_prefetch() || !super::super::window::is_shown(&ui) {
             return;
         }
-        self.schedule_motion_fetch(track, self.motion_generation.get(), MOTION_SETTLE, true);
+        self.schedule_motion_fetch(track, self.motion_generation.get(), settle, true);
     }
 
     pub(in crate::app) fn stop_motion(&self) {
@@ -481,6 +487,15 @@ impl App {
     }
 }
 
+/// A song already well under way is no quick skip, so its clip needn't wait.
+fn settle_on_open(started: bool, position: f64) -> Duration {
+    if started && position >= MOTION_SETTLE.as_secs_f64() {
+        Duration::ZERO
+    } else {
+        MOTION_SETTLE
+    }
+}
+
 /// A full-window overlay sits over the player.
 fn motion_covered(ui: &crate::AppWindow) -> bool {
     ui.get_settings_open()
@@ -516,6 +531,14 @@ mod tests {
         assert_eq!(playing.played, Duration::ZERO);
         assert!(!playing.pause_grace);
         assert!(playing.shown);
+    }
+
+    #[test]
+    fn opening_the_player_waits_only_for_a_song_just_begun() {
+        assert_eq!(settle_on_open(true, 60.0), Duration::ZERO);
+        assert_eq!(settle_on_open(true, 0.5), MOTION_SETTLE);
+        // Not heard yet, though it resumes a minute in.
+        assert_eq!(settle_on_open(false, 60.0), MOTION_SETTLE);
     }
 
     #[test]
