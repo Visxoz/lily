@@ -358,6 +358,7 @@ impl App {
             .cloned()
             .collect();
         let album = held.card.kind == CardKind::Album;
+        let cut_short = !held.is_whole() || tracks.len() < held.tracks.len();
         (!tracks.is_empty()).then(|| Page {
             header: Some(Header {
                 label: if album { tr!("Album") } else { tr!("Playlist") }.to_owned(),
@@ -374,6 +375,7 @@ impl App {
                 mode: QueueMode::Section,
                 numbered: album,
             }],
+            cut_short,
             ..Default::default()
         })
     }

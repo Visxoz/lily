@@ -84,6 +84,11 @@ impl Collection {
         !is_per_account(&self.card) || account.is_some() && !self.is_anothers(account)
     }
 
+    /// Whether every song YouTube listed is in `tracks`, downloaded or not.
+    pub fn is_whole(&self) -> bool {
+        self.synced.is_some()
+    }
+
     fn is_due(&self, now: SystemTime) -> bool {
         // A clock set back makes it due.
         self.synced.is_none_or(|at| {
@@ -455,6 +460,15 @@ mod tests {
 
     fn list(kind: CardKind, id: &str, ids: &[&str]) -> Collection {
         Collection::new(Card::bare(kind, id, id), songs(ids), true, None)
+    }
+
+    #[test]
+    fn a_list_loaded_in_part_is_not_whole() {
+        for whole in [true, false] {
+            let card = Card::bare(CardKind::Playlist, "PLx", "x");
+            let held = Collection::new(card, songs(&["a"]), whole, None);
+            assert_eq!(held.is_whole(), whole);
+        }
     }
 
     fn playlist(id: &str, ids: &[&str]) -> Collection {

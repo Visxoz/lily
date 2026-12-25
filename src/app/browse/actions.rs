@@ -1147,14 +1147,14 @@ impl App {
             }),
             "download" if unloaded => self.download_open_playlist(),
             "download" => {
-                let (card, account) = {
+                let (card, whole, account) = {
                     let state = self.state.borrow();
                     let header = state.page.header.as_ref();
                     let card = header.and_then(|h| Card::pinning(&state.route, h));
-                    (card, state.account)
+                    (card, !state.page.cut_short, state.account)
                 };
                 match card {
-                    Some(card) => self.download_list(card, tracks, true, account),
+                    Some(card) => self.download_list(card, tracks, whole, account),
                     None => self.download(tracks),
                 }
             }
