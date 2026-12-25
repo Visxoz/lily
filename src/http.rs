@@ -39,6 +39,8 @@ const PING_TIMEOUT: Duration = Duration::from_secs(10);
 // Silence this long may be a connection that died unseen. Connecting afresh and being answered
 // takes about 2s with a 400ms round trip, so slow links aren't asked twice.
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(3);
+// Once YouTube proves slow rather than cut off, nothing is asked twice for this long.
+const SLOW_FOR: Duration = Duration::from_secs(600);
 // Idle pooled media sockets only need probing now and then.
 const TCP_KEEP_ALIVE_EVERY: Duration = Duration::from_secs(60);
 
@@ -1242,12 +1244,14 @@ pub async fn text(request: reqwest::RequestBuilder, what: &str) -> Result<String
 }
 
 /// `text`, for a request that may safely arrive twice: after `ASK_AGAIN_AFTER` of silence it
-/// is sent once more over a new connection, and the first answer counts, a refusal too.
+/// is sent once more over a new connection, unless YouTube was slow lately. The first answer
+/// counts, a refusal too.
 pub async fn text_asking_again(
     request: reqwest::RequestBuilder,
     what: &str,
 ) -> Result<String, FetchError> {
-    let answer = ask_again(request, unpooled_client, ASK_AGAIN_AFTER).await;
+    static SLOW_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    let answer = ask_again(request, unpooled_client, ASK_AGAIN_AFTER, &SLOW_SINCE).await;
     answer_text(answer, what).await
 }
 
@@ -1255,6 +1259,7 @@ async fn ask_again<'c>(
     request: reqwest::RequestBuilder,
     unpooled: impl FnOnce() -> &'c reqwest::Client,
     after: Duration,
+    slow_since: &Mutex<Option<Instant>>,
 ) -> reqwest::Result<reqwest::Response> {
     let (client, request) = request.build_split();
     let request = request?;
@@ -1263,13 +1268,18 @@ async fn ask_again<'c>(
     if let Ok(answer) = tokio::time::timeout(after, &mut first).await {
         return answer;
     }
-    let Some(again) = again else {
+    let slow = || slow_since.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_slow = slow().is_some_and(|since| since.elapsed() < SLOW_FOR);
+    let Some(again) = again.filter(|_| !is_slow) else {
         return first.await;
     };
     let mut second = unpooled().execute(again);
     tokio::select! {
         answer = &mut first => match answer {
-            Ok(answer) => Ok(answer),
+            Ok(answer) => {
+                *slow() = Some(Instant::now());
+                Ok(answer)
+            }
             Err(_) => second.await,
         },
         answer = &mut second => match answer {
@@ -2492,10 +2502,11 @@ mod tests {
     }
 
     /// Answers every HTTP/2 request with a 204, or a 400 if it `refuses`, counting pings,
-    /// and goes silent on the connections numbered below `dead`.
+    /// and goes silent on the connections numbered below `dead`, or answers `late`.
     #[derive(Default)]
     struct H2Server {
         dead: AtomicUsize,
+        late: AtomicBool,
         opened: AtomicUsize,
         asked: AtomicUsize,
         refuses: AtomicBool,
@@ -2541,6 +2552,9 @@ mod tests {
                 }
                 match (head[3], head[4] & ACK) {
                     (HEADERS, _) => {
+                        if self.late.load(SeqCst) {
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
                         // Ends both the headers and the stream; 0x89 is `:status: 204`, 0x8c 400.
                         let status = if self.refuses.load(SeqCst) {
                             0x8c
@@ -2607,7 +2621,8 @@ mod tests {
         };
         let (client, unpooled) = (build(2), build(0));
         let post = || client.post(format!("http://{addr}/")).body("{}");
-        let ask = |after| ask_again(post(), || &unpooled, after);
+        let slow_since = Mutex::new(None);
+        let ask = |after| ask_again(post(), || &unpooled, after, &slow_since);
         let slow = Duration::from_secs(10);
         assert_eq!(ask(slow).await.unwrap().status(), 204);
         server.refuses.store(true, SeqCst);
@@ -2630,6 +2645,16 @@ mod tests {
         assert_eq!(ask(slow).await.unwrap().status(), 204);
         assert_eq!(server.asked.load(SeqCst), 7);
         assert_eq!(server.opened.load(SeqCst), 4);
+
+        // Slow but alive, it's asked twice only the once.
+        server.late.store(true, SeqCst);
+        assert_eq!(ask(after).await.unwrap().status(), 204);
+        assert_eq!(server.asked.load(SeqCst), 9);
+        assert_eq!(ask(after).await.unwrap().status(), 204);
+        assert_eq!(server.asked.load(SeqCst), 10);
+        *slow_since.lock().unwrap() = Instant::now().checked_sub(SLOW_FOR);
+        assert_eq!(ask(after).await.unwrap().status(), 204);
+        assert_eq!(server.asked.load(SeqCst), 12, "and again in a while");
     }
 
     #[test]
