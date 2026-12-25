@@ -6,30 +6,70 @@ on:
     branches: [main]
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
+  # The Rust scan takes half an hour and nothing waits on it, so it runs
+  # daily, while a push mostly scans the workflows alone.
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
 
 permissions: {}
 
-concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  # The daily run skips a head already scanned for Rust. A push scans the
+  # Rust too once the last scan is three days old, as after a quiet spell or a
+  # stopped schedule.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      security-events: read
+    outputs:
+      scans: ${{ steps.scans.outputs.scans }}
+    steps:
+      - id: scans
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.head_commit.message }}
+        run: |
+          actions='{"language":"actions","os":"ubuntu-latest"}'
+          # rust-analyzer runs build.rs, which needs the patched crates, on Windows.
+          rust='{"language":"rust","os":"windows-latest"}'
+          scans="[$actions,$rust]"
+          # A push ending in a release's commit always scans the Rust.
+          if [[ $GITHUB_EVENT_NAME == schedule || ($GITHUB_EVENT_NAME == push && $COMMIT != 'build: Release '*) ]]; then
+            # The branch's last good Rust scan, as its commit and its age in seconds.
+            # None found, or a failed lookup, scans the Rust.
+            last=$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/analyses?ref=$GITHUB_REF&per_page=100" \
+              --jq '[.[] | select(.error == "" and (.category | contains("language:rust")))][0] | select(.) | "\(.commit_sha) \(now - (.created_at | fromdate) | floor)"') || last=
+            if [[ $GITHUB_EVENT_NAME == schedule ]]; then
+              [[ ${last% *} == "$GITHUB_SHA" ]] && scans='[]'
+            elif [[ -n $last ]] && (( ${last#* } < 3 * 86400 )); then
+              scans="[$actions]"
+            else
+              echo "::warning::No Rust scan in the last three days was found, so this push scans it."
+            fi
+          fi
+          echo "scans=$scans" | tee -a "$GITHUB_OUTPUT"
+
   analyse:
     name: Analyse ${{ matrix.language }}
+    needs: plan
+    if: needs.plan.outputs.scans != '[]'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Per language, so a Rust scan gives way to a newer one alone.
+    concurrency:
+      group: codeql-${{ matrix.language }}-${{ github.ref }}
+      cancel-in-progress: true
+    # A scan with nothing cached has taken nearly 40.
+    timeout-minutes: 60
     permissions:
       contents: read
       security-events: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: actions
-            os: ubuntu-latest
-          # rust-analyzer runs build.rs, which needs the patched crates, on Windows.
-          - language: rust
-            os: windows-latest
+        include: ${{ fromJSON(needs.plan.outputs.scans) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
