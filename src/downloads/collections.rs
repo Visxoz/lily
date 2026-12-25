@@ -167,7 +167,7 @@ impl Check {
                 return Some(Answer::Same(stamp.clone()));
             }
         }
-        Some(match api.whole_playlist(&self.id).await {
+        Some(match api.whole_playlist(&self.id, false).await {
             Ok(tracks) if !tracks.is_empty() => Answer::Loaded(stamp, tracks),
             Ok(_) => Answer::Failed,
             Err(e) => {

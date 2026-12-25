@@ -548,6 +548,8 @@ pub struct MoreTracks {
     pub(super) used: HashSet<u64>,
     /// Most songs listed: an endless mix stops, a real playlist doesn't.
     pub(super) cap: usize,
+    /// The count while pages can be asked for ahead, which takes entries to join them by.
+    pub(super) ahead: Option<u64>,
 }
 
 impl More {
@@ -570,6 +572,7 @@ impl MoreTracks {
         Self {
             token,
             count,
+            ahead: count.filter(|_| !seen.is_empty()),
             seen,
             used: HashSet::new(),
             cap: usize::MAX,
@@ -589,6 +592,7 @@ impl MoreTracks {
             seen: HashSet::new(),
             used: followed.iter().map(|t| token_hash(t)).collect(),
             cap: usize::MAX,
+            ahead: None,
         }
     }
 }

@@ -180,7 +180,24 @@ impl Error {
 struct Refusals {
     run: u32,
     paused_until: Option<Instant>,
+    /// The last of any kind, signed in or not.
+    last: Option<Instant>,
+    /// Until when YouTube said to wait, where that is too long to.
+    told_until: Option<Instant>,
 }
+
+/// What YouTube's last answers leave room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// Asking ahead of need too.
+    Ahead,
+    OneByOne,
+    /// Nothing, as YouTube said to wait.
+    Stop,
+}
+
+/// How long after a refusal nothing is asked for ahead of need.
+const CALM_AFTER: Duration = Duration::from_secs(300);
 
 /// Refusals in a row before signed-in requests pause.
 const REFUSAL_RUN: u32 = 6;
@@ -257,6 +274,7 @@ impl InnerTube {
             retries: RETRIES,
             needs_visitor: true,
             watches_session: true,
+            early: false,
             pin: None,
         }
     }
@@ -622,6 +640,15 @@ impl InnerTube {
         true
     }
 
+    fn refused(&self, retry_after: Option<Duration>) {
+        let mut refusals = (self.0.refusals.lock()).unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        refusals.last = Some(now);
+        if let Some(wait) = retry_after.filter(|wait| *wait > MAX_RETRY_AFTER) {
+            refusals.told_until = now.checked_add(wait);
+        }
+    }
+
     fn answered(&self, refused: bool) {
         let mut refusals = self
             .0
@@ -654,6 +681,8 @@ pub struct Query {
     retries: u32,
     needs_visitor: bool,
     watches_session: bool,
+    /// Sent ahead of need, so its failures count for nothing but `pace`.
+    early: bool,
     /// Signs in as the pinned account rather than whichever is stored.
     pin: Option<Pin>,
 }
@@ -738,6 +767,35 @@ impl Query {
     /// Sends once without retrying transient errors.
     pub fn no_retries(mut self) -> Self {
         self.retries = 0;
+        self
+    }
+
+    /// Sends once, ahead of need. Refused, it answers only after a retry's wait, so whoever
+    /// then asks in earnest has waited it out, or at once if told to wait too long for one.
+    pub fn early(mut self) -> Self {
+        self.early = true;
+        self.no_retries()
+    }
+
+    /// How long a refused early request holds its answer back.
+    fn early_wait(&self, again: bool, retry_after: Option<Duration>) -> Option<Duration> {
+        retry_delay(again && self.early, 0, RETRIES, retry_after)
+    }
+
+    pub fn pace(&self) -> Pace {
+        let refusals = (self.tube.0.refusals.lock()).unwrap_or_else(PoisonError::into_inner);
+        if refusals.told_until.is_some_and(|at| Instant::now() < at) {
+            Pace::Stop
+        } else if refusals.last.is_some_and(|at| at.elapsed() < CALM_AFTER) {
+            Pace::OneByOne
+        } else {
+            Pace::Ahead
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_sign_in(mut self) -> Self {
+        self.signed_in = true;
         self
     }
 
@@ -904,12 +962,18 @@ impl Query {
                 Ok(text) => return Ok(text),
                 Err(pair) => pair,
             };
+            if err.retries() || self.early && matches!(err, Error::Status(..)) {
+                self.tube.refused(retry_after);
+            }
             if matches!(&err, Error::Failed(fe) if fe.offline) {
                 let _ = AS_USER_OFFLINE.try_with(|flag| flag.set(true));
             }
             // Refused again after a pause: fail rather than hold the caller through another.
             let again = err.retries() && !(paused && refused);
             let Some(delay) = retry_delay(again, attempt, self.retries, retry_after) else {
+                if let Some(wait) = self.early_wait(again, retry_after) {
+                    tokio::time::sleep(wait).await;
+                }
                 return Err(err);
             };
             tokio::time::sleep(delay).await;
@@ -1208,6 +1272,32 @@ mod tests {
             Some(Duration::from_secs(40)),
             "capped"
         );
+    }
+
+    #[test]
+    fn a_refusal_stops_asking_ahead_for_a_while() {
+        let dir = std::env::temp_dir().join(format!("lily-calm-{}", std::process::id()));
+        let tube = InnerTube::new(&dir);
+        let q = tube.query();
+        assert_eq!(q.pace(), Pace::Ahead);
+        let secs = |n| Some(Duration::from_secs(n));
+        tube.refused(secs(5));
+        assert_eq!(q.pace(), Pace::OneByOne);
+        assert_eq!(tube.query().pace(), Pace::OneByOne, "for every list");
+        tube.refused(secs(6));
+        assert_eq!(q.pace(), Pace::Stop, "a retry wouldn't wait that long");
+        assert_eq!(
+            tube.0.refusals.lock().unwrap().run,
+            0,
+            "no pause any nearer"
+        );
+
+        assert_eq!(q.early_wait(true, None), None, "only when asked early");
+        let early = q.early();
+        assert_eq!(early.retries, 0);
+        assert_eq!(early.early_wait(true, None), secs(1));
+        assert_eq!(early.early_wait(true, secs(5)), secs(5));
+        assert_eq!(early.early_wait(false, None), None);
     }
 
     #[test]

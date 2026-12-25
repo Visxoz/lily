@@ -451,7 +451,7 @@ impl App {
                         async move {
                             let tracks = match source {
                                 ExportSource::Loaded(tracks) => tracks,
-                                ExportSource::Fetch(id) => api.whole_playlist(&id).await?,
+                                ExportSource::Fetch(id) => api.whole_playlist(&id, true).await?,
                             };
                             let write = move || {
                                 let mut count = 0;

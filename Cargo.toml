@@ -32,8 +32,8 @@ clipboard-win = "5.4.3"
 cpal = { version = "0.18.2", features = ["realtime"] }
 # Already built for Slint's images; inflates KuGou's lyrics.
 flate2 = "1.1"
-# Already built for reqwest; polls a Jam's WebSocket.
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Already built for reqwest; polls a Jam's WebSocket and a playlist's pages.
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 # Windows' own randomness, for a Jam's keys.
 getrandom = "0.4"
 # Turns the keys a Jam agrees on into the ones it seals with.

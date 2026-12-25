@@ -100,7 +100,7 @@ impl App {
         self.spawn(
             async move {
                 if kind == CardKind::Playlist
-                    && let Ok(tracks) = api.whole_playlist(&id).await
+                    && let Ok(tracks) = api.whole_playlist(&id, true).await
                 {
                     return Ok((tracks, true));
                 }

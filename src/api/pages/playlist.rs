@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::library;
+use super::{ahead::Ahead, library};
 use crate::api::{
     ArtistRef, Card, CardKind, CardLayout, Header, MoreTracks, PLAYLIST_LIMIT, PLAYLIST_STEP, Page,
     PlaylistPrivacy, PlaylistStamp, QueueMode, Result, Section, Track, UPLOADED_ALBUM,
@@ -16,8 +16,7 @@ use crate::api::{
     model::token_hash,
     parse::{
         self, Button, DOT, Item, List, MoreButton, Navigation, Runs, Shelf, Tab, TabContent, Tabs,
-        ThumbnailRenderer, UNEXPECTED, artists_in, continued, each, locale, release_type_in,
-        song_count,
+        ThumbnailRenderer, artists_in, each, locale, release_type_in, song_count,
     },
     signed_in,
 };
@@ -337,6 +336,8 @@ fn tracks_of(list: &List, language: &str, omv_songs: bool) -> Vec<Track> {
         .collect()
 }
 
+const NO_PAGE: &str = tr_noop!("YouTube Music has no such page");
+
 /// An album's or playlist's page as YouTube answered it.
 struct Detail {
     header: Option<DetailHeader>,
@@ -378,7 +379,7 @@ impl Detail {
             carousels.extend(item.music_carousel_shelf_renderer);
         }
         if header.is_none() && shelf.is_none() {
-            return Err(tr_noop!("YouTube Music has no such page").into());
+            return Err(NO_PAGE.into());
         }
         let signed_in = logged_in(body);
         Ok(Self {
@@ -455,11 +456,6 @@ pub(super) fn unseen(seen: &mut HashSet<String>, mut tracks: Vec<Track>) -> Vec<
     tracks
 }
 
-/// An unknown shape fails rather than ending the list as whole.
-fn next_rows(body: &str, language: &str) -> Result<(Vec<Track>, Option<String>)> {
-    Ok(rows_in(&continued(body)?.ok_or(UNEXPECTED)?, language))
-}
-
 /// Most songs listed of an endless mix; real playlists have no cap.
 fn cap_for(id: &str) -> usize {
     if id.starts_with("RD") {
@@ -471,35 +467,22 @@ fn cap_for(id: &str) -> usize {
 
 /// The pages after `token` up to `limit` songs, ending at a repeated token or an empty page;
 /// gives the token left and whether every page came.
-async fn later(
-    q: &Query,
-    cache: Option<&crate::api::cache::ApiCache>,
+pub(super) async fn later(
+    pages: &mut Ahead<'_>,
+    lang: &str,
     mut token: Option<String>,
     mut fetched: usize,
     limit: usize,
     seen: &mut HashSet<String>,
     used: &mut HashSet<u64>,
 ) -> (Vec<Track>, Option<String>, bool) {
-    let q = q.pinned();
-    let locale = q.resolved_locale();
-    let lang = locale.hl();
-    let gl = locale.gl().unwrap_or_default();
-    let signed_in = q.is_signed_in();
     let mut tracks = Vec::new();
     while fetched < limit
         && let Some(next) = token.take()
         && used.insert(token_hash(&next))
     {
-        let page = match cache {
-            Some(c) => {
-                c.coalesce_batch(signed_in, lang, gl, &next, || async {
-                    q.continuation("browse", &next).await.map_err(err)
-                })
-                .await
-            }
-            None => q.continuation("browse", &next).await.map_err(err),
-        };
-        match page.and_then(|body| next_rows(&body, lang)) {
+        let page = pages.next(&next, limit - fetched).await;
+        match page.map(|list| rows_in(&list, lang)) {
             // A page of songs all greyed out still leads on.
             Ok((batch, after))
                 if !batch.is_empty() || after.as_ref().is_some_and(|a| *a != next) =>
@@ -525,7 +508,13 @@ async fn later(
 }
 
 /// Fetches up to `limit` tracks with the lightweight track mask, and reports if all pages came.
-async fn fetch_tracks(q: &Query, id: &str, limit: usize) -> Result<(Vec<Track>, bool)> {
+/// With `ahead`, a long list's pages come a few at once.
+async fn fetch_tracks(
+    q: &Query,
+    id: &str,
+    limit: usize,
+    ahead: bool,
+) -> Result<(Vec<Track>, bool)> {
     let signed_in = q.is_signed_in();
     let q = q.pinned();
     let lang = q.hl();
@@ -536,14 +525,16 @@ async fn fetch_tracks(q: &Query, id: &str, limit: usize) -> Result<(Vec<Track>, 
         .browse(&format!("VL{id}"), None)
         .await
         .map_err(err)?;
-    let (first, token) = Detail::read(&body)?.rows_in(&lang);
+    let detail = Detail::read(&body)?;
+    let (first, token) = rows_in(detail.shelf.as_deref().ok_or(NO_PAGE)?, &lang);
     let fetched = first.len();
     let mut seen = HashSet::new();
     let mut tracks = unseen(&mut seen, first);
     let cont_q = q.field_mask(masks::playlist_tracks_cont(signed_in, false));
+    let count = detail.count(true, 0).filter(|_| ahead && !seen.is_empty());
     let (more, _, whole) = later(
-        &cont_q,
-        None,
+        &mut Ahead::new(&cont_q, None, count),
+        &lang,
         token,
         fetched,
         limit,
@@ -559,13 +550,14 @@ async fn fetch_tracks(q: &Query, id: &str, limit: usize) -> Result<(Vec<Track>, 
 
 /// At least `limit` songs; a later page failing keeps what came.
 pub(super) async fn all_tracks(q: &Query, id: &str, limit: usize) -> Result<Vec<Track>> {
-    Ok(fetch_tracks(q, id, limit).await?.0)
+    Ok(fetch_tracks(q, id, limit, true).await?.0)
 }
 
 /// Every song as the account sees the playlist, or an error rather than part
 /// of it. Liked music can outgrow YouTube's 5000-song cap, so this goes past it.
-pub(super) async fn whole_playlist(q: &Query, id: &str) -> Result<Vec<Track>> {
-    match fetch_tracks(&q.clone().signed_in(), id, cap_for(id).min(50_000)).await? {
+pub(super) async fn whole_playlist(q: &Query, id: &str, ahead: bool) -> Result<Vec<Track>> {
+    let limit = cap_for(id).min(50_000);
+    match fetch_tracks(&q.clone().signed_in(), id, limit, ahead).await? {
         (tracks, true) => Ok(tracks),
         _ => Err(tr!("Could not load the whole playlist").to_owned()),
     }
@@ -577,7 +569,7 @@ pub(super) async fn playlist_stamp(q: &Query, id: &str) -> Result<Option<Playlis
     let q = q.clone().signed_in();
     let signed_in = q.is_signed_in();
     let body = q
-        .field_mask(masks::playlist_stamp(signed_in))
+        .field_mask(masks::video_ids_first(signed_in))
         .browse(&format!("VL{id}"), None)
         .await
         .map_err(err)?;
@@ -715,14 +707,15 @@ pub(super) async fn playlist_rest(
     own: bool,
     include_delete_menu: bool,
 ) -> (Vec<Track>, Option<MoreTracks>, bool) {
-    let q = q.clone().signed_in();
+    let q = q.clone().signed_in().pinned();
     let signed_in = q.is_signed_in();
     let q = q.field_mask(masks::playlist_tracks_cont(signed_in, include_delete_menu));
     let limit = shown.saturating_add(PLAYLIST_STEP).min(more.cap);
     let token = std::mem::take(&mut more.token);
+    let mut pages = Ahead::new(&q, Some(cache), more.ahead);
     let (tracks, left, whole) = later(
-        &q,
-        Some(cache),
+        &mut pages,
+        &q.hl(),
         Some(token),
         shown,
         limit,
@@ -730,6 +723,7 @@ pub(super) async fn playlist_rest(
         &mut more.used,
     )
     .await;
+    more.ahead = pages.count;
     // At the cap, an endless mix stops there.
     let rest = left
         .filter(|_| limit < more.cap)
@@ -795,11 +789,7 @@ pub(in crate::api) async fn playlist_video_ids(q: &Query, id: &str) -> Result<Ha
             .await
             .map_err(err)?;
         let detail = Detail::read(&body)?;
-        let (first, mut token) = detail
-            .shelf
-            .as_deref()
-            .map(list_video_ids)
-            .unwrap_or_default();
+        let (first, mut token) = list_video_ids(detail.shelf.as_deref().ok_or(NO_PAGE)?);
         let mut fetched = first.len();
         let mut seen_entries = HashSet::new();
         let mut used = HashSet::new();
@@ -811,12 +801,13 @@ pub(in crate::api) async fn playlist_video_ids(q: &Query, id: &str) -> Result<Ha
         }
         let cont_q = q.field_mask(masks::video_ids_cont(signed_in));
         let cap = cap_for(id).min(50_000);
+        let count = detail.count(true, 0).filter(|_| !seen_entries.is_empty());
+        let mut pages = Ahead::new(&cont_q, None, count);
         while fetched < cap
             && let Some(next) = token.take()
             && used.insert(token_hash(&next))
         {
-            let page = cont_q.continuation("browse", &next).await.map_err(err)?;
-            let list = continued(&page)?.ok_or(UNEXPECTED)?;
+            let list = pages.next(&next, cap - fetched).await?;
             let (batch, after) = list_video_ids(&list);
             if batch.is_empty() && !after.as_ref().is_some_and(|a| *a != next) {
                 break;
@@ -1075,7 +1066,12 @@ pub(super) async fn library_playlists(q: &Query) -> Result<Vec<Card>> {
 mod tests {
     use serde_json::{Value, json};
 
+    use super::super::ahead::next_list;
     use super::*;
+
+    fn next_rows(body: &str, language: &str) -> Result<(Vec<Track>, Option<String>)> {
+        next_list(body).map(|list| rows_in(&list, language))
+    }
 
     fn answer(signed_in: bool, header: Value, sections: Value) -> String {
         let value = if signed_in { "1" } else { "0" };

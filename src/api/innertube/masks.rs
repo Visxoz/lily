@@ -753,16 +753,26 @@ macro_rules! mask {
         ""
     };
     // Split first page from continuations to keep the header compact.
+    // Its song count tells how many pages follow, and whether the list changed.
+    // YouTube refuses the whole request should the tab's contents name a bare `musicDetailHeaderRenderer`.
     (track_list_first, $ctx:ident, $p_shelf:ident, $m_shelf:ident) => {
         concat!(
             mask!($ctx),
-            "contents(twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents(",
-            "musicPlaylistShelfRenderer",
+            "header(",
+            mask!(stamp_responsive),
+            ",",
+            mask!(stamp_detail),
+            ",",
+            mask!(stamp_editable),
+            "),contents(twoColumnBrowseResultsRenderer(tabs.tabRenderer.content.sectionListRenderer.contents(",
+            mask!(stamp_responsive),
+            ",",
+            mask!(stamp_editable),
+            "),secondaryContents.sectionListRenderer.contents(musicPlaylistShelfRenderer",
             mask!($p_shelf),
             ",musicShelfRenderer",
             mask!($m_shelf),
-            "),singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents(",
-            "musicPlaylistShelfRenderer",
+            ")),singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents(musicPlaylistShelfRenderer",
             mask!($p_shelf),
             ",musicShelfRenderer",
             mask!($m_shelf),
@@ -779,31 +789,6 @@ macro_rules! mask {
             "),onResponseReceivedActions.appendContinuationItemsAction.continuationItems(",
             mask!($appended),
             ")"
-        )
-    };
-    // YouTube refuses the whole request should the tab's contents name a bare `musicDetailHeaderRenderer`.
-    (playlist_stamp_with, $ctx:ident) => {
-        concat!(
-            mask!($ctx),
-            "header(",
-            mask!(stamp_responsive),
-            ",",
-            mask!(stamp_detail),
-            ",",
-            mask!(stamp_editable),
-            "),contents(twoColumnBrowseResultsRenderer(tabs.tabRenderer.content.sectionListRenderer.contents(",
-            mask!(stamp_responsive),
-            ",",
-            mask!(stamp_editable),
-            "),secondaryContents.sectionListRenderer.contents(musicPlaylistShelfRenderer",
-            mask!(video_id_playlist_shelf),
-            ",musicShelfRenderer",
-            mask!(video_id_music_shelf),
-            ")),singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents(musicPlaylistShelfRenderer",
-            mask!(video_id_playlist_shelf),
-            ",musicShelfRenderer",
-            mask!(video_id_music_shelf),
-            "))"
         )
     };
     (stamp_responsive) => {
@@ -1297,7 +1282,7 @@ const PLAYLIST_TRACKS_CONT_ANON_DELETE: &str = mask!(
     appended_delete_anon
 );
 
-/// Playlist first batch of tracks (`contents` only).
+/// Playlist song count and first batch of tracks.
 pub fn playlist_tracks_first(authenticated: bool) -> &'static str {
     if authenticated {
         PLAYLIST_TRACKS_FIRST_AUTH
@@ -1346,7 +1331,7 @@ const VIDEO_IDS_CONT_ANON: &str = mask!(
     appended_video_ids
 );
 
-/// Minimal playlist video IDs and entry IDs for duplicate checking (`contents` only).
+/// Playlist song count, video IDs and entry IDs, for duplicate checking and telling whether it changed.
 pub fn video_ids_first(authenticated: bool) -> &'static str {
     if authenticated {
         VIDEO_IDS_FIRST_AUTH
@@ -1361,18 +1346,6 @@ pub fn video_ids_cont(authenticated: bool) -> &'static str {
         VIDEO_IDS_CONT_AUTH
     } else {
         VIDEO_IDS_CONT_ANON
-    }
-}
-
-const PLAYLIST_STAMP_AUTH: &str = mask!(playlist_stamp_with, ctx_auth);
-const PLAYLIST_STAMP_ANON: &str = mask!(playlist_stamp_with, ctx_anon);
-
-/// A playlist's song count and first batch of video IDs, enough to tell whether it changed.
-pub fn playlist_stamp(authenticated: bool) -> &'static str {
-    if authenticated {
-        PLAYLIST_STAMP_AUTH
-    } else {
-        PLAYLIST_STAMP_ANON
     }
 }
 
@@ -1934,8 +1907,6 @@ mod tests {
                 "playlist_tracks_cont(anon,true)",
                 playlist_tracks_cont(false, true),
             ),
-            ("playlist_stamp(auth)", playlist_stamp(true)),
-            ("playlist_stamp(anon)", playlist_stamp(false)),
             ("video_ids_first(auth)", video_ids_first(true)),
             ("video_ids_first(anon)", video_ids_first(false)),
             ("video_ids_cont(auth)", video_ids_cont(true)),

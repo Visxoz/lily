@@ -1,3 +1,4 @@
+mod ahead;
 mod artist;
 mod credits;
 mod explore;
@@ -584,8 +585,9 @@ impl Api {
     }
 
     /// Every song of a playlist, as its owner sees it, or an error.
-    pub async fn whole_playlist(&self, id: &str) -> Result<Vec<Track>> {
-        playlist::whole_playlist(&self.query(), id).await
+    /// `ahead` loads a long one faster, for someone waiting on it.
+    pub async fn whole_playlist(&self, id: &str, ahead: bool) -> Result<Vec<Track>> {
+        playlist::whole_playlist(&self.query(), id, ahead).await
     }
 
     /// What tells whether a playlist changed, without loading it; none if YouTube didn't say.
