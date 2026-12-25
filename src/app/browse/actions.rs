@@ -1619,7 +1619,14 @@ impl App {
             }
             match result {
                 Ok(page) => app.play_page(play_route, page, radio),
-                Err(e) => app.toast(tr!("Couldn't load: {}", e)),
+                // A radio needs YouTube anyway.
+                Err(e) => match app.downloaded_list_page(&play_route).filter(|_| !radio) {
+                    Some(page) => {
+                        log::warn!("played a downloaded list as held: {e}");
+                        app.play_tracks(page.into_header_tracks(), false);
+                    }
+                    None => app.toast(tr!("Couldn't load: {}", e)),
+                },
             }
         });
     }
