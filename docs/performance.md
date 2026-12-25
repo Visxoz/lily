@@ -24,7 +24,7 @@ $data = Join-Path $env:APPDATA 'Lily'
 
 ## Measurements
 
-The baseline is commit `9af53a4`. Timings are medians on one Windows machine with foreground work running. Queue, search, artwork and storage comparisons use the unoptimised CI profile and paired reference paths in the same test executable. The queue benchmark isolates row formatting and model updates, excluding artwork lookup, download indexing, layout and rendering. The search comparison uses already folded keys on both paths.
+The baseline is commit `9af53a4`. Timings are medians on one Windows machine with foreground work running. Queue, search, artwork and storage comparisons use the CI profile, unoptimised at the time, and paired reference paths in the same test executable. The queue benchmark isolates row formatting and model updates, excluding artwork lookup, download indexing, layout and rendering. The search comparison uses already folded keys on both paths.
 
 | Workload | Before | After |
 | --- | ---: | ---: |
@@ -65,7 +65,7 @@ A one-off offline comparison against `e69f5629`, run outside the benchmark scrip
 
 Across 22 files, all 31,675,556 output samples matched bit for bit, including seeks and speed changes. Reading the AAC file through its first decoded packet took 4 reads and 3 seeks, down from 20 and 18. In a separate allocation check, the warmed Opus decoder went from an average of 138 and 224 temporary allocations per 20 ms stereo CELT packet to zero at the two bitrates above. Other Opus modes and the container can still allocate.
 
-Two ignored benchmark tests, `benchmark_stream_reader` and `benchmark_decode_first_push`, cover the rest, built here with the unoptimised `ci` profile. Across seven paired runs with 48 MiB buffered, median time to read 96 MiB in 32 KiB chunks fell from 7.20 ms to 1.63 ms. For a local stereo WAV, the first batch after opening took 85.5 µs for 3,456 frames versus 386 µs for the full 17,280-frame batch. The smaller batch lets the output queue start filling sooner. Later batches and downloads still in progress keep their normal buffering.
+Two ignored benchmark tests, `benchmark_stream_reader` and `benchmark_decode_first_push`, cover the rest, built here with the `ci` profile, unoptimised at the time. Across seven paired runs with 48 MiB buffered, median time to read 96 MiB in 32 KiB chunks fell from 7.20 ms to 1.63 ms. For a local stereo WAV, the first batch after opening took 85.5 µs for 3,456 frames versus 386 µs for the full 17,280-frame batch. The smaller batch lets the output queue start filling sooner. Later batches and downloads still in progress keep their normal buffering.
 
 ## Regression checks
 
