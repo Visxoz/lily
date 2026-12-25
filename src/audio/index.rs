@@ -250,6 +250,7 @@ pub(super) mod tests {
     use super::*;
     use crate::{
         audio::{
+            Keep,
             decode::{
                 Decoded, Decoder,
                 tests::{FRAGMENTS, FRAMES, fragmented, full, hear},
@@ -262,6 +263,7 @@ pub(super) mod tests {
         mp4::mp4_box,
         streams::sabr::tests::segmented,
     };
+    use std::time::Duration;
 
     const FRAGMENT_SECS: f64 = (FRAMES * 1_024) as f64 / 44_100.0;
     const FRAGMENT: u32 = FRAMES * 1_024;
@@ -395,9 +397,7 @@ pub(super) mod tests {
         download.cancel();
     }
 
-    #[test]
-    fn a_stream_in_segments_seeks_the_same() {
-        let bytes = spread(true);
+    fn in_segments(bytes: &[u8], keep: Option<Keep>) -> Arc<Download> {
         let size = bytes.len() as u64;
         let first = bytes.windows(4).position(|w| w == b"moof").unwrap() - 4;
         let source = Source {
@@ -405,17 +405,60 @@ pub(super) mod tests {
             size,
             headers: Vec::new(),
             head: Vec::new(),
-            sabr: Some(Arc::new(segmented(bytes.clone(), first, FRAGMENTS))),
+            sabr: Some(Arc::new(segmented(bytes.to_vec(), first, FRAGMENTS))),
             pinned: None,
         };
         let refresh = Box::new(|_| Err("no other".into()));
-        let jumped = Download::start_shared(source, refresh, None, false, None, None);
+        Download::start_shared(source, refresh, keep, false, None, None)
+    }
+
+    #[test]
+    fn a_stream_in_segments_seeks_the_same() {
+        let bytes = spread(true);
+        let jumped = in_segments(&bytes, None);
         // A download with no readers left stops.
         let _held = jumped.reader();
         drop(Decoder::stream(&jumped, "audio/mp4").unwrap());
         assert!(Index::of(&jumped).is_some());
         let (walked, _) = served(bytes, Behind::Dropped, usize::MAX);
         same_sound(&jumped, &walked, || (0, 0), "in segments");
+    }
+
+    #[test]
+    fn what_a_jump_skips_is_still_fetched_and_kept() {
+        let bytes = spread(true);
+        let path = std::env::temp_dir().join(format!("lily-jump-{}.audio", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let to = path.clone();
+        let (tx, written) = std::sync::mpsc::channel();
+        let keep = Keep {
+            path: path.clone(),
+            kept: Box::new(move |write| {
+                crate::settings::write_atomic_parts(&to, write)?;
+                let _ = tx.send(());
+                Ok(())
+            }),
+        };
+        let download = in_segments(&bytes, Some(keep));
+        // Paused, it fetches nothing behind the jump, so the gap is sure to be there.
+        download.set_paused(true);
+        let mut decoder = Decoder::stream(&download, "audio/mp4").unwrap();
+        decoder.seek(20.0).unwrap();
+        let middle = bytes.len() as u64 / 2;
+        assert_eq!(download.read_held(middle, &mut [0]), 0, "skipped");
+        download.set_paused(false);
+        written.recv_timeout(Duration::from_secs(30)).unwrap();
+        let kept = std::fs::read(&path).unwrap() == bytes;
+        // Back among what was skipped.
+        let (walked, _) = served(bytes, Behind::Held, usize::MAX);
+        let mut walks = Decoder::open(walked.reader(), "audio/mp4").unwrap();
+        assert_eq!(decoder.seek(9.0), walks.seek(9.0));
+        let same = hear(&mut decoder, usize::MAX) == hear(&mut walks, usize::MAX);
+        download.cancel();
+        walked.cancel();
+        drop((decoder, download));
+        let _ = std::fs::remove_file(&path);
+        assert!(kept && same);
     }
 
     #[test]
