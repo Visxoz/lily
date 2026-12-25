@@ -16,7 +16,7 @@ use crate::api::{
     model::token_hash,
     parse::{
         self, Button, DOT, Item, List, MoreButton, Navigation, Runs, Shelf, Tab, TabContent, Tabs,
-        ThumbnailRenderer, artists_in, each, locale, release_type_in, song_count,
+        ThumbnailRenderer, UNEXPECTED, artists_in, each, locale, release_type_in, song_count,
     },
     signed_in,
 };
@@ -481,7 +481,10 @@ pub(super) async fn later(
         && let Some(next) = token.take()
         && used.insert(token_hash(&next))
     {
-        let page = pages.next(&next, limit - fetched).await;
+        let mut page = pages.next(&next, limit - fetched).await;
+        if page.as_ref().is_err_and(|e| e == UNEXPECTED) {
+            page = pages.again(&next).await;
+        }
         match page.map(|list| rows_in(&list, lang)) {
             // A page of songs all greyed out still leads on.
             Ok((batch, after))
@@ -507,6 +510,12 @@ pub(super) async fn later(
     (tracks, token, true)
 }
 
+/// How many times a whole load may ask again for pages that came without their list: fewer when
+/// it runs in the background.
+pub(super) fn blanks_for(waited_on: bool) -> u32 {
+    if waited_on { 2 } else { 1 }
+}
+
 /// Fetches up to `limit` tracks with the lightweight track mask, and reports if all pages came.
 /// With `ahead`, a long list's pages come a few at once.
 async fn fetch_tracks(
@@ -514,6 +523,7 @@ async fn fetch_tracks(
     id: &str,
     limit: usize,
     ahead: bool,
+    blanks: u32,
 ) -> Result<(Vec<Track>, bool)> {
     let signed_in = q.is_signed_in();
     let q = q.pinned();
@@ -532,8 +542,10 @@ async fn fetch_tracks(
     let mut tracks = unseen(&mut seen, first);
     let cont_q = q.field_mask(masks::playlist_tracks_cont(signed_in, false));
     let count = detail.count(true, 0).filter(|_| ahead && !seen.is_empty());
+    let mut pages = Ahead::new(&cont_q, None, count);
+    pages.blanks = blanks;
     let (more, _, whole) = later(
-        &mut Ahead::new(&cont_q, None, count),
+        &mut pages,
         &lang,
         token,
         fetched,
@@ -550,14 +562,15 @@ async fn fetch_tracks(
 
 /// At least `limit` songs; a later page failing keeps what came.
 pub(super) async fn all_tracks(q: &Query, id: &str, limit: usize) -> Result<Vec<Track>> {
-    Ok(fetch_tracks(q, id, limit, true).await?.0)
+    Ok(fetch_tracks(q, id, limit, true, 0).await?.0)
 }
 
 /// Every song as the account sees the playlist, or an error rather than part
 /// of it. Liked music can outgrow YouTube's 5000-song cap, so this goes past it.
 pub(super) async fn whole_playlist(q: &Query, id: &str, ahead: bool) -> Result<Vec<Track>> {
     let limit = cap_for(id).min(50_000);
-    match fetch_tracks(&q.clone().signed_in(), id, limit, ahead).await? {
+    let q = q.clone().signed_in();
+    match fetch_tracks(&q, id, limit, ahead, blanks_for(ahead)).await? {
         (tracks, true) => Ok(tracks),
         _ => Err(tr!("Could not load the whole playlist").to_owned()),
     }

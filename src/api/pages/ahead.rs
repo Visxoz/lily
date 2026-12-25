@@ -1,7 +1,7 @@
 //! A long playlist's pages, a few asked for ahead of the token that leads to each.
 //! A page counts only once the one before it names a song in it as its next.
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose as gp};
 use futures_util::{StreamExt as _, stream::FuturesOrdered};
@@ -20,6 +20,8 @@ const AT_ONCE: usize = 4;
 /// Songs YouTube lists a page.
 const PAGE: usize = 100;
 const BROWSE: u64 = 80_226_972;
+/// The wait before asking again for a page that came without its list.
+const BLANK_WAIT: Duration = Duration::from_secs(2);
 
 type Answer<'a> = Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>>;
 
@@ -32,6 +34,9 @@ pub(super) struct Ahead<'a> {
     row: u64,
     /// The list's song count; none if unknown, or once its pages must go one by one.
     pub(super) count: Option<u64>,
+    /// How many more times it may ask again for pages that came without their list.
+    pub(super) blanks: u32,
+    blank_wait: Duration,
 }
 
 impl<'a> Ahead<'a> {
@@ -52,13 +57,14 @@ impl<'a> Ahead<'a> {
         };
         // One by one signed in, until made tokens are known to work there too.
         let count = count.filter(|_| !q.is_signed_in());
-        Self::asking(ask, || q.pace(), count)
+        Self::asking(ask, || q.pace(), count, BLANK_WAIT)
     }
 
     fn asking(
         ask: impl Fn(String, bool) -> Answer<'a> + Send + 'a,
         pace: impl Fn() -> Pace + Send + 'a,
         count: Option<u64>,
+        blank_wait: Duration,
     ) -> Self {
         Self {
             ask: Box::new(ask),
@@ -66,6 +72,8 @@ impl<'a> Ahead<'a> {
             asked: FuturesOrdered::new(),
             row: 0,
             count,
+            blanks: 0,
+            blank_wait,
         }
     }
 
@@ -114,6 +122,22 @@ impl<'a> Ahead<'a> {
         }
         self.stop();
         next_list(&(self.ask)(token.to_owned(), false).await?)
+    }
+
+    /// Asks again for `token`'s page when YouTube left out its list, as it sometimes does, but
+    /// not soon after a refusal.
+    pub(super) async fn again(&mut self, token: &str) -> Result<List> {
+        while self.blanks > 0 && (self.pace)() == Pace::Ahead {
+            self.blanks -= 1;
+            tokio::time::sleep(self.blank_wait).await;
+            if (self.pace)() != Pace::Ahead {
+                break;
+            }
+            if let Some(list) = continued(&(self.ask)(token.to_owned(), false).await?)? {
+                return Ok(list);
+            }
+        }
+        Err(UNEXPECTED.into())
     }
 
     /// Drops what is under way and asks for nothing early again.
@@ -226,12 +250,11 @@ mod tests {
             Arc, Mutex,
             atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         },
-        time::Duration,
     };
 
     use serde_json::json;
 
-    use super::super::playlist::later;
+    use super::super::playlist::{blanks_for, later};
     use super::*;
     use crate::api::innertube::InnerTube;
     use crate::proto::{push_bytes_field, push_varint_field};
@@ -328,6 +351,8 @@ mod tests {
         /// How long the request from a row takes, and the pace left by its failing, if it does.
         answers: Box<dyn Fn(usize, bool) -> (u64, Option<Pace>) + Send + Sync>,
         pace: Mutex<Pace>,
+        /// How many times the page from a row comes without its list.
+        blanks: Mutex<(usize, usize)>,
         asked: AtomicUsize,
         open: Arc<AtomicUsize>,
         most: AtomicUsize,
@@ -341,6 +366,7 @@ mod tests {
                 // Later pages come sooner, so none arrives in order.
                 answers: Box::new(|row, _| (4 - (row / 100 % 4) as u64, None)),
                 pace: Mutex::new(Pace::Ahead),
+                blanks: Mutex::default(),
                 asked: AtomicUsize::new(0),
                 open: Arc::default(),
                 most: AtomicUsize::new(0),
@@ -379,6 +405,13 @@ mod tests {
                     *self.pace.lock().unwrap() = pace;
                     return Err("YouTube answered 403".into());
                 }
+                {
+                    let mut blanks = self.blanks.lock().unwrap();
+                    if blanks.0 == row && blanks.1 > 0 {
+                        blanks.1 -= 1;
+                        return Ok(r#"{"responseContext":{}}"#.into());
+                    }
+                }
                 let (songs, next) = self.page(row);
                 let mut items: Vec<_> = (songs.iter())
                     .map(|s| {
@@ -398,13 +431,20 @@ mod tests {
 
         /// Reads on from the first page, up to `limit` songs in all.
         async fn read(&self, limit: usize, count: Option<u64>) -> Read {
+            self.read_with(limit, count, 0).await
+        }
+
+        /// `read`, asking up to `blanks` more times for pages without their list.
+        async fn read_with(&self, limit: usize, count: Option<u64>, blanks: u32) -> Read {
             let (first, next) = self.page(0);
             let mut seen: HashSet<_> = first.iter().map(|s| s.entry.clone()).collect();
             let mut pages = Ahead::asking(
                 |t, made| self.ask(t, made),
                 || *self.pace.lock().unwrap(),
                 count,
+                Duration::from_millis(1),
             );
+            pages.blanks = blanks;
             let (tracks, left, whole) = later(
                 &mut pages,
                 "en",
@@ -467,6 +507,47 @@ mod tests {
                     assert_eq!(ahead.asked, serial.asked, "{n} songs, hiding {kind}");
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_without_its_list_is_asked_for_again() {
+        let fake = Fake::new(songs(1000, |_| false));
+        let full = fake.read(usize::MAX, None).await;
+        // One by one, then ahead, where the page's own token is blank once more too.
+        for (count, times) in [(None, 1), (Some(1000), 2)] {
+            for waited_on in [true, false] {
+                *fake.blanks.lock().unwrap() = (300, times);
+                let read = (fake.read_with(usize::MAX, count, blanks_for(waited_on))).await;
+                assert!(read.whole && read.songs == full.songs);
+                assert_eq!(fake.blanks.lock().unwrap().1, 0);
+                if count.is_none() {
+                    assert_eq!(read.asked, full.asked + 1);
+                }
+            }
+        }
+
+        *fake.blanks.lock().unwrap() = (300, 1);
+        let read = fake.read(usize::MAX, None).await;
+        assert!(!read.whole, "only when every song is wanted");
+    }
+
+    #[tokio::test]
+    async fn a_page_that_stays_without_its_list_fails() {
+        let fake = Fake::new(songs(1000, |_| false));
+        for (waited_on, asked) in [(true, 5), (false, 4)] {
+            *fake.blanks.lock().unwrap() = (300, usize::MAX);
+            let read = fake
+                .read_with(usize::MAX, None, blanks_for(waited_on))
+                .await;
+            assert!(!read.whole && read.left.is_none());
+            assert_eq!((read.songs.len(), read.asked), (300, asked));
+        }
+
+        for pace in [Pace::OneByOne, Pace::Stop] {
+            *fake.pace.lock().unwrap() = pace;
+            let read = fake.read_with(usize::MAX, None, blanks_for(true)).await;
+            assert_eq!((read.whole, read.asked), (false, 3), "{pace:?}");
         }
     }
 
