@@ -613,9 +613,10 @@ impl Lyrics {
         Some(track)
     }
 
-    /// The song whose lyrics are shown; none for a message.
-    pub(in crate::app) fn shown_song(&self) -> Option<&str> {
-        self.shown_for.as_deref().filter(|_| !self.found.is_empty())
+    /// The song whose lyrics are shown, provisional ones too; none for a message.
+    pub(in crate::app) fn shown_song<'a>(&'a self, current: Option<&'a Track>) -> Option<&'a str> {
+        self.active_song_id(current)
+            .filter(|_| !self.found.is_empty())
     }
 }
 
@@ -2556,6 +2557,11 @@ mod tests {
             Some(song.id.clone())
         );
         assert_eq!(provisional.shown_for.as_deref(), Some(song.id.as_str()));
+        // and while up they are the song's to share or translate, unlike a message
+        assert_eq!(provisional.shown_song(Some(&song)), None);
+        provisional.shown_for = None;
+        provisional.found = vec![Rc::default()];
+        assert_eq!(provisional.shown_song(Some(&song)), Some(song.id.as_str()));
 
         let mut partial = Lyrics {
             shown_for: Some(song.id.clone()),

@@ -92,7 +92,7 @@ impl App {
             let current_song = state
                 .queue
                 .current()
-                .is_some_and(|t| panel.shown_song() == Some(&t.id));
+                .is_some_and(|t| panel.shown_song(Some(t)) == Some(&t.id));
             if !current_song {
                 return;
             }
@@ -163,7 +163,8 @@ impl App {
         let snapshot = {
             let state = self.state.borrow();
             let panel = &state.lyrics;
-            let Some(track) = (state.queue.current()).filter(|t| panel.shown_song() == Some(&t.id))
+            let Some(track) =
+                (state.queue.current()).filter(|t| panel.shown_song(Some(t)) == Some(&t.id))
             else {
                 return;
             };

@@ -105,7 +105,7 @@ impl App {
         let mut guard = self.state.borrow_mut();
         let state = &mut *guard;
         let (panel, settings) = (&mut state.lyrics, &state.settings);
-        let has_song = panel.shown_song().is_some();
+        let has_song = panel.shown_song(state.queue.current()).is_some();
         let (made, shown) = (&mut panel.made, &panel.shown);
         let translate_on = settings.translates_lyrics();
         let translate_only = settings.lyrics_translation == LyricsTranslation::Only;
@@ -206,8 +206,9 @@ impl App {
     /// translation's are in, so a translation's answer isn't asked again.
     fn romanise_online(self: &Rc<Self>) {
         let mut guard = self.state.borrow_mut();
-        let panel = &mut guard.lyrics;
-        let has_song = panel.shown_song().is_some();
+        let state = &mut *guard;
+        let panel = &mut state.lyrics;
+        let has_song = panel.shown_song(state.queue.current()).is_some();
         let (made, shown) = (&mut panel.made, &panel.shown);
         let waiting = made.translation.task.is_some() || made.romanisation.task.is_some();
         let wanted = (made.read.iter().zip(&shown.lines))
