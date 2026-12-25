@@ -694,6 +694,7 @@ impl App {
                 state.queue.jump(current + 1);
                 state.playback.reopen = None;
                 state.playback.resume = None;
+                state.asks_to_play();
                 state.current_chosen();
             }
             self.flush_pending_radio();
@@ -745,7 +746,7 @@ impl App {
                 if self.play_queue(tracks, Some(index))
                     && let Some((route, rest)) = continuation
                 {
-                    self.queue_rest(route, rest, false);
+                    self.queue_rest(route, rest, None);
                 }
             }
             SectionPlay::Radio(track) => self.play_with_radio(track),
@@ -834,14 +835,14 @@ impl App {
             }
             return;
         }
-        let queue_generation = self.state.borrow().queue_generation;
+        let ask = self.state.borrow_mut().asks_to_play();
         let api = self.api.clone();
         let seed = id.clone();
         self.spawn(
             async move { api.track_radio(&seed).await },
             move |app, result| {
-                // A queue chosen meanwhile stands.
-                if app.state.borrow().queue_generation != queue_generation {
+                // Anything chosen meanwhile stands.
+                if app.state.borrow().play_ask != ask {
                     return;
                 }
                 let mut tracks = match result {
@@ -969,13 +970,13 @@ impl App {
         if self.refuses_new_queue() {
             return;
         }
-        let queue_generation = self.state.borrow().queue_generation;
+        let ask = self.state.borrow_mut().asks_to_play();
         let api = self.api.clone();
         self.spawn(
             async move { api.radio(&radio_id).await },
             move |app, result| {
-                // A queue chosen meanwhile stands.
-                if app.state.borrow().queue_generation != queue_generation {
+                // Anything chosen meanwhile stands.
+                if app.state.borrow().play_ask != ask {
                     return;
                 }
                 match result {
@@ -1376,13 +1377,13 @@ impl App {
             then(self, shown);
             return;
         };
-        let queue_generation = self.state.borrow().queue_generation;
+        let ask = self.state.borrow_mut().asks_to_play();
         let api = self.api.clone();
         self.spawn(
             async move { api.playlist_tracks(&playlist).await },
             move |app, result| {
-                // A queue chosen meanwhile stands.
-                if app.state.borrow().queue_generation != queue_generation {
+                // Anything chosen meanwhile stands.
+                if app.state.borrow().play_ask != ask {
                     return;
                 }
                 match result {
@@ -1522,8 +1523,8 @@ impl App {
             _ if self.refuses_new_queue() => return,
             _ => {}
         }
-        // A queue chosen while it loads stands.
-        let queue_generation = self.state.borrow().queue_generation;
+        // Anything chosen while it loads stands.
+        let ask = self.state.borrow_mut().asks_to_play();
         let route = match kind {
             CardKind::Album => Route::Album(id.clone()),
             CardKind::Playlist => Route::Playlist(id.clone()),
@@ -1558,7 +1559,7 @@ impl App {
                 settings::load_page_with_age(&disk_route, &hl, gl.as_deref())
             });
             self.spawn(load, move |app, kept| {
-                if app.state.borrow().queue_generation != queue_generation {
+                if app.state.borrow().play_ask != ask {
                     return;
                 }
                 let usable = {
@@ -1577,11 +1578,11 @@ impl App {
                     app.play_page(route, page, radio);
                     return;
                 }
-                app.play_card_remote(kind, id, route, public_artist, radio, queue_generation);
+                app.play_card_remote(kind, id, route, public_artist, radio, ask);
             });
             return;
         }
-        self.play_card_remote(kind, id, route, public_artist, radio, queue_generation);
+        self.play_card_remote(kind, id, route, public_artist, radio, ask);
     }
 
     /// Fetches a card's playable tracks after RAM and disk caches miss.
@@ -1592,7 +1593,7 @@ impl App {
         route: Route,
         public_artist: bool,
         radio: bool,
-        queue_generation: u64,
+        ask: u64,
     ) {
         if public_artist {
             // Only top songs are needed on a miss; leave the artist's discography alone.
@@ -1600,7 +1601,7 @@ impl App {
             self.spawn(
                 async move { api.card_tracks(kind, &id).await },
                 move |app, result| {
-                    if app.state.borrow().queue_generation != queue_generation {
+                    if app.state.borrow().play_ask != ask {
                         return;
                     }
                     match result {
@@ -1614,7 +1615,7 @@ impl App {
         let signed_in = self.state.borrow().signed_in;
         let play_route = route.clone();
         self.fetch_page_shared(route, signed_in, false, move |app, result| {
-            if app.state.borrow().queue_generation != queue_generation {
+            if app.state.borrow().play_ask != ask {
                 return;
             }
             match result {
@@ -1682,13 +1683,15 @@ impl App {
             self.play_card_tracks(tracks, radio);
         }
         if let Some(rest) = continuation {
+            let waits = waits.then(|| self.state.borrow_mut().asks_to_play());
             self.queue_rest(route, rest, waits);
         }
     }
 
     /// Fetches a long list's next step and queues its songs past the `queued`
-    /// first, then the step after, for as long as the queue is this one.
-    fn queue_rest(self: &Rc<Self>, route: Route, rest: Continuation, waits: bool) {
+    /// first, then the step after, for as long as the queue is this one. `waits` is the
+    /// ask to play it when none of it plays yet.
+    fn queue_rest(self: &Rc<Self>, route: Route, rest: Continuation, waits: Option<u64>) {
         let Continuation {
             page,
             queued,
@@ -1784,15 +1787,20 @@ impl App {
         hiding_listened: bool,
         from_cache: bool,
         first_version: Option<u64>,
-        waits: bool,
+        waits: Option<u64>,
         queue_generation: u64,
     ) {
-        if self.state.borrow().queue_generation != queue_generation {
-            return;
+        {
+            let state = self.state.borrow();
+            if state.queue_generation != queue_generation
+                || waits.is_some_and(|ask| ask != state.play_ask)
+            {
+                return;
+            }
         }
         let tracks = page.header_tracks();
         let len = tracks.len();
-        let all_out = waits && {
+        let all_out = waits.is_some() && {
             let state = self.state.borrow();
             all_batch_excluded(
                 tracks,
@@ -1815,7 +1823,7 @@ impl App {
                         from_cache,
                         first_version,
                     },
-                    true,
+                    waits,
                 );
                 return;
             }
@@ -1824,7 +1832,7 @@ impl App {
                 return;
             }
         }
-        if waits {
+        if waits.is_some() {
             let batch = take_batch_tracks(page, 0, &self.state.borrow().episodes, hiding_listened);
             self.play_tracks(batch, false);
         } else if len > queued {
@@ -1843,7 +1851,7 @@ impl App {
                     from_cache,
                     first_version,
                 },
-                false,
+                None,
             );
         }
     }

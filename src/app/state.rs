@@ -420,6 +420,8 @@ pub(super) struct State {
     /// Bumped as the queue is replaced or cleared, so tracks fetched for one
     /// never join the next.
     pub(super) queue_generation: u64,
+    /// The latest ask to play something, see `asks_to_play`.
+    pub(super) play_ask: u64,
     pub(super) playback: Playback,
     pub(super) lyrics: now_playing::lyrics::Lyrics,
     /// Where songs are sung, for Automix; `None` while asking, untimed or
@@ -584,6 +586,7 @@ impl State {
             more_paused: None,
             queue,
             queue_generation: 0,
+            play_ask: 0,
             playback: Playback::default(),
             lyrics: now_playing::lyrics::Lyrics::default(),
             sung_spans: HashMap::new(),
@@ -726,10 +729,21 @@ impl State {
         self.queue.set(tracks, start, shuffle);
         self.current_chosen();
         self.queue_generation += 1;
+        self.asks_to_play();
         self.playback.autoplayed = None;
         self.playback.autoplay_tried_gen = None;
         self.playback.exhausted_autoplay_seed = None;
         self.smart.reset();
+    }
+
+    /// The user chose what plays, so whatever still loads to play for an older ask is
+    /// dropped. Apart from `queue_generation`, as the queue there is may still be filling.
+    pub(super) fn asks_to_play(&mut self) -> u64 {
+        // A Jam guest's jump leaves the host's own ask standing.
+        if !self.jam_guest_acting() {
+            self.play_ask += 1;
+        }
+        self.play_ask
     }
 
     pub(super) fn next_page_stamp(&mut self, fetched_at: u64) -> PageStamp {
@@ -1311,6 +1325,23 @@ mod tests {
             Queue::with_seed(1),
             account::scrobble::Scrobbler::default(),
         )
+    }
+
+    #[test]
+    fn the_latest_ask_to_play_wins_whichever_loads_first() {
+        let mut state = test_state();
+        let filling = state.queue_generation;
+        let older = state.asks_to_play();
+        let newer = state.asks_to_play();
+        assert_ne!(older, state.play_ask, "the older one loaded first");
+        assert_eq!(newer, state.play_ask);
+        assert_eq!(
+            filling, state.queue_generation,
+            "the queue playing meanwhile still fills up"
+        );
+
+        state.set_queue(Vec::new(), 0, false);
+        assert_ne!(newer, state.play_ask, "a queue chosen meanwhile stands");
     }
 
     #[test]

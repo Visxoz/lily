@@ -73,7 +73,10 @@ impl App {
         self.flush_pending_radio();
         if self.state.borrow_mut().queue.jump(index).is_some() {
             self.wake_from_sleep_fade();
-            self.state.borrow_mut().current_chosen();
+            let mut state = self.state.borrow_mut();
+            state.asks_to_play();
+            state.current_chosen();
+            drop(state);
             self.start_current();
         }
     }
@@ -230,6 +233,7 @@ impl App {
             let mut state = self.state.borrow_mut();
             // So the rest of a playlist, or a radio, still loading isn't added.
             state.queue_generation += 1;
+            state.asks_to_play();
             state.queue.clear_upcoming()
         };
         self.refresh_queue();
