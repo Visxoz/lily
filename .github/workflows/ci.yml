@@ -26,6 +26,8 @@ permissions:
 
 jobs:
   check:
+    # A release's commit is checked by its tag's run, which publishes it.
+    if: ${{ !startsWith(github.event.head_commit.message, 'build: Release ') }}
     uses: ./.github/workflows/check.yml
 
   build:
