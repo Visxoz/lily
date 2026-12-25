@@ -3,7 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**']
+    # Docs, and what only releases or the other workflows use.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'installer/**'
+      - 'scripts/release-notes.sh'
+      - '.github/workflows/canary.yml'
+      - '.github/workflows/codeql.yml'
+      - '.github/workflows/nightly.yml'
+      - '.github/workflows/release.yml'
   pull_request:
   workflow_dispatch:
 
