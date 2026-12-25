@@ -1746,7 +1746,7 @@ fn live_transport(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
@@ -1834,6 +1834,54 @@ mod tests {
             config: vec![9, 8, 7],
             duration_ms: 10_000,
         }
+    }
+
+    /// A session serving `bytes`: its first `init`, then `count` equal segments of a second
+    /// each, a few to an answer from wherever the player says it is.
+    pub(crate) fn segmented(bytes: Vec<u8>, init: usize, count: usize) -> SabrSession {
+        let length = bytes.len() as u64;
+        let size = (bytes.len() - init) / count;
+        let answer = move |body: Vec<u8>| {
+            let fields = parse_fields(&body).unwrap();
+            let state = parse_fields(first_bytes(&fields, 1).unwrap()).unwrap();
+            let from = first_varint(&state, 28).unwrap_or(0) as usize / 1_000;
+            let from = from.min(count - 1);
+            let mut wire = Vec::new();
+            let segments = (from..count.min(from + 4)).map(|n| (n + 1, init + n * size, size));
+            for (id, start, length) in std::iter::once((0, 0, init)).chain(segments) {
+                let header = media_header_pb(&MediaHeader {
+                    id,
+                    itag: 140,
+                    is_init: id == 0,
+                    sequence: (id > 0).then_some(id as i64),
+                    start: start as i64,
+                    length: length as i64,
+                    start_ms: id.saturating_sub(1) as i64 * 1_000,
+                    duration_ms: if id > 0 { 1_000 } else { 0 },
+                });
+                write_part(&mut wire, part::MEDIA_HEADER, &header);
+                let media = [&[id as u8][..], &bytes[start..start + length]].concat();
+                write_part(&mut wire, part::MEDIA, &media);
+                write_part(&mut wire, part::MEDIA_END, &[id as u8]);
+            }
+            wire
+        };
+        SabrSession::with_transport(
+            "https://rr1.googlevideo.com/videoplayback".into(),
+            140,
+            length,
+            "ua".into(),
+            SabrDetails {
+                duration_ms: count as i64 * 1_000,
+                ..details()
+            },
+            Box::new(move |_, _, body| Ok((200, Box::new(io::Cursor::new(answer(body)))))),
+            TokenHooks {
+                token: Box::new(|_, _| Some("AQID".into())),
+                discard: Box::new(|| {}),
+            },
+            Box::new(|_| Err(SabrError::Refused)),
+        )
     }
 
     #[test]

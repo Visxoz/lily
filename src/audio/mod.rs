@@ -6,6 +6,7 @@
 mod decode;
 mod engine;
 pub mod eq;
+mod index;
 mod limiter;
 mod opus;
 mod output;

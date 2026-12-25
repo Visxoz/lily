@@ -838,6 +838,11 @@ impl Download {
         self.lock().dropped
     }
 
+    /// Whether it comes over the network rather than from a file.
+    pub(super) fn streamed(&self) -> bool {
+        self.file.get().is_none()
+    }
+
     /// The stream's length, or 0 while unknown.
     pub(super) fn total(&self) -> u64 {
         self.lock().total
@@ -973,10 +978,10 @@ impl MediaSource for StreamReader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    pub(super) const URL: &str = "https://rr1.googlevideo.com/videoplayback?expire=1&itag=251&clen=4171552&lmt=1700000000000000&n=a";
+    pub(in crate::audio) const URL: &str = "https://rr1.googlevideo.com/videoplayback?expire=1&itag=251&clen=4171552&lmt=1700000000000000&n=a";
 
     #[test]
     fn a_missing_file_fails_to_read() {
@@ -1034,6 +1039,59 @@ mod tests {
         let at = block * MB + state.held(block) as u64;
         let rest = len - state.held(block);
         state.put(at, &vec![block as u8; rest]);
+    }
+
+    /// What a stream keeps of the blocks behind the reader.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(in crate::audio) enum Behind {
+        Held,
+        Dropped,
+        Spilled,
+    }
+
+    /// A stream of `bytes` whose blocks arrive one by one as they're read, each noted,
+    /// until the connection is lost after `most` of them.
+    pub(in crate::audio) fn served(
+        bytes: Vec<u8>,
+        behind: Behind,
+        most: usize,
+    ) -> (Arc<Download>, Arc<Mutex<Vec<u64>>>) {
+        let download = Arc::new(Download::sized(bytes.len() as u64));
+        download.lock().window = behind == Behind::Dropped;
+        download.lock().can_spill = behind == Behind::Spilled;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (server, log) = (Arc::clone(&download), Arc::clone(&asked));
+        thread::spawn(move || {
+            let mut state = server.lock();
+            while !state.cancelled {
+                if state.next_spillable().is_some() {
+                    drop(state);
+                    server.spill_completed();
+                    state = server.lock();
+                    continue;
+                }
+                let block = state.pos / MB;
+                if state.held(block) > 0 || state.readers == 0 {
+                    state = server
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    continue;
+                }
+                let mut log = log.lock().unwrap();
+                if log.len() == most {
+                    state.error = Some("connection lost".into());
+                    drop(state);
+                    server.changed.notify_all();
+                    return;
+                }
+                log.push(block);
+                let at = (block * MB) as usize;
+                state.put(block * MB, &bytes[at..bytes.len().min(at + MB as usize)]);
+                server.changed.notify_all();
+            }
+        });
+        (download, asked)
     }
 
     #[test]

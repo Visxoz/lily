@@ -1,12 +1,17 @@
 //! Decode streams and local files to interleaved f32 for playback and analysis.
 
 use super::{
+    index::Index,
     opus::{OpusDecoder, RATE as OPUS_RATE},
     pcm::{InterleavedPcm, append_audio},
+    source::Download,
     stretch::Stretch,
 };
 use crate::mp4;
-use std::io::{Read, Seek};
+use std::{
+    io::{Read, Seek},
+    sync::Arc,
+};
 use symphonia::core::{
     codecs::audio::{
         AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
@@ -52,6 +57,8 @@ pub struct Decoder {
     /// Where the demuxer is, by its own count, and whether that's the end.
     at: Timestamp,
     ended: bool,
+    /// The stream's own index to seek by, if it has one.
+    index: Option<Index>,
     codec: Codec,
     track_id: u32,
     pub rate: u32,
@@ -67,6 +74,15 @@ pub enum Decoded {
 }
 
 impl Decoder {
+    /// Opens a download, seeking by its own index where it has one.
+    pub fn stream(download: &Arc<Download>, mime: &str) -> Result<Self, String> {
+        let mut decoder = Self::open(download.reader(), mime)?;
+        if demuxer(&mut decoder.format)?.tracks().len() == 1 {
+            decoder.index = Index::of(download);
+        }
+        Ok(decoder)
+    }
+
     pub fn open(reader: impl MediaSource + 'static, mime: &str) -> Result<Self, String> {
         let mut mss = MediaSourceStream::new(Box::new(reader), Default::default());
         let mime = mime.split(';').next().unwrap_or(mime).trim();
@@ -139,6 +155,7 @@ impl Decoder {
             format: Some(format),
             at: Timestamp::new(0),
             ended: false,
+            index: None,
             codec,
             track_id,
             rate,
@@ -182,6 +199,8 @@ impl Decoder {
                 continue;
             }
             self.at = packet.pts.saturating_add(packet.dur);
+            let pts = packet.pts.get();
+            let pts = self.index.as_mut().map_or(pts, |index| index.place(pts));
             match &mut self.codec {
                 Codec::Pcm(pcm) => pcm.append(&packet.data, dst),
                 Codec::Symphonia { decoder, keep } => match decoder.decode(&packet) {
@@ -190,9 +209,7 @@ impl Decoder {
                         // A packet that decodes to other than its stated length stays whole.
                         let (from, to) = keep
                             .filter(|_| frames as u64 == packet.dur.get())
-                            .map_or((0, frames), |(start, end)| {
-                                kept(packet.pts.get(), frames, start, end)
-                            });
+                            .map_or((0, frames), |(start, end)| kept(pts, frames, start, end));
                         if from < to {
                             append_audio(dst, decoded.slice(from..to), self.channels);
                         }
@@ -254,6 +271,27 @@ impl Decoder {
         Err(format!("seek failed: {e}"))
     }
 
+    /// Seeks to `ts` as the file counts, which a demuxer opened partway through doesn't.
+    fn seek_by_index(&mut self, index: &mut Index, ts: Timestamp) -> Result<Timestamp, String> {
+        let track_id = self.track_id;
+        let to = |start| SeekTo::Timestamp {
+            ts: Timestamp::new(ts.get() - start),
+            track_id,
+        };
+        let failed = |e: &dyn std::fmt::Display| format!("seek failed: {e}");
+        let jump = index.jump(ts.get(), self.ended).map_err(|e| failed(&e))?;
+        let reached = if let Some((mut format, start)) = jump {
+            // Swapped in only once there, so a seek that fails leaves the old one be.
+            let reached = seek_to(&mut *format, to(start)).map_err(|e| failed(&e))?;
+            index.restart(start);
+            (self.format, self.at, self.ended) = (Some(format), reached, false);
+            reached
+        } else {
+            self.seek_demuxer(to(index.start()))?
+        };
+        Ok(Timestamp::new(index.place(reached.get())))
+    }
+
     fn reopen(&mut self) -> Result<(), String> {
         let format = self.format.take().ok_or(LOST)?;
         let mut stream = format.into_inner();
@@ -278,12 +316,24 @@ impl Decoder {
             _ => secs + lead,
         };
         let time = Time::try_from_secs_f64(target).ok_or("invalid seek time")?;
-        let track_id = Some(self.track_id);
-        let reached = self.seek_demuxer(SeekTo::Time { time, track_id })?;
-        let reached = (demuxer(&mut self.format)?.tracks().iter())
+        let base = (demuxer(&mut self.format)?.tracks().iter())
             .find(|t| t.id == self.track_id)
-            .and_then(|t| t.time_base)
-            .and_then(|tb| tb.calc_time(reached))
+            .and_then(|t| t.time_base);
+        let ts = base.and_then(|b| b.calc_timestamp(time));
+        let reached = match (self.index.take(), ts) {
+            (Some(mut index), Some(ts)) => {
+                let reached = self.seek_by_index(&mut index, ts);
+                self.index = Some(index);
+                reached?
+            }
+            (index, _) => {
+                self.index = index;
+                let track_id = Some(self.track_id);
+                self.seek_demuxer(SeekTo::Time { time, track_id })?
+            }
+        };
+        let reached = base
+            .and_then(|b| b.calc_time(reached))
             .map_or(target, |t| t.as_secs_f64());
         if let Some(stretch) = &mut self.stretch {
             stretch.reset();
@@ -315,7 +365,10 @@ fn demuxer(
     format.as_mut().ok_or(LOST)
 }
 
-fn probe(stream: MediaSourceStream<'static>, mime: &str) -> Result<Box<dyn FormatReader>, String> {
+pub(super) fn probe(
+    stream: MediaSourceStream<'static>,
+    mime: &str,
+) -> Result<Box<dyn FormatReader>, String> {
     let mut hint = Hint::new();
     hint.mime_type(mime);
     symphonia::default::get_probe()
@@ -515,7 +568,11 @@ fn track_edit(r: &mut (impl Read + Seek), mut at: u64, end: u64) -> Option<(u32,
 }
 
 /// Parse a small box without allocating based on a size from the file.
-fn leaf<T>(r: &mut (impl Read + Seek), end: u64, parse: fn(&[u8]) -> Option<T>) -> Option<T> {
+pub(super) fn leaf<T>(
+    r: &mut (impl Read + Seek),
+    end: u64,
+    parse: fn(&[u8]) -> Option<T>,
+) -> Option<T> {
     let len = end.checked_sub(r.stream_position().ok()?)?;
     let mut buf = [0; 4_096];
     let body = buf.get_mut(..usize::try_from(len).ok()?)?;
@@ -523,7 +580,7 @@ fn leaf<T>(r: &mut (impl Read + Seek), end: u64, parse: fn(&[u8]) -> Option<T>) 
     parse(body)
 }
 
-fn be<const N: usize>(b: &[u8], at: usize) -> Option<[u8; N]> {
+pub(super) fn be<const N: usize>(b: &[u8], at: usize) -> Option<[u8; N]> {
     b.get(at..at.checked_add(N)?)?.try_into().ok()
 }
 

@@ -1034,7 +1034,7 @@ impl Engine {
     }
 
     fn load(&mut self, opening: Opening, download: Arc<Download>, cache_key: Option<AutomixKey>) {
-        let mut decoder = match Decoder::open(download.reader(), &opening.mime) {
+        let mut decoder = match Decoder::stream(&download, &opening.mime) {
             Ok(decoder) => decoder,
             Err(e) => {
                 self.clear();

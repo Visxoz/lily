@@ -1565,7 +1565,7 @@ fn open_next(
     cache_key: Option<AutomixKey>,
     wake: Weak<Sender<Command>>,
 ) -> Result<Opened, String> {
-    let mut decoder = Decoder::open(download.reader(), mime)?;
+    let mut decoder = Decoder::stream(&download, mime)?;
     decoder.set_speed(speed);
     let (rate, channels) = (decoder.rate, decoder.channels);
     let need_intro = transition == Transition::Automix && cached_intro.is_none();
@@ -1620,10 +1620,9 @@ fn open_next(
     // and drain the 1-packet `lead` residual first to avoid re-probing and re-decoding silence.
     let (decoder, skip_frames, lead, lead_eof) = if need_intro {
         drop(scratch);
-        // Grab a fresh reader before dropping `decoder` so `state.readers` never dips to zero.
-        let fresh_reader = download.reader();
+        // Opened before `decoder` is dropped so `state.readers` never dips to zero.
+        let mut fresh = Decoder::stream(&download, mime)?;
         drop(decoder);
-        let mut fresh = Decoder::open(fresh_reader, mime)?;
         fresh.set_speed(speed);
         (fresh, skipped_frames, Vec::new(), false)
     } else {
@@ -3273,6 +3272,10 @@ mod tests {
         fn new_cached(first: &Path, cache_key: Option<AutomixKey>) -> Self {
             let download = Download::open(first.to_owned());
             let decoder = Decoder::open(download.reader(), "").unwrap();
+            Self::of(download, decoder, cache_key)
+        }
+
+        fn of(download: Arc<Download>, decoder: Decoder, cache_key: Option<AutomixKey>) -> Self {
             let shared = Arc::new(Shared::default());
             {
                 let mut output = shared.output.lock().unwrap();
@@ -3961,6 +3964,63 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(a);
+    }
+
+    /// All that's heard of two streamed songs, sought and looped about, and moved between.
+    fn seeks_loops_and_moves_on(indexed: bool, transition: Transition) -> Vec<f32> {
+        use crate::audio::{
+            index::tests::spread,
+            source::tests::{Behind, served},
+        };
+        let stream = || served(spread(indexed), Behind::Dropped, usize::MAX).0;
+        let (first, second) = (stream(), stream());
+        let decoder = Decoder::stream(&first, "").unwrap();
+        let mut run = Run::of(Arc::clone(&first), decoder, None);
+        let second_long = 2 * 44_100 * run.engine.track.as_ref().unwrap().decoder.channels;
+        let mut until = 0;
+        for (to, span) in [(15.0, (15.5, 17.0)), (3.0, (4.0, 5.2)), (20.0, (9.0, 20.5))] {
+            run.engine.seek(to);
+            run.engine.set_loop(Some(span));
+            until += 2 * second_long;
+            run.play(|_, heard| heard >= until);
+            run.engine.set_loop(None);
+        }
+        let opening = test_opening(1, false, None, 0.0);
+        let next = Arc::clone(&second);
+        run.engine
+            .queue(opening, next, transition, Sung::default(), None);
+        run.open();
+        run.engine.seek(17.0);
+        let events = Arc::clone(&run.events);
+        let moved_on = || {
+            let events = events.lock().unwrap();
+            events.iter().any(|e| e.starts_with("Advanced"))
+        };
+        run.play(|_, _| moved_on());
+        assert!(moved_on(), "never reached the second song");
+        let until = run.heard.len() + second_long;
+        run.play(|_, heard| heard >= until);
+        for to in [19.0, 6.0, 21.0] {
+            run.engine.seek(to);
+            let until = run.heard.len() + second_long;
+            run.play(|_, heard| heard >= until);
+        }
+        run.play(|_, _| false);
+        first.cancel();
+        second.cancel();
+        run.heard
+    }
+
+    #[test]
+    fn a_stream_with_an_index_plays_as_one_without() {
+        for transition in [
+            Transition::Gapless,
+            Transition::Crossfade(1.0, FadeCurve::EqualPower),
+            Transition::Automix,
+        ] {
+            let [by_index, walked] = [true, false].map(|i| seeks_loops_and_moves_on(i, transition));
+            assert!(by_index == walked, "{transition:?}");
+        }
     }
 
     #[test]
