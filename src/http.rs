@@ -31,6 +31,11 @@ const POOL_IDLE: Duration = Duration::from_secs(75);
 // Outlasts a typical track, so the next song's requests skip a fresh TLS handshake.
 const YOUTUBE_POOL_IDLE: Duration = Duration::from_secs(240);
 const POOL_MAX_IDLE: usize = 2;
+// A connection this quiet is pinged once a request waits on it.
+const PING_AFTER: Duration = Duration::from_secs(4);
+// Outlasts Windows' resend 9.3s in, which saves a request from a brief Wi-Fi drop,
+// yet both waits together stay short of a request's own 15s.
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
 // Idle pooled media sockets only need probing now and then.
 const TCP_KEEP_ALIVE_EVERY: Duration = Duration::from_secs(60);
 
@@ -305,18 +310,20 @@ pub fn pooled(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         .pool_max_idle_per_host(POOL_MAX_IDLE)
 }
 
-/// Keeps connections to YouTube's hosts open longer for reuse.
-/// Idle ones get reqwest's TCP keep-alive only, never HTTP/2 pings.
-fn keep_alive(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    pooled(builder)
+/// Keeps connections to YouTube's hosts open longer for reuse. Pings only while
+/// a request waits, so one that died unseen is dropped, not used again.
+fn keep_alive(ping_after: Duration, ping_timeout: Duration) -> reqwest::ClientBuilder {
+    pooled(reqwest::Client::builder())
         .pool_idle_timeout(YOUTUBE_POOL_IDLE)
         .http2_adaptive_window(true)
+        .http2_keep_alive_interval(ping_after)
+        .http2_keep_alive_timeout(ping_timeout)
 }
 
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        proxied(keep_alive(reqwest::Client::builder()))
+        proxied(keep_alive(PING_AFTER, PING_TIMEOUT))
             .timeout(Duration::from_secs(15))
             // The sign-in check's page sends ~20 KB of headers; hyper allows 16.
             .http2_max_header_list_size(64 * 1024)
@@ -1723,6 +1730,8 @@ pub fn upload_client() -> reqwest::Client {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
     use super::*;
 
     #[test]
@@ -2418,6 +2427,99 @@ mod tests {
             buf.extend_from_slice(&tmp[..n]);
         }
         String::from_utf8(buf).unwrap()
+    }
+
+    /// Answers every HTTP/2 request with a 204, counting pings, and goes silent
+    /// on the connections numbered below `dead`.
+    #[derive(Default)]
+    struct H2Server {
+        dead: AtomicUsize,
+        opened: AtomicUsize,
+        pings: AtomicUsize,
+    }
+
+    impl H2Server {
+        fn start() -> (Arc<Self>, SocketAddr) {
+            let server = Arc::new(Self::default());
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let shared = Arc::clone(&server);
+            std::thread::spawn(move || {
+                for socket in listener.incoming() {
+                    let server = Arc::clone(&shared);
+                    let n = server.opened.fetch_add(1, SeqCst);
+                    std::thread::spawn(move || server.serve(n, socket.unwrap()));
+                }
+            });
+            (server, addr)
+        }
+
+        /// Ends with an error once the client hangs up.
+        fn serve(&self, n: usize, mut socket: std::net::TcpStream) -> io::Result<()> {
+            use std::io::Write;
+            const HEADERS: u8 = 1;
+            const SETTINGS: u8 = 4;
+            const PING: u8 = 6;
+            const ACK: u8 = 1;
+            let mut preface = [0; 24];
+            socket.read_exact(&mut preface)?;
+            socket.write_all(&[0, 0, 0, SETTINGS, 0, 0, 0, 0, 0])?;
+            loop {
+                let mut head = [0; 9];
+                socket.read_exact(&mut head)?;
+                let mut payload =
+                    vec![0; u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize];
+                socket.read_exact(&mut payload)?;
+                if n < self.dead.load(SeqCst) {
+                    continue;
+                }
+                match (head[3], head[4] & ACK) {
+                    (HEADERS, _) => {
+                        // Ends both the headers and the stream; 0x89 is `:status: 204`.
+                        let mut answer = [0, 0, 1, HEADERS, 5, 0, 0, 0, 0, 0x89];
+                        answer[5..9].copy_from_slice(&head[5..]);
+                        socket.write_all(&answer)?;
+                    }
+                    (SETTINGS, 0) => socket.write_all(&[0, 0, 0, SETTINGS, ACK, 0, 0, 0, 0])?,
+                    (PING, 0) => {
+                        self.pings.fetch_add(1, SeqCst);
+                        head[4] = ACK;
+                        socket.write_all(&[&head[..], &payload].concat())?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn drops_a_dead_connection_and_never_pings_an_idle_one() {
+        let (server, addr) = H2Server::start();
+        let every = Duration::from_millis(100);
+        let client = keep_alive(every, Duration::from_secs(2))
+            .http2_prior_knowledge()
+            .no_proxy()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let ask = || client.get(format!("http://{addr}/")).send();
+        assert_eq!(ask().await.unwrap().status(), 204);
+        // Lets any ping the request itself caused on a slow machine land first.
+        tokio::time::sleep(every * 5).await;
+        let pings = server.pings.load(SeqCst);
+        tokio::time::sleep(every * 5).await;
+        assert_eq!(server.pings.load(SeqCst), pings, "pinged while idle");
+
+        server.dead.store(1, SeqCst);
+        let asked = Instant::now();
+        let error = FetchError::from(ask().await.unwrap_err());
+        assert!(error.offline, "shown as a lost connection");
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "waited out the request"
+        );
+        assert_eq!(ask().await.unwrap().status(), 204);
+        assert_eq!(server.opened.load(SeqCst), 2);
     }
 
     #[test]
