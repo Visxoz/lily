@@ -137,12 +137,6 @@ opt-level = 0
 [profile.ci.package.lily]
 opt-level = 1
 
-[profile.ci.package.unsafe-libopus]
-overflow-checks = false
-
-[profile.ci.package.symphonia-bundle-flac]
-overflow-checks = false
-
 # Patched crates from patches/*.patch: Slint for D3D12 trims, lazy AccessKit and Windows font
 # fallbacks, mkv for WebM DiscardPadding, libopus for bounded CELT scratch buffers.
 [patch.crates-io]
