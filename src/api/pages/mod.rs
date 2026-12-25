@@ -784,6 +784,7 @@ impl Api {
         track: &Track,
         existing: Vec<Lyrics>,
         excluding: &HashSet<lyrics::Source>,
+        early: impl FnOnce(Lyrics),
     ) -> Result<lyrics::Found> {
         // A local file's name never leaves the PC, nor an upload's YouTube,
         // and an episode has no lyrics to find.
@@ -810,7 +811,7 @@ impl Api {
             };
             return lyrics::find_with_existing(
                 track,
-                own,
+                lyrics::sending_early(own, &existing, excluding, early),
                 || self.cached_captions(&track.id),
                 existing,
                 excluding,
@@ -829,7 +830,7 @@ impl Api {
         let own = self.youtube_lyrics(q, details.lyrics_id);
         lyrics::find_with_existing(
             &track,
-            own,
+            lyrics::sending_early(own, &existing, excluding, early),
             || self.cached_captions(&track.id),
             existing,
             excluding,

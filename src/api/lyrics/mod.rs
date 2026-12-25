@@ -22,6 +22,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
 pub(super) use youtube::{AndroidLyricsOutcome, ai_labelled, fetch as fetch_android};
 
@@ -808,6 +809,35 @@ where
     }
 }
 
+/// `own`, handing its timed lyrics to `early` once in, unless others kept may beat them.
+pub(super) fn sending_early<O, E>(
+    own: O,
+    existing: &[Lyrics],
+    excluding: &HashSet<Source>,
+    early: E,
+) -> impl Future<Output = O::Output> + use<O, E>
+where
+    O: Future<Output = super::Result<Option<Lyrics>>>,
+    E: FnOnce(Lyrics),
+{
+    let wanted = existing.is_empty() && !excluding.contains(&Source::YouTube);
+    async move {
+        let own = own.await?;
+        if let Some(timed) = own.as_ref().filter(|own| wanted && own.is_synced()) {
+            early(timed.clone());
+        }
+        Ok(own)
+    }
+}
+
+/// The lyrics to show while better ones are still looked for, once those have
+/// had a moment since `asked`. Fails when there are none.
+pub async fn early(found: oneshot::Receiver<Lyrics>, asked: Instant) -> super::Result<Lyrics> {
+    let found = found.await.map_err(|e| e.to_string())?;
+    tokio::time::sleep_until((asked + EARLY_AFTER).into()).await;
+    Ok(found)
+}
+
 /// Finds lyrics while skipping `excluding` and reusing already-fetched `existing` ones.
 pub(super) async fn find_with_existing<CFut>(
     track: &Track,
@@ -984,6 +1014,8 @@ where
 const LRC_RED_WITHIN: Duration = Duration::from_secs(6);
 /// Starts lrc.red alongside the hub if it takes this long to answer.
 const HEDGE_AFTER: Duration = Duration::from_millis(1500);
+/// How long YouTube's timed lyrics wait for better ones before showing.
+const EARLY_AFTER: Duration = Duration::from_secs(1);
 
 /// The hub's lyrics, hedging with lrc.red after `HEDGE_AFTER` when the hub is
 /// slow; both run alongside YouTube's.
@@ -2646,6 +2678,42 @@ mod tests {
         .await
         .unwrap();
         assert!(!found.provisional);
+    }
+
+    #[tokio::test]
+    async fn early_lyrics_are_youtubes_timed_ones_with_none_kept() {
+        let timed = lyrics(&[1.0, 3.0], false, "Source: YouTube");
+        let plain = lyrics(&[], false, "Source: YouTube");
+        let kept = [lyrics(&[1.0, 3.0], false, "Source: KuGou")];
+        let wrong = HashSet::from([Source::YouTube]);
+        let none = HashSet::new();
+        for (own, existing, excluding, sent) in [
+            (&timed, &[][..], &none, true),
+            (&plain, &[], &none, false),
+            (&timed, &kept, &none, false),
+            (&timed, &[], &wrong, false),
+        ] {
+            let mut early = None;
+            let answer = async { Ok(Some(own.clone())) };
+            let found = sending_early(answer, existing, excluding, |l| early = Some(l)).await;
+            assert_eq!(found, Ok(Some(own.clone())), "passed on as it came");
+            assert_eq!(early, sent.then(|| own.clone()));
+        }
+    }
+
+    #[tokio::test]
+    async fn early_lyrics_give_better_ones_a_moment() {
+        let (send, found) = oneshot::channel();
+        let timed = lyrics(&[1.0, 3.0], false, "Source: YouTube");
+        send.send(timed.clone()).unwrap();
+        // Asked a while ago, so only the end of the wait is left.
+        let asked = Instant::now() - EARLY_AFTER + Duration::from_millis(50);
+        assert_eq!(early(found, asked).await, Ok(timed));
+        assert!(asked.elapsed() >= EARLY_AFTER);
+
+        let (send, found) = oneshot::channel();
+        drop(send);
+        assert!(early(found, asked).await.is_err(), "none to show");
     }
 
     #[tokio::test]

@@ -105,7 +105,10 @@ impl App {
         let mut guard = self.state.borrow_mut();
         let state = &mut *guard;
         let (panel, settings) = (&mut state.lyrics, &state.settings);
-        let has_song = panel.shown_song(state.queue.current()).is_some();
+        let song = panel.shown_song(state.queue.current());
+        let has_song = song.is_some();
+        // Better lyrics may yet replace these, so theirs aren't asked for too.
+        let early = song.is_some_and(|id| panel.is_early(id));
         let (made, shown) = (&mut panel.made, &panel.shown);
         let translate_on = settings.translates_lyrics();
         let translate_only = settings.lyrics_translation == LyricsTranslation::Only;
@@ -118,7 +121,7 @@ impl App {
             return self.make_lyrics_extras();
         }
         // The lyrics shown are the last song's until the next song's show.
-        if self.ui().get_lyrics_loading() {
+        if early || self.ui().get_lyrics_loading() {
             return;
         }
         let translate = translate_on && shown.translations.is_empty() && made.translation.idle();

@@ -12,7 +12,7 @@ use std::{
 };
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use tokio::task::AbortHandle;
+use tokio::{sync::oneshot, task::AbortHandle};
 
 use super::super::{App, TICK, pass_checks::PassSite, window};
 use crate::{
@@ -68,6 +68,12 @@ impl FetchedLyrics {
             from_cache: true,
         }
     }
+}
+
+/// Whether `found` has the lyrics already on screen, so nothing is redrawn.
+fn same_shown(on_screen: &[Rc<api::Lyrics>], found: &[Rc<api::Lyrics>], pick: &Pick) -> bool {
+    let shown = |found| picked(found, pick.source, &pick.wrong);
+    shown(on_screen) == shown(found)
 }
 
 /// How long until the next line starts, when that lands before the next tick.
@@ -424,6 +430,8 @@ pub(in crate::app) struct Lyrics {
     cache: LruCache<String, Cached>,
     fetching: HashMap<String, (u64, Instant, AbortHandle)>,
     fetch_gen: u64,
+    /// The fetch whose early lyrics were shown last.
+    early_gen: u64,
     pub(in crate::app) picks: settings::LyricsPicks,
     /// Downloads whose lyrics are to be kept, looked up one at a time so a
     /// playlist's don't crowd the hub.
@@ -449,6 +457,7 @@ impl Default for Lyrics {
             cache: LruCache::new(CACHE_LIMIT),
             fetching: HashMap::new(),
             fetch_gen: 0,
+            early_gen: 0,
             picks: settings::LyricsPicks::default(),
             keep_queue: VecDeque::new(),
             keeping: None,
@@ -539,6 +548,23 @@ impl Lyrics {
         }
         self.fetching.remove(id);
         true
+    }
+
+    /// Whether the fetch at `generation` may show what it has so far: only for the song
+    /// shown, and not in place of another source picked by hand.
+    fn take_early(&mut self, id: &str, generation: u64) -> bool {
+        let takes = self.is_shown_for(id)
+            && self.fetching.get(id).is_some_and(|f| f.0 == generation)
+            && self.picks.get(id).source.is_none();
+        if takes {
+            self.early_gen = generation;
+        }
+        takes
+    }
+
+    /// Whether `id`'s lyrics came early and better ones are still looked for.
+    pub(in crate::app) fn is_early(&self, id: &str) -> bool {
+        (self.fetching.get(id)).is_some_and(|f| f.0 == self.early_gen)
     }
 
     /// Forgets `id`'s lyrics so a fresh fetch replaces them; returns it if still playing.
@@ -892,6 +918,7 @@ impl App {
             && !track.upload
             && !track.is_episode()
             && !track.video;
+        let (early, early_found) = oneshot::channel();
         let work = async move {
             if !api::is_video_id(&track.id) {
                 let path = PathBuf::from(&track.id);
@@ -972,7 +999,8 @@ impl App {
                     ..FetchedLyrics::local(lyrics, true)
                 });
             }
-            match api.lyrics_with_existing(&track, existing, &wrong).await {
+            let early = |lyrics| drop(early.send(lyrics));
+            match (api.lyrics_with_existing(&track, existing, &wrong, early)).await {
                 Ok(mut found) => {
                     cache_found(&track, &found, cache_gen);
                     if !found.provisional && matched.is_some() && !found.lyrics.is_empty() {
@@ -1021,6 +1049,7 @@ impl App {
             state.lyrics.fetch_gen
         };
         let started_at = Instant::now();
+        let early_id = id.clone();
         let handle = self.spawn(work, {
             let id = id.clone();
             move |app, result| app.lyrics_fetched(id, generation, cache_gen, hub_eligible, result)
@@ -1034,6 +1063,15 @@ impl App {
         {
             prev.abort();
         }
+        let work = api::lyrics::early(early_found, started_at);
+        self.spawn(work, move |app, found| {
+            let Ok(found) = found else { return };
+            let takes = app.ui().get_lyrics_loading()
+                && (app.state.borrow_mut().lyrics).take_early(&early_id, generation);
+            if takes {
+                app.show_found(vec![Rc::new(found)]);
+            }
+        });
     }
 
     /// Keeps a song just downloaded's lyrics beside it, from the panel's when
@@ -1111,7 +1149,7 @@ impl App {
                 existing = entry.lyrics;
             }
             let found = api
-                .lyrics_with_existing(&track, existing, &HashSet::new())
+                .lyrics_with_existing(&track, existing, &HashSet::new(), |_| {})
                 .await?;
             cache_found(&track, &found, cache_gen);
             Ok(found)
@@ -1244,13 +1282,14 @@ impl App {
         });
         // Not while it is already showing, as after the hub's pass.
         let loading = self.ui().get_lyrics_loading();
-        let (shown, clear_shown_for) = {
+        let (shown, same, clear_shown_for) = {
             let mut state = self.state.borrow_mut();
             let lyrics = &mut state.lyrics;
             let is_shown = lyrics.shown_for.as_ref() == Some(&id);
             match &result {
                 Ok((found, whole, record)) => {
                     let show = is_shown && (loading || *found != lyrics.found);
+                    let same = !loading && same_shown(&lyrics.found, found, &lyrics.picks.get(&id));
                     if keep {
                         lyrics.cache.set(
                             id.clone(),
@@ -1262,7 +1301,7 @@ impl App {
                         );
                     }
                     // provisional and empty searched-record answers aren't locked in, so reopen retries
-                    (show, is_shown && !keep)
+                    (show, same, is_shown && !keep)
                 }
                 // keep any lyrics already on screen on refetch errors, and retry next time if loading
                 Err(e) => {
@@ -1273,16 +1312,20 @@ impl App {
                     if show {
                         lyrics.shown_for = None;
                     }
-                    (show, false)
+                    (show, false, false)
                 }
             }
         };
         if shown {
             match result {
+                // Only the source picker has more to offer.
+                Ok((found, ..)) if same => drop(self.keep_found(found)),
                 Ok((found, ..)) => self.show_found(found),
                 Err(e) => self.show_message(&tr!("Couldn't load lyrics: {}", e)),
             }
         }
+        // Held back while early lyrics were up.
+        self.make_lyrics_extras();
         if clear_shown_for {
             let mut state = self.state.borrow_mut();
             if state.lyrics.shown_for.as_deref() == Some(&id) {
@@ -1487,6 +1530,10 @@ impl App {
             else {
                 return;
             };
+            // Timing set on early lyrics would be saved for the better ones.
+            if lyrics.is_early(&id) {
+                return;
+            }
             let mut pick = lyrics.picks.get(&id);
             // a pick not found shows other lyrics, so the timing stays with those instead
             if pick
@@ -1896,6 +1943,44 @@ mod tests {
                 exact_ends: Some(vec![true]),
             })
         );
+    }
+
+    #[tokio::test]
+    async fn early_lyrics_stay_until_better_ones_land() {
+        let from = |start: f64, source: &str| {
+            Rc::new(api::Lyrics {
+                lines: vec!["Alpha".into()],
+                starts: vec![start],
+                source: source.into(),
+                ..api::Lyrics::default()
+            })
+        };
+        let mut lyrics = Lyrics {
+            shown_for: Some("song1".into()),
+            ..Lyrics::default()
+        };
+        for id in ["song1", "song2"] {
+            let handle = tokio::spawn(std::future::pending::<()>()).abort_handle();
+            (lyrics.fetching).insert(id.into(), (7, Instant::now(), handle));
+        }
+        assert!(!lyrics.take_early("song1", 6), "an older fetch");
+        assert!(!lyrics.take_early("song2", 7), "fetched ahead");
+        assert!(!lyrics.is_early("song1"), "none shown yet");
+        assert!(lyrics.take_early("song1", 7));
+        lyrics.found = vec![from(1.0, "Source: YouTube")];
+        assert!(lyrics.is_early("song1"));
+        assert!(!lyrics.has_cached("song1"));
+
+        assert!(lyrics.take_matching_fetch("song1", 7));
+        assert!(!lyrics.is_early("song1"), "landed");
+        assert!(!lyrics.take_early("song1", 7), "too late");
+        let mut found = vec![from(1.0, "Source: YouTube"), from(1.5, "Source: KuGou")];
+        let mut pick = Pick::default();
+        assert!(same_shown(&lyrics.found, &found, &pick), "left be");
+        found.reverse();
+        assert!(!same_shown(&lyrics.found, &found, &pick), "replaced");
+        pick.source = Some(Source::YouTube);
+        assert!(same_shown(&lyrics.found, &found, &pick), "picked since");
     }
 
     #[test]
