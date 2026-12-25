@@ -22,6 +22,18 @@ $mask = $affinity.ToInt64()
 
 try {
     $hostProcess.PriorityClass = 'Idle'
+    # Built on half the processors, before the benchmarks are held to one.
+    if (!$TestBinary) {
+        $jobs = [Math]::Max(1, [Environment]::ProcessorCount -shr 1)
+        $TestBinary = cargo test --manifest-path (Join-Path $root 'Cargo.toml') `
+            --bin lily --profile ci --locked --offline --jobs $jobs --no-run --message-format=json-render-diagnostics |
+            ForEach-Object {
+                $event = $_ | ConvertFrom-Json
+                if ($event.reason -eq 'compiler-artifact' -and $event.target.name -eq 'lily' -and
+                    $event.profile.test -and $event.executable) { $event.executable }
+            }
+        if ($LASTEXITCODE -ne 0 -or !$TestBinary) { throw 'Test build failed' }
+    }
     # Use a single available bit even if the calling shell is already restricted.
     if ($mask -lt 0) {
         # The highest bit is already set. Subtracting one from MinValue overflows.
@@ -34,16 +46,6 @@ try {
     $env:LILY_BENCH_SESSION = if ($SessionPath) { $SessionPath } else { $null }
     $env:LILY_BENCH_HISTORY = if ($HistoryPath) { $HistoryPath } else { $null }
     $env:LILY_BENCH_AUDIO = if ($AudioDirectory) { $AudioDirectory } else { $null }
-    if (!$TestBinary) {
-        $TestBinary = cargo test --manifest-path (Join-Path $root 'Cargo.toml') `
-            --bin lily --profile ci --locked --offline --jobs 1 --no-run --message-format=json-render-diagnostics |
-            ForEach-Object {
-                $event = $_ | ConvertFrom-Json
-                if ($event.reason -eq 'compiler-artifact' -and $event.target.name -eq 'lily' -and
-                    $event.profile.test -and $event.executable) { $event.executable }
-            }
-        if ($LASTEXITCODE -ne 0 -or !$TestBinary) { throw 'Test build failed' }
-    }
     $TestBinary = (Resolve-Path -LiteralPath $TestBinary).Path
     Write-Host "Test executable $TestBinary"
     $listed = & $TestBinary --list '::benchmark_'

@@ -10,7 +10,7 @@ After the [build prerequisites](../README.md) and dependencies are in place, run
 ./scripts/benchmark.ps1 -LimiterBase 9af53a4
 ```
 
-The script uses Idle priority, one logical processor, one build job and one test thread. It requests an offline CI test build and prints its executable path. For repeated measurements of the same build, pass that path as `-TestBinary` to skip Cargo. Rebuild after source changes. The limiter is a small standalone Rust module and is compiled separately with optimisation on each run. Omit `-LimiterBase` to time just the current limiter.
+The script uses Idle priority. It requests an offline CI test build on half the logical processors, runs it on one with one test thread, and prints its executable path. For repeated measurements of the same build, pass that path as `-TestBinary` to skip Cargo. Rebuild after source changes. The limiter is a small standalone Rust module and is compiled separately with optimisation on each run. Omit `-LimiterBase` to time just the current limiter.
 
 By default the tests use generated tracks. Optional inputs let you replay a local queue, compare snapshot sizes and model bandwidth using cached audio file lengths. Set `$testExe` to the test executable path printed above. The runner reads those inputs without modifying them. It never needs account files. The session benchmark writes generated data to a temporary directory.
 
