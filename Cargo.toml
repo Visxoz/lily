@@ -125,7 +125,7 @@ overflow-checks = false
 [profile.dev.package.symphonia-bundle-flac]
 overflow-checks = false
 
-# CI's lint and tests: quickest to build, as only Lily's own code needs speed.
+# CI's lint and tests: quickest to build, as nothing there needs speed.
 [profile.ci]
 inherits = "dev"
 debug = false
@@ -133,9 +133,6 @@ opt-level = 0
 
 [profile.ci.package."*"]
 opt-level = 0
-
-[profile.ci.package.lily]
-opt-level = 1
 
 # Patched crates from patches/*.patch: Slint for D3D12 trims, lazy AccessKit and Windows font
 # fallbacks, mkv for WebM DiscardPadding, libopus for bounded CELT scratch buffers.
