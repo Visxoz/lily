@@ -49,18 +49,25 @@ export component Spinner {
     }
 }
 
-/// Three bouncing bars marking the playing track.
+/// Four swaying bars marking the playing track, which settle to dots on pause.
 export component Equalizer {
     in property <bool> active;
     in property <color> color: Theme.accent;
-    width: 16px;
+    property <float> lift: root.active ? 1 : 0;
+    animate lift {
+        duration: Theme.normal;
+        easing: ease-out;
+    }
+    width: 18px;
     height: 14px;
-    for i in 3: Rectangle {
-        x: i * 5.5px;
+    // Whole turns per loop of the phase, so it wraps without a jump.
+    for turns[i] in [14, 19, 16, 11]: Rectangle {
+        // Two waves out of step, so the sway doesn't look mechanical.
+        property <float> sway: 0.5 + 0.3 * sin((Api.eq-phase * turns + i * 100) * 1deg) + 0.2 * sin((Api.eq-phase * (turns + 10) + i * 220) * 1deg);
+        x: i * 5px;
         width: 3px;
-        height: root.active ? root.height * (0.25 + 0.75 * abs(sin((Api.eq-phase * 0.55 + i * 0.37) * 180deg))) : root.height * 0.3;
-        y: root.height - self.height;
-        border-radius: 1px;
+        height: self.width + (root.height - self.width) * root.lift * self.sway;
+        border-radius: self.width / 2;
         background: root.color;
     }
 }

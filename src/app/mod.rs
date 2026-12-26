@@ -70,8 +70,9 @@ const TICK: Duration = Duration::from_millis(250);
 const TICK_HIDDEN: Duration = Duration::from_millis(1_000);
 /// In the order Settings lists them.
 const SPEEDS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3];
-/// Equaliser animation step; a few frames a second keeps repaints cheap.
-const EQ_FRAME: Duration = Duration::from_millis(125);
+/// Equaliser animation step: smooth enough for bars this small, and each one
+/// repaints the whole window.
+const EQ_FRAME: Duration = Duration::from_millis(50);
 const TOAST_FOR: Duration = Duration::from_secs(5);
 /// After the first page has had the network.
 const AFTER_STARTUP: Duration = Duration::from_secs(10);
@@ -1312,7 +1313,7 @@ impl App {
         self.eq_timer.start(TimerMode::Repeated, EQ_FRAME, move || {
             if let Some(ui) = weak.upgrade() {
                 let api = ui.global::<ApiGlobal>();
-                api.set_eq_phase(api.get_eq_phase().wrapping_add(1));
+                api.set_eq_phase((api.get_eq_phase() + 1) % 360);
             }
         });
         self.sync_eq();

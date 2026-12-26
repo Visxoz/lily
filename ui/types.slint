@@ -230,8 +230,8 @@ export global Api {
     in property <[SeekBand]> skip-bands;
     in property <[float]> chapter-marks;
     in property <bool> is-playing;
-    /// Advanced a few times a second while playing; drives the equalisers
-    /// without repainting every frame.
+    /// Loops through 0 to 359 while playing; drives the equalisers without
+    /// repainting every frame.
     in property <int> eq-phase;
     /// Minimised or in the tray: stills the placeholders' pulse.
     in property <bool> minimised;
