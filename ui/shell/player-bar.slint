@@ -708,12 +708,19 @@ export component PlayerBar inherits Rectangle {
         }
 
         volume-slider := Slider {
+            property <float> top: CastState.active ? 1 : Volume.max;
             width: root.narrow ? 60px : 100px;
-            value: root.muted ? 0 : root.volume;
+            value: root.muted ? 0 : root.volume / self.top;
+            // 100%, where the boost starts.
+            marks: CastState.active ? [] : [1 / self.top];
+            surface: root.full-player ? Theme.panel : Theme.background;
+            wheel-step: Volume.step / self.top;
             wheel-settle: 200ms;
             live: true;
-            changed(v) => { root.set-volume(v, false); }
-            seek(v) => { root.set-volume(v, true); }
+            // or 90% on a Cast device that drops mid-drag would land as 180% here
+            changed top => { self.cancel(); }
+            changed(v) => { root.set-volume(v * self.top, false); }
+            seek(v) => { root.set-volume(v * self.top, true); }
         }
 
         Rectangle {

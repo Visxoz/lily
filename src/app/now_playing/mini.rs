@@ -17,7 +17,7 @@ use slint::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
 
 use crate::app::App;
-use crate::{Api as ApiGlobal, JamView, MiniPlayer, Theme, api::Rating};
+use crate::{Api as ApiGlobal, CastState, JamView, MiniPlayer, Theme, api::Rating};
 
 thread_local! {
     /// Set while the mini player's window is made, as `main`'s attributes
@@ -245,6 +245,7 @@ impl App {
         mini.set_playing(api.get_is_playing());
         mini.set_volume(ui.get_volume());
         mini.set_muted(ui.get_muted());
+        mini.set_casting(ui.global::<CastState>().get_active());
         mini.set_rating(self.playing_rating().index());
         mini.set_can_rate(ui.get_can_rate());
         mini.set_loading(if self.is_casting() {

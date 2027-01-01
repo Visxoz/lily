@@ -4,6 +4,8 @@ import { SeekBand } from "../types.slint";
 /// A wheel notch's or Ctrl+Up/Down's volume step, as Rust's `VOLUME_STEP`.
 export global Volume {
     out property <float> step: 0.05;
+    /// As Rust's `MAX_VOLUME`: past 1 is a boost, which a Cast device can't do.
+    out property <float> max: 2;
 
     public pure function icon(level: float) -> string {
         level == 0 ? Icons.volume-off : level < 0.5 ? Icons.volume-low : Icons.volume
@@ -76,6 +78,12 @@ export component Slider {
     /// Drops a wheel seek still waiting, as when the track changes under it.
     public function cancel-wheel() {
         wheel.cancel();
+    }
+
+    /// Lets go of a drag too, as when the range changes under it.
+    public function cancel() {
+        root.cancel-wheel();
+        root.dragging = false;
     }
 
     Rectangle {

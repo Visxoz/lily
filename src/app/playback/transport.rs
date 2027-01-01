@@ -9,12 +9,22 @@ use crate::{
     Api as ApiGlobal,
     api::Track,
     app::{App, SPEEDS, session::Flush, window},
+    audio::MAX_VOLUME,
     cast::CastVolume,
     jam::Action,
 };
 
 /// A volume hotkey's step, out of 1, as Slint's `Volume.step`.
 const VOLUME_STEP: f32 = 0.05;
+
+/// Keeps `volume` in range, catching on 100% so a drag can land on it exactly.
+fn settled_volume(volume: f32) -> f32 {
+    if (volume - 1.0).abs() < 0.03 {
+        1.0
+    } else {
+        volume.clamp(0.0, MAX_VOLUME)
+    }
+}
 
 /// Pressing previous later than this restarts the track instead.
 const RESTART_AFTER_SECS: f64 = 3.0;
@@ -615,10 +625,9 @@ impl App {
         self.set_volume(current + step, true);
     }
 
-    /// Clamped to 0..=1, as a step past either end asks for the end; `committed`
-    /// stays false mid-drag so a Cast device isn't flooded with volume changes.
+    /// Clamped, as a step past either end asks for the end, and a Cast device
+    /// stops at 100%; `committed` stays false mid-drag so it isn't flooded.
     pub(in crate::app) fn set_volume(&self, volume: f32, committed: bool) {
-        let volume = volume.clamp(0.0, 1.0);
         if self.is_casting() {
             self.set_cast_volume(
                 CastVolume {
@@ -629,6 +638,7 @@ impl App {
             );
             return;
         }
+        let volume = settled_volume(volume);
         self.player.set_volume(volume);
         let story_active = {
             let mut state = self.state.borrow_mut();
@@ -771,6 +781,17 @@ pub(super) fn clamped_seek(secs: f64, duration: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_goes_past_100_and_catches_on_it() {
+        assert_eq!(settled_volume(-0.05), 0.0);
+        assert_eq!(settled_volume(0.99), 1.0);
+        assert_eq!(settled_volume(1.015), 1.0);
+        // A step either way still leaves it.
+        assert_eq!(settled_volume(1.0 + VOLUME_STEP), 1.05);
+        assert_eq!(settled_volume(1.0 - VOLUME_STEP), 0.95);
+        assert_eq!(settled_volume(2.5), MAX_VOLUME);
+    }
 
     #[test]
     fn episode_skip_by_clamps_within_episode_bounds() {

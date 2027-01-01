@@ -26,6 +26,7 @@ export component MiniPlayer inherits Window {
     in property <float> progress;
     in property <float> volume;
     in property <bool> muted;
+    in property <bool> casting;
     /// The playing song's: 1 liked.
     in property <int> rating;
     in property <bool> can-rate;
@@ -45,6 +46,7 @@ export component MiniPlayer inherits Window {
     /// Starts moving the window with the pointer.
     callback drag();
 
+    property <float> volume-max: root.casting ? 1 : Volume.max;
     property <float> shown-volume: volume-wheel.wheeling ? volume-wheel.value : root.muted ? 0 : root.volume;
     // over the cover, where the wheel sets the volume
     property <bool> over-art: touch.has-hover && touch.mouse-x >= cover.x && touch.mouse-x < cover.x + cover.width && touch.mouse-y >= cover.y && touch.mouse-y < cover.y + cover.height;
@@ -89,7 +91,7 @@ export component MiniPlayer inherits Window {
                 return reject;
             }
             let from = root.shown-volume;
-            let to = clamp(from + (ev.delta-y > 0 ? Volume.step : -Volume.step), 0, 1);
+            let to = clamp(from + (ev.delta-y > 0 ? Volume.step : -Volume.step), 0, root.volume-max);
             if to == from && !volume-wheel.wheeling {
                 return accept;
             }
@@ -140,9 +142,16 @@ export component MiniPlayer inherits Window {
                     background: Theme.ink.with-alpha(0.19);
                     Rectangle {
                         x: 0;
-                        width: parent.width * clamp(root.shown-volume, 0, 1);
+                        width: parent.width * clamp(root.shown-volume / root.volume-max, 0, 1);
                         border-radius: 2px;
                         background: Theme.accent;
+                    }
+
+                    // 100%, where the boost starts.
+                    if !root.casting: Rectangle {
+                        x: parent.width / root.volume-max - 1px;
+                        width: 2px;
+                        background: Theme.elevated;
                     }
                 }
             }

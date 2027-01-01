@@ -365,6 +365,10 @@ fn loudness_gain(loudness_db: Option<f32>) -> f32 {
 /// quiet tracks are often the dynamic ones; the lookahead limiter catches the rest.
 const MAX_BOOST: f32 = 1.995_262_3;
 
+/// The furthest the volume goes, as Slint's `Volume.max`: about +12 dB once
+/// squared, with the limiter holding the peaks.
+pub const MAX_VOLUME: f32 = 2.0;
+
 /// How tracks are evened out: Normal to YouTube's reference loudness, Quiet
 /// 6 dB under it, as Spotify's Quiet sits under its Normal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -776,7 +780,7 @@ impl Player {
     pub fn set_volume(&self, volume: f32) {
         self.shared
             .volume
-            .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+            .store(volume.clamp(0.0, MAX_VOLUME).to_bits(), Ordering::Relaxed);
     }
 
     /// Shapes the sound with each band's gain, or plays it as it is.

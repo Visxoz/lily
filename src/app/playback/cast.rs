@@ -1899,6 +1899,9 @@ impl App {
         cast.set_active(active);
         cast.set_connected(connected);
         cast.set_device_name(device_name);
+        if let Some(mini) = self.mini.borrow().as_ref() {
+            mini.set_casting(active);
+        }
         if cast.get_open() {
             self.sync_cast_devices();
         }
